@@ -471,6 +471,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
         this.heartFlag,
         kernels,
         mineral,
+        doppler,
+        out.amplitude, // unused until envelope detection: T11 local loss then pencil pressure
       );
     }
     // the march of the beam, not of the pencil line (decision 144): the echoes scaled by its transmission
@@ -497,7 +499,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       { st: out.structure, lineDhz: this.lineDhz },
       this.lungPlGain,
       this.lungRevGain,
-      { fraction: mineral, doppler, frequencyMHz: scene.physics.frequencyMHz, fAtten: ctx.fAtten },
+      { fraction: mineral, doppler, fundamental: out.amplitude, frequencyMHz: scene.physics.frequencyMHz, fAtten: ctx.fAtten },
       ctx.harm ? { frequencyMHz: scene.physics.frequencyMHz, direct: this.tmpIm } : undefined,
       { range: this.lungRange, path: this.lungPath, wall: this.lungWall },
     );
@@ -561,12 +563,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
     tr: Float32Array,
     ti: Uint8Array,
     quadrature: 5 | 9 = 5,
+    dopplerTransmission?: Float32Array,
   ): void {
     const spec: PolarFrameSpec = { ...frame, samples, elevationSamples: 1 };
     const k = this.lineKernels(scene, frame, samples);
     const ctx = this.prepare(scene, beam, spec);
     ctx.line = this.mmode.prepare(samples, k, beam, scene.heart.frame, theta, pulse);
     ctx.line.quadrature = quadrature;
+    ctx.line.dopplerTransmission = dopplerTransmission;
     const li = Math.max(
       0,
       Math.min(
@@ -1302,6 +1306,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
     heartFlag: Uint8Array | null = null,
     framePsf: PsfKernels | null = null,
     mineral: Float32Array | null = null,
+    dopplerFill: Float32Array | null = null,
+    fundamental: Float32Array | null = null,
   ): void {
     const {
       beam,
@@ -1405,6 +1411,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
     const R = SCATTER_FREQ_RATIO;
     const lineDrop = contactCoupling(contact);
     let transmission = lineDrop;
+    let txLine = lineDrop;
+    const cmmTr = line?.dopplerTransmission;
     // what the line would transmit through average soft tissue: the chest-wall reverberation reaches each depth through
     // the wall, not through the tissue on the beam's axis (decision 263)
     let softTransmission = lineDrop;
@@ -1798,6 +1806,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const px = ox + dx * r,
         py = oy + dy * r,
         pz = oz + dz * r;
+      if (cmmTr) cmmTr[idx] = txLine;
       const kind = classifyAt(px, py, pz, s);
       if (kind === 0) {
         lastLvWall = -1;
@@ -1968,6 +1977,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         ti.fill(Tissue.Lung, si);
         tr[si] = rays.transmission[li]!;
         tr.fill(0, si + 1);
+        cmmTr?.fill(0, si);
         drawLungFrame(ctx, rays, null, ti, tr, 1, re, im, { li, steer, transmission: rays.transmission });
         break;
       }
@@ -2014,6 +2024,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
       }
       const specCentral = specular;
       let mineralFill = integrated ? integrated.mineral : s.mineralFraction;
+      // The packet sees the fundamental slice, even while imaging a narrower harmonic slice.
+      let txFill = s.mineralFraction;
       const membrane = tissue === Tissue.Valve || tissue === Tissue.Chordae;
       if (nElev > 1 && (!membrane || calcified)) {
         // slice thickness: the beam's elevational width grows away from the focus; backscatter and interface
@@ -2023,6 +2035,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const wCenter = 1 - 2 * wSide;
         // The central membrane replaces only the echo. Integrate mineral over the actual slice.
         mineralFill *= wCenter;
+        const txSide = elevSideWeightAt(0, r);
+        txFill *= 1 - 2 * txSide;
         let accS = sigma * wCenter,
           accP = specular * wCenter,
           wsum = wCenter;
@@ -2030,6 +2044,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const kk = classifyAt(px + nX * k * e, py + nY * k * e, pz + nZ * k * e, s2);
           if (kk > 0 && s2.tissue !== Tissue.Lung) {
             mineralFill += wSide * s2.mineralFraction;
+            txFill += txSide * s2.mineralFraction;
             if (membrane) continue;
             const inH2 = kk === 2;
             acoustic(s2, inH2, false, r, acB);
@@ -2108,6 +2123,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
       }
       if (mineral) mineral[idx] = mineralFill;
+      if (dopplerFill) dopplerFill[idx] = txFill;
       // Spontaneous echo contrast ("smoke" / SEC) in low-flow stasis chambers (exact mirror of GLSL_PASS_B_MAIN)
       if (tissue === Tissue.Blood && (ctx.secLa > 0 || ctx.secLv > 0)) {
         const hf = heart.frame;
@@ -2485,6 +2501,15 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const attenNp = ATTEN_NP_PER_DB * (props.attenuation + wallExtraDb) * fAtten * dr
         + (line ? mineralAttenNp(mineralFill * dr, fAtten) : 0);
       if (atten) atten[idx] = attenNp;
+      if (cmmTr) {
+        // CMM shares the classifier, not the M-mode line's harmonic quadrature or loss.
+        const f0 = ctx.scene.physics.frequencyMHz;
+        const txNp = ATTEN_NP_PER_DB * (props.attenuation + wallExtraDb) * f0 * dr;
+        txLine *= Math.exp(-(txNp + mineralAttenNp(txFill * dr, f0)));
+      }
+      if (fundamental) {
+        fundamental[idx] = ATTEN_NP_PER_DB * (props.attenuation + wallExtraDb) * ctx.scene.physics.frequencyMHz * dr;
+      }
       if (tissue === Tissue.Fluid) seenFluid = true;
       transmission *= Math.exp(-attenNp);
       if (transmission < TRANSMISSION_FLOOR) transmission = TRANSMISSION_FLOOR;

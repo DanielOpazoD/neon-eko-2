@@ -39,7 +39,7 @@ import { sriDefinesGlsl } from '../postprocess/sriFilter';
 import { tintMapGlsl } from '../postprocess/tintMap';
 import { psfDefinesGlsl } from '../acoustic/psf';
 import { glslFloat, RECEIVER_CONSTANTS } from '../acoustic/acoustics';
-import { DOPPLER_DELTA_MAX, STRUCTURE_STRIDE, TISSUE_STRIDE, TRANS_K } from '../transmissionCode';
+import { DOPPLER_DELTA_MAX, DOPPLER_ESCAPE, STRUCTURE_STRIDE, TISSUE_STRIDE, TRANS_K } from '../transmissionCode';
 import { ST_POW_ALPHA_MIN } from '@/simulator/doppler/color/spatiotemporalFilter';
 
 /**
@@ -611,11 +611,13 @@ void main() {
     g = vtoe + (g - vtoe) * vw;
   }
   vec4 ids = texelFetch(uIds, ivec2(si, li), 0);
-  vec2 paths = clamp(texelFetch(uEnv, ivec2(si, li), 0).gb, 1e-4, 1.0);
-  vec2 codes = clamp(floor(-log(paths) / TRANS_K * 255.0 + 0.5), 0.0, 255.0);
-  int delta = clamp(int(codes.x - codes.y), 0, ${DOPPLER_DELTA_MAX});
-  vec2 banks = vec2((delta & 3) * ${STRUCTURE_STRIDE}, (delta >> 2) * ${TISSUE_STRIDE});
-  outPacked = vec4(floor(g * 255.0 + 0.5) / 255.0, ids.rg + banks / 255.0, codes.x / 255.0);
+  float path = clamp(texelFetch(uEnv, ivec2(si, li), 0).g, 1e-4, 1.0);
+  float code = clamp(floor(-log(path) / TRANS_K * 255.0 + 0.5), 0.0, 255.0);
+  int delta = int(code) - int(ids.b * 255.0 + 0.5);
+  int bank = delta >= 0 ? (delta <= ${DOPPLER_DELTA_MAX} ? delta : ${DOPPLER_ESCAPE})
+                        : min(${DOPPLER_ESCAPE}, ${DOPPLER_DELTA_MAX} - delta);
+  vec2 banks = vec2((bank & 3) * ${STRUCTURE_STRIDE}, (bank >> 2) * ${TISSUE_STRIDE});
+  outPacked = vec4(floor(g * 255.0 + 0.5) / 255.0, ids.rg + banks / 255.0, code / 255.0);
 }
 `;
 

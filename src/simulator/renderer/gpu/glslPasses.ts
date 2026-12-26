@@ -1,3 +1,4 @@
+import { TRANS_K } from '../transmissionCode';
 import { glslFloat, LV_WALL_CLUTTER_DECAY_CM } from '../acoustic/acoustics';
 import { SPECKLE_CARRIER_GAIN, SPECKLE_MODES, SPECKLE_RESIDUAL_GAIN } from '../acoustic/speckleTime';
 import { CURTAIN_HALF_BINS, MITRAL_JUNCTION_SECTORS } from '@/simulator/anatomy/mitralJunction';
@@ -585,17 +586,23 @@ ${GLSL_PASS_A_ECHO}
   float wallExtraDb = (!inHeart && (s.tissue == T_FAT || s.tissue == T_MUSCLE)) ? CHEST_WALL_ATTEN_DB * WINDOW_ATTEN : 0.0;
   float attenNp = ATTEN_NP_PER_DB * (props.z + wallExtraDb) * F_ATTEN * dr;
   float mineralFill = s.mineralFraction;
+  float txFill = s.mineralFraction;
   if (ELEV_N > 1.0 && (AV_CALC > 0.0 || MV_CALC > 0.0)) {
     // Side plane z: negative wall detachment, [0, 0.25] mineral, 1 lung.
     float left = texelFetch(uMineralLeft, ivec2(si, li), 0).z;
     float right = texelFetch(uMineralRight, ivec2(si, li), 0).z;
     float wSide = elevSideWeightAt(HARM, r);
+    float txSide = elevSideWeightAt(0.0, r);
+    txFill *= 1.0 - 2.0 * txSide;
+    if (left > 0.0 && left <= 0.25) txFill += txSide * (4.0 * left);
+    if (right > 0.0 && right <= 0.25) txFill += txSide * (4.0 * right);
     mineralFill *= 1.0 - 2.0 * wSide;
     if (left > 0.0 && left <= 0.25) mineralFill += wSide * (4.0 * left);
     if (right > 0.0 && right <= 0.25) mineralFill += wSide * (4.0 * right);
   }
-  // w: 1 body, 2 cardiac (beamMarch heartFlag + 1).
-  float region = inHeart ? 2.0 : 1.0;
+  // Pack the fundamental mineral fill into the unused half-unit below each region.
+  // The body [0.5,1] and cardiac [1.5,2] tests in L/P/B remain disjoint.
+  float region = (inHeart ? 2.0 : 1.0) - 0.5 * txFill;
   float echo = lungFlag > 0.5 ? (s.structure == S_LUNG ? lungBoundaryEchoWeight(pT, recess) : 1.0) : sigma;
   outA = vec4(echo, attenNp, lungFlag > 0.5 ? 1.0 : -mineralFill, region);
   outB = vec4(float(s.structure) / 255.0, float(s.tissue) / 255.0, s.extra, float(s.segment) / 255.0);
@@ -740,21 +747,28 @@ uniform sampler2D uPassB;
 uniform sampler2D uPassC;
 uniform sampler2D uSideA;   // pass A side (sigma, specular, lungFlag, inBody) on elevation plane −e
 uniform sampler2D uSideB;   // pass A side (sigma, specular, lungFlag, inBody) on elevation plane +e
-uniform sampler2D uMineral; // pass P: B-mode and fundamental pressure ratios
+uniform sampler2D uMineral; // pass P: B-mode mineral ratio and complete T11
 uniform sampler2D uDead;    // pass L: (dead, pencil, lungEntryK or negative LV wall index, bodyCountBeforeSi)
 uniform sampler2D uPassD;   // second look, LV travel or valve cell flag, chest-wall interface pressure
 uniform sampler2D uPsf;     // centre of row 1 + si: .b diffuse scale, .a coherent axial peak scale
 layout(location = 0) out vec4 outSig;   // first look re, transmission, im, Doppler transmission
-layout(location = 1) out vec4 outIds;   // structure/255, tissue/255, extra, LV segment code/255
+layout(location = 1) out vec4 outIds;   // structure, tissue, fundamental transmission code, LV segment (all /255)
 layout(location = 2) out vec4 outSig2;  // complex signal of the second look re, im, 0, 1
 ${GLSL_BEAM_WINDOW_FN}
 
-float lungEntryTransmission(int lineIdx, int entryK, float lineDrop) {
+float txCode(float tx) {
+  return clamp(floor(-log(clamp(tx, 1e-4, 1.0)) / ${glslFloat(TRANS_K)} * 255.0 + 0.5), 0.0, 255.0) / 255.0;
+}
+
+vec2 lungEntryTransmission(int lineIdx, int entryK, float lineDrop) {
   for (int k = entryK - 1; k >= 0; k--) {
     vec4 ap = texelFetch(uPassA, ivec2(k, lineIdx), 0);
-    if (ap.w >= 0.5) return max(TRANSMISSION_FLOOR, lineDrop * ap.y) * texelFetch(uMineral, ivec2(k, lineIdx), 0).x;
+    if (ap.w >= 0.5) {
+      vec2 paths = texelFetch(uMineral, ivec2(k, lineIdx), 0).rg;
+      return vec2(max(TRANSMISSION_FLOOR, lineDrop * ap.y) * paths.x, paths.y);
+    }
   }
-  return lineDrop;
+  return vec2(lineDrop);
 }
 
 float pleuraReflect(int li, float r, float entryT, float coh, float steerG) {
@@ -907,19 +921,20 @@ void main() {
   if (dead || (a.w > 0.5 && a.z > 0.5)) {
     vec4 signal = lungSignal(li, si, r, dr, steerG, dead);
     float tr = dead ? 0.0 : texelFetch(uPleuralPath, ivec2(0, li), 0).y;
-    outSig = vec4(signal.x, tr, signal.y, tr);
+    float tx = dead ? 0.0 : lungEntryTransmission(li, si, drop).y;
+    outSig = vec4(signal.x, tr, signal.y, tx);
     outSig2 = vec4(signal.zw, 0.0, 1.0);
-    outIds = dead ? vec4(float(S_LUNG) / 255.0, float(T_LUNG) / 255.0, 0.0, 0.0) : b;
+    outIds = dead ? vec4(float(S_LUNG) / 255.0, float(T_LUNG) / 255.0, 1.0, 0.0) : vec4(b.xy, txCode(tx), b.w);
     return;
   }
   // O(1) soft-tissue transmission from pass L's body-sample count before si (or before lung entry)
   float softStep = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * F_ATTEN * dr);
   float softTransmission = max(TRANSMISSION_FLOOR, drop * pow(softStep, dL.w));
   if (a.w < 0.5) {
-    float tr = lungEntryTransmission(li, si, drop);
-    outSig = vec4(0.0, tr, 0.0, tr);
+    vec2 tr = lungEntryTransmission(li, si, drop);
+    outSig = vec4(0.0, tr.x, 0.0, tr.y);
     outSig2 = vec4(0.0, 0.0, 0.0, 1.0);
-    outIds = vec4(0.0);
+    outIds = vec4(0.0, 0.0, txCode(tr.y), 0.0);
     return;
   }
   float transmission = max(TRANSMISSION_FLOOR, drop * a.y);
@@ -1133,7 +1148,7 @@ void main() {
   }
   // Apply after tissue-only recovery. Neither the floor nor posterior enhancement can reverse mineral loss.
   vec2 mineral = texelFetch(uMineral, ivec2(si, li), 0).rg;
-  float dopplerTr = transmission * mineral.y;
+  float dopplerTr = mineral.y;
   transmission *= mineral.x;
   float trEcho = transmission * echoGain;
   float sigRe1 = sRe * trEcho + wallReturn;
@@ -1174,7 +1189,7 @@ void main() {
   }
   outSig = vec4(sigRe1, transmission, sigIm1, dopplerTr);
   outSig2 = vec4(sigRe2, sigIm2, 0.0, 1.0);
-  outIds = b;
+  outIds = vec4(b.xy, txCode(dopplerTr), b.w);
 }
 `;
 
@@ -1189,7 +1204,8 @@ void main() {
 export const GLSL_PASS_L_MAIN = /* glsl */ `
 uniform sampler2D uPassA;
 uniform sampler2D uPassB;
-layout(location = 1) out vec2 outMineral; // pencil pressures at B-mode and Doppler frequencies
+uniform vec4 uTissue[20];
+layout(location = 1) out vec4 outMineral; // B mineral, T11 soft, T11 mineral, unused
 layout(location = 0) out vec4 outDead;   // (dead, pencil, lungEntryK or negative LV wall index, bodyCountBeforeSi)
 
 // src/simulator/renderer/acoustic/acoustics.ts: tissueSpeedRel
@@ -1228,6 +1244,8 @@ void main() {
   bool seenFluid = false;
   float pencil = 1.0;
   float mineralCm = 0.0;
+  float txPencil = 1.0;
+  float txMineralCm = 0.0;
   float refAcc = 0.0;
   float refCap = REFRACT_MAX_TOTAL_NP * (1.0 - REFRACT_COMP_SUPPRESS * clamp(SPATIAL_COMP, 0.0, 1.0));
   float lungEntryK = -1.0;
@@ -1262,6 +1280,12 @@ void main() {
     }
     // Same fetch and exclusive prefix as the base attenuation. No second depth scan.
     mineralCm += max(0.0, -a.z) * dr;
+    // A.y is the B-mode loss in half precision. Integrate the fundamental directly
+    // from the classifier, so THI cannot affect T11 through rounding or the floor.
+    float extraDb = a.w <= 1.0 && (tCur == T_FAT || tCur == T_MUSCLE) ? CHEST_WALL_ATTEN_DB * WINDOW_ATTEN : 0.0;
+    float txNp = ATTEN_NP_PER_DB * (uTissue[tCur].z + extraDb) * F_DOPPLER * dr;
+    txPencil = max(TRANSMISSION_FLOOR, txPencil * exp(-(txNp + refStep)));
+    txMineralCm += 2.0 * (ceil(a.w) - a.w) * dr;
     pencil *= exp(-(a.y + refStep));
     if (pencil < TRANSMISSION_FLOOR) pencil = TRANSMISSION_FLOOR;
     bodyCount += 1.0;
@@ -1270,11 +1294,9 @@ void main() {
   // Encode seenFluid as +0.25 in outDead.x so every dead check (> 0.5) stays exact in float32.
   float pathIndex = dead > 0.5 ? lungEntryK : -2.0 - float(lastLvWall);
   outDead = vec4(dead + (seenFluid ? 0.25 : 0.0), pencil, pathIndex, bodyCount);
-  outMineral = vec2(1.0);
-  if (mineralCm > 0.0) {
-    float fundamental = F_ATTEN / (HARM > 0.5 ? HARMONIC_ATTEN_FACTOR : 1.0);
-    outMineral = exp(-vec2(mineralAttenNp(mineralCm, F_ATTEN), mineralAttenNp(mineralCm, fundamental)));
-  }
+  float bMineral = mineralCm > 0.0 ? exp(-mineralAttenNp(mineralCm, F_ATTEN)) : 1.0;
+  float txMineral = txMineralCm > 0.0 ? exp(-mineralAttenNp(txMineralCm, F_DOPPLER)) : 1.0;
+  outMineral = vec4(bMineral, txPencil, txMineral, 0.0);
 }
 `;
 
@@ -1322,8 +1344,9 @@ void main() {
   float sum = 0.0;
   float nBody = 0.0;
   float nLung = 0.0, totalWeight = 0.0, coveredWeight = 0.0;
+  float txSum = 0.0;
   vec2 mineralSum = vec2(0.0);
-  float mineralWeight = 0.0;
+  vec2 mineralWeight = vec2(0.0);
   bool calcified = AV_CALC > 0.0 || MV_CALC > 0.0;
   int radius = calcified ? max(1, K) : K;
   for (int j = -kMax; j <= kMax; j++) {
@@ -1334,9 +1357,10 @@ void main() {
     vec4 d = texelFetch(uDead, ivec2(si, q), 0);
     bool qDead = d.x > 0.5;
     if (!qDead && b.w < 0.5) continue;
+    vec3 paths = texelFetch(uPencilMineral, ivec2(si, q), 0).rgb;
     if (calcified && !qDead && b.z < 0.5) {
-      float w = d.y * mineralRayWeight(float(j), float(K));
-      mineralSum += w * texelFetch(uPencilMineral, ivec2(si, q), 0).rg;
+      vec2 w = vec2(d.y, paths.y) * mineralRayWeight(float(j), float(K));
+      mineralSum += w * paths.xz;
       mineralWeight += w;
     }
     if (abs(j) > K) continue;
@@ -1348,6 +1372,7 @@ void main() {
       nLung += 1.0;
     } else {
       sum += d.y;
+      txSum += paths.y;
     }
   }
   float lungShare = totalWeight > 0.0 ? coveredWeight / totalWeight : ((myDead || myPleura) ? 1.0 : 0.0);
@@ -1367,7 +1392,9 @@ void main() {
         tr = 0.5 * tr + 0.25 * (1.0 - lungShare) * (left + right);
       }
     }
-    if (mineralWeight > 0.0) outMineral = mineralSum / mineralWeight;
+    if (mineralWeight.x > 0.0) outMineral = mineralSum / mineralWeight;
+    float txSoft = nBody > nLung ? txSum / (nBody - nLung) * (1.0 - lungShare) : 0.0;
+    outMineral.y *= max(TRANSMISSION_FLOOR, P(LINE_DROP_BASE + li) * txSoft);
     outA = vec4(a.x, tr, -lungShare, a.w);
   }
 }

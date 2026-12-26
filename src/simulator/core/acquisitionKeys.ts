@@ -90,16 +90,16 @@ export function colorAcquisitionKey(c: ColorSettings, signalPower = 1): string {
   return `${c.boxThetaMinRad}|${c.boxThetaMaxRad}|${c.boxRMinCm}|${c.boxRMaxCm}|${c.scaleMps}|${c.baselineShiftMps}|${c.wallFilterMps}|${c.gainDb}|${c.persistence}|${c.smoothing}|${c.invert ? 1 : 0}|${c.parallelReceive ? 2 : 1}${signalPower !== 1 ? `|signal${signalPower}` : ''}`;
 }
 
-/** Per-geometry key for GPU raw-flow ROI reuse (probe, ROI box, acoustic frequency/harmonics, polar grid). */
+/** B-mode receive harmonics change neither the fundamental Doppler ROI nor its packet history. */
 export function colorGeometryKey(
   probe: ProbeControl,
   color: ColorSettings,
   frequencyMHz: number,
-  harmonics: boolean,
+  _harmonics: boolean,
   modelVersion: number,
   spec: PolarFrameSpec,
 ): string {
-  return `${probeKey(probe)}|${color.boxThetaMinRad}|${color.boxThetaMaxRad}|${color.boxRMinCm}|${color.boxRMaxCm}|${frequencyMHz}|${harmonics ? 1 : 0}|${modelVersion}|${spec.lines}|${spec.samples}|${spec.depthCm}|${spec.sectorRad}|${color.parallelReceive ? 2 : 1}`;
+  return `${probeKey(probe)}|${color.boxThetaMinRad}|${color.boxThetaMaxRad}|${color.boxRMinCm}|${color.boxRMaxCm}|${frequencyMHz}|${modelVersion}|${spec.lines}|${spec.samples}|${spec.depthCm}|${spec.sectorRad}|${color.parallelReceive ? 2 : 1}`;
 }
 
 /** Combined geometry + acquisition key for the CPU fallback Color Doppler driver (`signalPower` as colorAcquisitionKey). */

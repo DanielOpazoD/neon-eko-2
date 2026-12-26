@@ -313,6 +313,7 @@ export class StripEngine {
   private lineAmp = new Float32Array(0);
   private lineSt = new Uint8Array(0);
   private lineTr = new Float32Array(0);
+  private lineT11 = new Float32Array(0);
   private lineTi = new Uint8Array(0);
   /** Live M-mode holds only the last, physically time-stamped pulse. */
   private mmode = new MmodePulseCache();
@@ -926,6 +927,7 @@ export class StripEngine {
       this.lineAmp = new Float32Array(S);
       this.lineSt = new Uint8Array(S);
       this.lineTr = new Float32Array(S);
+      this.lineT11 = new Float32Array(S);
       this.lineTi = new Uint8Array(S);
     }
     const amm = !cmm ? this.mmodeAnatomical : null;
@@ -956,6 +958,8 @@ export class StripEngine {
         this.lineSt,
         this.lineTr,
         this.lineTi,
+        5,
+        cmm ? this.lineT11 : undefined,
       );
     }
     const cmmData = cmm
@@ -967,7 +971,7 @@ export class StripEngine {
           scene,
           S,
           this.lineSt,
-          this.lineTr,
+          this.lineT11,
           this.lineTi,
           { ...ctx, heart: scene.heart, tables: moment.tables, flow: moment.flow },
           this.flowSample,

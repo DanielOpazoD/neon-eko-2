@@ -29,27 +29,16 @@ export interface KasaiResult {
 export const COLOR_PACKET = 8;
 
 /**
- * Receiver noise power, relative to the echo of blood at the transmission soft tissue would leave, and the pulse-to-pulse
- * phase jitter of a laminar flow (rad): the transit of the scatterers through the sample volume and the beam's
- * geometric broadening. Declared values, set so a strong laminar flow scatters by a few per cent of Nyquist; no measured
- * colour texture was found to calibrate against. The jitter is white from pulse to pulse: it keeps e^(−0.16) of the echo
- * coherent and spreads the other 15 % flat over the PRF, where no wall filter removes it, so filtered slow blood keeps a
- * floor near −9 dB and reads fast just above the cutoff (16×16 cells, 6 updates: +4 to +8 % at twice the cutoff, 0 to
- * +4 % without jitter). A drift correlated over the packet with the same lag-one coherence does worse (a random walk:
- * floor −4 to −5 dB, +5 to +17 % at twice the cutoff): 0.4 rad per pulse is far more decorrelation than transit through
- * a real beam gives slow laminar flow. The physical model, a transit decorrelation that grows with speed, would move the
- * variance map and the noise gate with it, so the white jitter stays.
+ * Receiver noise power normalized to an unshadowed blood echo. White transit
+ * jitter grows from 0.22 rad for slow flow to 0.4 rad at Nyquist. At that speed
+ * it retains exp(−0.4²) of the lag-one correlation. These simulator parameters
+ * are shared by D1 and the reference coherence for the variance estimate.
  */
 export const NOISE_POWER = 0.02;
 export const TRANSIT_JITTER_RAD = 0.4;
 /** Low-speed coherent blood transit jitter floor (rad): ramps smoothly with |v|/scale up to TRANSIT_JITTER_RAD. */
 export const TRANSIT_JITTER_FLOOR_RAD = 0.22;
-/**
- * Phase-jitter floor (rad) below which spectral dispersion stays resolution-cell correlated (`+2..8`),
- * keeping laminar flow, geometric broadening, laminar RV/LV PISA, and tissue clutter bit-identical while
- * routing excess broadband turbulent variance (`turbulent > TURB_DECOUPLE_FLOOR_RAD`) to per-cell
- * independent Gaussians (`+10..16`) with exact total variance conservation (`corr² + indep² = base² + turb²`).
- */
+/** Above this phase width the mixing component also has sub-cell transit decorrelation. */
 export const TURB_DECOUPLE_FLOOR_RAD = 0.85;
 /** Lag-one coherence below which thermal noise and a broad blood spectrum need a power test. */
 export const NOISE_COHERENCE = 0.5;
@@ -61,15 +50,15 @@ export const BLOOD_SNR_RELIABLE = 10;
  * 2D Color Doppler turbulent soft-entry bounds (mirrored 1:1 in `GLSL_DOPPLER_SHADE_FRAG`):
  * broadband turbulent jets lose ~3/8 of packet power in the 3-basis Legendre wall filter and drop
  * below `NOISE_COHERENCE`, so a hard cutoff at `BLOOD_SNR_RELIABLE * NOISE_POWER` (0.20) punches
- * holes in the jet core. High-passband turbulent blood (`passband` across `[0.55, 0.65]`, effectively
- * requiring `passband > 0.60` to reach `COLOR_THRESHOLD` at 0 dB) enters smoothly across
- * `BLOOD_SNR_KNEE * NOISE_POWER` (0.12) to `TURB_SOFT_SNR_HI * NOISE_POWER` (0.16), gated on a
+ * holes in the jet core. High-passband turbulent blood (`passband` across `[0.55, 0.65]`,
+ * shifted down by up to 0.05 for very broad spectra) enters smoothly across
+ * `BLOOD_SNR_KNEE * NOISE_POWER` (0.12) to `TURB_SOFT_SNR_HI * NOISE_POWER` (0.14), gated on a
  * pre-gain echo floor (`TURB_SOFT_RAW_FLOOR_SNR..BLOOD_SNR_KNEE`) so thermal noise stays zero even
  * at +20 dB and stationary/slow tissue clutter (`passband = 0`) is strictly unaffected.
  */
 export const TURB_SOFT_PASSBAND_LO = 0.55;
 export const TURB_SOFT_PASSBAND_HI = 0.65;
-export const TURB_SOFT_SNR_HI = 8;
+export const TURB_SOFT_SNR_HI = 7;
 export const TURB_SOFT_RAW_FLOOR_SNR = 4;
 
 /** Receiver write strength from measured lag-zero power (already noise-subtracted) and lag-one coherence. */
@@ -92,7 +81,8 @@ export function colorPacketStrength(
   if (coherence < NOISE_COHERENCE && linear < clutterGate + pass * (noiseGate - clutterGate)) return 0;
   const reliable = pass * smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, BLOOD_SNR_RELIABLE * NOISE_POWER, rawPower);
   // The display uses amplitude gain. Enter the RMS envelope smoothly only for passband echoes above noise.
-  return Math.min(1, gain * (rawPower + reliable * (Math.sqrt(rawPower) - rawPower)));
+  const stopband = passband > 0 ? smoothstep(0.12, 0.28, passband) : 1;
+  return Math.min(1, gain * (rawPower + reliable * (Math.sqrt(rawPower) - rawPower))) * stopband;
 }
 
 /**
@@ -117,9 +107,15 @@ export function colorPacketStrength2d(
   const gate = clutterGate + pass * (noiseGate - clutterGate);
   const reliable =
     pass * smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, BLOOD_SNR_RELIABLE * NOISE_POWER, safeRaw);
-  const env = Math.min(1, gain * (safeRaw + reliable * (Math.sqrt(safeRaw) - safeRaw)));
+  // Endpoint normalization can give a strong phase estimate even on a rejected
+  // slow tone. Only blood has a nonzero passband; wall flashes retain their own gate.
+  const stopband = passband > 0 ? smoothstep(0.12, 0.28, passband) : 1;
+  const env = Math.min(1, gain * (safeRaw + reliable * (Math.sqrt(safeRaw) - safeRaw))) * stopband;
   if (coherence < NOISE_COHERENCE && linear < gate) {
-    const turbPass = smoothstep(TURB_SOFT_PASSBAND_LO, TURB_SOFT_PASSBAND_HI, passband);
+    // A white eight-pulse echo loses three degrees of freedom, with a broad
+    // distribution around 5/8. Admit its lower tail only above the raw SNR floor.
+    const broad = 1 - smoothstep(0.12, 0.3, coherence);
+    const turbPass = smoothstep(TURB_SOFT_PASSBAND_LO, TURB_SOFT_PASSBAND_HI, passband + 0.05 * broad);
     const soft =
       turbPass *
       smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, TURB_SOFT_SNR_HI * NOISE_POWER, linear) *
@@ -132,6 +128,18 @@ export function colorPacketStrength2d(
 /** 1 − |R1|/R0 of a strong laminar flow: the transit jitter and the receiver noise alone. */
 export const LAMINAR_DECORRELATION =
   1 - Math.exp(-(TRANSIT_JITTER_RAD ** 2)) / (1 + NOISE_POWER);
+
+/** Equivalent RMS velocity spread in Nyquist units, after dividing out the
+ * system's own lag-one decorrelation. σᵥ / vN = √(−2 log ρ) / π.
+ */
+export function colorNormalizedSpread(coherence: number, signalPower: number): number {
+  // A weak return has more decorrelation from thermal noise than the unit echo.
+  // Correct only the width estimate, leaving measured coherence for write gating.
+  const noise = NOISE_POWER / Math.max(NOISE_POWER, Math.min(1, signalPower));
+  const reference = (1 - LAMINAR_DECORRELATION) * (1 + NOISE_POWER) / (1 + noise);
+  const rho = Math.max(1e-6, Math.min(1, coherence / reference));
+  return Math.min(1, Math.sqrt(-2 * Math.log(rho)) / Math.PI);
+}
 
 /**
  * Speed-dependent blood transit-time pulse-to-pulse phase jitter (rad): slow laminar blood
@@ -402,6 +410,38 @@ export function wallFilterShares(
   return out;
 }
 
+/**
+ * For unit white input the filtered covariance is FFᵀ = I − Σ s(2−s) bbᵀ.
+ * Return its lag-one sum divided by its trace (same normalization as the packet sums).
+ * Compute this once per acquisition, including partial projections, for CPU and D1.
+ */
+export function wallLagBias({ mean, trend, quad }: WallFilterShares): number {
+  const dc = mean * (2 - mean);
+  const lin = trend * (2 - trend);
+  const sq = quad * (2 - quad);
+  let lag = 0;
+  for (let i = 1; i < COLOR_PACKET; i++) {
+    lag -= dc / COLOR_PACKET + lin * LIN_BASIS[i]! * LIN_BASIS[i - 1]!
+      + sq * QUAD_BASIS[i]! * QUAD_BASIS[i - 1]!;
+  }
+  return lag / (COLOR_PACKET - dc - lin - sq);
+}
+
+/** Only detrending rejects a moving wall. At the minimum cutoff the
+ * mean-only filter deliberately passes its motion (the low-WF flash).
+ */
+export function colorClutterPass(retained: number, trendShare: number): number {
+  return 1 - trendShare * (1 - smoothstep(0.27, 0.4, retained));
+}
+
+/** Fractions of the cell's echo power carried by shear and peripheral mixing. */
+export function colorScatterWeights(width: number, out: Float64Array): void {
+  const u = smoothstep(0.24, 1.95, width);
+  out[1] = 0.765 * u * u;
+  out[0] = 0.9 * u - out[1]!;
+}
+
+const SCATTER_WEIGHTS = new Float64Array(2);
 const WF_SHARES: WallFilterShares = { mean: 0, trend: 0, quad: 0 };
 
 /** Module-level scratch buffers reused across every packet evaluation (zero per-update heap churn). */
@@ -463,17 +503,31 @@ function hashGaussianPair(
   out.b = r * Math.sin(ang);
 }
 
+const MIX_JITTER = { a: 0, b: 0 };
+
+/** Separable physical polar footprint, L²-normalized for unit expected complex power. */
+function polarGaussianPair(li: number, si: number, stream: number, seed: number, wl: number, wr: number) {
+  hashGaussianPair(li, si, stream, seed, PAIR_TMP);
+  let a = PAIR_TMP.a, b = PAIR_TMP.b;
+  hashGaussianPair(li - 1, si, stream, seed, PAIR_TMP);
+  a += wl * PAIR_TMP.a;
+  b += wl * PAIR_TMP.b;
+  hashGaussianPair(li, si - 1, stream, seed, PAIR_TMP);
+  a += wr * PAIR_TMP.a;
+  b += wr * PAIR_TMP.b;
+  hashGaussianPair(li - 1, si - 1, stream, seed, PAIR_TMP);
+  const norm = 1 / Math.sqrt((1 + wl * wl) * (1 + wr * wr));
+  PAIR_TMP.a = (a + wl * wr * PAIR_TMP.a) * norm;
+  PAIR_TMP.b = (b + wl * wr * PAIR_TMP.b) * norm;
+}
+
 /**
- * The colour estimate of one update (decision 300), as a scanner forms it — shared by 2D Color Doppler,
- * GPU Pass D1/D2 (`glslDoppler.ts`), and Color M-Mode (`cmmColumn.ts`). Each sample receives a packet of
- * `COLOR_PACKET` echoes: a 2-look complex Gaussian speckle amplitude correlated over a 2×2 resolution cell
- * (`0.5 * sum` of 4 corner `hashGaussianPair` draws, unit variance everywhere including `nL = 1`), turning
- * by π·v/Nyquist per pulse with correlated pulse-to-pulse transit + turbulent phase jitter plus receiver noise.
- * A 3-basis orthonormal Legendre regression wall filter removes the packet's mean, linear trend, and quadratic
- * (−3 dB at the bounded cutoff from `wallFilterShares`), acting on the sampled phase so it is periodic in the PRF.
- * Lag-zero and lag-one autocorrelations R0 and R1 are averaged with [1 2 1] weights over the resolution cell
- * strictly within the same class (blood vs tissue clutter) to produce velocity, noise-subtracted power, coherence,
- * and normalized spectral variance.
+ * An eight-pulse packet per cell. For each blood population, draw one Gaussian Doppler
+ * frequency per packet and a zero-mean complex speckle amplitude. At lag k this gives
+ * P exp(i k φ) exp(−k² σφ²/2), times the transit correlation. Independent populations
+ * add in I/Q before the regression filter. Receiver noise is independent per pulse.
+ * Return post-filter power and power-weighted, endpoint-normalized lag-one moments
+ * averaged only within the same tissue class. Buffers are reused at the next update.
  */
 export function kasaiEstimate(
   cellV: Float32Array,
@@ -526,11 +580,7 @@ export function kasaiEstimate(
   }
   if (validCount === 0) return { velocity, power, variance, coherence, passband };
 
-  // Sparse 2×2 corner hash evaluation (6 correlated Gaussian pairs = 12 floats per active corner),
-  // matching GPU Pass D1 `correlatedGaussianPair` stream-for-stream: 2-look blood amplitude speckle plus
-  // resolution-cell-correlated laminar transit jitter (`jitCorr`). Excess broadband turbulent phase dispersion
-  // (`turbulent > TURB_DECOUPLE_FLOOR_RAD`) uses an independent per-cell Gaussian stream (`+10..16`) so turbulent mosaic grain
-  // matches Pass D2's physical 3×5 PSF without 2×2 camo blobbing while keeping laminar/venous flow exact.
+  // Sparse, shared corner draws for the two-look core and pulse transit jitter.
   const rawPairs = colorScratch('rawPairs', gN * 12);
   const baseStream = (estimate.realization * 64) >>> 0;
   const seed = estimate.seed >>> 0;
@@ -596,6 +646,19 @@ export function kasaiEstimate(
     scale,
     WF_SHARES,
   );
+  const usePhysicalPsf =
+    polarGeom !== undefined &&
+    polarGeom.samples > 0 &&
+    polarGeom.lines > 0 &&
+    polarGeom.depthCm > 0 &&
+    polarGeom.sectorRad > 0;
+  const drCm = usePhysicalPsf ? polarGeom!.depthCm / polarGeom!.samples : 0;
+  const dTheta = usePhysicalPsf ? polarGeom!.sectorRad / polarGeom!.lines : 0;
+  const halfSector = usePhysicalPsf ? 0.5 * polarGeom!.sectorRad : 0;
+  const effSigmaRCm = Math.max(COLOR_PSF_SIGMA_R_CM, COLOR_PSF_GRID_FLOOR * drCm);
+  const inv2Sr2 = 0.5 / (effSigmaRCm * effSigmaRCm);
+
+  const lagBias = wallLagBias(WF_SHARES);
   const noiseAmp = Math.sqrt(NOISE_POWER * 0.5);
   const r0 = colorScratch('r0', n);
   const inputPower = colorScratch('inputPower', n);
@@ -604,6 +667,9 @@ export function kasaiEstimate(
 
   for (let l = 0; l < nL; l++) {
     const li = liMin + l;
+    const steerFactor = usePhysicalPsf
+      ? 1 + COLOR_PSF_STEER_BROADEN * (1 / Math.max(0.75, Math.cos(-halfSector + (li + 0.5) * dTheta)) - 1)
+      : 1;
     const row = l * nS;
     const mRow0 = l * gS;
     const mRow1 = (l + 1) * gS;
@@ -634,15 +700,41 @@ export function kasaiEstimate(
       const ai = z1i * lookBoost;
 
       const phi = (Math.PI * v) / scale;
-      const turbulent = ((Math.PI * cellSigmaV[g]!) / scale) * INV_SQRT2;
+      const width = Math.PI * cellSigmaV[g]! / scale;
+      const turbulent = width * INV_SQRT2;
       const baseJitter = isClutter ? CLUTTER_JITTER_RAD : colorTransitJitterRad(v, scale);
+      colorScatterWeights(isClutter ? 0 : width, SCATTER_WEIGHTS);
+      const shearPower = SCATTER_WEIGHTS[0]!;
+      const mixPower = SCATTER_WEIGHTS[1]!;
+      const corePower = 1 - shearPower - mixPower;
+      const coreAmp = Math.sqrt(corePower);
+      let shearR = 0, shearI = 0, mixR = 0, mixI = 0;
+      let corePhi = phi, shearPhi = phi, mixPhi = phi;
       const turbCorr = Math.min(turbulent, TURB_DECOUPLE_FLOOR_RAD);
       const corrJitter = Math.hypot(baseJitter, turbCorr);
-      const turbIndep =
-        turbulent > TURB_DECOUPLE_FLOOR_RAD
-          ? Math.sqrt(Math.max(0, turbulent * turbulent - turbCorr * turbCorr))
-          : 0;
-
+      const turbIndep = Math.sqrt(Math.max(0, turbulent * turbulent - turbCorr * turbCorr));
+      if (shearPower > 0) {
+        // Scatterers in the shear layer move toward the slower flank. Offset the
+        // core in the opposite direction, keeping the cell's power-weighted mean.
+        const shift = 0.65 * Math.min(width, Math.abs(phi)) * Math.sign(phi);
+        const rr = (si + 0.5) * drCm;
+        const dl = Math.max(0.03, rr * dTheta);
+        const sl = Math.max((COLOR_PSF_SIGMA_L0_CM + COLOR_PSF_SIGMA_L_SLOPE * rr) * steerFactor,
+          COLOR_PSF_GRID_FLOOR * dl);
+        const wl = usePhysicalPsf ? Math.exp(-0.5 * dl * dl / (sl * sl)) : 1;
+        const wr = usePhysicalPsf ? Math.exp(-drCm * drCm * inv2Sr2) : 1;
+        polarGaussianPair(li, si, baseStream + 18, seed, wl, wr);
+        shearR = PAIR_TMP.a * amp * Math.sqrt(shearPower);
+        shearI = PAIR_TMP.b * amp * Math.sqrt(shearPower);
+        polarGaussianPair(li, si, baseStream + 20, seed, wl, wr);
+        mixR = PAIR_TMP.a * amp * Math.sqrt(mixPower);
+        mixI = PAIR_TMP.b * amp * Math.sqrt(mixPower);
+        polarGaussianPair(li, si, baseStream + 22, seed, wl, wr);
+        corePhi += shearPower * shift + 0.32 * (width - 0.24) * PAIR_TMP.a;
+        shearPhi += -corePower * shift + 0.72 * width * PAIR_TMP.b;
+        polarGaussianPair(li, si, baseStream + 42, seed, wl, wr);
+        mixPhi += 0.60 * width * PAIR_TMP.a;
+      }
       for (let j = 0; j < N; j++) {
         const off = 4 + j;
         JIT_LOCAL[j] =
@@ -650,22 +742,26 @@ export function kasaiEstimate(
           0.5 *
           (rawPairs[b00 + off]! + rawPairs[b01 + off]! + rawPairs[b10 + off]! + rawPairs[b11 + off]!);
       }
-      if (turbIndep > 0) {
-        for (let pair = 0; pair < 4; pair++) {
-          hashGaussianPair(li, si, (baseStream + 10 + 2 * pair) >>> 0, seed, PAIR_TMP);
-          JIT_LOCAL[2 * pair]! += turbIndep * PAIR_TMP.a;
-          JIT_LOCAL[2 * pair + 1]! += turbIndep * PAIR_TMP.b;
-        }
-      }
-
       let receivedEnergy = 0;
       for (let p = 0; p < N; p++) {
-        const ph = p * phi + JIT_LOCAL[p]!;
+        const ph = p * corePhi + JIT_LOCAL[p]!;
         const c = Math.cos(ph);
         const sn = Math.sin(ph);
+        let real = coreAmp * (ar * c - ai * sn);
+        let imag = coreAmp * (ar * sn + ai * c);
+        if (shearPower > 0) {
+          if (turbIndep > 0 && (p & 1) === 0) {
+            hashGaussianPair(li, si, baseStream + 10 + p, seed, MIX_JITTER);
+          }
+          const ps = p * shearPhi + JIT_LOCAL[p]!;
+          const pm = p * mixPhi + JIT_LOCAL[p]! + turbIndep * ((p & 1) === 0 ? MIX_JITTER.a : MIX_JITTER.b);
+          const cs = Math.cos(ps), ss = Math.sin(ps), cm = Math.cos(pm), sm = Math.sin(pm);
+          real += shearR * cs - shearI * ss + mixR * cm - mixI * sm;
+          imag += shearR * ss + shearI * cs + mixR * sm + mixI * cm;
+        }
         hashGaussianPair(li, si, (baseStream + 24 + 2 * p) >>> 0, seed, PAIR_TMP);
-        XR_BUF[p] = ar * c - ai * sn + noiseAmp * PAIR_TMP.a;
-        XI_BUF[p] = ar * sn + ai * c + noiseAmp * PAIR_TMP.b;
+        XR_BUF[p] = real + noiseAmp * PAIR_TMP.a;
+        XI_BUF[p] = imag + noiseAmp * PAIR_TMP.b;
         receivedEnergy += XR_BUF[p]! ** 2 + XI_BUF[p]! ** 2;
       }
 
@@ -724,8 +820,16 @@ export function kasaiEstimate(
       }
       inputPower[g] = receivedEnergy / N;
       r0[g] = a0 / N;
-      r1r[g] = a1r / (N - 1);
-      r1i[g] = a1i / (N - 1);
+      // Remove the filter's self-correlation only for the decorrelated share.
+      // As κσ → ∞ this subtracts the exact white response. A narrow aliased
+      // tone and a coherent wall keep their negative real lag, including at π.
+      const diffuse = isClutter ? 0 : 1 - Math.exp(-0.5 * width * width);
+      a1r -= lagBias * diffuse * a0;
+      const start = a0 - XR_BUF[N - 1]! ** 2 - XI_BUF[N - 1]! ** 2;
+      const end = a0 - XR_BUF[0]! ** 2 - XI_BUF[0]! ** 2;
+      const weight = (a0 / N) / Math.sqrt(Math.max(1e-20, start * end));
+      r1r[g] = a1r * weight;
+      r1i[g] = a1i * weight;
     }
   }
 
@@ -733,18 +837,6 @@ export function kasaiEstimate(
   // Gaussian autocorrelation PSF on a fixed deterministic 3x5 stencil when `polarGeom` is provided,
   // with radial line-of-sight blocking across intervening tissue/invalid cells so opposing flows
   // never bleed across 1-texel valve leaflets even at 2x zoom; legacy [1 2 1] when geometry omitted).
-  const usePhysicalPsf =
-    polarGeom !== undefined &&
-    polarGeom.samples > 0 &&
-    polarGeom.lines > 0 &&
-    polarGeom.depthCm > 0 &&
-    polarGeom.sectorRad > 0;
-  const drCm = usePhysicalPsf ? polarGeom!.depthCm / polarGeom!.samples : 0;
-  const dTheta = usePhysicalPsf ? polarGeom!.sectorRad / polarGeom!.lines : 0;
-  const halfSector = usePhysicalPsf ? 0.5 * polarGeom!.sectorRad : 0;
-  const effSigmaRCm = Math.max(COLOR_PSF_SIGMA_R_CM, COLOR_PSF_GRID_FLOOR * drCm);
-  const inv2Sr2 = 0.5 / (effSigmaRCm * effSigmaRCm);
-
   for (let l = 0; l < nL; l++) {
     const li = liMin + l;
     const steerFactor = usePhysicalPsf
@@ -832,17 +924,15 @@ export function kasaiEstimate(
       const m1r = sr / w;
       const m1i = sii / w;
       velocity[g] = (scale * (Math.abs(m1r) + Math.abs(m1i) > 1e-12 ? Math.atan2(m1i, m1r) : 0)) / Math.PI;
-      // the noise is part of what the receiver measures: subtract its expected share, as a scanner's power estimate does
-      power[g] = Math.max(0, p0 - NOISE_POWER);
-      // the variance over what a laminar flow already shows through transit and noise: laminar flow reads 0, as on a
-      // scanner whose variance map starts at the system's own decorrelation
-      coherence[g] = Math.hypot(m1r, m1i) / p0;
-      if (cls >= 0.75) passband[g] = Math.min(1, s0 / Math.max(1e-8, received));
-      const raw = 1 - coherence[g]!;
-      variance[g] = Math.min(
-        1,
-        Math.max(0, (raw - LAMINAR_DECORRELATION) / (1 - LAMINAR_DECORRELATION)),
-      );
+      // A bright moving wall can exceed the blood gate on stopband leakage alone.
+      // Require appreciable retained energy before admitting a tissue flash.
+      const retained = Math.min(1, s0 / Math.max(1e-8, received));
+      const clutterPass = cls < 0.75 ? colorClutterPass(retained, trendShare) : 1;
+      power[g] = Math.max(0, p0 - NOISE_POWER) * clutterPass;
+      // Measure coherence before compensating for receiver and transit decorrelation.
+      coherence[g] = Math.min(1, Math.hypot(m1r, m1i) / p0);
+      if (cls >= 0.75) passband[g] = retained;
+      variance[g] = colorNormalizedSpread(coherence[g]!, power[g]!);
     }
   }
   return { velocity, power, variance, coherence, passband };

@@ -47,6 +47,7 @@ import {
   jetReach,
   LVOT_ENTRANCE_T,
   lvotApexBlend,
+  openTractApexBlend,
   samAreaLossAt,
   LVOT_OBSTRUCTION_SIGMA_CM,
   LVOT_OBSTRUCTION_T,
@@ -388,16 +389,22 @@ export function sampleTrFlow(
   const dzj = -dz; // + into RA, − into RV
   const rVc = isTraceTr ? 0.16 : Math.sqrt(trEro / Math.PI);
   const r0 = rVc * 1.1;
+  // Functional TR in a dilated annulus entrains atrial blood preferentially
+  // across the septal-to-lateral span. Keep trace jets and the neck compact.
+  const dilated = smoothstep(0.15, 0.3, trEro) * smoothstep(1.6, 2.2, p.tvR);
   const maxReach = isTraceTr ? 1.6 : 5.0;
   const fadeStart = isTraceTr ? 0.7 : 3.8;
 
   if (dzj >= 0 && dzj < maxReach && allowTrJet) {
-    // Significant functional TR curves subtly medially (+x toward the IAS) past the vena contracta neck
-    // while keeping the jet core centered in the dilated RA acoustic corridor and straight along −z at the VC neck.
-    const septalBend = isTraceTr ? 0 : trEro >= 0.2 ? 0.065 : 0.035;
+    // The proximal high-speed core sets the CW axis. Broaden and bend the
+    // plume further toward the IAS (+x) only past this core.
+    const spread = dilated * smoothstep(1.4, 2.35, dzj);
+    const septalBend = isTraceTr ? 0 : trEro >= 0.2 ? 0.065 + 0.04 * spread : 0.035;
     const bendProgress = smoothstep(0.35, 2.4, dzj);
     const centerX = ox + septalBend * bendProgress * Math.max(0, dzj - 0.35);
-    const rhoJet = Math.hypot(x - centerX, dy);
+    const lateral = 1 + 0.85 * spread;
+    const anterior = 1 + 0.25 * dilated * smoothstep(1.4, 2.8, dzj);
+    const rhoJet = Math.hypot((x - centerX) / lateral, dy / anterior);
     const expandAlong = isTraceTr ? dzj : Math.max(0, dzj - 0.35);
     const spreadSlope = isTraceTr
       ? 0.16
@@ -409,13 +416,15 @@ export function sampleTrFlow(
     let phi = 0;
     let rHalf = 0.84 * Rj * distalPinch;
     if (shearRamp > 0) {
-      phi = rhoJet > 1e-5 ? Math.atan2(dy, x - centerX) : 0;
+      phi = rhoJet > 1e-5 ? Math.atan2(dy / anterior, (x - centerX) / lateral) : 0;
       rHalf *= 1 + 0.16 * shearRamp * jetRadiusEddy(dzj, phase, phi);
     }
     if (rhoJet < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
       const rhoNorm = rhoJet / Math.max(0.08, rHalf);
       const prof = jetProfile(rhoJet, rHalf, expandAlong, FAST_JET_SHEAR);
-      const centreDecay = freeJetCentreline(dzj, 2 * rVc);
+      // The broadened section carries the same axial momentum (area × v²)
+      // as the round free jet from this orifice.
+      const centreDecay = freeJetCentreline(dzj, 2 * rVc) / Math.sqrt(lateral * anterior);
       const centreSpeed = vmax * centreDecay * fadeOut(dzj, fadeStart, maxReach);
       // Parabolic rounded distal plume taper (eliminates flat horizontal cutoff on deep RA TR jets)
       const rPar = Math.min(1, rhoNorm);
@@ -476,16 +485,23 @@ export function sampleTrFlow(
     const qTr = vmax * 100 * trEro;
     const rShell30 = Math.sqrt(qTr / (2 * Math.PI * 30));
     const rMax = Math.min(2.4, Math.max(1.6, rShell30 * 1.9));
-    if (d > 0.05 && d < rMax) {
+    if (d < rMax) {
       const vHemisphere = qTr / (2 * Math.PI * d * d * 100);
       const rhoAnn = Math.hypot(dx, dy);
       const hemiWeight = convergenceWeight(rhoAnn, dz, r0, 0.12, 0.38);
-      const v =
-        Math.min(vmax * 0.85, vHemisphere) * fadeOut(d, rMax * 0.78, rMax) * hemiWeight;
+      // The point sink must turn into an axial stream through the whole VC
+      // disk, including its rim. Beyond the disk diagonal the unmodified
+      // hemisphere obeys Q/(2πd²). The elevation sampler uses the same bound.
+      const radial = 1 - fadeOut(dz, 0, rVc) * fadeOut(d, rVc, Math.SQRT2 * rVc);
+      const neck = radial < 1 ? jetProfile(rhoAnn, 0.84 * rVc, 0, FAST_JET_SHEAR) : 0;
+      const v = (radial * Math.min(vmax, vHemisphere) * hemiWeight + (1 - radial) * vmax * neck) *
+        fadeOut(d, rMax * 0.78, rMax);
       if (v > 0.03) {
-        out.vx += (-dx / d) * v;
-        out.vy += (-dy / d) * v;
-        out.vz += (-dz / d) * v;
+        const toward = dz * radial + d * (1 - radial);
+        const speed = v / (radial === 1 ? d : Math.hypot(rhoAnn * radial, toward));
+        out.vx -= dx * radial * speed;
+        out.vy -= dy * radial * speed;
+        out.vz -= toward * speed;
         out.dispersion = Math.max(out.dispersion, 0.06);
         out.present = 1;
       }
@@ -617,9 +633,21 @@ export function sampleFlow(
 
   // ---- LVOT → aortic valve → proximal ascending aorta ----
   if (aortaEnabled && allowLvotAv && qao > 1) {
-    const qx = dxAv - ax.x * tAv,
+    let qx = dxAv - ax.x * tAv,
       qy = dyAv - ax.y * tAv,
       qz = dzAv - ax.z * tAv;
+    const apexZ = cz - (p.heart.lv.lengthCm - 0.3);
+    const entryLength = hasStenoticJet ? 1.9 : 3.8;
+    if (!hasStenoticJet && tAv < -1.25 && tAv > LVOT_ENTRANCE_T - entryLength) {
+      // Follow the same bend in space as in velocity. Extending the straight
+      // AV axis backwards would put the entrance through the mitral inflow.
+      const turn = smoothstep(-1.25, -2.85, tAv);
+      const apexProjection = p.avCenter.x * ax.x + p.avCenter.y * ax.y + apexZ * ax.z;
+      const apexStation = tAv / apexProjection;
+      qx += turn * (ax.x * tAv - p.avCenter.x * apexStation);
+      qy += turn * (ax.y * tAv - p.avCenter.y * apexStation);
+      qz += turn * (ax.z * tAv - apexZ * apexStation);
+    }
     const rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
     const rLvot = Math.sqrt(p.lvotAreaCm2 / Math.PI);
     const tmE = tables.timings;
@@ -632,19 +660,22 @@ export function sampleFlow(
       narrowPeak *
       Math.exp(-((tt - LVOT_OBSTRUCTION_T) ** 2) / (2 * LVOT_OBSTRUCTION_SIGMA_CM ** 2));
 
-    // Flow direction: the aortic axis from the annulus on, bent toward the apex→valve line in the
-    // subvalvular tract so an apical beam can align with it. Stations (tAv) and speeds are unchanged.
+    // The incoming apical stream turns onto the aortic axis. A patent outflow
+    // tract completes this bend gradually across the valve and proximal root.
     // A dynamic SAM obstruction keeps its own axial conduit (its flux and neck are calibrated on it).
     let fx = ax.x,
       fy = ax.y,
       fz = ax.z;
-    const wApex = p.lvotObstruction?.dynamic ? 0 : lvotApexBlend(tAv, rho / rLvot);
+    const wApex = p.lvotObstruction?.dynamic
+      ? 0
+      : hasStenoticJet
+        ? lvotApexBlend(tAv, rho / rLvot)
+        : openTractApexBlend(tAv, rho / rLvot);
     if (wApex > 0) {
-      const sz = cz - (p.heart.lv.lengthCm - 0.3);
-      const sl = Math.hypot(p.avCenter.x, p.avCenter.y, sz);
+      const sl = Math.hypot(p.avCenter.x, p.avCenter.y, apexZ);
       fx += wApex * (p.avCenter.x / sl - ax.x);
       fy += wApex * (p.avCenter.y / sl - ax.y);
-      fz += wApex * (sz / sl - ax.z);
+      fz += wApex * (apexZ / sl - ax.z);
       const fl = Math.hypot(fx, fy, fz);
       fx /= fl;
       fy /= fl;
@@ -663,13 +694,14 @@ export function sampleFlow(
       // Smooth anatomically tapered LV → LVOT laminar acceleration corridor: fades naturally into the
       // basal LV without a flat horizontal cutoff in A5C/A3C or a bright blue dome over the MV in A4C.
       const up = LVOT_ENTRANCE_T - tAv;
-      if (up < 1.9) {
+      if (up < entryLength) {
         // Before SAM contact the subaortic conduit carries forward stroke volume through its
         // own area. Entrance acceleration and post-contact turbulence are local to the neck.
         const dynamic = p.lvotObstruction?.dynamic;
         // Flat run to 1.25 cm below the valve: annular descent carries the valve toward a fixed
         // apical PW gate, which sits ~1.1 cm below it at peak ejection and must still read Q/A.
-        const taper = 1 + 0.3 * Math.max(0, up - (dynamic ? 0.75 : 0.45));
+        const widening = hasStenoticJet ? 0.3 : 0.18;
+        const taper = 1 + widening * Math.max(0, up - (dynamic ? 0.75 : 0.45));
         const rUp = rLvot * taper;
         const rHalfUp = 0.78 * rUp;
         if (rho < jetReach(rHalfUp, up * 0.4, SLOW_SHEAR)) {
@@ -682,12 +714,14 @@ export function sampleFlow(
           const blend = dynamic ? smoothstep(0, 0.35, up) : 0;
           const radius = rUp * Math.sqrt(1 - localNarrowing);
           const proximalProfile = blend ? (7 / 6) * (1 - Math.min(1, rho / radius) ** 12) : 0;
+          const fadeStart = hasStenoticJet ? (dynamic ? 0.9 : 0.55) : 1.1;
           const v = (vEntrance / (taper * taper)) *
             (entranceProfile + blend * (proximalProfile - entranceProfile)) *
-            fadeOut(up, dynamic ? 0.9 : 0.55, 1.9);
+            fadeOut(up, fadeStart, entryLength);
           if (v > 0.01) {
-            // Streamline-following gentle inward tilt toward the LVOT axis (never reverses sign in PLAX)
-            const inward = rho > 1e-4 ? (0.32 * Math.min(1, rho / rUp)) / taper : 0;
+            // Turn the convergent streamlines parallel as the lumen reaches its flat run.
+            const convergence = hasStenoticJet ? 0.32 : widening * smoothstep(0, 0.65, up);
+            const inward = rho > 1e-4 ? (convergence * Math.min(1, rho / rUp)) / taper : 0;
             const invRho = rho > 1e-4 ? 1 / rho : 0;
             const dirX = fx - qx * invRho * inward;
             const dirY = fy - qy * invRho * inward;

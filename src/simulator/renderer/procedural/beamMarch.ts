@@ -86,6 +86,8 @@ export interface LineContext {
   line: {
     kernels: LineKernels;
     quadrature?: 5 | 9;
+    /** Optional CMM pencil transmission at the fundamental, independent of the grayscale band. */
+    dopplerTransmission?: Float32Array;
     /** Beam axes (along, across in the scan plane, elevation) in torso and heart coordinates, 3 × 3 flattened. */
     torsoAxes: number[];
     heartAxes: number[];
@@ -231,7 +233,10 @@ export function beamMarch(
   mineral?: {
     /** Input local volume fractions, reused as the pencil and then aperture transmission. */
     fraction: Float32Array;
+    /** With a separate fundamental path, holds its local mineral fractions on input. */
     doppler: Float32Array;
+    /** Local two-way loss at f0 in Np. Reused for the pencil pressure, then the aperture mean. */
+    fundamental?: Float32Array;
     frequencyMHz: number;
     fAtten: number;
   },
@@ -242,11 +247,12 @@ export function beamMarch(
   const n = lines * samples;
   const dr = spec.depthCm / samples;
   const dTheta = spec.sectorRad / lines;
+  const fundamental = mineral?.fundamental;
   const comp = Math.max(0, Math.min(1, spatialCompound));
   const refCap = REFRACT_MAX_TOTAL_NP * (1 - REFRACT_COMP_SUPPRESS * comp);
   // 1. each line's pencil: the transmission reaching each body-tissue sample, without the probe's coupling, kept in `tr`
   for (let li = 0; li < lines; li++) {
-    let t = 1;
+    let t = 1, tx = 1, txMineralCm = 0;
     let bodyCount = 0;
     let thicknessCm = 0;
     let refAcc = 0;
@@ -283,7 +289,9 @@ export function beamMarch(
       if (mineral) {
         const fraction = mineral.fraction[i]!;
         mineral.fraction[i] = thicknessCm > 0 ? Math.exp(-mineralAttenNp(thicknessCm, mineral.fAtten)) : 1;
-        mineral.doppler[i] = thicknessCm > 0 ? Math.exp(-mineralAttenNp(thicknessCm, mineral.frequencyMHz)) : 1;
+        const txFill = fundamental ? mineral.doppler[i]! : fraction;
+        mineral.doppler[i] = txMineralCm > 0 ? Math.exp(-mineralAttenNp(txMineralCm, mineral.frequencyMHz)) : 1;
+        txMineralCm += txFill * dr;
         thicknessCm += fraction * dr;
       }
       const refNp = refractionEdgeLossNp(
@@ -300,6 +308,11 @@ export function beamMarch(
       } else if (refAcc > 0) {
         refAcc = Math.max(0, refAcc - REFRACT_DECAY_NP_PER_CM * dr);
       }
+      if (fundamental) {
+        const loss = fundamental[i]!;
+        fundamental[i] = tx;
+        tx = Math.max(TRANSMISSION_FLOOR, tx * Math.exp(-(loss + refStep)));
+      }
       t *= Math.exp(-(atten[i]! + refStep));
       if (t < TRANSMISSION_FLOOR) t = TRANSMISSION_FLOOR;
     }
@@ -309,6 +322,7 @@ export function beamMarch(
   const countLung = new Int32Array(lines + 1);
   if (lungShare) lungShare.fill(0);
   const sideSum = new Float32Array(lines);
+  const txPrefix = new Float64Array(lines + 1);
   const mineralB = new Float32Array(lines);
   const mineralD = new Float32Array(lines);
   const steerSlope = Math.tan(COMPOUND_STEER_RAD * spatialCompound);
@@ -322,7 +336,7 @@ export function beamMarch(
     const farLines = Math.round(Math.atan(slope / 3) / dTheta);
     const K = beamWindowHalfLines(r, spec.focusCm, dTheta, spatialCompound);
     const weights = pleuralWeights[K]!;
-    let acc = 0;
+    let acc = 0, txAcc = 0;
     let firstMineral = lines, lastMineral = -1;
     let bodyCnt = 0;
     let lungCnt = 0;
@@ -337,7 +351,8 @@ export function beamMarch(
         if (t === Tissue.Lung) lungCnt++;
         else {
           acc += tr[i]!;
-          if (mineral && mineral.fraction[i]! < 1) {
+          if (fundamental) txAcc += fundamental[i]!;
+          if (mineral && (mineral.fraction[i]! < 1 || mineral.doppler[i]! < 1)) {
             firstMineral = Math.min(firstMineral, li);
             lastMineral = li;
           }
@@ -348,6 +363,7 @@ export function beamMarch(
           obliqueTransmission(tr, ti, samples, lines, si, li + nearLines, li + farLines, tr[i]!);
       }
       prefix[(li + 1) * samples + si] = acc;
+      txPrefix[li + 1] = txAcc;
       countBody[li + 1] = bodyCnt;
       countLung[li + 1] = lungCnt;
     }
@@ -359,17 +375,20 @@ export function beamMarch(
       const lo = Math.max(0, firstMineral - radius);
       const hi = Math.min(lines - 1, lastMineral + radius);
       for (let li = lo; li <= hi; li++) {
-        let sum = 0, bMode = 0, fundamental = 0;
+        let sum = 0, bMode = 0, txSum = 0, txWeighted = 0;
         for (let q = Math.max(0, li - radius); q <= Math.min(lines - 1, li + radius); q++) {
           const j = q * samples + si;
           if (ti[j] === Tissue.None || ti[j] === Tissue.Lung) continue;
-          const w = tr[j]! * mineralRayWeight(q - li, K);
+          const rayWeight = mineralRayWeight(q - li, K);
+          const w = tr[j]! * rayWeight;
+          const txWeight = fundamental ? fundamental[j]! * rayWeight : w;
           sum += w;
           bMode += w * mineral.fraction[j]!;
-          fundamental += w * mineral.doppler[j]!;
+          txSum += txWeight;
+          txWeighted += txWeight * mineral.doppler[j]!;
         }
         mineralB[li] = sum > 0 ? bMode / sum : 1;
-        mineralD[li] = sum > 0 ? fundamental / sum : 1;
+        mineralD[li] = txSum > 0 ? txWeighted / txSum : 1;
       }
       for (let li = lo; li <= hi; li++) {
         mineral.fraction[li * samples + si] = mineralB[li]!;
@@ -400,6 +419,7 @@ export function beamMarch(
       }
       if (lungShare) lungShare[i] = share;
       if (t !== Tissue.Lung && nBody > nLung) {
+        if (fundamental) fundamental[i] = (txPrefix[b]! - txPrefix[a]!) / (nBody - nLung) * (1 - share);
         const axial = (prefix[b * samples + si]! - prefix[a * samples + si]!) / (nBody - nLung) * (1 - share);
         tr[i] = nearLines > 0 && si > 1 && clutter?.heart[i] === 2
           ? 0.5 * axial + 0.25 * (1 - share) * sideSum[li]!
@@ -413,7 +433,7 @@ export function beamMarch(
   if (lungRevGainOut) lungRevGainOut.fill(1);
   for (let li = 0; li < lines; li++) {
     const base = li * samples;
-    let transmission = drop;
+    let transmission = drop, txTransmission = drop;
     let lungScale = -1;
     let lungEntryR = -1;
     let lungPlGain = 1;
@@ -432,7 +452,7 @@ export function beamMarch(
       const t = ti[i]!;
       if (t === Tissue.None) {
         tr[i] = transmission;
-        if (mineral) mineral.doppler[i] = transmission;
+        if (mineral) mineral.doppler[i] = txTransmission;
         continue;
       }
       if (t === Tissue.Lung) {
@@ -459,7 +479,7 @@ export function beamMarch(
           if (lungPlGainOut) lungPlGainOut[li] = lungPlGain;
           if (lungRevGainOut) lungRevGainOut[li] = lungRevGain;
         } else tr[i] = 0;
-        if (mineral) mineral.doppler[i] = tr[i]!;
+        if (mineral) mineral.doppler[i] = isEntry ? txTransmission : 0;
         // The complex lung signal is assembled after all ray gains are known.
         // Keep the standalone beamMarch contract for callers supplying their own echoes.
         if (!pleura) {
@@ -530,7 +550,9 @@ export function beamMarch(
       // Recovery and posterior enhancement are calibrated against tissue alone.
       // Mineral comes last, including below the soft-path floor. Never undo its loss.
       if (mineral) {
-        mineral.doppler[i] = transmission * mineral.doppler[i]!;
+        const txSoft = fundamental ? Math.max(TRANSMISSION_FLOOR, drop * fundamental[i]!) : transmission;
+        txTransmission = txSoft * mineral.doppler[i]!;
+        mineral.doppler[i] = txTransmission;
         transmission *= mineral.fraction[i]!;
         tr[i] = transmission;
       }

@@ -31,7 +31,7 @@ import {
   spectralRange,
 } from '@/simulator/doppler/spectral/spectrum';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
-import { attenuationFrequencyMHz, softTissueTransmission } from '@/simulator/renderer/acoustic/acoustics';
+import { softTissueTransmission } from '@/simulator/renderer/acoustic/acoustics';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { spectralPrfStatusText } from '@/ui/console/DopplerTab';
 import { captureStepPrompt } from '@/ui/display/measurementPreview';
@@ -429,7 +429,7 @@ describe('R23 G2 Block 3: CMM single shadow cut and gainDb > 4 dB inter-column b
       const ctx = internals.stripCtx();
       const { spec, beam } = internals.cine.newest;
       const S = spec.samples;
-      const attenFreq = attenuationFrequencyMHz(3.5, true);
+      const attenFreq = 3.5;
       const lineSt = new Uint8Array(S).fill(0);
       const lineTi = new Uint8Array(S).fill(Tissue.Blood);
       const lineTr = new Float32Array(S);
@@ -438,7 +438,7 @@ describe('R23 G2 Block 3: CMM single shadow cut and gainDb > 4 dB inter-column b
       for (let si = 0; si < S; si++) {
         const r = ((si + 0.5) / S) * spec.depthCm;
         const rawRel = r > 15 && r < 18 ? 0.035 : 0.005; // < 0.02 elsewhere -> shadowed
-        lineTr[si] = rawRel * softTissueTransmission(r, 3.5, true);
+        lineTr[si] = rawRel * softTissueTransmission(r, 3.5, false);
       }
       const deepSnr = colorDepthSnrFactor(16.5, attenFreq);
       assert.ok(0.035 * deepSnr < DOPPLER_SHADOW_TRANSMISSION, 'test precondition: attenuated relTrans < 0.02');

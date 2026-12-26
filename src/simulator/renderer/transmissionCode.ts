@@ -4,15 +4,18 @@
  * the atlas cache (compact frames) and the GPU console, whose packed read-back carries it (decision 54).
  */
 export const TRANS_K = 9.2;
-// The console already returns two ID bytes. Store the log-code difference in their
-// unused range to avoid another GPU readback. With THI ×1.2, Δcode ≤ ceil(255/6) = 43.
-// Four structure banks × twelve tissue banks leave 48 codes for the difference.
+// Four structure banks × fourteen tissue banks. Usually the fundamental
+// penetrates further, but at the edge of an off-axis deposit the wider slice
+// can reverse the sign. The final bank is an escape to the independent code.
 export const STRUCTURE_STRIDE = 64;
-export const TISSUE_STRIDE = 20;
+export const TISSUE_STRIDE = 18;
 export const DOPPLER_DELTA_MAX = 47;
-/** Inverse of the ID banks in GLSL_CONSOLE_FRAG. No extra texture readback is needed. */
+export const DOPPLER_ESCAPE = 55;
+/** Inverse of the ID banks in GLSL_CONSOLE_FRAG. The escape returns -1. */
 export function packedDopplerCode(structureByte: number, tissueByte: number, bModeCode: number): number {
-  return bModeCode - (Math.floor(structureByte / STRUCTURE_STRIDE) + 4 * Math.floor(tissueByte / TISSUE_STRIDE));
+  const bank = Math.floor(structureByte / STRUCTURE_STRIDE) + 4 * Math.floor(tissueByte / TISSUE_STRIDE);
+  if (bank === DOPPLER_ESCAPE) return -1;
+  return bModeCode - (bank <= DOPPLER_DELTA_MAX ? bank : DOPPLER_DELTA_MAX - bank);
 }
 
 export const TRANS_DECODE = Float32Array.from({ length: 256 }, (_, u) =>

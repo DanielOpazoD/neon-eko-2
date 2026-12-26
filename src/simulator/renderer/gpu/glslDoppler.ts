@@ -39,6 +39,9 @@ import { colorGainNoiseDefinesGlsl } from '@/simulator/doppler/color/colorGainNo
 import { GLSL_GENERATED } from './glslGenerated';
 import {
   ATTEN_NP_PER_DB,
+  ELEVATION_FOCUS_CM,
+  FOCUS_HALF_ELEVATION_MM,
+  FOCUS_WAIST_ELEVATION_MM,
   glslFloat,
   SOFT_TISSUE_ATTEN_DB,
 } from '../acoustic/acoustics';
@@ -55,6 +58,9 @@ export function dopplerDefinesGlsl(): string {
     `#define T_BLOOD ${Tissue.Blood}`,
     `#define T_MYOCARDIUM ${Tissue.Myocardium}`,
     `#define T_VALVE ${Tissue.Valve}`,
+    `#define ELEVATION_FOCUS_CM ${glslFloat(ELEVATION_FOCUS_CM)}`,
+    `#define FOCUS_HALF_ELEVATION_MM ${glslFloat(FOCUS_HALF_ELEVATION_MM)}`,
+    `#define FOCUS_WAIST_ELEVATION_MM ${glslFloat(FOCUS_WAIST_ELEVATION_MM)}`,
     `#define ATTEN_NP_PER_DB ${glslFloat(ATTEN_NP_PER_DB)}`,
     `#define SOFT_TISSUE_ATTEN_DB ${glslFloat(SOFT_TISSUE_ATTEN_DB)}`,
     `#define DOPPLER_SHADOW_TRANSMISSION ${glslFloat(DOPPLER_SHADOW_TRANSMISSION)}`,
@@ -103,6 +109,24 @@ function generatedGlsl(name: string): string {
   return m[0];
 }
 
+// Some ANGLE backends approximate sin/cos too coarsely for a nearly cancelling
+// complex lag. Reduce to ±π/4 using a split π/2 (the first product is exact)
+// and evaluate the sine/cosine series to below float32 resolution on this interval.
+// Same cos/sin pair as the CPU packet, including Box–Muller and beam steering.
+const GLSL_PACKET_PHASE = /* glsl */ `
+vec2 packetPhase(float x) {
+  float q = floor(x * 0.6366197723675814 + 0.5);
+  float r = (x - q * 1.5703125) - q * 0.00048382679489661923;
+  float t = r * r;
+  float s = r * (1.0 + t * (-0.16666666666667 + t * (0.00833333333333 + t * (-0.00019841269841 + t * 0.00000275573192))));
+  float c = 1.0 + t * (-0.5 + t * (0.0416666666667 + t * (-0.00138888888889 + t * (0.00002480158730 - t * 0.00000027557319))));
+  int quadrant = int(q) & 3;
+  vec2 pair = (quadrant & 1) == 0 ? vec2(c, s) : vec2(-s, c);
+  return quadrant < 2 ? pair : -pair;
+}
+float packetSin(float x) { return packetPhase(x).y; }
+`;
+
 const GLSL_DOPPLER_HASH = /* glsl */ `
 // Identical 32-bit integer hash to core/random.ts hash3
 uint hash3u(uint x, uint y, uint z, uint seed) {
@@ -118,7 +142,7 @@ vec2 hashGaussianPair(int li, int si, uint stream, uint seed) {
   float u2 = float(hash3u(uint(li), uint(si), stream + 1u, seed)) * (1.0 / 4294967296.0);
   float r = sqrt(-2.0 * log(max(1e-12, u1)));
   float ang = 6.283185307179586 * u2;
-  return vec2(r * cos(ang), r * sin(ang));
+  return r * packetPhase(ang);
 }
 
 // Resolution-cell spatially correlated unit-variance Gaussian pair (2x2 box: Var = 4 * 0.25 = 1.0)
@@ -147,6 +171,18 @@ float colorDepthSnrFactor(float depthCm, float attenFreqMHz) {
   return pow(10.0, -lossDb / 10.0);
 }
 
+// src/simulator/doppler/color/colorDoppler.ts: colorCellVolumeRatio
+float colorCellVolumeRatio(float depthCm) {
+  float lateral = (COLOR_PSF_SIGMA_L0_CM + COLOR_PSF_SIGMA_L_SLOPE * depthCm) / COLOR_PSF_SIGMA_L0_CM;
+  float taper = (1.0 - depthCm / ELEVATION_FOCUS_CM) * FOCUS_HALF_ELEVATION_MM / FOCUS_WAIST_ELEVATION_MM;
+  return lateral * sqrt(1.0 + taper * taper);
+}
+
+// src/simulator/doppler/color/colorDoppler.ts: colorBloodPower
+float colorBloodPower(float relTrans, float depthCm) {
+  return min(1.0, relTrans * relTrans * colorCellVolumeRatio(depthCm));
+}
+
 // src/simulator/doppler/color/colorDoppler.ts: colorPowerRefDepthCm
 float colorPowerRefDepthCm(float attenFreqMHz) {
   return (COLOR_POWER_REF_DEPTH_CM * COLOR_POWER_REF_FREQ_MHZ) / attenFreqMHz;
@@ -156,9 +192,9 @@ float colorPowerRefDepthCm(float attenFreqMHz) {
 float colorPowerHeadroom(float relTrans, float depthCm, float attenFreqMHz) {
   float refCm = colorPowerRefDepthCm(attenFreqMHz);
   float path = exp(2.0 * ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * attenFreqMHz * (refCm - depthCm));
-  float behindBlood = max(1.0, relTrans);
+  float behindBlood = max(1.0, 0.5 * relTrans * relTrans);
   float snr = colorDepthSnrFactor(refCm, attenFreqMHz) / colorDepthSnrFactor(depthCm, attenFreqMHz);
-  return max(1.0, behindBlood * behindBlood * path * snr);
+  return max(1.0, behindBlood * path * snr);
 }
 
 // src/simulator/doppler/color/colorDoppler.ts: colorSignalPowerAt
@@ -203,8 +239,9 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 
-uniform sampler2D uGbufEnv;   // Polar G-Buffer: envelope (r), transmission with fundamental mineral loss (b)
+uniform sampler2D uGbufEnv;   // Polar G-Buffer: envelope (r), fundamental two-way amplitude T11 (b)
 uniform sampler2D uGbufIds;   // Polar G-Buffer: structure/255 (r), tissue/255 (g)
+uniform ivec4 uBoxBounds;    // inclusive ROI, before raster alignment
 uniform sampler2D uFlowRaw;   // Sparse ROI flow: axial v m/s (r), absolute sigmaVMps (g), present (b)
 uniform int uSamples;
 uniform int uLines;
@@ -214,6 +251,7 @@ uniform float uSectorRad;    // the sector's width: each line's steering angle
 uniform float uSteerK;       // π·w/λ of the elements at the Doppler frequency (acoustics.ts elementPhaseK)
 uniform float uSignalPower;  // transmit power on the echo power against the noise (colorSignalPowerGain); 1 at full power
 uniform float uScaleMps;
+uniform float uWallLagBias;  // sum of lag-one entries of FFᵀ / trace(FFᵀ)
 uniform vec3 uWallShares;     // shares of P0, P1, P2 the wall filter removes: kasaiEstimator.ts wallFilterShares
 uniform int uBloomSamples;
 uniform int uInvert;
@@ -225,9 +263,29 @@ layout(location = 0) out vec4 outCorr;
 const float PI = 3.141592653589793;
 const float INV_SQRT2 = 0.7071067811865476;
 ${dopplerDefinesGlsl()}
+${GLSL_PACKET_PHASE}
 ${GLSL_DOPPLER_HASH}
-${generatedGlsl('steeringGain')}
+${generatedGlsl('steeringGain').replaceAll('sin(', 'packetSin(')}
 ${GLSL_DOPPLER_SIGNAL_POWER}
+
+vec2 polarGaussianPair(int li, int si, uint stream, float wl, float wr) {
+  vec2 z = hashGaussianPair(li, si, stream, uSeed)
+         + wl * hashGaussianPair(li - 1, si, stream, uSeed)
+         + wr * hashGaussianPair(li, si - 1, stream, uSeed)
+         + wl * wr * hashGaussianPair(li - 1, si - 1, stream, uSeed);
+  return z / sqrt((1.0 + wl * wl) * (1.0 + wr * wr));
+}
+
+vec2 colorScatterWeights(float width) {
+  float u = smoothstep(0.24, 1.95, width);
+  float mixPower = 0.765 * u * u;
+  return vec2(0.9 * u - mixPower, mixPower);
+}
+
+vec2 rotateEcho(vec2 z, float angle) {
+  vec2 cs = packetPhase(angle);
+  return vec2(z.x * cs.x - z.y * cs.y, z.x * cs.y + z.y * cs.x);
+}
 
 int tissueAt(int si, int li) {
   return int(floor(texelFetch(uGbufIds, ivec2(si, li), 0).g * 255.0 + 0.5));
@@ -236,7 +294,7 @@ int tissueAt(int si, int li) {
 void main() {
   int si = int(gl_FragCoord.x);
   int li = int(gl_FragCoord.y);
-  if (si < 0 || si >= uSamples || li < 0 || li >= uLines) {
+  if (si > uBoxBounds.z || si < 0 || si >= uSamples || li < 0 || li >= uLines) {
     outCorr = vec4(0.0);
     return;
   }
@@ -289,9 +347,9 @@ void main() {
     -max(0.0, rCm - COLOR_DEPTH_SNR_KNEE_CM) * COLOR_DEPTH_SNR_DB_PER_CM * (uAttenFreqMHz / 2.5) * 0.1
   );
   float clutterPow = (tId == T_VALVE) ? VALVE_CLUTTER_RATIO_POW : CLUTTER_BLOOD_RATIO_POW;
-  float rel = min(1.0, relTrans) * depthSnr * (useBlood ? 1.0 : clutterPow);
+  float rel = useBlood ? colorBloodPower(relTrans, rCm) * depthSnr : min(1.0, relTrans * relTrans) * depthSnr * clutterPow;
   // the packets are sent and heard by the steered elements: power falls with the square of the two-way directivity
-  float steer = steeringGain(sin(-0.5 * uSectorRad + uSectorRad * (float(li) + 0.5) / float(uLines)), uSteerK, uSteerK);
+  float steer = steeringGain(packetSin(-0.5 * uSectorRad + uSectorRad * (float(li) + 0.5) / float(uLines)), uSteerK, uSteerK);
   rel *= steer * steer;
   // the console's transmit power scales the echoes, not the receiver noise (decision 361), as far as the sample's
   // headroom over the calibration, so the colour thins from the far end (colorDoppler.ts computeColorField); ×1 at full power
@@ -304,19 +362,43 @@ void main() {
   vec2 zSpec = correlatedGaussianPair(li, si, baseStream, uSeed) * (amp * INV_SQRT2);
   vec2 zSpec2 = correlatedGaussianPair(li, si, baseStream + 40u, uSeed) * (amp * INV_SQRT2);
   float lookBoost = sqrt(0.5 * (1.0 + dot(zSpec2, zSpec2) / max(1e-8, dot(zSpec, zSpec))));
-  float ar = zSpec.x * lookBoost;
-  float ai = zSpec.y * lookBoost;
 
   float phi = (PI * v) / scale;
+  float width = (PI * sigmaV) / scale;
   float turbulent = (PI * sigmaV) / scale * INV_SQRT2;
   float speedFrac = min(1.25, abs(v) / scale);
   float baseJitter = useBlood
     ? (TRANSIT_JITTER_FLOOR_RAD + (TRANSIT_JITTER_RAD - TRANSIT_JITTER_FLOOR_RAD) * speedFrac)
     : CLUTTER_JITTER_RAD;
 
-  // Laminar transit + geometric/PISA dispersion stay resolution-cell correlated (+2..8), while excess
-  // broadband turbulent dispersion (> TURB_DECOUPLE_FLOOR_RAD) uses per-cell independent Gaussians (+10..16)
-  // so turbulent mosaic matches Pass D2's 3x5 PSF without 2x2 blobs (exact variance baseJitter^2 + turbulent^2).
+  // Independent complex core, shear and mixing echoes. The power-weighted
+  // shear/core offset is zero. Each sampled frequency lasts the whole packet.
+  vec2 weights = colorScatterWeights(useBlood ? width : 0.0);
+  float shearPower = weights.x;
+  float mixPower = weights.y;
+  float corePower = 1.0 - shearPower - mixPower;
+  vec2 core = zSpec * lookBoost * sqrt(corePower);
+  vec2 shear = vec2(0.0), mixing = vec2(0.0);
+  float corePhi = phi, shearPhi = phi, mixPhi = phi;
+  if (shearPower > 0.0) {
+    float dr = uDepthCm / float(uSamples);
+    float dTheta = uSectorRad / float(uLines);
+    float rr = (float(si) + 0.5) * dr;
+    float dl = max(0.03, rr * dTheta);
+    float theta = -0.5 * uSectorRad + (float(li) + 0.5) * dTheta;
+    float steerFactor = 1.0 + COLOR_PSF_STEER_BROADEN * (1.0 / max(0.75, packetPhase(theta).x) - 1.0);
+    float sl = max((COLOR_PSF_SIGMA_L0_CM + COLOR_PSF_SIGMA_L_SLOPE * rr) * steerFactor, COLOR_PSF_GRID_FLOOR * dl);
+    float sr = max(COLOR_PSF_SIGMA_R_CM, COLOR_PSF_GRID_FLOOR * dr);
+    float wl = exp(-0.5 * dl * dl / (sl * sl));
+    float wr = exp(-0.5 * dr * dr / (sr * sr));
+    shear = polarGaussianPair(li, si, baseStream + 18u, wl, wr) * (amp * INV_SQRT2 * sqrt(shearPower));
+    mixing = polarGaussianPair(li, si, baseStream + 20u, wl, wr) * (amp * INV_SQRT2 * sqrt(mixPower));
+    vec2 offsets = polarGaussianPair(li, si, baseStream + 22u, wl, wr);
+    float shift = 0.65 * min(width, abs(phi)) * sign(phi);
+    corePhi += shearPower * shift + 0.32 * (width - 0.24) * offsets.x;
+    shearPhi += -corePower * shift + 0.72 * width * offsets.y;
+    mixPhi += 0.60 * width * polarGaussianPair(li, si, baseStream + 42u, wl, wr).x;
+  }
   float turbCorr = min(turbulent, TURB_DECOUPLE_FLOOR_RAD);
   float corrJitter = length(vec2(baseJitter, turbCorr));
   float turbIndep = turbulent > TURB_DECOUPLE_FLOOR_RAD
@@ -327,16 +409,22 @@ void main() {
   vec2 jp1 = correlatedGaussianPair(li, si, baseStream + 4u, uSeed) * corrJitter;
   vec2 jp2 = correlatedGaussianPair(li, si, baseStream + 6u, uSeed) * corrJitter;
   vec2 jp3 = correlatedGaussianPair(li, si, baseStream + 8u, uSeed) * corrJitter;
+  jit[0] = jp0.x; jit[1] = jp0.y;
+  jit[2] = jp1.x; jit[3] = jp1.y;
+  jit[4] = jp2.x; jit[5] = jp2.y;
+  jit[6] = jp3.x; jit[7] = jp3.y;
+
+  float mixJit[COLOR_PACKET];
   if (turbIndep > 0.0) {
     jp0 += hashGaussianPair(li, si, baseStream + 10u, uSeed) * turbIndep;
     jp1 += hashGaussianPair(li, si, baseStream + 12u, uSeed) * turbIndep;
     jp2 += hashGaussianPair(li, si, baseStream + 14u, uSeed) * turbIndep;
     jp3 += hashGaussianPair(li, si, baseStream + 16u, uSeed) * turbIndep;
   }
-  jit[0] = jp0.x; jit[1] = jp0.y;
-  jit[2] = jp1.x; jit[3] = jp1.y;
-  jit[4] = jp2.x; jit[5] = jp2.y;
-  jit[6] = jp3.x; jit[7] = jp3.y;
+  mixJit[0] = jp0.x; mixJit[1] = jp0.y;
+  mixJit[2] = jp1.x; mixJit[3] = jp1.y;
+  mixJit[4] = jp2.x; mixJit[5] = jp2.y;
+  mixJit[6] = jp3.x; mixJit[7] = jp3.y;
 
   float noiseAmp = sqrt(NOISE_POWER * 0.5);
 
@@ -344,12 +432,14 @@ void main() {
   float xi[COLOR_PACKET];
   float receivedEnergy = 0.0;
   for (int p = 0; p < COLOR_PACKET; p++) {
-    float ph = float(p) * phi + jit[p];
-    float cs = cos(ph);
-    float sn = sin(ph);
+    vec2 echo = rotateEcho(core, float(p) * corePhi + jit[p]);
+    if (shearPower > 0.0) {
+      echo += rotateEcho(shear, float(p) * shearPhi + jit[p])
+            + rotateEcho(mixing, float(p) * mixPhi + mixJit[p]);
+    }
     vec2 nz = hashGaussianPair(li, si, baseStream + 24u + 2u * uint(p), uSeed);
-    xr[p] = ar * cs - ai * sn + noiseAmp * nz.x;
-    xi[p] = ar * sn + ai * cs + noiseAmp * nz.y;
+    xr[p] = echo.x + noiseAmp * nz.x;
+    xi[p] = echo.y + noiseAmp * nz.y;
     receivedEnergy += xr[p] * xr[p] + xi[p] * xi[p];
   }
 
@@ -413,11 +503,17 @@ void main() {
     a1i += xi[p + 1] * xr[p] - xr[p + 1] * xi[p];
   }
 
+  float diffuse = useBlood ? 1.0 - exp(-0.5 * width * width) : 0.0;
+  a1r -= uWallLagBias * diffuse * a0;
+  int last = COLOR_PACKET - 1;
+  float startEnergy = a0 - xr[last] * xr[last] - xi[last] * xi[last];
+  float endEnergy = a0 - xr[0] * xr[0] - xi[0] * xi[0];
+  float weight = (a0 / float(COLOR_PACKET)) / sqrt(max(1e-20, startEnergy * endEnergy));
   outCorr = vec4(
     a0 / float(COLOR_PACKET),
-    a1r / float(COLOR_PACKET - 1),
-    a1i / float(COLOR_PACKET - 1),
-    useBlood ? receivedEnergy / float(COLOR_PACKET) : -1.0
+    a1r * weight,
+    a1i * weight,
+    (useBlood ? receivedEnergy : -receivedEnergy) / float(COLOR_PACKET)
   );
 }
 `;
@@ -427,7 +523,7 @@ void main() {
  * Nyquist Phase Aliasing & GPU-Native Flow-Regime-Adaptive Circular Temporal Persistence
  * (asymmetric attack/decay + blood-safe hysteresis decay on momentary stochastic drop-outs).
  *
- * Outputs MRT (`RGBA16F`):
+ * Outputs MRT (`RGBA32F`):
  *  - location 0 (`outShade`): `(cos(phi_base), sin(phi_base), variance, powOut)` fed into Pass D3.
  *  - location 1 (`outHist`): `(cos(phi_base) * powOut, sin(phi_base) * powOut, variance, powOut)`
  *    ping-ponged across Doppler updates (pre-spatial, preventing recursive spatial blur drift).
@@ -438,7 +534,7 @@ precision highp int;
 precision highp sampler2D;
 
 uniform sampler2D uCorr;     // Pass D1 output: filtered moments, positive input power for blood or negative for clutter
-uniform sampler2D uHist;     // Previous ping-pong circular phasor history (RGBA16F)
+uniform sampler2D uHist;     // Previous ping-pong circular phasor history (RGBA32F)
 uniform ivec4 uBoxBounds;    // (siMin, liMin, siMax, liMax) inclusive
 uniform int uSamples;
 uniform int uLines;
@@ -447,6 +543,7 @@ uniform float uSectorRad;
 uniform float uScaleMps;
 uniform float uBaselineMps;
 uniform float uGainLin;
+uniform float uTrendShare;
 uniform float uPersist;
 uniform float uSmoothing;
 uniform int uUseHistory;
@@ -456,6 +553,8 @@ layout(location = 1) out vec4 outHist;
 
 const float PI = 3.141592653589793;
 ${dopplerDefinesGlsl()}
+
+${GLSL_PACKET_PHASE}
 
 float aliasVelocity(float v, float scale, float baseline) {
   float span = 2.0 * scale;
@@ -469,6 +568,19 @@ float safeAtan2(float y, float x) {
   return (abs(x) + abs(y) > 1e-12) ? atan(y, x) : 0.0;
 }
 
+// src/simulator/doppler/color/kasaiEstimator.ts: colorClutterPass
+float colorClutterPass(float retained, float trendShare) {
+  return 1.0 - trendShare * (1.0 - smoothstep(0.27, 0.4, retained));
+}
+
+// src/simulator/doppler/color/kasaiEstimator.ts: colorNormalizedSpread
+float colorNormalizedSpread(float coherence, float signalPower) {
+  float noise = NOISE_POWER / clamp(signalPower, NOISE_POWER, 1.0);
+  float reference = (1.0 - LAMINAR_DECORRELATION) * (1.0 + NOISE_POWER) / (1.0 + noise);
+  float rho = clamp(coherence / reference, 1e-6, 1.0);
+  return min(1.0, sqrt(-2.0 * log(rho)) / PI);
+}
+
 // src/simulator/doppler/color/kasaiEstimator.ts: colorPacketStrength2d
 float colorPacketStrength2d(float rawPower, float coherence, float gain, float passband, float threshold) {
   float safeRaw = max(0.0, rawPower);
@@ -478,9 +590,11 @@ float colorPacketStrength2d(float rawPower, float coherence, float gain, float p
   float noiseGate = BLOOD_SNR_RELIABLE * NOISE_POWER;
   float gate = mix(clutterGate, noiseGate, pass);
   float reliable = pass * smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, BLOOD_SNR_RELIABLE * NOISE_POWER, safeRaw);
-  float env = min(1.0, gain * mix(safeRaw, sqrt(safeRaw), reliable));
+  float stopband = passband > 0.0 ? smoothstep(0.12, 0.28, passband) : 1.0;
+  float env = min(1.0, gain * mix(safeRaw, sqrt(safeRaw), reliable)) * stopband;
   if (coherence < NOISE_COHERENCE && linear < gate) {
-    float turbPass = smoothstep(TURB_SOFT_PASSBAND_LO, TURB_SOFT_PASSBAND_HI, passband);
+    float broad = 1.0 - smoothstep(0.12, 0.3, coherence);
+    float turbPass = smoothstep(TURB_SOFT_PASSBAND_LO, TURB_SOFT_PASSBAND_HI, passband + 0.05 * broad);
     float soft =
       turbPass *
       smoothstep(BLOOD_SNR_KNEE * NOISE_POWER, TURB_SOFT_SNR_HI * NOISE_POWER, linear) *
@@ -494,6 +608,11 @@ void main() {
   int si = int(gl_FragCoord.x);
   int li = int(gl_FragCoord.y);
 
+  if (si > uBoxBounds.z) {
+    outShade = vec4(0.0);
+    outHist = vec4(0.0);
+    return;
+  }
   // Shadowed or non-Doppler sample: cut immediately so moving structures never carry stale trails
   vec4 center = texelFetch(uCorr, ivec2(si, li), 0);
   if (center.a == 0.0) {
@@ -521,7 +640,7 @@ void main() {
   float dTheta = uSectorRad / float(max(1, uLines));
   float rCm = (float(si) + 0.5) * drCm;
   float theta = -0.5 * uSectorRad + (float(li) + 0.5) * dTheta;
-  float steerFactor = 1.0 + COLOR_PSF_STEER_BROADEN * (1.0 / max(0.75, cos(theta)) - 1.0);
+  float steerFactor = 1.0 + COLOR_PSF_STEER_BROADEN * (1.0 / max(0.75, packetPhase(theta).x) - 1.0);
   float dlCm = max(0.03, rCm * dTheta);
   float effSigmaRCm = max(COLOR_PSF_SIGMA_R_CM, COLOR_PSF_GRID_FLOOR * drCm);
   float sigmaLCm = max((COLOR_PSF_SIGMA_L0_CM + COLOR_PSF_SIGMA_L_SLOPE * rCm) * steerFactor, COLOR_PSF_GRID_FLOOR * dlCm);
@@ -549,7 +668,7 @@ void main() {
       float distS = float(ds) * drCm;
       float wt = wl * exp(-distS * distS * inv2Sr2);
       sumR0 += wt * tap.r;
-      sumInputPower += wt * tap.a;
+      sumInputPower += wt * abs(tap.a);
       sumR1r += wt * tap.g;
       sumR1i += wt * tap.b;
       wSum += wt;
@@ -561,12 +680,13 @@ void main() {
       float R1r = sumR1r / wSum;
       float R1i = sumR1i / wSum;
       vEstimate = (scale * safeAtan2(R1i, R1r)) / PI;
-      float rawPow = max(0.0, R0 - NOISE_POWER);
-      float coherence = length(vec2(R1r, R1i)) / R0;
-      float passband = isClutter ? 0.0 : min(1.0, sumR0 / max(1e-8, sumInputPower));
+      float retained = min(1.0, sumR0 / max(1e-8, sumInputPower));
+      float clutterPass = isClutter ? colorClutterPass(retained, uTrendShare) : 1.0;
+      float rawPow = max(0.0, R0 - NOISE_POWER) * clutterPass;
+      float coherence = min(1.0, length(vec2(R1r, R1i)) / R0);
+      float passband = isClutter ? 0.0 : retained;
       power = colorPacketStrength2d(rawPow, coherence, uGainLin, passband, COLOR_THRESHOLD);
-      float rawVar = 1.0 - coherence;
-      variance = clamp((rawVar - LAMINAR_DECORRELATION) / (1.0 - LAMINAR_DECORRELATION), 0.0, 1.0);
+      variance = colorNormalizedSpread(coherence, rawPow);
       hasCurr = power >= COLOR_THRESHOLD;
     }
   }
@@ -580,7 +700,7 @@ void main() {
   if (hasCurr) {
     float v = aliasVelocity(vEstimate, scale, uBaselineMps);
     float a1 = (PI * (v - uBaselineMps)) / scale;
-    vec2 ph1 = vec2(cos(a1), sin(a1));
+    vec2 ph1 = packetPhase(a1);
     vec2 phOut = ph1;
     float varOut = variance;
     float powOut = power;
@@ -646,7 +766,7 @@ void main() {
  * smoothing, and laminar-vs-turbulent variance contrast enhancement), then the overgain receiver noise in the cells it
  * leaves empty (`emptyCell`, reading the Polar G-Buffer's tissue and transmission as Pass D1 does).
  *
- * Output (`RGBA16F`, location 0 `outDisplay`):
+ * Output (`RGBA32F`, location 0 `outDisplay`):
  *  `(cos(phi_base), sin(phi_base), variance, 0.5 + 0.5 * powConf)` ready for direct zero-readback
  *  binding to `GLSL_PRESENT_FRAG`'s `uColor` sampler.
  */
@@ -655,9 +775,9 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 
-uniform sampler2D uShade;    // Pass D2 output (RGBA16F): cos(phi), sin(phi), var, power
+uniform sampler2D uShade;    // Pass D2 output (RGBA32F): cos(phi), sin(phi), var, power
 uniform sampler2D uCorr;     // Pass D1: sign(.a) = +1 blood, -1 tissue/valve clutter, 0 invalid
-uniform sampler2D uGbufEnv;  // Polar G-Buffer: transmission with fundamental mineral loss (b), the noise's shadow gate
+uniform sampler2D uGbufEnv;  // Polar G-Buffer: fundamental two-way amplitude T11 (b), the noise's shadow gate
 uniform sampler2D uGbufIds;  // Polar G-Buffer: tissue/255 (g), the noise's blood gate
 uniform ivec4 uBoxBounds;    // (siMin, liMin, siMax, liMax) inclusive
 uniform int uSamples;        // Total polar sample count per scanline (depth-aware lateral weighting)
@@ -671,6 +791,7 @@ uniform uint uSeed;
 layout(location = 0) out vec4 outDisplay;
 
 ${dopplerDefinesGlsl()}
+${GLSL_PACKET_PHASE}
 ${GLSL_DOPPLER_HASH}
 ${GLSL_DOPPLER_GAIN_NOISE}
 
@@ -710,6 +831,10 @@ void main() {
   int si = int(gl_FragCoord.x);
   int li = int(gl_FragCoord.y);
 
+  if (si > uBoxBounds.z) {
+    outDisplay = vec4(0.0);
+    return;
+  }
   vec4 c = texelFetch(uShade, ivec2(si, li), 0);
   float centerClass = sign(texelFetch(uCorr, ivec2(si, li), 0).a);
   bool isClutter = centerClass < 0.0;
@@ -836,11 +961,11 @@ void main() {
   float varSmooth = bW > 1e-6 ? (bVar / bW) : c.b;
   float varLamBase = mix(c.b, varSmooth, min(1.0, sm * 0.85));
   float varLaminarClean =
-    varLamBase * (1.0 - sm * ST_LAMINAR_VAR_CLEANUP * laminarFactor * clamp(1.0 - varSmooth / 0.25, 0.0, 1.0));
+    varLamBase * (1.0 - sm * ST_LAMINAR_VAR_CLEANUP * laminarFactor * clamp(1.0 - varSmooth / 0.42, 0.0, 1.0));
 
   float turbConfirm = smoothstep(0.18, 0.45, varLocal);
   float varTurb = clamp(
-    max(varSmooth, c.b * 0.88 + varSmooth * 0.12) +
+    c.b + (varSmooth - c.b) * sm * 0.3 +
       sm * ST_TURB_VAR_BOOST * turbConfirm * (1.0 - spatialCoherence),
     0.0,
     1.0

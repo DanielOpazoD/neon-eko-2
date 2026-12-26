@@ -2,6 +2,7 @@ import { Tissue } from '@/simulator/anatomy/tissue';
 import {
   COLOR_GAIN_MAX_DB,
   colorBloomSamples,
+  colorBloodPower,
   colorDepthSnrFactor,
   colorPowerHeadroom,
   DOPPLER_SHADOW_TRANSMISSION,
@@ -16,7 +17,6 @@ import {
 } from '@/simulator/doppler/flow-primitives/flowField';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import {
-  attenuationFrequencyMHz,
   elementPhaseK,
   steeringGain,
 } from '@/simulator/renderer/acoustic/acoustics';
@@ -80,7 +80,7 @@ export function sampleCmmLineVelocity(
     frequencyMHz: ctx.input.settings.frequencyMHz,
     harmonics: ctx.input.settings.harmonics,
   };
-  const attenFreqMHz = attenuationFrequencyMHz(acq.frequencyMHz, acq.harmonics);
+  const attenFreqMHz = acq.frequencyMHz;
   const steerK = elementPhaseK(acq.frequencyMHz);
   const steerG = steeringGain(Math.fround(sn), steerK, steerK);
   const steerPow = steerG * steerG;
@@ -89,9 +89,10 @@ export function sampleCmmLineVelocity(
     const r = (si + 0.5) * dr;
     tissue[si] = lineTi[li]!;
     const rel = relativeTransmission(lineTr[li] ?? 0, r, acq);
+    const echoPower = tissue[si] === Tissue.Blood ? colorBloodPower(rel, r) : Math.min(1, rel * rel);
     relTrans[si] =
       rel >= DOPPLER_SHADOW_TRANSMISSION
-        ? Math.min(1, rel) * colorDepthSnrFactor(r, attenFreqMHz) * steerPow
+        ? echoPower * colorDepthSnrFactor(r, attenFreqMHz) * steerPow
         : 0;
     powerHeadroom[si] = colorPowerHeadroom(rel, r, attenFreqMHz);
   }

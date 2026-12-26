@@ -536,6 +536,7 @@ function integrateTrElevationSlice(
   const w2 = (isRa ? MR_ELEV_LA_W2 : TR_ELEV_RV_W2) * zScale;
   const pisaRMaxSq = trPisaRMax * trPisaRMax;
   const pisaK = trQ / (200 * Math.PI);
+  const nearDiskSq = 4 * pisaK / trV; // 2 rVc², the transition in sampleTrFlow
   const tmp = MR_ELEV_TMP;
 
   for (let k = 0; k < 2; k++) {
@@ -564,8 +565,9 @@ function integrateTrElevationSlice(
           mask = FLOW_MASK_TR_JET;
         } else {
           const de2 = dex * dex + dey * dey + dez * dez;
-          if (de2 >= pisaRMaxSq || de2 <= 0.0025) continue;
-          const vPisaCap = w * Math.min(0.85 * trV, pisaK / de2);
+          if (de2 >= pisaRMaxSq) continue;
+          // The central convergence disk reaches the full VC velocity.
+          const vPisaCap = de2 < nearDiskSq ? maxV : w * pisaK / de2;
           if (vPisaCap * vPisaCap <= bestSpeedSq || vPisaCap <= 0.03 * w) continue;
           mask = FLOW_MASK_TR_PISA;
         }
@@ -1005,7 +1007,7 @@ export class ColorFieldDriver {
     this.rawFlowHasNeighbors = false;
   }
 
-  /** Build the per-geometry key (probe, ROI box, frequency/harmonics, polar grid) for GPU raw-flow reuse. */
+  /** Build the per-geometry key (probe, ROI box, fundamental frequency, polar grid) for GPU raw-flow reuse. */
   private geometryKey(ctx: ColorUpdateContext): string {
     return colorGeometryKey(
       ctx.probe,
@@ -1177,6 +1179,7 @@ export class ColorFieldDriver {
       spec,
       amplitude: trans,
       transmission: trans,
+      dopplerTransmission: trans,
       structure: cf.structure,
       tissue: cf.colorTissue,
       segment: cf.segment,

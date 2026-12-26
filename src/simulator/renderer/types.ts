@@ -106,7 +106,7 @@ export interface PolarFrame {
   structure: Uint8Array;
   /** Per-sample two-way B-mode transmission, including the mineral loss at the imaging frequency. */
   transmission: Float32Array;
-  /** Same soft-tissue calibration as transmission, with the mineral path evaluated at the Doppler fundamental. */
+  /** Independent fundamental two-way amplitude T11, including soft tissue, refraction, contact and mineral. */
   dopplerTransmission?: Float32Array;
   /** Per-sample tissue class. */
   tissue: Uint8Array;

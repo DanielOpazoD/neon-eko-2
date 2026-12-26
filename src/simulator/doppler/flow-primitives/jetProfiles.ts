@@ -151,6 +151,19 @@ export function lvotApexBlend(stationCm: number, radial: number): number {
     (1 - smoothstep(0.4, 0.8, radial))
   );
 }
+
+/**
+ * In an unobstructed tract the turn is distributed along the streamlines.
+ * The centre follows the valve axis through the cusps; neighbouring streamlines
+ * keep some of the incoming apical momentum as far as the sinuses. A turn
+ * completed simultaneously across the full section causes a transverse
+ * velocity trough at the annulus. Leave the wall-aligned layer unchanged.
+ */
+export function openTractApexBlend(stationCm: number, radial: number): number {
+  const turn = fadeOut(stationCm, -0.85, 0.28);
+  const delayed = 0.7 * smoothstep(0, 0.13, radial) * fadeOut(stationCm, 0.45, 1.6);
+  return (turn + delayed * (1 - turn)) * fadeOut(radial, 0.5, 0.8);
+}
 /** Longitudinal extent of the dynamic SAM convergence. Upstream the open conduit
  * carries stroke volume; at the obstruction its effective area sets the CW peak. */
 export function samAreaLossAt(peakLoss: number, stationCm: number): number {
@@ -346,7 +359,11 @@ export function inflowJet(
     const ripple = 0.6 * Math.sin(2.4 * zr - ph2 + 2 * phi) + 0.4 * Math.cos(3.8 * zr - 2 * ph2 - 3 * phi + 0.8);
     rHalf *= 1 + 0.08 * edgeW * ripple;
   }
-  const shearS = tipU > 0 ? zr * (1 - 0.62 * tipU) : zr;
+  // The stenotic jet is confined between the leaflets until it reaches tip speed.
+  // Growing its free shear layer from the annulus attenuated an off-axis tip sample
+  // more than the downstream jet, advancing the 50% propagation contour in CMM.
+  const development = isStenoticAv ? smoothstep(0.65, INFLOW_CORE_CM + 1.2, zr) : 1;
+  const shearS = zr * development * (1 - 0.62 * tipU);
   const jetShear = isStenoticAv ? MS_INFLOW_SHEAR : SLOW_SHEAR;
   if (rho >= jetReach(rHalf, shearS, jetShear)) return;
   const q = inflowFlow(tables, phase, Math.hypot(zr, rho), waveCmps, table, maxFadePhase);
@@ -359,8 +376,10 @@ export function inflowJet(
   const msCoreFall = isStenoticAv
     ? 0.72 * smoothstep(INFLOW_CORE_CM * 0.6, INFLOW_CORE_CM + 2.2, zr)
     : 0;
+  // A developed mixing layer rounds the plug core toward a quadratic profile,
+  // without changing the centreline velocity or enlarging the distal rim.
   const radialCore = isStenoticAv
-    ? 1 / (1 + msCoreFall * rNorm2 * rNorm2 + 1.5 * tipU * rNorm2)
+    ? 1 / (1 + msCoreFall * rNorm2 * (rNorm2 + Math.max(0, 1 - rNorm2) ** 2) + 1.5 * tipU * rNorm2)
     : 1 / (1 + distalTaper * rNorm2 * rNorm2);
   const annulusAccel = 0.76 + 0.24 * smoothstep(0, 0.65, zr);
   out.vz +=

@@ -17,7 +17,7 @@ import { glslMirrors } from './gpu/shaderMirrors';
 import { beamMarch } from './procedural/beamMarch';
 import { scenePhysicsFor } from './scenePhysics';
 import {
-  DOPPLER_DELTA_MAX, encodeTransmission, packedDopplerCode, STRUCTURE_STRIDE, TISSUE_STRIDE,
+  DOPPLER_DELTA_MAX, DOPPLER_ESCAPE, encodeTransmission, packedDopplerCode, STRUCTURE_STRIDE, TISSUE_STRIDE,
 } from './transmissionCode';
 import { DEFAULT_ACQUISITION, type Scene } from './types';
 
@@ -115,15 +115,16 @@ describe('R116 Wave 21 · mineral occupancy, propagation and aperture', () => {
 
   it('round-trips both log transmissions and all anatomical IDs in the existing GPU readback', () => {
     assert.ok(Structure.PericardialFat < STRUCTURE_STRIDE && Tissue.Chordae < TISSUE_STRIDE);
-    for (let delta = 0; delta <= DOPPLER_DELTA_MAX; delta++) {
+    for (let bank = 0; bank <= DOPPLER_ESCAPE; bank++) {
+      const delta = bank <= DOPPLER_DELTA_MAX ? bank : DOPPLER_DELTA_MAX - bank;
       for (let st = 0; st <= Structure.PericardialFat; st++) {
         for (let ti = 0; ti <= Tissue.Chordae; ti++) {
-          const x = st + (delta & 3) * STRUCTURE_STRIDE;
-          const y = ti + (delta >> 2) * TISSUE_STRIDE;
+          const x = st + (bank & 3) * STRUCTURE_STRIDE;
+          const y = ti + (bank >> 2) * TISSUE_STRIDE;
           assert.ok(x < 256 && y < 256);
           assert.equal(x % STRUCTURE_STRIDE, st);
           assert.equal(y % TISSUE_STRIDE, ti);
-          assert.equal(packedDopplerCode(x, y, 255), 255 - delta);
+          assert.equal(packedDopplerCode(x, y, 128), bank === DOPPLER_ESCAPE ? -1 : 128 - delta);
         }
       }
     }
@@ -162,12 +163,17 @@ describe('R116 Wave 21 · mineral occupancy, propagation and aperture', () => {
     it(`isolates severe AS excess attenuation throughout ejection and in diastole in ${view}`, () => {
       for (const phase of [0.22, 0.25, 0.28, 0.95]) {
         const { rays, medianDb, cells, on, off } = calcificShadowControl(AS, view, phase);
-        // Compare identical distal cells. At the fundamental the pressure loss is lower
-        // than in THI, but must still follow the same deposits through the entire frame.
+        // Compare identical distal cells against a separate f0 acquisition. The wider
+        // fundamental slice does not generally intercept the same fraction as THI.
+        const ref = calcificShadowControl(AS, view, phase, {}, false);
+        assert.deepEqual(on.frame.dopplerTransmission, ref.on.frame.dopplerTransmission);
+        assert.deepEqual(off.frame.dopplerTransmission, ref.off.frame.dopplerTransmission);
         const bMode = median(cells.map(c => c.deltaDb));
         const fundamental = median(cells.map(({ i }) =>
           lossDb(on.frame.dopplerTransmission![i]! / off.frame.dopplerTransmission![i]!)));
-        assert.ok(fundamental >= bMode / HARMONIC_ATTEN_FACTOR - 1e-4 && fundamental < bMode,
+        const expected = median(cells.map(({ i }) =>
+          lossDb(ref.on.frame.transmission[i]! / ref.off.frame.transmission[i]!)));
+        assert.ok(Math.abs(fundamental - expected) < 1e-4 && fundamental > 0 && fundamental < bMode,
           `φ=${phase}: Doppler ${fundamental} dB vs THI ${bMode} dB`);
         assert.ok(rays.length >= 12 && medianDb >= 6, `φ=${phase}: ${medianDb} dB on ${rays.length} rays`);
       }
@@ -208,7 +214,9 @@ describe('R116 Wave 21 · mineral occupancy, propagation and aperture', () => {
       const { on, off, medianDb } = calcificShadowControl(NORMAL, view, phase);
       assert.equal(medianDb, 0);
       assert.deepEqual(on.frame.transmission, off.frame.transmission);
-      assert.deepEqual(on.frame.dopplerTransmission, on.frame.transmission);
+      assert.deepEqual(on.frame.dopplerTransmission, off.frame.dopplerTransmission);
+      const ref = calcificShadowControl(NORMAL, view, phase, {}, false);
+      assert.deepEqual(on.frame.dopplerTransmission, ref.on.frame.dopplerTransmission);
       assert.deepEqual(on.u8, off.u8);
     }
   });

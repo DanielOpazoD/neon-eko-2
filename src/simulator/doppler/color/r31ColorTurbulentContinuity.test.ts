@@ -19,7 +19,6 @@ import {
 } from '@/simulator/doppler/flow-primitives/regurgitantJets';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import {
-  attenuationFrequencyMHz,
   elementPhaseK,
   glslFloat,
   steeringGain,
@@ -44,6 +43,7 @@ import {
   colorBloomSamples,
   colorBoxForView,
   colorDepthSnrFactor,
+  colorBloodPower,
   DEFAULT_COLOR,
   DOPPLER_SHADOW_TRANSMISSION,
   relativeTransmission,
@@ -331,7 +331,7 @@ function compareBeforeAfter(
   const cellClass = new Float32Array(nBox);
   const half = spec.sectorRad / 2;
   const steerK = elementPhaseK(acq.frequencyMHz);
-  const attenFreqMHz = attenuationFrequencyMHz(acq.frequencyMHz, acq.harmonics);
+  const attenFreqMHz = acq.frequencyMHz;
 
   for (let li = bnd.liMin; li <= bnd.liMax; li++) {
     const gs = steeringGain(
@@ -345,7 +345,7 @@ function compareBeforeAfter(
       const g = (li - bnd.liMin) * nS + (si - bnd.siMin);
       const tissue = frame.tissue[idx]!;
       const r = ((si + 0.5) / spec.samples) * spec.depthCm;
-      const relTrans = relativeTransmission(frame.transmission[idx] ?? 0, r, acq);
+      const relTrans = relativeTransmission(frame.dopplerTransmission![idx] ?? 0, r, acq);
       if (relTrans < DOPPLER_SHADOW_TRANSMISSION) continue;
       const depthSnr = colorDepthSnrFactor(r, attenFreqMHz);
       let isBlood = tissue === Tissue.Blood;
@@ -365,14 +365,14 @@ function compareBeforeAfter(
       if (isBlood && raw[g * 4 + 2]! >= 0.5) {
         cellV[g] = color.invert ? -raw[g * 4]! : raw[g * 4]!;
         cellSigmaV[g] = raw[g * 4 + 1]!;
-        cellRel[g] = Math.min(1, relTrans) * depthSnr * steerPow;
+        cellRel[g] = colorBloodPower(relTrans, r) * depthSnr * steerPow;
         bloodMask[g] = 1;
         cellClass[g] = 1;
       } else if (isClutter && Math.abs(raw[g * 4 + 3]!) > 1e-4) {
         const clutterPow = tissue === Tissue.Valve ? VALVE_CLUTTER_RATIO_POW : CLUTTER_BLOOD_RATIO_POW;
         cellV[g] = color.invert ? -raw[g * 4 + 3]! : raw[g * 4 + 3]!;
         cellSigmaV[g] = CLUTTER_SIGMA_V_MPS;
-        cellRel[g] = Math.min(1, relTrans) * depthSnr * clutterPow * steerPow;
+        cellRel[g] = Math.min(1, relTrans * relTrans) * depthSnr * clutterPow * steerPow;
         bloodMask[g] = 0;
         cellClass[g] = 0.5;
       }
@@ -470,7 +470,7 @@ function compareBeforeAfter(
         const idx = li * spec.samples + si;
         if (!Number.isNaN(beforeVel[idx]!) || frame.tissue[idx] === Tissue.Blood) continue;
         const r = ((si + 0.5) / spec.samples) * spec.depthCm;
-        const relTrans = relativeTransmission(frame.transmission[idx] ?? 0, r, acq);
+        const relTrans = relativeTransmission(frame.dopplerTransmission![idx] ?? 0, r, acq);
         if (relTrans < DOPPLER_SHADOW_TRANSMISSION) continue;
         if (!colorGainNoiseAt(li, si, noiseShare, { realization: 0, seed: caseDef.seed }, cell)) continue;
         beforeVel[idx] = color.baselineShiftMps + (color.scaleMps * cell.phase) / Math.PI;
@@ -507,7 +507,7 @@ function compareBeforeAfter(
       const g = (li - bnd.liMin) * nS + (si - bnd.siMin);
       const tissue = frame.tissue[idx]!;
       const r = (si + 0.5) * dr;
-      const relTrans = relativeTransmission(frame.transmission[idx] ?? 0, r, acq);
+      const relTrans = relativeTransmission(frame.dopplerTransmission![idx] ?? 0, r, acq);
       const colB = Number.isFinite(beforeVel[idx]!);
       const colA = Number.isFinite(afterVel[idx]!);
       if (relTrans < DOPPLER_SHADOW_TRANSMISSION) {

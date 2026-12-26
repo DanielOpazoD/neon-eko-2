@@ -15,7 +15,7 @@ export const COLOR_NOISE_GAIN_FULL_DB = 20;
 export const COLOR_NOISE_MAX_SHARE = 0.3;
 /** Least normalized variance of a noise cell: noise has no coherent Doppler phase, so it carries the variance tag. */
 export const COLOR_NOISE_MIN_VARIANCE = 0.6;
-/** First of the noise's three hash streams within an update's 64 (the packets of kasaiEstimate use 0–41). */
+/** First of the noise's three hash streams within an update's 64 (the packets of kasaiEstimate use 0–43). */
 export const COLOR_NOISE_STREAM = 48;
 
 function smoothstep(edge0: number, edge1: number, x: number): number {

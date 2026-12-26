@@ -25,6 +25,7 @@ export function calcificShadowControl(
   viewId: string,
   phase: number,
   maneuver: Partial<Pick<ProbeControl, 'tiltDeg' | 'rotationDeg' | 'rockDeg'>> = {},
+  harmonics = DEFAULT_ACQUISITION.harmonics,
 ) {
   const c = loadCaseById(caseId);
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
@@ -36,7 +37,7 @@ export function calcificShadowControl(
     rotationDeg: control.rotationDeg + (maneuver.rotationDeg ?? 0),
     rockDeg: control.rockDeg + (maneuver.rockDeg ?? 0),
   }));
-  const acq = { ...DEFAULT_ACQUISITION, persistence: 0 };
+  const acq = { ...DEFAULT_ACQUISITION, harmonics, persistence: 0 };
   const spec = polarSpecFor(acq, 'high');
   const scene = { heart, heartPose, thorax, physics: scenePhysicsFor(c, acq) };
   const mac = caseId === 'hfpef-concentric-lvh';
