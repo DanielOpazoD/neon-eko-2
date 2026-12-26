@@ -24,6 +24,7 @@ import {
   sampleFlow,
   sampleLeafletVelocity,
   sampleTissueVelocity,
+  trRegurgitantOrigin,
   type FlowSample,
 } from '@/simulator/doppler/flow-primitives/flowField';
 import { allocPolarFrame, type PolarFrameSpec } from '@/simulator/renderer/types';
@@ -1714,9 +1715,7 @@ test('TR PISA obeys 3D radial hemispheric continuity Q = 2·π·r²·v and jet c
   const flow = buildFlowParams(phCase, models.heart, models.tables, models.thorax);
   const phase = 0.22;
   const hp = computeHeartPose(models.heart, cycleStateAt(models.tables, phase, flow.flowPeaks));
-  const ox = flow.tvCenter.x;
-  const oy = flow.tvCenter.y;
-  const oz = flow.tvCenter.z + hp.tvZ + 0.3;
+  const { x: ox, y: oy, z: oz } = trRegurgitantOrigin(flow, hp);
   const vmax = sampleTable(models.tables.trVelocityMps, phase);
   const qTr = vmax * 100 * flow.trEroCm2!;
 

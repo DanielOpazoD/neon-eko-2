@@ -322,14 +322,18 @@ export const AV_GRAZING_DIFFUSE_BOOST = 2.0;
 // Open mitral leaflets form an axial funnel in PSAX-MV (diastole) where the beam grazes the anterior
 // belly nearly tangentially; closed steeply billowing prolapsing (MVP), SAM, and curved basal posterior
 // segments also turn oblique to the beam and retain fibrous grazing diffuse return (central plane only).
-export const MV_GRAZING_DIFFUSE_BOOST = 1.65;
+export const MV_GRAZING_DIFFUSE_BOOST = 1.95;
 export const MV_CLOSED_GRAZING_FLOOR = 0.55;
+// Smooth diffuse attenuation applied to the thinner open non-calcified posterior mitral leaflet so
+// normal PSAX-MV highlights the anterior leaflet crescent over the delicate posterior arc without
+// affecting closed MVP prolapse or calcified rheumatic MS.
+export const MV_POST_OPEN_ATTEN = 0.04;
 // Closed aortic coaptation lunules retain grazing diffuse visibility (`g²`) so the two 30°-oblique arms of
 // the Mercedes-Benz Y match the horizontal arm in PSAX-AV end-diastole without brightening PLAX (|n·d| ≈ 0.95) or systole.
 export const AV_CLOSED_GRAZING_FLOOR = 0.34;
 // Delicate tricuspid and pulmonary leaflets retain grazing diffuse backscatter after removing septal warp inflation.
-export const TV_GRAZING_DIFFUSE_BOOST = 0.3;
-export const PV_GRAZING_DIFFUSE_BOOST = 1.45;
+export const TV_GRAZING_DIFFUSE_BOOST = 2.45;
+export const PV_GRAZING_DIFFUSE_BOOST = 2.05;
 /** Coherent (specular) echo at the interface sample: two-regime Kirchhoff/Beckmann law × partition-of-unity tent. */
 export const SPECULAR_GAIN = 1.0;
 /** Harmonic imaging factor on the specular echo. */
@@ -918,7 +922,10 @@ export const CORD_CM = 0.09;
  */
 export function cordWeight(axisDotPlane: number, sliceHalfWidthCm: number): number {
   const inPlane = Math.sqrt(Math.max(0, 1 - axisDotPlane * axisDotPlane));
-  return CORD_CM / (CORD_CM + 2 * sliceHalfWidthCm * inPlane);
+  // Finite lateral-beam dilution prevents blazing orphan white dots when a thin chord pierces
+  // a short-axis plane perpendicularly (axisDotPlane -> 1), while keeping in-plane filaments exact.
+  const effPlane = Math.max(inPlane, 0.85);
+  return CORD_CM / (CORD_CM + 2 * sliceHalfWidthCm * effPlane);
 }
 /**
  * Alignment of a cord's interface echo with the beam: a cylinder reflects back along its surface normal, which is
@@ -1419,6 +1426,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   AV_CLOSED_GRAZING_FLOOR,
   MV_GRAZING_DIFFUSE_BOOST,
   MV_CLOSED_GRAZING_FLOOR,
+  MV_POST_OPEN_ATTEN,
   TV_GRAZING_DIFFUSE_BOOST,
   PV_GRAZING_DIFFUSE_BOOST,
   HETERO_OFFSET,

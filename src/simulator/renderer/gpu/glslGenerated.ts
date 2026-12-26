@@ -316,7 +316,7 @@ float mitralAnnulusCalcium(float calc, float basal, float mural, float uNorm) {
   float arc = t * t * (3.0 - 2.0 * t);
   float macScale = min(1.0, calc / 0.3);
   float nod = 0.72 + 0.28 * cos(3.2 * uNorm + 1.25);
-  return min(0.82, base + 0.62 * sqrt(macScale) * arc * nod);
+  return min(0.85, base + 0.68 * sqrt(macScale) * arc * nod);
 }
 // src/simulator/anatomy/aorticValve.ts: aorticStiffness
 float aorticStiffness(float thickness) {
@@ -591,7 +591,8 @@ float coaptationWeight(float thickness, float elevation, float normalElevation, 
 // src/simulator/renderer/acoustic/acoustics.ts: cordWeight
 float cordWeight(float axisDotPlane, float sliceHalfWidthCm) {
   float inPlane = sqrt(max(0.0, 1.0 - axisDotPlane * axisDotPlane));
-  return CORD_CM / (CORD_CM + 2.0 * sliceHalfWidthCm * inPlane);
+  float effPlane = max(inPlane, 0.85);
+  return CORD_CM / (CORD_CM + 2.0 * sliceHalfWidthCm * effPlane);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: cordAlignment
 float cordAlignment(float axisDotBeam) {
@@ -680,6 +681,23 @@ float mitralHalfThickness(float thickness, float frac, float w) {
   float u = clamp((f - 0.58) / 0.42, 0.0, 1.0);
   float profile = 0.52 + 0.2 * h * h + 0.58 * u * u * (3.1 - 2.1 * u);
   return (thickness * profile * 0.5 + 0.032) * (0.4 + 0.6 * w);
+}
+// src/simulator/anatomy/mitralValve.ts: mitralTipFeatherScale
+float mitralTipFeatherScale(float thickness, float frac) {
+  float f = clamp(frac, 0.0, 1.0);
+  float thickNorm = clamp((thickness - 0.14) / 0.08, 0.0, 1.0);
+  float e = clamp((f - 0.93) / 0.07, 0.0, 1.0);
+  return 1.0 - 0.24 * (1.0 - thickNorm) * e * e * (3.0 - 2.0 * e);
+}
+// src/simulator/anatomy/mitralValve.ts: mitralCommissuralFusionCm
+float mitralCommissuralFusionCm(float thickness, float q, float open) {
+  if (thickness < 0.2 || open <= 0.1) return 0.0;
+  float aq = abs(q);
+  float s = (aq - 0.83) / 0.15;
+  float lobe = max(0.0, 1.0 - s * s);
+  float tOpen = min(1.0, (open - 0.1) / 0.3);
+  float tThick = min(1.0, (thickness - 0.2) / 0.04);
+  return 0.062 * tThick * tOpen * lobe * lobe;
 }
 // src/simulator/anatomy/aorticValve.ts: cuspHalfThickness
 float cuspHalfThickness(float thickness, float frac, float w, float aq) {

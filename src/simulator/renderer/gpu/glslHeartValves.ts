@@ -284,7 +284,9 @@ float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletO
   fracOut = bestFrac;
   leafletOut = bestLeaflet;
   qOut = bestQ;
-  float halfWidth = mitralHalfThickness(MVL_T, bestFrac, bestW);
+  float halfWidth = mitralHalfThickness(MVL_T, bestFrac, bestW)
+    * (MVL_REF > 0.5 ? 1.0 : mitralTipFeatherScale(MVL_T, bestFrac))
+    + (MVL_REF > 0.5 ? 0.0 : mitralCommissuralFusionCm(MVL_T, bestQ, MVL_OPEN));
   if (best < halfWidth) {
     bool anterior = bestLeaflet == 0;
     float dv = v - (anterior ? MVL_A_FOCUS : MVL_P_FOCUS);

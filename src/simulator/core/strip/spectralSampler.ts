@@ -483,8 +483,9 @@ export function sampleSpectralColumn(
         const intoAtrium = trOrigin.z - hz;
         const rx = hx - trOrigin.x - hp.swingX;
         const ry = hy - trOrigin.y;
+        const maxAtrialReach = 1.25 + Math.max(0, trOrigin.z - trOrigin.annZ - 0.3);
         // Attribute the return to the resolved neck on the atrial side, before jet expansion.
-        if (intoAtrium >= 0 && intoAtrium <= 1.25 && rx * rx + ry * ry <= trCoreRadiusSq && power > 1e-5) {
+        if (intoAtrium >= 0 && intoAtrium <= maxAtrialReach && rx * rx + ry * ry <= trCoreRadiusSq && power > 1e-5) {
           const sign = axial >= 0 ? 0 : 1;
           const speed = Math.abs(axial);
           origins[CwSite.Tricuspid + sign] = Math.max(origins[CwSite.Tricuspid + sign]!, speed);

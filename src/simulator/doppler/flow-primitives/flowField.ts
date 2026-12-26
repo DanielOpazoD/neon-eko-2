@@ -326,10 +326,17 @@ export function trRegurgitantOrigin(
   hp: HeartPose,
 ): { x: number; y: number; z: number; annZ: number } {
   const annZ = p.tvCenter.z + hp.tvZ;
+  const tv = hp.valves?.tv;
+  // Lock the systolic TR vena contracta and RV PISA hemisphere directly onto the 2D tricuspid
+  // coaptation tip (`zones[0].prof[7]`, 0.30 cm normal -> ~0.84 cm in severe PH apical tenting).
+  const tentZ =
+    (p.trEroCm2 ?? 0) > 0 && tv && tv.closed > 0.5 && tv.zones.length > 0
+      ? (tv.zones[0]!.prof[7] ?? 0.3)
+      : 0.3;
   return {
     x: trRegurgitantOriginX(p, hp),
     y: p.tvCenter.y,
-    z: annZ + 0.3,
+    z: annZ + tentZ,
     annZ,
   };
 }
