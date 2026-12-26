@@ -123,14 +123,25 @@ export function buildStripCtx(a: BuildStripCtxArgs): StripCtx {
     moment: (timeS) => {
       const beat = a.beatHistory.at(timeS);
       const bc = beat.context;
-      const heartPose = a.poseCache.at(bc, beat.phase);
+      let cachedScene: Scene | undefined;
       return {
         phase: beat.phase,
+        rrS: beat.rrS,
         beatIndex: beat.beatIndex,
         tablesVersion: bc.tablesVersion,
         tables: bc.tables,
         flow: bc.flow,
-        scene: a.sceneAt(bc.heart, heartPose, bc.thorax, timeS),
+        get scene(): Scene {
+          if (!cachedScene) {
+            // Spectral synthesis can share the 256-bin table. Fast leaflet and annular
+            // motion in M-mode needs the true sub-bin phase, even across an R wave.
+            const heartPose = a.input.modality === 'm-mode' || a.input.modality === 'cmm'
+              ? computeHeartPose(bc.heart, cycleStateAt(bc.tables, beat.phase, bc.flow.flowPeaks))
+              : a.poseCache.at(bc, beat.phase);
+            cachedScene = a.sceneAt(bc.heart, heartPose, bc.thorax, timeS);
+          }
+          return cachedScene;
+        },
       };
     },
     scene: a.scene,

@@ -465,5 +465,6 @@ export function buildBeatTables(
     rvLongitudinal: annular.rvLongitudinal,
     rvLongitudinalVelocity: annular.rvLongitudinalVelocity,
     ivcCollapse: af?.ivcCollapse ?? null,
+    ivcBreath: af?.ivcBreath,
   };
 }

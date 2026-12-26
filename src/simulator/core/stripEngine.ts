@@ -47,10 +47,12 @@ import {
   type ResolvedAnatomicalMmode,
 } from './anatomicalMmode';
 import {
-  binsToTrace,
   buildRowMap,
-  columnSource,
-  MmodeLineCache,
+  MmodePulseCache,
+  MMODE_PRF_HZ,
+  MMODE_MAX_BRACKET_S,
+  mmodeMotionCm,
+  mmodeMotionLimitCm,
   mmodeLineSamples,
   mmodePhaseBins,
   mmodePulsesPerColumn,
@@ -79,8 +81,9 @@ import {
 } from './strip/stripPainter';
 import { handleStripRequest } from './strip/stripRequestHandler';
 import { StripTimeGrid } from './stripTimeGrid';
+import type { CineFrame } from './cineBuffer';
 import type { StripCoverage } from './stripCineBound';
-import { resolveFrozenColorSettings, stripAcquisitionKey } from './acquisitionKeys';
+import { patientKey, probeKey, resolveFrozenColorSettings, stripAcquisitionKey } from './acquisitionKeys';
 import { colorSignalPowerGain, dopplerSignalPowerGain } from './acousticOutputModes';
 
 /** Core services the strip engine reads per call (the core rebuilds it; mutable state lives on the engine). */
@@ -101,8 +104,10 @@ export interface StripCtx {
   polarFrame?: PolarFrame | null;
   /** Pose/spec/physics stamp of `polarFrame` so AMM never reads or caches against a stale 2D frame. */
   polarFrameKey?: string;
+  polarAcquisition?: CineFrame;
   moment(timeS: number): {
     phase: number;
+    rrS?: number;
     beatIndex: number;
     tablesVersion: number;
     tables: BeatTables;
@@ -137,31 +142,40 @@ function stripCalibrationKey(inp: SimInput, acquired: AcquiredStripCalibration):
 /**
  * Deterministic pose/spec/physics key identifying the 2D polar frame used by Anatomical M-Mode
  * for O(1) two-way shadowing & lung-curtain lookup. Shared by `SimulatorCore` and `StripEngine`
- * so a probe move or acquisition change can never poison `MmodeLineCache` with a stale 2D frame.
+ * to ensure shadowing and strip lines share the same unrounded geometry and physics.
  */
 export function polarFrameMatchKey(
   beam: BeamFrame,
   spec: PolarFrameSpec,
-  physics: Pick<ScenePhysics, 'frequencyMHz' | 'harmonics' | 'windowAttenuation'>,
+  physics: ScenePhysics,
   anatomy: string,
   modelVersion: number,
 ): string {
   const v3 = (v: { x: number; y: number; z: number }): string =>
-    `${v.x.toFixed(6)},${v.y.toFixed(6)},${v.z.toFixed(6)}`;
+    `${v.x},${v.y},${v.z}`;
   return [
     v3(beam.origin),
     v3(beam.forward),
     v3(beam.lateral),
     v3(beam.normal),
-    beam.contact.toFixed(4),
+    beam.contact,
     spec.lines,
     spec.samples,
     spec.depthCm,
-    spec.sectorRad.toFixed(6),
+    spec.sectorRad,
+    spec.elevationSamples,
     spec.focusCm,
     physics.frequencyMHz,
     physics.harmonics,
-    physics.windowAttenuation.toFixed(4),
+    physics.windowAttenuation,
+    physics.seed,
+    physics.beamWidth,
+    physics.sideLobe,
+    physics.spatialCompound,
+    physics.scatterElevationScale,
+    physics.clutterLevel,
+    physics.secLa,
+    physics.secLv,
     anatomy,
     modelVersion,
   ].join('|');
@@ -172,7 +186,7 @@ const NO_GREY_REMAP = { key: 'none', lut: null } as const;
 /**
  * Continuous-time, axially-bandlimited micro-decorrelation for M-mode envelope columns (`writeMmodeColumn`).
  *
- * Cached phase-bin M-mode lines repeat identically across beats and leave bright static/slow near-field
+ * Repeating anatomy and fixed scatterers leave bright static/slow near-field
  * walls (0.5–7 cm) with rigid horizontal "Venetian-blind" stripes because additive thermal receiver noise
  * (~NOISE_FLOOR) sits 40–60 dB below tissue echoes. This unit-mean log-normal modulation uses two
  * phase-staggered continuous-time lattice octaves (half-cell offset on `tFast` / `tSlow` to cancel
@@ -257,7 +271,7 @@ function copyInto<T extends Float32Array | Float64Array | Uint32Array | Uint8Cla
 /**
  * The strip machinery of the simulator: spectral (PW/CW/TDI) and M-mode/colour-M-mode columns, their displayed
  * image and the gate/auto-trace read-outs over them. Columns are written at their own instants (decision 115);
- * M-mode columns are formed from lines traced per phase bin (decision 84).
+ * M-mode uses physical acquisition instants and motion-limited interpolation.
  */
 export class StripEngine {
   private velocityRanges = new Float32Array(0);
@@ -300,8 +314,8 @@ export class StripEngine {
   private lineSt = new Uint8Array(0);
   private lineTr = new Float32Array(0);
   private lineTi = new Uint8Array(0);
-  /** M-mode (decision 84): traced lines per phase bin, line samples, and the strip columns' instants and bin spans. */
-  private mmode = new MmodeLineCache();
+  /** Live M-mode holds only the last, physically time-stamped pulse. */
+  private mmode = new MmodePulseCache();
   private mmodeSamples = 0;
   private mmodeAnatomical: ResolvedAnatomicalMmode | null = null;
   private ammSampleDepths = new Float64Array(0);
@@ -584,8 +598,8 @@ export class StripEngine {
 
   /**
    * The M-mode strip as stored (decision 84): grey levels indexed [sample × columns + column] over `samples` line samples,
-   * the cycle phase of each column, the phase bins between the two traced lines it was formed from (1 at full time
-   * resolution) and the head (next column to write). Null outside M-mode.
+   * the cycle phase and bracketing interval in columns (1 for a direct pulse), and the head (next column to write).
+   * `traced` counts direct pulses up to the nominal one-beat capacity `bins`. Null outside M-mode.
    */
   get mmodeStrip(): {
     samples: number;
@@ -817,11 +831,7 @@ export class StripEngine {
     }
   }
 
-  /**
-   * M-mode columns of this step (decision 84): every column that is due is drawn at its own instant.
-   * Lines are traced per phase bin for this probe pose, cursor and imaging settings, as many as the
-   * step's budget allows; a column is formed from the traced lines on each side of its instant.
-   */
+  /** Evaluate each cell at its own acquisition time, including the tail of the previous beat. */
   private advanceMmode(
     times: readonly number[],
     cps: number,
@@ -830,154 +840,87 @@ export class StripEngine {
     spec: PolarFrameSpec,
     ctx: StripCtx,
   ): void {
-    const n = times.length;
-    if (n <= 0) return;
+    if (!times.length) return;
     const inp = ctx.input;
     const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
     const cmm = inp.modality === 'cmm';
     const amm = this.mmodeAnatomical;
-    // Size phase bins from the case's nominal RR rather than beat-to-beat RR so AF variability never
-    // flips bin count between 128 and 256 and wipes the cache on R-waves.
-    const nominalRrS = 60 / Math.max(20, ctx.caseDef.rhythm.heartRateBpm);
-    const bins = mmodePhaseBins(cps, nominalRrS);
-    const ph = ctx.physics();
-    const v3 = (v: { x: number; y: number; z: number }): string =>
-      `${v.x.toFixed(6)},${v.y.toFixed(6)},${v.z.toFixed(6)}`;
-    // Omit ctx.tablesVersion from the cache key: per-bin versioning incrementally refreshes bins on
-    // each AF / free-breathing beat without clearing existing bins and causing half-cycle spans.
-    const expectedFrameKey = amm
-      ? polarFrameMatchKey(beam, spec, ph, inp.anatomy ?? 'analytic', ctx.modelVersion)
-      : '';
-    const polarMatched =
-      Boolean(ctx.polarFrame && ctx.polarFrame.transmission.length > 0) &&
-      (ctx.polarFrameKey === undefined || ctx.polarFrameKey === expectedFrameKey);
-    const polarForAmm = polarMatched ? ctx.polarFrame! : null;
-    const cursorKey = amm
-      ? `amm:${amm.p0.xCm.toFixed(3)},${amm.p0.yCm.toFixed(3)},${amm.p1.xCm.toFixed(3)},${amm.p1.yCm.toFixed(3)}:${polarMatched ? 1 : 0}`
-      : theta.toFixed(6);
+    const bins = mmodePhaseBins(cps, 60 / Math.max(20, ctx.caseDef.rhythm.heartRateBpm));
+    const frameKey = polarFrameMatchKey(beam, spec, ctx.physics(), inp.anatomy ?? 'analytic', ctx.modelVersion);
+    const cursor = amm
+      ? `amm:${amm.p0.xCm},${amm.p0.yCm},${amm.p1.xCm},${amm.p1.yCm}`
+      : theta;
     const key = [
-      v3(beam.origin),
-      v3(beam.forward),
-      v3(beam.lateral),
-      v3(beam.normal),
-      beam.contact.toFixed(4),
-      cursorKey,
-      spec.lines,
-      spec.samples,
-      spec.depthCm,
-      spec.sectorRad.toFixed(6),
-      spec.focusCm,
-      this.mmodeSamples,
-      ph.frequencyMHz,
-      ph.harmonics,
-      ph.clutterLevel.toFixed(4),
-      ph.windowAttenuation.toFixed(4),
-      (ph.beamWidth ?? 0).toFixed(4),
-      cmm,
-      inp.anatomy ?? 'analytic',
-      ctx.modelVersion,
+      frameKey, cursor, this.mmodeSamples, ctx.caseDef.id, probeKey(inp.probe),
+      patientKey(inp.patient), inp.modality, inp.imageFormation, cps,
     ].join('|');
     if (this.mmode.key !== key || this.mmode.bins !== bins) this.mmode.reset(key, bins);
-    const phases = new Float64Array(n);
-    const beatIndices = new Uint32Array(n);
-    const tablesVersions = new Uint32Array(n);
-    for (let i = 0; i < n; i++) {
-      const m = ctx.moment(times[i]!);
-      phases[i] = m.phase;
-      beatIndices[i] = m.beatIndex;
-      tablesVersions[i] = m.tablesVersion;
-    }
-    const budgetTraces =
-      this.mmode.traceMs > 0 ? Math.max(1, Math.floor(traceBudgetMs / this.mmode.traceMs)) : 4;
-    // During true cold-start (first ticks after cache reset), trace up to 4 missing bins per tick
-    // so Beat-1 never stalls at 1 bin/tick while still bounding total wall-clock work per step.
-    let coldMin = 0;
-    if (this.mmode.traceMs < 0) {
-      coldMin = 4;
-    } else if (this.mmode.filled < 16 && budgetTraces < 4) {
-      const seen = new Set<number>();
-      for (let i = 0; i < n; i++) {
-        const b0 = Math.floor((((phases[i]! % 1) + 1) % 1) * bins);
-        for (const b of [b0, (b0 + 1) % bins]) {
-          if (seen.has(b)) continue;
-          seen.add(b);
-          if (!this.mmode.get(b)) coldMin++;
-        }
-      }
-      if (coldMin > 4) coldMin = 4;
-    }
-    const maxTraces = Math.max(budgetTraces, coldMin);
-    const loopStart = performance.now();
-    const maxLoopMs = Math.max(traceBudgetMs, 16);
-    let tracedThisTick = 0;
-    for (const b of binsToTrace(this.mmode, phases, maxTraces, ctx.tablesVersion, tablesVersions)) {
-      const elapsed = performance.now() - loopStart;
-      if (tracedThisTick >= Math.max(1, coldMin) && elapsed >= maxLoopMs) break;
-      if (Number.isFinite(traceBudgetMs) && tracedThisTick > 0 && elapsed >= 120) break;
-      const t0 = performance.now();
-      this.mmode.set(
-        b,
-        this.traceMmodeLine(beam, spec, b, theta, cmm, ctx, polarForAmm),
-        ctx.tablesVersion,
-      );
-      this.mmode.measure(performance.now() - t0);
-      tracedThisTick++;
-    }
+
+    // The B acquisition supplies only transmission and the radial pleural return. Reject
+    // stale frames across pose, beat, model, or respiratory phase changes.
+    const polar = amm && ctx.polarFrameKey === frameKey ? ctx.polarFrame : null;
+    const acquired = ctx.polarAcquisition;
+    const breathing = inp.patient.respiration === 'free-breathing';
+    const due = times.map(timeS => {
+      const m = ctx.moment(timeS);
+      return {
+        timeS,
+        respiration: inp.patient.respiration,
+        phase: m.phase,
+        rrS: m.rrS,
+        beatIndex: m.beatIndex,
+        tablesVersion: m.tablesVersion,
+        tables: m.tables,
+        flow: m.flow,
+        get scene() {
+          return m.scene;
+        },
+      };
+    });
     const pulses = mmodePulsesPerColumn(cps);
-    for (let i = 0; i < n; i++) {
-      const src =
-        columnSource(this.mmode, phases[i]!, bins >> 2, tablesVersions[i]!) ??
-        columnSource(this.mmode, phases[i]!, bins >> 1, tablesVersions[i]!);
+    // CMM flow pulses and Infinity-budget calibration/verification trace every column directly;
+    // live grey M-mode, AMM, free-breathing and tamponade use motion- and budget-bounded bracketing.
+    const dense = cmm || traceBudgetMs === Infinity;
+    this.mmode.acquire(due, dense, m => {
+      const frame = polar && acquired && polar.amplitudeAvailable !== false &&
+        polar.timeS === acquired.timeS && acquired.scene.physics.timeS === acquired.timeS &&
+        acquired.acquisition.modelVersion === ctx.modelVersion && acquired.scene.heart === m.scene.heart &&
+        acquired.scene.imageFormation === m.scene.imageFormation && acquired.tables === m.tables &&
+        acquired.beatIndex === m.beatIndex && acquired.rrS === m.rrS &&
+        acquired.acquisition.tablesVersion === m.tablesVersion &&
+        acquired.acquisition.patient.respiration === inp.patient.respiration &&
+        Math.abs(acquired.timeS - m.timeS) <= MMODE_MAX_BRACKET_S &&
+        Math.abs(acquired.timeS - m.timeS - acquired.rrS * (acquired.phase - m.phase)) <= 1e-8 &&
+        (acquired.timeS === m.timeS || (!breathing && !ctx.heart.anatomy.pericardium.tamponade &&
+          mmodeMotionCm(acquired.scene.heartPose, m.scene.heartPose, ctx.heart.anatomy.ivc.diameterCm / 2)
+            <= mmodeMotionLimitCm(m.scene.physics)))
+        ? polar : null;
+      return this.traceMmodeLine(beam, spec, m, theta, cmm, ctx, frame);
+    }, (m, src) => {
       const col = this.stripHead % this.stripCols;
-      if (src) {
-        this.currentMmodeTimeS = times[i]!;
-        this.writeMmodeColumn(col, src, phases[i]!, pulses, spec, ctx);
-        this.stripSampleTime[col] = times[i]!;
-        this.stripBeatIndex[col] = beatIndices[i]!;
-        this.stripTablesVersion[col] = tablesVersions[i]!;
-      } else this.blankMmodeColumn(col);
-      this.headTimeS = times[i]!;
+      this.currentMmodeTimeS = m.timeS;
+      this.writeMmodeColumn(col, src, m.phase, pulses, spec, ctx);
+      this.stripSampleTime[col] = m.timeS;
+      this.stripBeatIndex[col] = m.beatIndex;
+      this.stripTablesVersion[col] = m.tablesVersion;
+      this.headTimeS = m.timeS;
       this.stripHead++;
       if (this.stripHead % this.stripCols === 0) this.keepSweep();
-    }
-  }
-
-  /**
-   * A due column with no traced line yet (the line cache refilling after a cursor or probe move) is written black, with no
-   * instant: skipping it left the column a sweep old under the head, with its old instant.
-   */
-  private blankMmodeColumn(col: number): void {
-    const cols = this.stripCols;
-    const strip = this.stripMmode!;
-    for (let s = 0; s < this.mmodeSamples; s++) strip[s * cols + col] = 0;
-    if (this.stripCmm) for (let s = 0, n = this.stripCmm.length / cols; s < n; s++) this.stripCmm[s * cols + col] = NaN;
-    if (this.stripCmmVar) for (let s = 0, n = this.stripCmmVar.length / cols; s < n; s++) this.stripCmmVar[s * cols + col] = 0;
-    if (this.stripCmmPow) for (let s = 0, n = this.stripCmmPow.length / cols; s < n; s++) this.stripCmmPow[s * cols + col] = 0;
-    this.stripSampleTime[col] = 0;
-    this.stripBeatIndex[col] = 0;
-    this.stripTablesVersion[col] = 0;
-    this.stripSpan[col] = 0;
-    if (this.stripRgba && this.rowMap) {
-      const o = this.rowMap.rows;
-      for (let y = 0; y < o; y++) {
-        const k = (y * cols + col) * 4;
-        this.stripRgba[k] = this.stripRgba[k + 1] = this.stripRgba[k + 2] = 0;
-        this.stripRgba[k + 3] = 255;
-      }
-    }
+    }, traceBudgetMs);
   }
 
   /** Trace the M-mode line at `phase`: the fine line envelope and, in colour M-mode, the axial flow velocity. */
   private traceMmodeLine(
     beam: BeamFrame,
     spec: PolarFrameSpec,
-    bin: number,
+    moment: ReturnType<StripCtx['moment']> & { timeS: number },
     theta: number,
     cmm: boolean,
     ctx: StripCtx,
     polarForAmm: PolarFrame | null,
   ): MmodeLine {
-    const phase = bin / this.mmode.bins;
+    const { phase, scene, timeS } = moment;
+    const pulse = Math.round(timeS * MMODE_PRF_HZ);
     const S = this.mmodeSamples;
     if (this.lineAmp.length !== S) {
       this.lineAmp = new Float32Array(S);
@@ -985,10 +928,6 @@ export class StripEngine {
       this.lineTr = new Float32Array(S);
       this.lineTi = new Uint8Array(S);
     }
-    // Cache fills may visit phases in any order. A closed beat samples its
-    // material residual at the requested knot, independent of fill timing.
-    const phaseScene = ctx.scene(phase);
-    const scene = { ...phaseScene, physics: { ...phaseScene.physics, closedBeat: true } };
     const amm = !cmm ? this.mmodeAnatomical : null;
     if (amm) {
       ctx.procedural.renderAnatomicalMmodeLine(
@@ -998,7 +937,7 @@ export class StripEngine {
         S,
         amm.p0,
         amm.p1,
-        bin,
+        pulse,
         polarForAmm,
         this.lineAmp,
         this.lineSt,
@@ -1012,7 +951,7 @@ export class StripEngine {
         spec,
         S,
         theta,
-        bin,
+        pulse,
         this.lineAmp,
         this.lineSt,
         this.lineTr,
@@ -1030,7 +969,7 @@ export class StripEngine {
           this.lineSt,
           this.lineTr,
           this.lineTi,
-          ctx,
+          { ...ctx, heart: scene.heart, tables: moment.tables, flow: moment.flow },
           this.flowSample,
         )
       : null;

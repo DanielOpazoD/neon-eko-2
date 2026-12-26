@@ -32,9 +32,12 @@ export function buildChainedBeatTables(
   let mitralEFactor = 1;
   let tricuspidEFactor = 1;
   let ivcCollapse: [number, number] | undefined;
+  let ivcBreath: BeatTables['ivcBreath'];
   if (breathing) {
     const start = timeS - beat.timeInBeatS;
     const k = caseDef.anatomy.ivc.collapsePct / 100;
+    ivcBreath = { startS: start, maxCollapse: k };
+    // Systemic venous flow still uses the beat's mean endpoint collapse.
     ivcCollapse = [k * respiratoryDepth(start), k * respiratoryDepth(start + beat.rrS)];
     const opening =
       timeS -
@@ -64,6 +67,7 @@ export function buildChainedBeatTables(
       mitralEFactor,
       tricuspidEFactor,
       ivcCollapse,
+      ivcBreath,
     },
   });
 }

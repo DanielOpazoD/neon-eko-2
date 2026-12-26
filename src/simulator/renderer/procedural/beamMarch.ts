@@ -85,6 +85,7 @@ export interface LineContext {
   /** Set only for an M-mode line (decision 84). */
   line: {
     kernels: LineKernels;
+    quadrature?: 5 | 9;
     /** Beam axes (along, across in the scan plane, elevation) in torso and heart coordinates, 3 × 3 flattened. */
     torsoAxes: number[];
     heartAxes: number[];
