@@ -532,6 +532,8 @@ export function filteredScattererPower(
  */
 export interface LineKernels extends PsfKernels {
   samples: number;
+  /** Retain the 2D weights for the energy of repeated receive taps at a sector edge. */
+  reference: PsfKernels;
   /** Radial sample spacing (cm) of the reference 2D frame. */
   frameDr: number;
   incoherent: number;
@@ -636,6 +638,7 @@ export function buildLineKernels(
   return {
     key: lineKernelKey(frame, samples, frequencyMHz, harmonics, beamWidthBoost),
     samples,
+    reference: ref,
     frameDr: drFrame,
     axialRadius,
     axial,

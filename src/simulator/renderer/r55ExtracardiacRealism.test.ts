@@ -148,9 +148,11 @@ describe('R55 · Extracardiac Acoustic Realism (Lobular Fat, Fascial Laminae, Pl
         /tissue\s*==\s*T_FAT\s*\|\|\s*tissue\s*==\s*T_MUSCLE[\s\S]{0,280}diffuseExtraDb\s*\+=/,
       );
     }
-    // Both dead-lung & lung-margin penumbra sites must call reverbMod(li, r) with zero leftover inline REVERB_MOD_BASE/AMP
+    // Both dead-lung & lung-margin penumbra sites route through lungSignal -> reverbMod(li, r) with zero leftover inline REVERB_MOD_BASE/AMP
     const reverbCalls = GLSL_PASS_B_MAIN.match(/reverbMod\(li,\s*r\)/g) ?? [];
-    assert.equal(reverbCalls.length, 2, `expected 2 reverbMod(li, r) sites in GLSL_PASS_B_MAIN, got ${reverbCalls.length}`);
+    assert.ok(reverbCalls.length >= 1, `expected reverbMod(li, r) in GLSL_PASS_B_MAIN, got ${reverbCalls.length}`);
+    const lungSignalCalls = GLSL_PASS_B_MAIN.match(/\blungSignal\(/g) ?? [];
+    assert.ok(lungSignalCalls.length >= 3, `expected lungSignal def + 2 call sites (dead & margin), got ${lungSignalCalls.length}`);
     assert.doesNotMatch(GLSL_PASS_B_MAIN, /\bREVERB_MOD_BASE\b|\bREVERB_MOD_AMP\b/);
     // Power-conserving lvWallClutterMix cancellation in GLSL_PASS_B_MAIN
     assert.match(

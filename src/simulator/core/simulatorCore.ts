@@ -558,7 +558,8 @@ export class SimulatorCore {
     const curFrameKey = ammActive
       ? polarFrameMatchKey(beam, spec, this.physics(), inp.anatomy ?? 'analytic', this.modelVersion)
       : '';
-    const needAmmFrame = ammActive && (!this.frame || this.framePoseKey !== curFrameKey);
+    const needAmmFrame = ammActive &&
+      (!this.frame || this.frame.amplitudeAvailable === false || this.framePoseKey !== curFrameKey);
     this.frameAccumulator += dt;
     const frameInterval = 1 / fps;
     this.frameIntervalS = frameInterval;
@@ -1083,7 +1084,10 @@ export class SimulatorCore {
         phase,
         frame,
         hints,
-        { settings, state: this.consoleState, needSegments, mirror: this.artifacts.mirror },
+        {
+          settings, state: this.consoleState, needSegments, mirror: this.artifacts.mirror,
+          needAmplitude: this.input.modality === 'm-mode' && this.input.anatomicalMmode?.enabled,
+        },
         display,
       ) === true
     ) {
@@ -1091,6 +1095,7 @@ export class SimulatorCore {
       return true;
     }
     this.backend.render(scene, beam, spec, phase, frame, hints);
+    frame.amplitudeAvailable = true;
     const tc = performance.now();
     if (this.consoleState.gpuHistory) this.gpu?.restoreCpuHistory(this.consoleState, spec);
     // If GPU formation fell back to CPU (e.g. AtlasRenderer cache mode or mid-frame context loss),

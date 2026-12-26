@@ -1,3 +1,4 @@
+import { pleuralRayWeight } from '../acoustic/pleuralBoundary';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { PolarFrameSpec, Scene } from '../types';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
@@ -162,6 +163,10 @@ export function clutterLoss(transmission: number, soft: number, wall: number): n
   return wall < 0 ? Math.min(transmission, soft) : soft * wall;
 }
 
+/** Cache the finite set of aperture shapes. P and B use the same Gaussian on the GPU. */
+export const pleuralWeights = Array.from({ length: BEAM_ATTEN_MAX_LINES + 1 }, (_, half) =>
+  Float64Array.from({ length: half + 1 }, (_, offset) => pleuralRayWeight(offset, half)));
+
 /** Beam attenuation window half-width (lines) at depth `r`, widened by spatial compounding (mirrors GLSL_BEAM_WINDOW_FN). */
 export function beamWindowHalfLines(
   r: number,
@@ -194,7 +199,7 @@ function obliqueTransmission(
 
 /**
  * The march of the beam (decisions 144 and 299). Each line marches its own pencil, and the transmission a line's echo pays
- * at a depth is the arithmetic mean of those pencil transmissions over the aperture window (O(1) via prefix sums).
+ * at a depth is the mean of open pencils times the PSF-weighted open fraction.
  * Lung lines in the aperture window contribute zero transmission (air reflects ~99.9%), casting a physical penumbra on
  * adjacent cardiac tissue, while `lungShare` records the lung-covered aperture fraction (0..1) so pleural echoes and
  * reverberation taper smoothly across the beam width instead of ending on a one-line step.
@@ -230,6 +235,7 @@ export function beamMarch(
     fAtten: number;
   },
   harmonic?: { frequencyMHz: number; direct?: Float32Array },
+  pleura?: { range: Float32Array; path: Float32Array; wall: Float32Array },
 ): void {
   const { lines, samples } = spec;
   const n = lines * samples;
@@ -248,7 +254,13 @@ export function beamMarch(
     for (let si = 0; si < samples; si++) {
       const i = li * samples + si;
       const tis = ti[i]!;
-      if (tis === Tissue.None || tis === Tissue.Lung) continue;
+      if (tis === Tissue.Lung) {
+        // Pass L's exclusive pencil integral, including the crossed mineral.
+        // Neither receive apodization nor contact is a propagation loss per bounce.
+        if (pleura) pleura.path[li] = t * Math.exp(-mineralAttenNp(thicknessCm, mineral?.fAtten ?? 0));
+        break;
+      }
+      if (tis === Tissue.None) continue;
       tr[i] = t;
       // Same exclusive pencil prefix as GLSL pass L. Keep the access map
       // independent of how much harmonic energy the receive band selects.
@@ -308,6 +320,7 @@ export function beamMarch(
     const nearLines = Math.round(Math.atan(3 * slope) / dTheta);
     const farLines = Math.round(Math.atan(slope / 3) / dTheta);
     const K = beamWindowHalfLines(r, spec.focusCm, dTheta, spatialCompound);
+    const weights = pleuralWeights[K]!;
     let acc = 0;
     let firstMineral = lines, lastMineral = -1;
     let bodyCnt = 0;
@@ -370,11 +383,25 @@ export function beamMarch(
         b = Math.min(lines, li + K + 1);
       const nBody = countBody[b]! - countBody[a]!;
       const nLung = countLung[b]! - countLung[a]!;
-      if (lungShare) lungShare[i] = nBody > 0 ? nLung / nBody : t === Tissue.Lung ? 1 : 0;
-      if (t !== Tissue.Lung && nBody > 0) {
-        const axial = (prefix[b * samples + si]! - prefix[a * samples + si]!) / nBody;
+      // At a sample centre, the first hit and all deeper bins have r >= r_q.
+      // Only mixed apertures need a quadrature. Preserve open-path calibration.
+      let share = nLung > 0 ? 1 : 0;
+      if (nLung > 0 && nLung < nBody) {
+        let total = 0, covered = 0;
+        for (let q = a; q < b; q++) {
+          const kind = ti[q * samples + si]!;
+          if (kind === Tissue.None) continue;
+          const w = Math.fround(weights[Math.abs(q - li)]!);
+          total += w;
+          if (kind === Tissue.Lung) covered += w;
+        }
+        share = covered / total;
+      }
+      if (lungShare) lungShare[i] = share;
+      if (t !== Tissue.Lung && nBody > nLung) {
+        const axial = (prefix[b * samples + si]! - prefix[a * samples + si]!) / (nBody - nLung) * (1 - share);
         tr[i] = nearLines > 0 && si > 1 && clutter?.heart[i] === 2
-          ? 0.5 * axial + 0.25 * (1 - nLung / nBody) * sideSum[li]!
+          ? 0.5 * axial + 0.25 * (1 - share) * sideSum[li]!
           : axial;
       }
     }
@@ -393,13 +420,9 @@ export function beamMarch(
     let soft = drop;
     let wall = -1;
     let seenFluid = false;
-    const sinT = Math.fround(
-      Math.sin(-spec.sectorRad / 2 + (spec.sectorRad * (li + 0.5)) / lines),
-    );
-    const steerG =
-      clutter && clutter.steerKTx !== undefined && clutter.steerKRx !== undefined
-        ? steeringGain(sinT, clutter.steerKTx, clutter.steerKRx)
-        : 1;
+    const steer = !pleura && clutter?.steerKTx !== undefined && clutter.steerKRx !== undefined
+      ? steeringGain(Math.fround(Math.sin(-spec.sectorRad / 2 + dTheta * (li + 0.5))), clutter.steerKTx, clutter.steerKRx)
+      : 1;
     const softStep = clutter
       ? Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * clutter.fAtten * dr)
       : 1;
@@ -416,12 +439,13 @@ export function beamMarch(
         const isEntry = lungScale < 0;
         if (isEntry) {
           lungScale = transmission;
-          lungEntryR = r;
+          lungEntryR = pleura ? pleura.range[li]! : r;
+          if (pleura) pleura.wall[li] = wall;
           tr[i] = transmission;
           if (clutter && wall > 0 && !seenFluid) {
             const softRef = Math.max(TRANSMISSION_FLOOR, soft * wall);
             const dhz = atrialShadow ? atrialShadow.lineDhz[li]! : 0;
-            lungPlGain = pleuralBloodEnhanceGain(lungScale, softRef, dhz, r, spec.focusCm);
+            lungPlGain = pleuralBloodEnhanceGain(lungScale, softRef, dhz, lungEntryR, spec.focusCm);
             lungRevGain = Math.sqrt(periBloodEnhanceGain(lungScale, softRef, dhz));
           } else if (clutter && seenFluid) {
             const softRef = Math.max(TRANSMISSION_FLOOR, wall > 0 ? soft * wall : soft);
@@ -435,21 +459,18 @@ export function beamMarch(
           if (lungRevGainOut) lungRevGainOut[li] = lungRevGain;
         } else tr[i] = 0;
         if (mineral) mineral.doppler[i] = tr[i]!;
-        let loss = 0;
-        if (clutter) {
-          const softR = Math.exp(
-            -ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * clutter.fAtten * r,
-          );
-          loss =
-            (wall < 0 ? Math.min(softR, lungScale) : drop * softR * wall) *
-            lungClutterDecay(r, lungEntryR, steerG);
-        }
-        const scale = lungScale * (lungShare ? lungShare[i]! : 1) * (isEntry ? lungPlGain : lungRevGain);
-        for (let k = 0; k < looks; k++) {
-          re[k * n + i] =
-            re[k * n + i]! * scale + (clutter ? clutter.re[k * n + i]! * loss : 0);
-          im[k * n + i] =
-            im[k * n + i]! * scale + (clutter ? clutter.im[k * n + i]! * loss : 0);
+        // The complex lung signal is assembled after all ray gains are known.
+        // Keep the standalone beamMarch contract for callers supplying their own echoes.
+        if (!pleura) {
+          const scale = lungScale * (lungShare ? lungShare[i]! : 1) * (isEntry ? lungPlGain : lungRevGain);
+          const softR = clutter ? Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * clutter.fAtten * r) : 0;
+          const loss = (wall < 0 ? Math.min(softR, lungScale) : drop * softR * wall) *
+            lungClutterDecay(r, lungEntryR, steer);
+          for (let k = 0; k < looks; k++) {
+            const j = k * n + i;
+            re[j] = re[j]! * scale + (clutter ? clutter.re[j]! * loss : 0);
+            im[j] = im[j]! * scale + (clutter ? clutter.im[j]! * loss : 0);
+          }
         }
         continue;
       }

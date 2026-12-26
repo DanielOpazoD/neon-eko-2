@@ -492,9 +492,9 @@ export function interfaceTailSource(specular: number, extraReflect: number): num
   return sp + Math.min(CALC_TAIL_GAIN, ca);
 }
 
-export const REVERB_PERIOD_MIN_CM = 0.4;
 export const REVERB_WIDTH_CM = 0.12;
-export const REVERB_DECAY = 0.55;
+/** Effective pressure reflectivities at the proximal face and the aerated interface. */
+export const REVERB_DECAY = 0.83;
 export const REVERB_GAIN = 0.9;
 /**
  * Diffuse reverberation behind the pleura (decision 144): brightest right behind the pleural line and fading with the
@@ -551,14 +551,13 @@ export const REVERB_PHASOR_RE_A_Z = 17.3;
 export const REVERB_PHASOR_RE_B: readonly [number, number, number] = [5.1, 2.3, 29.9];
 export const REVERB_PHASOR_IM_A: readonly [number, number, number] = [9.7, 13.1, 41.3];
 export const REVERB_PHASOR_IM_B: readonly [number, number, number] = [3.3, 7.7, 53.9];
-/** The pleural line itself: a strong coherent reflector, base + amplitude · lattice(line·f, r·f, z). */
 /**
  * Incidence on the pleura (decision 221). The pleural line and its A-line reverberations are specular: they return to the
  * transducer when the beam meets the pleura square on, and the A-lines are the same echo bouncing between pleura and
  * probe. Both used to be drawn at full strength on every line that entered lung, whatever the angle, so where the lung
  * surface ran along the beam each line's entry depth stepped from the next one's and the replicas at two and three
  * times that depth drew staircases («square-wave zigzags» to a reviewing echocardiographer). The coherent part now
- * follows the renderer's specular law, |n·d|⁴, with the incidence taken from the entry depths of the neighbouring lines;
+ * follows the renderer's specular power law, |n·d|⁴, using local slopes in both transverse directions;
  * a rough pleura keeps PLEURA_DIFFUSE_FLOOR of its line at grazing incidence, and the diffuse reverberation (the dirty
  * shadow behind the lung) does not depend on it.
  */
@@ -576,7 +575,14 @@ export function pleuralIncidenceCos(dEntryCm: number, arcCm: number): number {
 export function pleuralCoherence(c: number): number {
   return c * c * c * c;
 }
-export const PLEURA_BASE = 1.2;
+/** Rough and specular components have uncorrelated phase. Mix powers and
+ * convert back to pressure, retaining the grazing floor and unit normal peak. */
+export function pleuralPressure(coherence: number): number {
+  const floorPower = PLEURA_DIFFUSE_FLOOR * PLEURA_DIFFUSE_FLOOR;
+  return Math.sqrt(floorPower + (1 - floorPower) * Math.max(0, Math.min(1, coherence)));
+}
+/** Calibrated for one fractional-delay primary, with the first reverberation at 2·rp. */
+export const PLEURA_BASE = 1.4;
 export const PLEURA_AMP = 0.4;
 export const PLEURA_LINE_FREQ = 0.8;
 export const PLEURA_DEPTH_FREQ = 3;
@@ -1611,34 +1617,43 @@ export function ringdownMod(harm: number, lateralFrac: number): number {
   return (harm > 0.5 ? RINGDOWN_THI_SCALE : 1) * (1 - RINGDOWN_EDGE_TAPER * f * f);
 }
 
+/**
+ * A-line pressure relative to one traversal of the measured two-way path. Reuse the
+ * tissue integral (including bone and mineral) on each bounce, never the coupling,
+ * receiver gain or aperture occlusion. The first reflection is a separate impulse.
+ * At most two overlapping pulse envelopes contribute for a resolved pleural depth.
+ */
+export function pleuralMultiple(rCm: number, entryCm: number, pathT: number, coherence: number): number {
+  if (entryCm <= 0 || rCm < 2 * entryCm - 4 * REVERB_WIDTH_CM) return 0;
+  const reflection = REVERB_GAIN * Math.sqrt(Math.max(0, Math.min(1, coherence)));
+  const roundTrip = REVERB_GAIN * REVERB_DECAY * Math.max(0, Math.min(1, pathT));
+  if (roundTrip <= 0) return 0;
+  const n = Math.max(2, Math.floor(rCm / entryCm));
+  const u = (rCm - n * entryCm) / REVERB_WIDTH_CM;
+  const v = (rCm - (n + 1) * entryCm) / REVERB_WIDTH_CM;
+  return reflection * Math.pow(roundTrip, n - 1) * (Math.exp(-u * u) + roundTrip * Math.exp(-v * v));
+}
+
+/** Random-phase lung coda. A small fraction returns via longer, multiply scattered paths.
+ * The late component follows the streamer field, not a constant electronic pedestal. */
+export function pleuralCoda(
+  rCm: number, entryCm: number, early: number, modulation: number, attenFrequencyMHz: number,
+): number {
+  const d = rCm - entryCm;
+  if (d <= 0) return 0;
+  const path = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * attenFrequencyMHz * d);
+  const late = 0.018 * Math.exp(-d / 3.6) * modulation * modulation;
+  return path * (REVERB_DIFFUSE * Math.exp(-d / REVERB_DIFFUSE_DECAY_CM) * early + late);
+}
+
+/** Total pressure for a single ray before separating coherent and random-phase returns. */
 export function pleuralReverberation(
-  rCm: number,
-  entryCm: number,
-  transmission: number,
-  modulation: number,
-  coherence: number,
-  attenFrequencyMHz: number,
+  rCm: number, entryCm: number, transmission: number, modulation: number,
+  coherence: number, attenFrequencyMHz: number,
 ): number {
   if (rCm <= entryCm) return 0;
-  const d = rCm - entryCm;
-  const period = Math.max(entryCm, REVERB_PERIOD_MIN_CM);
-  const k = d / period;
-  const first = Math.max(0, Math.floor(k) - 1);
-  let decay = Math.pow(REVERB_DECAY, first + 1);
-  let band = 0;
-  for (let j = 0; j < 4; j++) {
-    const offset = (d - (first + j) * period) / REVERB_WIDTH_CM;
-    band += decay * Math.exp(-offset * offset);
-    decay *= REVERB_DECAY;
-  }
-  const diffuse = REVERB_DIFFUSE * Math.exp(-d / REVERB_DIFFUSE_DECAY_CM) * modulation;
-  // an echo seen d past the pleura has travelled d further through tissue, as any echo from that depth (decision 250): the
-  // console's depth gain gives that back and leaves the loss per bounce. Drawn without it, the gain lifted each order
-  // over the one before it relative to the tissue around it. The diffuse reverberation travels the same path (decision
-  // 271): without the loss, behind the posterior pleura of the parasternal views it stayed as bright as the myocardium
-  // for 5 cm
-  const path = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * attenFrequencyMHz * d);
-  return transmission * path * (REVERB_GAIN * band * coherence + diffuse);
+  return transmission * (pleuralMultiple(rCm, entryCm, transmission, coherence) +
+    pleuralCoda(rCm, entryCm, modulation, 0, attenFrequencyMHz));
 }
 
 export function heteroDb(tissue: number): number {
@@ -1768,7 +1783,6 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   SPEC_TAIL_GAIN,
   CALC_TAIL_GAIN,
   SPEC_TAIL_DECAY_CM,
-  REVERB_PERIOD_MIN_CM,
   REVERB_WIDTH_CM,
   REVERB_DECAY,
   REVERB_GAIN,

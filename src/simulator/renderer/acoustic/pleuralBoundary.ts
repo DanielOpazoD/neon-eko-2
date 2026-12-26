@@ -116,3 +116,42 @@ export function lungBoundaryEchoWeight(t: ThoraxModel, x: number, y: number, z: 
   const support = residualFat * lateral * (1 - smoothstep(0, blend, marginClearance));
   return Math.min(cuffEcho, 1 - (1 - FAT_SUPPORT_ECHO_MIN) * support);
 }
+
+/** The hit lies between sample centres. Keep the tissue map on its acquisition grid. */
+export const PLEURAL_BISECTIONS = 8;
+export const PLEURAL_NORMAL_STEP_CM = 0.04;
+export const PLEURAL_NORMAL_RANGE_CM = 0.16;
+
+export function refinePleuralRange(r: number, dr: number, isLung: (depth: number) => boolean): number {
+  let lo = Math.max(0, r - dr);
+  let hi = r;
+  for (let i = 0; i < PLEURAL_BISECTIONS; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (isLung(mid)) hi = mid;
+    else lo = mid;
+  }
+  return (lo + hi) * 0.5;
+}
+
+/** |n·b| for a local range graph in the two transverse beam coordinates. */
+export function pleuralNormalCos(lateralDelta: number, elevationDelta: number, span: number): number {
+  return span / Math.sqrt(span * span + lateralDelta * lateralDelta + elevationDelta * elevationDelta);
+}
+
+/** Parallel offsets keep the estimate independent of line density, including at the sector edges.
+ * A missing crossing saturates at the end of the local bracket (grazing incidence). */
+export function pleuralIncidenceAt(
+  range: number,
+  isLung: (depth: number, lateral: number, elevation: number) => boolean,
+): number {
+  const h = PLEURAL_NORMAL_STEP_CM, d = PLEURAL_NORMAL_RANGE_CM;
+  const at = (x: number, y: number) =>
+    refinePleuralRange(range + d, 2 * d, r => isLung(r, x, y));
+  return pleuralNormalCos(at(h, 0) - at(-h, 0), at(0, h) - at(0, -h), 2 * h);
+}
+
+/** Two-way PSF. Each Gaussian pressure pattern has its outer cell edge at two sigma. */
+export function pleuralRayWeight(offset: number, halfLines: number): number {
+  const u = offset / (Math.max(0, halfLines) + 0.5);
+  return Math.exp(-4 * u * u);
+}

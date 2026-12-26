@@ -553,29 +553,48 @@ float pleuralDiffuseModulation(float rCm, float entryCm, float modulation, float
   float delay = (rCm - entryCm) / REVERB_DIFFUSE_DECAY_CM;
   return modulation * exp(-delay * smoothstep(0.0, 2.0, delay));
 }
+// src/simulator/renderer/acoustic/pleuralBoundary.ts: pleuralRayWeight
+float pleuralRayWeight(float offset, float halfLines) {
+  float u = offset / (max(0.0, halfLines) + 0.5);
+  return exp(-4.0 * u * u);
+}
+// src/simulator/renderer/acoustic/pleuralBoundary.ts: pleuralNormalCos
+float pleuralNormalCos(float lateralDelta, float elevationDelta, float span) {
+  return span / sqrt(span * span + lateralDelta * lateralDelta + elevationDelta * elevationDelta);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: pleuralMultiple
+float pleuralMultiple(float rCm, float entryCm, float pathT, float coherence) {
+  if (entryCm <= 0.0 || rCm < 2.0 * entryCm - 4.0 * REVERB_WIDTH_CM) return 0.0;
+  float reflection = REVERB_GAIN * sqrt(clamp(coherence, 0.0, 1.0));
+  float roundTrip = REVERB_GAIN * REVERB_DECAY * clamp(pathT, 0.0, 1.0);
+  if (roundTrip <= 0.0) return 0.0;
+  float n = max(2.0, floor(rCm / entryCm));
+  float u = (rCm - n * entryCm) / REVERB_WIDTH_CM;
+  float v = (rCm - (n + 1.0) * entryCm) / REVERB_WIDTH_CM;
+  return reflection * pow(roundTrip, n - 1.0) * (exp(-u * u) + roundTrip * exp(-v * v));
+}
+// src/simulator/renderer/acoustic/acoustics.ts: pleuralCoda
+float pleuralCoda(float rCm, float entryCm, float early, float modulation, float attenFrequencyMHz) {
+  float d = rCm - entryCm;
+  if (d <= 0.0) return 0.0;
+  float path = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * attenFrequencyMHz * d);
+  float late = 0.018 * exp(-d / 3.6) * modulation * modulation;
+  return path * (REVERB_DIFFUSE * exp(-d / REVERB_DIFFUSE_DECAY_CM) * early + late);
+}
 // src/simulator/renderer/acoustic/acoustics.ts: pleuralReverberation
 float pleuralReverberation(float rCm, float entryCm, float transmission, float modulation, float coherence, float attenFrequencyMHz) {
-  if (rCm <= entryCm) {
-    return 0.0;
-  }
-  float d = rCm - entryCm;
-  float period = max(entryCm, REVERB_PERIOD_MIN_CM);
-  float k = d / period;
-  float first = max(0.0, floor(k) - 1.0);
-  float decay = pow(REVERB_DECAY, first + 1.0);
-  float band = 0.0;
-  for (int j = 0; j < 4; j++) {
-    float offset = (d - (first + float(j)) * period) / REVERB_WIDTH_CM;
-    band += decay * exp(-offset * offset);
-    decay *= REVERB_DECAY;
-  }
-  float diffuse = REVERB_DIFFUSE * exp(-d / REVERB_DIFFUSE_DECAY_CM) * modulation;
-  float path = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * attenFrequencyMHz * d);
-  return transmission * path * (REVERB_GAIN * band * coherence + diffuse);
+  if (rCm <= entryCm) return 0.0;
+  return transmission * (pleuralMultiple(rCm, entryCm, transmission, coherence) +
+    pleuralCoda(rCm, entryCm, modulation, 0.0, attenFrequencyMHz));
 }
 // src/simulator/renderer/acoustic/acoustics.ts: pleuralIncidenceCos
 float pleuralIncidenceCos(float dEntryCm, float arcCm) {
   return arcCm / sqrt(arcCm * arcCm + dEntryCm * dEntryCm);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: pleuralPressure
+float pleuralPressure(float coherence) {
+  float floorPower = PLEURA_DIFFUSE_FLOOR * PLEURA_DIFFUSE_FLOOR;
+  return sqrt(floorPower + (1.0 - floorPower) * clamp(coherence, 0.0, 1.0));
 }
 // src/simulator/renderer/acoustic/acoustics.ts: pleuralCoherence
 float pleuralCoherence(float c) {
