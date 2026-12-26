@@ -5,6 +5,7 @@ import {
   EDGE_GATE_HI,
   EDGE_GATE_LO,
   EDGE_LATERAL_WEIGHT,
+  GRAY_LUT_SIZE,
   HIGH_CONTRAST_GAMMA,
   LOG_FLOOR,
   LOG_KNEE_SPAN,
@@ -37,6 +38,7 @@ import { colorMapDefinesGlsl, colorMapGlsl } from '../postprocess/colorMap';
 import { sriDefinesGlsl } from '../postprocess/sriFilter';
 import { tintMapGlsl } from '../postprocess/tintMap';
 import { psfDefinesGlsl } from '../acoustic/psf';
+import { glslFloat, RECEIVER_CONSTANTS } from '../acoustic/acoustics';
 import { TRANS_K } from '../transmissionCode';
 import { ST_POW_ALPHA_MIN } from '@/simulator/doppler/color/spatiotemporalFilter';
 
@@ -45,17 +47,15 @@ import { ST_POW_ALPHA_MIN } from '@/simulator/doppler/color/spatiotemporalFilter
  *  - receiver noise passes (consolePipeline.ts `receiverNoise`, decision 91): white complex noise from the same
  *    integer hash per line, sample, frame and seed, filtered along the beam and then across lines by the same
  *    kernel table the CPU builds (`buildNoiseKernels`), in two passes into a float texture.
- *  - log pass (`GLSL_LOG_FRAG`): evaluates |envelope + receiver noise| × compensation → log compression ONCE
- *    per sample into R16F (avoiding redundant sqrt/log calls during spatial filtering).
- *  - SRI pass (`GLSL_SRI_FRAG`): 2-scale structure-oriented anisotropic speckle reduction (SRI) into R16F,
+ *  - log pass (`GLSL_LOG_FRAG`): local SNR reject + complex detection × compensation → log compression ONCE
+ *    per sample into R32F (avoiding redundant sqrt/log calls during spatial filtering).
+ *  - SRI pass (`GLSL_SRI_FRAG`): 2-scale structure-oriented anisotropic speckle reduction (SRI) into R32F,
  *    dispatched only when uSri > 0 and grid ≥ 3×3 (skipped at sri === 0 with zero extra cost).
  *  - console pass (`GLSL_CONSOLE_FRAG`): noise-gated 2D edge enhancement on the post-SRI (or log) field → persistence
  *    against history → grey map → packed RGBA8 (grey, structure, tissue, trans code).
  *  - present pass (`GLSL_PRESENT_FRAG`): integer bilinear gather of the scan-conversion LUT, plus complex-plane
  *    bilinear Color Doppler interpolation (aliasing-safe e^{i·π·v/scale}) with smooth jet edges & tissue priority.
  */
-const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
-
 const GLSL_HASH = /* glsl */ `
 // core/random.ts hash3: identical 32-bit integer mixing
 uint hash3u(uint x, uint y, uint z, uint seed) {
@@ -167,7 +167,7 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 uniform sampler2D uEnv;    // pass D: envelope amplitude (r), transmission (g)
-uniform sampler2D uComp;   // console amplification per sample (r), one row
+uniform sampler2D uComp;   // row 0: net amplification, row 1: inverse automatic depth gain
 uniform sampler2D uNoise;  // receiver noise passes: re (r), im (b)
 uniform sampler2D uIds;    // pass B ids: structure / 255 (r), tissue / 255 (g)
 uniform int uSamples;
@@ -175,12 +175,15 @@ uniform float uDepthCm;
 uniform float uDynRange;   // dB
 uniform float uMirror;     // case/lab mirror artifact boost 0..1
 uniform float uHarm;       // 1.0 harmonics, 0.0 fundamental
+uniform float uPulseFwhmMm;
 uniform float uTxGain;     // transmit power on the echo, before the receiver noise (acousticOutput.ts bmodeEchoGain)
 layout(location = 0) out vec4 outLog;
 #define REF_DB ${glslFloat(REF_DB)}
 #define DR_PIVOT_DB ${glslFloat(DR_PIVOT_DB)}
 #define LOG_FLOOR ${glslFloat(LOG_FLOOR)}
 #define NOISE_FLOOR ${glslFloat(NOISE_FLOOR)}
+#define NOISE_RMS ${glslFloat(NOISE_RMS)}
+${Object.entries(RECEIVER_CONSTANTS).map(([key, value]) => `#define ${key} ${glslFloat(value)}`).join('\n')}
 #define REJECT_FLOOR ${glslFloat(REJECT_FLOOR)}
 #define REJECT_KNEE_SCALE ${glslFloat(REJECT_KNEE_SCALE)}
 #define LOG_KNEE_START ${glslFloat(LOG_KNEE_START)}
@@ -206,6 +209,40 @@ layout(location = 0) out vec4 outLog;
 #define S_EPI_FAT ${Structure.EpicardialFat}
 #define S_RAA ${Structure.RaAppendage}
 #define S_AM_CURTAIN ${Structure.AortomitralCurtain}
+
+// src/simulator/renderer/postprocess/consolePipeline.ts: receiverPulseOverlap
+float receiverPulseOverlap(float stepMm, float fwhmMm) {
+  float q = stepMm / max(1e-6, fwhmMm);
+  return smoothstep(RX_OVERLAP_LO, RX_OVERLAP_HI, exp(-RX_PULSE_EXPONENT * q * q));
+}
+
+// src/simulator/renderer/postprocess/consolePipeline.ts: bmodeReceiverEnvelope
+float bmodeReceiverEnvelope(float sig, float prev, float next, float noiseRe, float noiseIm, float invDepthGain, float comp, float overlap) {
+  float s2 = sig * sig;
+  float localPower = (1.0 - 2.0 * RX_AXIAL_WEIGHT) * s2 + RX_AXIAL_WEIGHT * (prev * prev + next * next);
+  float knee = RX_HALF_POWER_SNR * NOISE_RMS * NOISE_RMS;
+  float confidence = localPower * localPower / (localPower * localPower + knee * knee);
+  float rej = REJECT_FLOOR + (1.0 - REJECT_FLOOR) * (s2 / (s2 + REJECT_KNEE_SCALE * NOISE_FLOOR * NOISE_FLOOR));
+  float closed = rej * (RX_LOCAL_RESIDUAL + (1.0 - RX_LOCAL_RESIDUAL) * confidence);
+  float u = clamp((comp * invDepthGain - RX_RELEASE_START) / (RX_RELEASE_END - RX_RELEASE_START), 0.0, 1.0);
+  float release = u * u * (3.0 - 2.0 * u);
+  float weight = closed + (1.0 - closed) * release;
+  float inputScale = closed * (RX_INPUT_SCALE + (1.0 - RX_INPUT_SCALE) * confidence);
+  float inputNoise = inputScale + (RX_OPEN_SCALE - inputScale) * release;
+  float noisePower = inputNoise * inputNoise + RX_OUTPUT_POWER * invDepthGain * invDepthGain;
+  float noiseScale = sqrt(noisePower);
+  // Strong reflectors retain their own amplitude and axial resolution.
+  // The automatic ramp can make deep specular returns bright even at modest
+  // input SNR. Limit the diffuse correction in either domain, before user gain.
+  float coherentPower = min(RX_COHERENT_SNR * NOISE_RMS * NOISE_RMS, RX_SPECULAR_POWER * invDepthGain * invDepthGain);
+  float snr = s2 / max(1e-12, coherentPower);
+  float diffuse = 1.0 / (1.0 + snr * snr);
+  float echo = sig * weight * (1.0 + RX_RMS_CORRECTION * confidence * diffuse);
+  float x = echo + noiseRe * noiseScale;
+  float y = noiseIm * noiseScale;
+  float meanPower = echo * echo + RX_LOCAL_POWER_SHARE * overlap * diffuse * weight * weight * (localPower - s2) + noisePower * NOISE_RMS * NOISE_RMS;
+  return sqrt(RX_LOOK_SHARE * (x * x + y * y) + (1.0 - RX_LOOK_SHARE) * meanPower) * comp;
+}
 
 // src/simulator/renderer/postprocess/consolePipeline.ts: softKneeCompress
 float softKneeCompress(float y) {
@@ -320,12 +357,11 @@ void main() {
     }
   }
   vec4 nz = texelFetch(uNoise, ivec2(si, li), 0);
-  float sig = amp * uTxGain;
-  float x = sig + nz.r;
-  float det = sqrt(x * x + nz.b * nz.b);
-  float s2 = sig * sig;
-  float rej = REJECT_FLOOR + (1.0 - REJECT_FLOOR) * (s2 / (s2 + REJECT_KNEE_SCALE * NOISE_FLOOR * NOISE_FLOOR));
-  float a = det * rej * compSi;
+  float prev = texelFetch(uEnv, ivec2(max(0, si - 1), li), 0).r;
+  float next = texelFetch(uEnv, ivec2(min(uSamples - 1, si + 1), li), 0).r;
+  float invDepthGain = texelFetch(uComp, ivec2(si, 1), 0).r;
+  float a = bmodeReceiverEnvelope(amp * uTxGain, prev * uTxGain, next * uTxGain,
+                                  nz.r, nz.b, invDepthGain, compSi, receiverPulseOverlap(10.0 * dr, uPulseFwhmMm));
   float db = 20.0 * log(a + LOG_FLOOR) * 0.4342944819032518 - REF_DB;
   // as applyConsole: the range spans uDynRange about DR_PIVOT_DB (mid grey); at 70 dB the offset is exactly 70
   float y = softKneeCompress((db + (0.5 * uDynRange - DR_PIVOT_DB)) / uDynRange);
@@ -333,7 +369,7 @@ void main() {
 }
 `;
 
-/** Console pass 1b: 2-scale structure-oriented anisotropic speckle reduction (SRI) into R16F. */
+/** Console pass 1b: 2-scale structure-oriented anisotropic speckle reduction (SRI) into R32F. */
 export const GLSL_SRI_FRAG = /* glsl */ `#version 300 es
 precision highp float;
 precision highp int;
@@ -512,6 +548,7 @@ layout(location = 1) out vec4 outPacked;
 #define TRANS_K ${glslFloat(TRANS_K)}
 #define GREY_C ${glslFloat(CLINICAL_GREY_CURVE)}
 #define GREY_LOG ${glslFloat(Math.log1p(CLINICAL_GREY_CURVE))}
+#define GRAY_LUT_SIZE ${glslFloat(GRAY_LUT_SIZE)}
 #define S_CURVE_MIX ${glslFloat(S_CURVE_MIX)}
 #define HIGH_CONTRAST_GAMMA ${glslFloat(HIGH_CONTRAST_GAMMA)}
 #define VIVID_TOE_LO ${glslFloat(VIVID_TOE_LO)}
@@ -540,7 +577,8 @@ void main() {
   }
   if (uPersist > 0.0) y = y * (1.0 - uPersist) + texelFetch(uHist, ivec2(si, li), 0).r * uPersist;
   outHist = vec4(y, 0.0, 0.0, 1.0);
-  float g = y;
+  // The CPU samples nonlinear grey curves at the nearest LUT entry.
+  float g = uGrayMap == 0 ? y : floor(y * GRAY_LUT_SIZE + 0.5) / GRAY_LUT_SIZE;
   if (uGrayMap == 1) g = g * g * (3.0 - 2.0 * g) * S_CURVE_MIX + g * (1.0 - S_CURVE_MIX);
   else if (uGrayMap == 2) g = pow(g, HIGH_CONTRAST_GAMMA);
   else if (uGrayMap == 3) g = (exp(g * GREY_LOG) - 1.0) / GREY_C;

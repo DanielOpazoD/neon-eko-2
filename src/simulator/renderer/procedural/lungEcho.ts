@@ -4,6 +4,7 @@ import { latticeNoise3 } from '@/core/noise';
 import {
   ATTEN_NP_PER_DB,
   BLOOD_DECORRELATION_CELLS,
+  chestWallPathSurvival,
   LOOK_SHIFT,
   PHASOR_NORM,
   PLEURA_AMP,
@@ -15,6 +16,7 @@ import {
   PLEURA_Z,
   pleuraFarAberration,
   pleuralCoherence,
+  pleuralDiffuseModulation,
   pleuralIncidenceCos,
   pleuralReverberation,
   REVERB_MOD_DEPTH_FREQ,
@@ -35,7 +37,7 @@ import {
   steeringGain,
   TRANSMISSION_FLOOR,
 } from '../acoustic/acoustics';
-import { beamWindowHalfLines, chestWallClutter, type LineContext } from './beamMarch';
+import { beamWindowHalfLines, chestWallClutter, chestWallReverbAt, type LineContext } from './beamMarch';
 
 const [RRB_X, RRB_Y, RRB_Z] = REVERB_PHASOR_RE_B;
 const [RIA_X, RIA_Y, RIA_Z] = REVERB_PHASOR_IM_A;
@@ -118,6 +120,7 @@ export function lungEcho(
   clutterScale: number,
   clut: { re: Float32Array; im: Float32Array } | null = null,
   steerG = 1,
+  ammFromFrame = false,
 ): void {
   const { latA, latB, latC } = ctx;
   const incAxial = ctx.line ? ctx.line.kernels.incoherentAxial : 1;
@@ -125,9 +128,15 @@ export function lungEcho(
   const mPulse = ctx.line ? ctx.line.bloodCells / BLOOD_DECORRELATION_CELLS : 0;
   const nFrame = ctx.spec.lines * ctx.spec.samples;
   const R = SCATTER_FREQ_RATIO;
-  const nn = reverbModulation(ctx, li, r, mPulse);
+  const nn = pleuralDiffuseModulation(r, entryR, reverbModulation(ctx, li, r, mPulse), ctx.harm && (!ctx.line || ammFromFrame) ? 1 : 0);
   const softT = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * ctx.fAtten * r);
-  const cm = ctx.clutter > 0 ? chestWallClutter(ctx, li, r) : 0;
+  let cm = ctx.clutter > 0 ? chestWallClutter(ctx, li, r) : 0;
+  let wallReturn = 0;
+  if ((clut || ammFromFrame) && ctx.clutter > 0) {
+    cm *= chestWallPathSurvival(r, ctx.harm ? 1 : 0);
+    // beamMarch already applies steering to the lung path.
+    if (clut) wallReturn = chestWallReverbAt(ctx, li, idx - li * ctx.spec.samples, r);
+  }
   const pleural = steerG * pleuralReverberation(r, entryR, entryT, nn, coherence, ctx.fAtten);
   const a = clut ? pleural : pleural + cm * Math.min(softT, clutterEntryT) * clutterScale;
   const px2 = li * REVERB_PHASOR_LINE_FREQ + mPulse * 0.24,
@@ -152,7 +161,7 @@ export function lungEcho(
     re[k * nFrame + idx] = a * zr;
     im[k * nFrame + idx] = a * zi;
     if (clut) {
-      clut.re[k * nFrame + idx] = cm * zr;
+      clut.re[k * nFrame + idx] = cm * zr + wallReturn;
       clut.im[k * nFrame + idx] = cm * zi;
     }
   }
@@ -296,7 +305,7 @@ export function applyLungMarginPenumbra(
         for (let k = 0; k < looks; k++) re[k * nFrame + idx]! += pl;
       } else {
         const qRevGain = lungRevGain ? lungRevGain[qLung]! : 1;
-        const nn = reverbModulation(ctx, li, r);
+        const nn = pleuralDiffuseModulation(r, qEntryR, reverbModulation(ctx, li, r), ctx.harm ? 1 : 0);
         const amp =
           ls * steerG * pleuralReverberation(r, qEntryR, qEntryT, nn, qCoh * qEcho, ctx.fAtten) * qRevGain;
         const px2 = li * REVERB_PHASOR_LINE_FREQ,

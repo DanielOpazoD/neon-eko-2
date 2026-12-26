@@ -59,6 +59,8 @@ import {
   CLUTTER_FREQ,
   LV_WALL_CLUTTER_DECAY_CM,
   chestWallDiffuseHaze,
+  chestWallPathSurvival,
+  chestWallSource,
   lvWallClutterMix,
   CLUTTER_IM_A,
   CLUTTER_IM_B,
@@ -183,6 +185,7 @@ import {
   beamMarch,
   beamWindowHalfLines,
   chestWallClutter,
+  chestWallReverbAt,
   clutterLoss,
   grainCoef,
   torsoToHeartDir,
@@ -347,6 +350,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     }
     this.clutRe.fill(0);
     this.clutIm.fill(0);
+    this.tmpAmp.fill(0); // no source outside the body or beyond the first lung hit
     this.heartFlag.fill(0);
     const kernels = this.kernels(scene, spec);
     const ctx = this.prepare(scene, beam, spec);
@@ -677,6 +681,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
 
       if (frameIsLung || localIsLung) {
         let foundEntry = false;
+        let lungShare = 1;
         let entryR = Math.max(0.4, Math.min(rBeam - 0.15, scene.thorax.chestWall + 0.3));
         let entryT = Math.max(TRANSMISSION_FLOOR, Math.min(transmission, softR));
         let ammLungWall = -1;
@@ -684,6 +689,15 @@ export class ProceduralSliceRenderer implements RendererBackend {
         let ammLungSeenFluid = false;
         if (hasFrame && fSpec && fTr && fTi && fTi.length === fLines * fSamples) {
           const baseF = liF * fSamples;
+          // Same lung-covered share of the active aperture as the B-mode march.
+          const half = beamWindowHalfLines(rBeam, fSpec.focusCm, fSpec.sectorRad / fLines, ctx.spatialCompound);
+          let body = 0, lung = 0;
+          for (let j = Math.max(0, liF - half); j <= Math.min(fLines - 1, liF + half); j++) {
+            const t = fTi[j * fSamples + siF]!;
+            if (t !== Tissue.None) body++;
+            if (t === Tissue.Lung) lung++;
+          }
+          if (body && frameIsLung) lungShare = lung / body;
           const fSt = polarFrame!.structure;
           const drF = fSpec.depthCm / fSamples;
           const softStepF = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * drF);
@@ -741,7 +755,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             1,
             re,
             im,
-            steer * pleuraScale * plGain,
+            steer * pleuraScale * plGain * lungShare,
             pleuraLatGain,
           );
         } else {
@@ -752,7 +766,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             si,
             rLung,
             entryR,
-            entryT * revGain,
+            entryT * revGain * lungShare,
             0.5,
             1,
             re,
@@ -761,6 +775,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             lungClutterDecay(rLung, entryR, steer),
             null,
             steer,
+            foundEntry,
           );
         }
         continue;
@@ -1224,6 +1239,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       fAtten: attenuationFrequencyMHz(f, harm),
       seed: physics.seed,
       harm,
+      wallSource: this.tmpAmp,
       clutter:
         (physics.clutterLevel * 2.5 + physics.windowAttenuation * 0.8) *
         (harm ? 0.35 : 1) *
@@ -2151,7 +2167,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
         sigma *= myoCvibGain(ctx.scene.heartPose.state.contraction, segMotion * (isLvWall ? myoCvibAniso(dhz) : 1));
         if (isLvWall) sigma *= lvApicalSheetGain(dhz);
       }
-      const fg = focusingGain(r, focus) * steer;
+      const focusGain = focusingGain(r, focus);
+      // Same central interface as the axial tail, before elevation blending in both engines.
+      if (!line && clutter > 0 && specCentral > 0)
+        ctx.wallSource[idx] = chestWallSource(s.structure, specCentral) * focusGain;
+      const fg = focusGain * steer;
       sigma *= fg;
       specular *= fg;
       let tailCoh = 0;
@@ -2324,7 +2344,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         sRe = (specular * specScale + tailCoh * lk.smooth) * latCoh;
         sIm = 0;
       }
-      let cm = 0;
+      let cm = 0, wallReturn = 0;
       if (clutter > 0) {
         cm = chestWallClutter(ctx, li, r);
         mix.fixed = 1;
@@ -2353,6 +2373,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
         // that loss with the beam's transmission (`clutterLoss`); an M-mode line applies it here with its own.
         if (line) {
           cm *= clutterLoss(transmission, softTransmission, clutterWall) / transmission;
+        } else {
+          cm *= chestWallPathSurvival(r, harm ? 1 : 0);
+          wallReturn = chestWallReverbAt(ctx, li, si, r) * steer;
         }
       }
       const cx = ox * CLUTTER_FREQ + li * CLUTTER_LINE_FREQ,
@@ -2423,9 +2446,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
           }
           re[k * nFrame + idx] = sigma * zr + specular + grain + ringDown;
           im[k * nFrame + idx] = sigma * zi;
-          if (cm > 0 && clutRe && clutIm) {
-            sampleClutter(cx, cy, cz, sx, sy, sz);
-            clutRe[k * nFrame + idx] = cm * clutterRe;
+          if (clutter > 0 && clutRe && clutIm) {
+            if (cm > 0) sampleClutter(cx, cy, cz, sx, sy, sz);
+            clutRe[k * nFrame + idx] = cm * clutterRe + wallReturn;
             clutIm[k * nFrame + idx] = cm * clutterIm;
           }
         }

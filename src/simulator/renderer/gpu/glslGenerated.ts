@@ -477,6 +477,12 @@ float lvCircumferentialDropout(float gMyo, float dphi) {
 float papillaryFibreGain(float dz) {
   return MYO_ANISO_FLOOR + (1.0 - MYO_ANISO_FLOOR) * (1.0 - dz * dz);
 }
+// src/simulator/renderer/acoustic/acoustics.ts: pleuralDiffuseModulation
+float pleuralDiffuseModulation(float rCm, float entryCm, float modulation, float harm) {
+  if (harm <= 0.5 || rCm <= entryCm) return modulation;
+  float delay = (rCm - entryCm) / REVERB_DIFFUSE_DECAY_CM;
+  return modulation * exp(-delay * smoothstep(0.0, 2.0, delay));
+}
 // src/simulator/renderer/acoustic/acoustics.ts: pleuralReverberation
 float pleuralReverberation(float rCm, float entryCm, float transmission, float modulation, float coherence, float attenFrequencyMHz) {
   if (rCm <= entryCm) {
@@ -531,6 +537,23 @@ float steeringGain(float sinTheta, float kTx, float kRx) {
   float et = max(0.0, abs(ut) < 1e-6 ? 1.0 : sin(ut) / ut);
   float er = max(0.0, abs(ur) < 1e-6 ? 1.0 : sin(ur) / ur);
   return max(0.0, ob * ob * et * er);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: chestWallSource
+float chestWallSource(int structure, float specular) {
+  return structure == S_CHEST || structure == S_RIB || structure == S_STERNUM ? specular : 0.0;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: chestWallPathSurvival
+float chestWallPathSurvival(float rCm, float harm) {
+  float excess = max(0.0, rCm / CLUTTER_PATH_THI_CM - 1.0);
+  return harm > 0.5 ? exp(-excess * excess) : 1.0;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: chestWallMultiples
+float chestWallMultiples(float rCm, float harm, float second, float third) {
+  if (rCm <= 0.0 || rCm >= CLUTTER_MAX_CM) return 0.0;
+  float gain = harm > 0.5 ? CLUTTER_ARC_THI_GAIN : CLUTTER_ARC_FUND_GAIN;
+  float fade = smoothstep(0.0, CLUTTER_DECAY_CM, CLUTTER_MAX_CM - rCm);
+  return gain * fade * exp(-rCm / CLUTTER_ARC_DECAY_CM) *
+    (second / 2.0 + CLUTTER_BOUNCE_RATIO * third / 3.0);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: chestWallDiffuseHaze
 float chestWallDiffuseHaze(float rCm, float chestWallCm, float harm) {

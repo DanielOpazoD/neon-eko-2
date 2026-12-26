@@ -40,11 +40,11 @@ export class GlPresentUploads {
   ensureCompensation(s: AcquisitionSettings, spec: PolarFrameSpec): void {
     const key = `${spec.samples}|${spec.depthCm}|${spec.focusCm}|${s.frequencyMHz}|${s.harmonics ? 1 : 0}|${s.gainDb}|${s.depthCompensationDbPerCmMHz ?? ''}|${s.tgcDb.join(',')}`;
     if (key === this.compKey) return;
-    if (this.compData.length !== spec.samples) this.compData = new Float32Array(spec.samples);
-    consoleCompensation(s, spec, this.compData);
+    if (this.compData.length !== 2 * spec.samples) this.compData = new Float32Array(2 * spec.samples);
+    consoleCompensation(s, spec, this.compData, this.compData.subarray(spec.samples));
     const gl = this.gl;
     this.bindUpload(this.compTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, spec.samples, 1, 0, gl.RED, gl.FLOAT, this.compData);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, spec.samples, 2, 0, gl.RED, gl.FLOAT, this.compData);
     this.bindUpload(null);
     this.compKey = key;
   }

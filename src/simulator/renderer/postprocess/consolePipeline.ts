@@ -4,9 +4,11 @@ import {
   type PolarFrame,
   type PolarFrameSpec,
 } from '../types';
+import { smoothstep } from '@/core/vec3';
 import { hash3 } from '@/core/random';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import {
+  axialFwhmMm,
   buildNoiseKernels,
   ENVELOPE_NORM,
   filterComplex,
@@ -17,6 +19,7 @@ import {
   COMPOUND_LOOKS,
   ELEVATION_FOCUS_CM,
   HARMONIC_ATTEN_FACTOR,
+  RECEIVER_CONSTANTS,
   elevationFocusRatio,
   lateralFocusRatio,
 } from '../acoustic/acoustics';
@@ -26,12 +29,11 @@ import { applyNeuralRefinerPolar } from './neuralRefiner';
 
 /**
  * Console post-processing (spec 7.7): linear envelope amplitude → displayed polar intensity 0..255.
- * Steps: complex receiver noise, band-limited by the receive response and detected together with the echo
- * (decision 91) → baseline depth compensation + user TGC + gain, which amplify noise and echo alike, so the
- * noise rises with depth and gain → log compression / dynamic range → edge enhancement → persistence → gray
+ * Steps: local SNR rejection and complex detection with input and output noise → compensation,
+ * user TGC and gain → log compression / dynamic range → edge enhancement → persistence → gray
  * map. Axial and lateral resolution are not console effects: the renderer forms them with the PSF before
  * envelope detection (decision 52). Pure CPU, deterministic per (frameIndex, seed). The GPU console
- * (gpu/glslImage.ts, decision 54) evaluates the same steps except the mirror artifact, with the same compensation
+ * (gpu/glslImage.ts, decision 54) evaluates the same steps with the same compensation
  * table, noise hashes, kernels and constants.
  */
 export interface ConsoleState {
@@ -45,14 +47,8 @@ export interface ConsoleState {
 }
 
 /**
- * Mean envelope of receiver noise alone, before amplification (amplitude units). 0.0018 from decision 91 until the beam
- * gained its focusing profile (decision 144): the walls before the focus lost 3–4 dB while the noise stayed, the deep
- * chambers and lung read at the noise floor above the walls, and the far background rose from 76 to 93 where CAMUS Good
- * shows 79. The floor follows the signal down: the echo levels are the model's own units, the receiver's noise their
- * calibration against the images. 0.0004 with the compensation at 0.7 dB/cm/MHz (the sweep's choice amplifies the deep
- * noise with the deep echoes): 0.0011 left the far background at 111 and the systolic atrium at 106 where CAMUS Good
- * shows 79 and 60; at 0.0004 they read 85 and 77, with the blood's own backscatter raised (0.012 → 0.018) so the
- * cavity keeps its 50 against 56 instead of falling with the noise.
+ * Reference mean envelope per look (amplitude units). M-mode retains its pulse-independent
+ * detection. B-mode uses this reference for the local SNR estimate and for both noise sources.
  */
 export const NOISE_FLOOR = 0.00045;
 /**
@@ -78,6 +74,64 @@ export const EDGE_LATERAL_WEIGHT = 0.175;
  * one look over √COMPOUND_LOOKS (the console adds it once, to the compounded envelope).
  */
 export const NOISE_RMS = (NOISE_FLOOR * ENVELOPE_NORM) / Math.sqrt(COMPOUND_LOOKS);
+const {
+  RX_INPUT_SCALE, RX_OUTPUT_POWER, RX_LOOK_SHARE, RX_LOCAL_POWER_SHARE, RX_LOCAL_RESIDUAL, RX_AXIAL_WEIGHT,
+  RX_RELEASE_START, RX_RELEASE_END, RX_OPEN_SCALE, RX_HALF_POWER_SNR, RX_RMS_CORRECTION, RX_COHERENT_SNR, RX_SPECULAR_POWER,
+  RX_PULSE_EXPONENT, RX_OVERLAP_LO, RX_OVERLAP_HI,
+} = RECEIVER_CONSTANTS;
+
+/** Pressure of the Gaussian pulse at the midpoint between adjacent range bins.
+ * When their −10 dB footprints no longer overlap, do not transfer neighbouring
+ * power into the second look. This avoids broadening under-sampled interfaces. */
+export function receiverPulseOverlap(stepMm: number, fwhmMm: number): number {
+  const q = stepMm / Math.max(1e-6, fwhmMm);
+  return smoothstep(RX_OVERLAP_LO, RX_OVERLAP_HI, Math.exp(-RX_PULSE_EXPONENT * q * q));
+}
+
+/**
+ * Linear B-mode detector. The simulator knows the echo before adding electronics noise,
+ * so estimate its local power directly, after TX, over three axial bins. The centre
+ * sample supplies the measured look. The local estimate also supplies the expected
+ * signal power for the remaining looks, which have independent speckle.
+ *
+ * The input noise follows the rejected signal through automatic depth compensation.
+ * Refer the downstream noise back to the input by dividing by that compensation alone.
+ * Circular Gaussians with the same receive response add in power, so one filtered I/Q
+ * draw suffices. Approximate compounded detection by averaging one measured power with
+ * the conditional mean of the remaining looks. Gain and manual TGC scale the entire
+ * output. At high manual drive the reject progressively opens, exposing the original
+ * input noise with the weak echoes. Automatic compensation alone cannot open it.
+ */
+export function bmodeReceiverEnvelope(
+  sig: number, prev: number, next: number, noiseRe: number, noiseIm: number, invDepthGain: number,
+  comp: number, overlap: number,
+): number {
+  const s2 = sig * sig;
+  const localPower = (1 - 2 * RX_AXIAL_WEIGHT) * s2 + RX_AXIAL_WEIGHT * (prev * prev + next * next);
+  const knee = RX_HALF_POWER_SNR * NOISE_RMS * NOISE_RMS;
+  const confidence = localPower * localPower / (localPower * localPower + knee * knee);
+  const rej = REJECT_FLOOR +
+    (1 - REJECT_FLOOR) * (s2 / (s2 + REJECT_KNEE_SCALE * NOISE_FLOOR * NOISE_FLOOR));
+  const closed = rej * (RX_LOCAL_RESIDUAL + (1 - RX_LOCAL_RESIDUAL) * confidence);
+  const u = Math.max(0, Math.min(1, (comp * invDepthGain - RX_RELEASE_START) / (RX_RELEASE_END - RX_RELEASE_START)));
+  const release = u * u * (3 - 2 * u);
+  const weight = closed + (1 - closed) * release;
+  const inputScale = closed * (RX_INPUT_SCALE + (1 - RX_INPUT_SCALE) * confidence);
+  const inputNoise = inputScale + (RX_OPEN_SCALE - inputScale) * release;
+  const noisePower = inputNoise * inputNoise + RX_OUTPUT_POWER * invDepthGain * invDepthGain;
+  const noiseScale = Math.sqrt(noisePower);
+  // Strong reflectors retain their own amplitude and axial resolution.
+  // The automatic ramp can make deep specular returns bright even at modest
+  // input SNR. Limit the diffuse correction in either domain, before user gain.
+  const coherentPower = Math.min(RX_COHERENT_SNR * NOISE_RMS * NOISE_RMS, RX_SPECULAR_POWER * invDepthGain * invDepthGain);
+  const snr = s2 / Math.max(1e-12, coherentPower);
+  const diffuse = 1 / (1 + snr * snr);
+  const echo = sig * weight * (1 + RX_RMS_CORRECTION * confidence * diffuse);
+  const x = echo + noiseRe * noiseScale;
+  const y = noiseIm * noiseScale;
+  const meanPower = echo * echo + RX_LOCAL_POWER_SHARE * overlap * diffuse * weight * weight * (localPower - s2) + noisePower * NOISE_RMS * NOISE_RMS;
+  return Math.sqrt(RX_LOOK_SHARE * (x * x + y * y) + (1 - RX_LOOK_SHARE) * meanPower) * comp;
+}
 /**
  * White point: envelope amplitude 10^(REF_DB/20) maps to full white at 0 dB gain. 12 dB under the 8 it was since decision
  * 52, set with the clinical grey map and the complex receiver noise against CAMUS Good (decision 91).
@@ -228,7 +282,7 @@ export function softKneeCompress(y: number): number {
 /** 20 / ln(10): exact multiplier to compute 20*log10(x) via faster Math.log(x). */
 const LOG10E_20 = 20 / Math.LN10;
 /** 4096-entry LUTs for clinical & high-contrast gray curves (< 0.0001 max error vs exact expm1/pow). */
-const GRAY_LUT_SIZE = 4096;
+export const GRAY_LUT_SIZE = 4096;
 const CLINICAL_GRAY_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
   const y = i / GRAY_LUT_SIZE;
   return Math.round((Math.expm1(y * CLINICAL_GREY_LOG) / CLINICAL_GREY_CURVE) * 255);
@@ -304,6 +358,7 @@ export function createConsoleState(seed: number): ConsoleState {
 const scratchA = { buf: new Float32Array(0) };
 const scratchB = { buf: new Float32Array(0) };
 const scratchComp = { buf: new Float64Array(0) };
+const scratchInvDepthGain = { buf: new Float32Array(0) };
 const scratchNoiseRe = { buf: new Float32Array(0) };
 const scratchNoiseIm = { buf: new Float32Array(0) };
 const scratchTmpRe = { buf: new Float32Array(0) };
@@ -459,12 +514,14 @@ const HARMONIC_BUILDUP_CM = 2.0;
 
 /**
  * Per-sample amplification of the console: default depth compensation (up to DEFAULT_COMPENSATION_CAP_DB) plus the
- * TGC curve, capped at 60 dB, times the overall gain. The CPU console uses it in float64, the GPU console as a texture.
+ * TGC curve, capped at 60 dB, times the overall gain. The optional second row is the inverse
+ * automatic ramp only. Both rows are shared with the GPU via the compensation texture.
  */
 export function consoleCompensation(
   settings: AcquisitionSettings,
   spec: PolarFrameSpec,
   out: Float32Array | Float64Array,
+  invDepthGain?: Float32Array,
 ): void {
   const dr = spec.depthCm / spec.samples;
   const baselineDbPerCm =
@@ -477,6 +534,7 @@ export function consoleCompensation(
     const rawDb =
       defaultCompensationDb(baselineDbPerCm, r) - fundSlopeDiff * Math.max(0, r - HARMONIC_BUILDUP_CM);
     const defaultDb = Math.min(rawDb, DEFAULT_COMPENSATION_CAP_DB);
+    if (invDepthGain) invDepthGain[si] = Math.pow(10, -defaultDb / 20);
     const compDb = defaultDb + tgcAtDepth(settings, r);
     out[si] = Math.pow(10, Math.min(compDb, 60) / 20) * gainLin;
   }
@@ -683,16 +741,18 @@ export function applyConsole(
   const n = lines * samples;
   const dr = depthCm / samples;
   const dr_ = settings.dynamicRangeDb;
+  const overlap = line ? 0 : receiverPulseOverlap(10 * dr, axialFwhmMm(settings.frequencyMHz, settings.harmonics));
   const a = ensure(scratchA, n);
   const b = ensure(scratchB, n);
   const fi = state.frameIndex;
+  const invDepthGain = line ? undefined : ensure(scratchInvDepthGain, samples);
   let compensation: Float64Array;
   if (line?.compensationOverride && line.compensationOverride.length >= samples) {
     compensation = line.compensationOverride;
   } else {
     if (scratchComp.buf.length < samples) scratchComp.buf = new Float64Array(samples);
     compensation = scratchComp.buf;
-    consoleCompensation(settings, frame.spec, compensation);
+    consoleCompensation(settings, frame.spec, compensation, invDepthGain);
   }
   const pulses = line ? Math.max(1, Math.round(line.noisePulses)) : 1;
   // 0) the console's transmit power scales the echo, not the receiver noise (decision 361): 1 at full power
@@ -786,15 +846,12 @@ export function applyConsole(
             }
           }
         }
-        const sig = ampEff * tx;
-        const x = sig + nRe[idx]!,
-          y = nIm[idx]!;
-        const det = Math.sqrt(x * x + y * y);
-        const s2 = sig * sig;
-        const rej =
-          REJECT_FLOOR +
-          (1 - REJECT_FLOOR) * (s2 / (s2 + REJECT_KNEE_SCALE * NOISE_FLOOR * NOISE_FLOOR));
-        a[idx] = det * rej * (compensation[si] ?? 1);
+        a[idx] = bmodeReceiverEnvelope(
+          ampEff * tx,
+          frame.amplitude[si > 0 ? idx - 1 : idx]! * tx,
+          frame.amplitude[si + 1 < samples ? idx + 1 : idx]! * tx,
+          nRe[idx]!, nIm[idx]!, invDepthGain![si]!, compensation[si]!, overlap,
+        );
       }
     }
   }

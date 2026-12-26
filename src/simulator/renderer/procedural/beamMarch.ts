@@ -12,7 +12,11 @@ import {
   FOCUS_HALF_APERTURE_MM,
   CLUTTER_AMP,
   CLUTTER_BASE,
+  CLUTTER_DECAY_CM,
+  CLUTTER_FUND_NEAR_SCALE,
+  CLUTTER_THI_NEAR_SCALE,
   chestWallDiffuseHaze,
+  chestWallMultiples,
   CLUTTER_MAX_CM,
   CLUTTER_MOD_DEPTH_FREQ,
   CLUTTER_MOD_FREQ,
@@ -47,6 +51,8 @@ export interface LineContext {
   seed: number;
   harm: boolean;
   clutter: number;
+  /** B-mode echo of superficial reflectors, in the PSF scratch buffer until beamMarch. */
+  wallSource: Float32Array;
   windowAttenuation: number;
   contact: number;
   fwdH: { x: number; y: number; z: number };
@@ -100,11 +106,25 @@ export function windowClutterAt(ctx: LineContext, li: number): number {
   return windowClutterMod(n);
 }
 
-/**
- * The chest wall's reverberation at depth `r` on line `li`, times the scene's clutter level (decisions 238 and 258): the
- * near-field term and the haze of the cavities. It is an artifact of the wall, so it appears at that depth whatever lies
- * there, the lung included (decision 270).
- */
+/** Linear interpolation on the centres of the source bins at 1/order of the arrival range. */
+function wallEchoAt(source: Float32Array, base: number, si: number, order: number): number {
+  const x = (si + 0.5) / order - 0.5;
+  const k = Math.floor(x);
+  return source[base + k]! * (1 - (x - k)) + source[base + k + 1]! * (x - k);
+}
+
+/** Resolved face–wall multiples are coherent across compounding looks. */
+export function chestWallReverbAt(ctx: LineContext, li: number, si: number, r: number): number {
+  if (si < 2 || r >= CLUTTER_MAX_CM) return 0;
+  const base = li * ctx.spec.samples;
+  const second = wallEchoAt(ctx.wallSource, base, si, 2);
+  const third = wallEchoAt(ctx.wallSource, base, si, 3);
+  if (second === 0 && third === 0) return 0;
+  return chestWallMultiples(r, ctx.harm ? 1 : 0, second, third) * windowClutterAt(ctx, li) * ctx.clutter;
+}
+
+/** Unresolved chest-wall reverberation at the source, before depth-dependent path loss.
+ * The single-line M-mode tracer retains its own calibrated near-field envelope. */
 export function chestWallClutter(ctx: LineContext, li: number, r: number): number {
   const { beam } = ctx;
   const ox = beam.origin.x,
@@ -113,7 +133,9 @@ export function chestWallClutter(ctx: LineContext, li: number, r: number): numbe
   let cm = 0;
   if (r < CLUTTER_MAX_CM)
     cm =
-      chestWallNearEnvelope(r, ctx.scene.thorax.chestWall, ctx.harm ? 1 : 0) *
+      (ctx.line
+        ? chestWallNearEnvelope(r, ctx.scene.thorax.chestWall, ctx.harm ? 1 : 0)
+        : Math.exp(-r / CLUTTER_DECAY_CM) * (ctx.harm ? CLUTTER_THI_NEAR_SCALE : CLUTTER_FUND_NEAR_SCALE)) *
       (CLUTTER_BASE +
         CLUTTER_AMP *
           latticeNoise3(

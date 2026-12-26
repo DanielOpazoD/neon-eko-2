@@ -38,6 +38,21 @@ import {
 import { MOBILE_ECHO_UNET_INT8 } from './mobileEchoUnetWeights';
 
 describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto-Biplane + Clinical QC)', () => {
+  it('keeps uniform fields unclassified and the source pixels unchanged after receiver calibration', () => {
+    const crop = { sx: 0, sy: 0, sw: 512, sh: 400 };
+    for (const grey of [0, 0.12, 0.5, 1]) {
+      const pixels = new Float32Array(AI_INPUT_SIZE ** 2).fill(grey);
+      const original = pixels.slice();
+      for (const flip of [false, true]) {
+        const result = segmentGrayscale128(pixels, crop, 25, flip);
+        assert.deepEqual(pixels, original);
+        assert.equal(result.viewClass, 'other');
+        assert.equal(result.viewConfidence, 0);
+        assert.equal(result.confidence, 0);
+      }
+    }
+  });
+
   it('matches PyTorch CPU exact FP32 Int8-QAT parityProbe across all 6 seg classes, 14 view logits, and 3 QC logits', () => {
     const S = AI_INPUT_SIZE;
     assert.equal(S, 128);

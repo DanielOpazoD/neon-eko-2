@@ -405,15 +405,35 @@ export function predictProbeNavigation(
     throw new RangeError(`EchoNavNet expected ${S2} floats, got ${gray96.length}`);
   }
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  let feed = gray96;
-  if (invertLR) {
-    const net = getNavNet();
-    const dst = net.mirrorBuf;
-    for (let y = 0; y < S; y++) {
-      const row = y * S;
-      for (let x = 0; x < S; x++) dst[row + (S - 1 - x)] = gray96[row + x]!;
+  // The frozen navigation model was trained on the earlier depth-compensated
+  // background. Restore its low-grey distribution on the model input only.
+  // The 96² crop has no geometry metadata, so use the nominal 80° fan aspect.
+  // Empirical 8-bit calibration. Keep true zero and bypass low-contrast frames
+  // so a uniform field cannot acquire a radial cue.
+  const feed = getNavNet().mirrorBuf;
+  let sum = 0, energy = 0, finiteCount = 0;
+  for (let i = 0; i < S2; i++) {
+    const rawVal = gray96[i]!;
+    if (!Number.isFinite(rawVal)) continue;
+    const v = Math.max(0, Math.min(1, rawVal));
+    sum += v;
+    energy += v * v;
+    finiteCount++;
+  }
+  const mean = finiteCount > 0 ? sum / finiteCount : 0;
+  const contrast = finiteCount > 0 ? Math.sqrt(Math.max(0, energy / finiteCount - mean * mean)) : 0;
+  const strength = Math.max(0, Math.min(1, (contrast - 0.07) / 0.03));
+  for (let y = 0; y < S; y++) {
+    const depth = (y + 0.5) / S;
+    for (let x = 0; x < S; x++) {
+      const rawVal = gray96[y * S + (invertLR ? S - 1 - x : x)]!;
+      const v01 = Number.isFinite(rawVal) ? Math.max(0, Math.min(1, rawVal)) : 0;
+      const v = 255 * v01;
+      const lateral = ((x + 0.5) / S - 0.5) * 1.29;
+      const lift = strength * (16 + 8 * (depth * depth + lateral * lateral));
+      const lifted = (v + lift * (1 - Math.exp(-v / 8)) * Math.exp(-v / 30)) / 255;
+      feed[y * S + x] = Math.max(0, Math.min(1, lifted));
     }
-    feed = dst;
   }
 
   const initialIdx = targetView ? NAV_VIEWS.indexOf(targetView) : -1;

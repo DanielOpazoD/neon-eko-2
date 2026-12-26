@@ -156,7 +156,10 @@ function trimBrightIvcWalls(
   if (!midVals.length) return { s0, s1 };
   midVals.sort((a, b) => a - b);
   const medianBlood = midVals[Math.floor(midVals.length * 0.5)]!;
-  const thr = Math.max(48, Math.min(130, medianBlood + 34));
+  // After pre-log rejection, partial-volume blood near the wall may still
+  // exceed the old 48/255 floor. Require at least quarter-scale brightness
+  // before trimming. Keep the adaptive threshold for gain and TGC.
+  const thr = Math.max(64, Math.min(130, medianBlood + 34));
   // Smooth taper across collapsed inspiratory lumens (0.25..0.50 cm) eliminates step-function jump at 0.45 cm.
   const taper = Math.min(1, Math.max(0, (s1 - s0 - 0.25) / 0.25));
   const maxTrim = Math.min(0.28, (s1 - s0) * 0.35) * taper;

@@ -184,7 +184,9 @@ describe('R55 · Extracardiac Acoustic Realism (Lobular Fat, Fascial Laminae, Pl
       const mean = s.reduce((a, b) => a + b, 0) / s.length;
       const std = Math.sqrt(s.reduce((a, v) => a + (v - mean) ** 2, 0) / s.length);
       return {
+        p10: s[Math.floor(0.1 * (s.length - 1))] ?? 0,
         p50: s[Math.floor(0.5 * (s.length - 1))] ?? 0,
+        p95: s[Math.floor(0.95 * (s.length - 1))] ?? 0,
         p99: s[Math.floor(0.99 * (s.length - 1))] ?? 0,
         std,
       };
@@ -220,12 +222,17 @@ describe('R55 · Extracardiac Acoustic Realism (Lobular Fat, Fascial Laminae, Pl
     assert.ok(psaxFat.std >= 40, `PSAX-PM Fat std=${psaxFat.std.toFixed(1)} expected >= 40`);
     assert.ok(statsOf(Array.from(plaxEd.u8)).p99 <= 220, 'PLAX p99 must not clip');
 
-    // Organic pleural streamer variance with CAMUS-balanced lung median
+    // 3ed9d4a counted the compensated electronic floor behind the pleura
+    // (A4C median 52, allowed 40..68). Wave 20 rejects the long diffuse THI
+    // tail. Guard both a non-black background and visible bright streamers.
     const a4cLung = byTissue(a4cEd, Tissue.Lung);
     const a2cLung = byTissue(a2cEs, Tissue.Lung);
     assert.ok(a4cLung.std >= 28, `A4C Lung std=${a4cLung.std.toFixed(1)} expected >= 28`);
     assert.ok(a2cLung.std >= 28, `A2C ES Lung std=${a2cLung.std.toFixed(1)} expected >= 28`);
-    assert.ok(a4cLung.p50 >= 40 && a4cLung.p50 <= 68, `A4C Lung p50=${a4cLung.p50} out of [40, 68]`);
+    for (const lung of [a4cLung, a2cLung]) {
+      assert.ok(lung.p10 > 0 && lung.p50 >= 7 && lung.p50 <= 24, `Lung p10/p50=${lung.p10}/${lung.p50}`);
+      assert.ok(lung.p95 - lung.p50 >= 25, `Pleural streamer contrast=${lung.p95 - lung.p50}`);
+    }
 
     // Blood cavities remain dark and clean; HOCM stays bounded
     const a4cLv = byStructure(a4cEd, Structure.LvCavity);

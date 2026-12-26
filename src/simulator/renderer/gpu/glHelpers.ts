@@ -23,6 +23,7 @@ export const LOG_UNIFORMS = [
   'uMirror',
   'uHarm',
   'uTxGain',
+  'uPulseFwhmMm',
 ] as const;
 export const SRI_UNIFORMS = ['uLog', 'uSamples', 'uLines', 'uSri'] as const;
 export const CONSOLE_UNIFORMS = [

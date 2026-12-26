@@ -303,7 +303,7 @@ function upsample2xConcatFlow(
 }
 
 /**
- * Exact 1:1 Int8-dequantized EchoFlowNet optical-flow forward pass on two 96×96 grayscale frames in `[0, 1]`.
+ * Run pixel-only Int8-dequantized optical flow on two 96×96 grayscale frames in `[0, 1]`.
  * Returns a reusable `Float32Array(2 * 96 * 96)` buffer: `[0..9215]` = `vx` (px), `[9216..18431]` = `vy` (px).
  */
 export function runEchoFlowNet96(i0: Float32Array, i1: Float32Array): Float32Array {
