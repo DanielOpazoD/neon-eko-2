@@ -1,11 +1,10 @@
-import { createRng } from '@/core/random';
 import { smoothstep } from '@/core/vec3';
 import { classifyHeart, computeHeartPose, ROOT_EXCURSION, type HeartModel } from '@/simulator/anatomy/heartModel';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
 import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { SYSTOLIC_CLOSURE_S } from '@/simulator/cardiac-cycle/cycleState';
-import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
+import { PATH_STEP_CM, relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import {
   sampleFlow,
   sampleTissueVelocity,
@@ -262,7 +261,15 @@ export function sampleSpectralColumn(
   const tAcoustic = timing ? performance.now() : 0;
   const received =
     options?.received ??
-    relativeEchoAmplitude(scene, beam.origin, { x: dx, y: dy, z: dz }, beam.contact);
+    relativeEchoAmplitude(
+      scene,
+      beam.origin,
+      { x: dx, y: dy, z: dz },
+      beam.contact,
+      PATH_STEP_CM,
+      scene.physics.frequencyMHz,
+      isCw,
+    );
   if (timing) timing.acousticAccessMs += performance.now() - tAcoustic;
   const samples: VelocitySample[] = [];
   let lvotReturnPower = 0;
@@ -380,8 +387,8 @@ export function sampleSpectralColumn(
         samples.push({
           v: -axial,
           weight: power,
-          // Gentle basal annular transmural velocity spread (~5.5% inward toward baseline) plus
-          // low-velocity IVCT/IVRT chirp softening while keeping S′/e′/a′ crests razor-sharp.
+          // Basal annular transmural velocity spread (symmetric zero-mean in pulsedIq so e′/a′/S′
+          // modal peaks and low-power -20 dB SNR / audio Q stay exact while rendering a smooth ribbon).
           dispersion: 0.055,
           vPerp,
           depthCm: r,
@@ -556,23 +563,23 @@ export function sampleSpectralColumn(
   const tQuad = timing ? performance.now() : 0;
   if (isCw) {
     // CW integrates along the entire focused beam, not bounded by the display depth
-    // (`cwReceiveRangeCm`), with jittered 0.24 cm axial stations and 5-tap 3D cross-beam quadrature
-    // (center + lateral + elevation) so narrow vena contractas (AS, MR, HOCM SAM) are resolved
-    // smoothly on every column without axial aliasing.
-    const rng = createRng(ctx.caseDef.seed ^ (col * 104729));
-    const drStep = 0.24;
-    const rJitter = rng.next() * drStep;
+    // (`cwReceiveRangeCm`), using deterministic 0.18 cm midpoint axial stations (scaled by
+    // `drStep / 0.24` to conserve depth-integrated CW power) and 5-tap 3D cross-beam quadrature
+    // so narrow vena contractas (AS, MR, AR, HOCM SAM) resolve smoothly with zero barcode jitter.
+    const drStep = 0.18;
+    const drScale = drStep / 0.24;
+    const rJitter = 0.5 * drStep;
     const cwRangeCm = cwReceiveRangeCm(spec);
     for (let r = 1.0 + rJitter; r < cwRangeCm; r += drStep) {
       if (received(r) === 0) break;
       const wl = beamHalfWidthCm(r, focusCm);
       const we = sliceHalfWidthCm(r);
-      const centerCls = classify(r, 0, 0, 0, 0.4);
+      const centerCls = classify(r, 0, 0, 0, 0.4 * drScale);
       if (centerCls === 2) {
-        classify(r, 0, -0.55 * wl, 0, 0.16);
-        classify(r, 0, 0.55 * wl, 0, 0.16);
-        classify(r, 0, 0, -0.5 * we, 0.14);
-        classify(r, 0, 0, 0.5 * we, 0.14);
+        classify(r, 0, -0.55 * wl, 0, 0.16 * drScale);
+        classify(r, 0, 0.55 * wl, 0, 0.16 * drScale);
+        classify(r, 0, 0, -0.5 * we, 0.14 * drScale);
+        classify(r, 0, 0, 0.5 * we, 0.14 * drScale);
         clickPoint(r);
       } else if (
         centerCls === 1 &&
@@ -585,10 +592,10 @@ export function sampleSpectralColumn(
           (tissueSample.structure === Structure.ChestWall &&
             tissueSample.sdf > -Math.max(0.55 * wl, 0.5 * we) - 0.1))
       ) {
-        classify(r, 0, -0.55 * wl, 0, 0.16);
-        classify(r, 0, 0.55 * wl, 0, 0.16);
-        classify(r, 0, 0, -0.5 * we, 0.14);
-        classify(r, 0, 0, 0.5 * we, 0.14);
+        classify(r, 0, -0.55 * wl, 0, 0.16 * drScale);
+        classify(r, 0, 0.55 * wl, 0, 0.16 * drScale);
+        classify(r, 0, 0, -0.5 * we, 0.14 * drScale);
+        classify(r, 0, 0, 0.5 * we, 0.14 * drScale);
       }
     }
   } else {
@@ -597,13 +604,9 @@ export function sampleSpectralColumn(
       pulsedAcq && pulsedAcq.ghostDepthsCm.length > 0
         ? [inp.gateDepthCm, ...pulsedAcq.ghostDepthsCm]
         : [inp.gateDepthCm];
-    // Stratified 3D sample-volume quadrature (4 axial x 3 lateral x 2 elevation = 24 jittered taps)
-    // scaled by true depth-dependent lateral beam width and elevational slice thickness.
-    // Standard focused PW gates (<= 0.5 cm) sample tightly around the laminar centerline so clean
-    // flows preserve a hollow spectral window; widening the gate physically pulls in outer shear.
-    // Calibrated aperture gain (3.2) restores unit total sample-volume weight at focus for calibrated
-    // non-AGC spectral display brightness while keeping deep attenuated gates authentically dimmer.
-    const rng = createRng(ctx.caseDef.seed ^ (col * 7919));
+    // Deterministic stratified 3D sample-volume quadrature (4 axial x 3 lateral x 2 elevation = 24 taps)
+    // with static low-discrepancy intra-cell stagger (constant across columns so adjacent 4 ms columns
+    // never suffer random tap-jitter vertical barcode striping).
     const nAx = 4;
     const nLat = 3;
     const nEl = 2;
@@ -617,14 +620,17 @@ export function sampleSpectralColumn(
       const gateInLvot = pwLvotCenter && isPrimary;
       if (inp.modality === 'pw') for (const k of [-0.5, 0, 0.5]) clickPoint(gDepth + k * g);
       for (let ia = 0; ia < nAx; ia++) {
-        const dr = ((ia + rng.next()) / nAx - 0.5) * 1.4 * g;
-        const r = Math.max(0.25, gDepth + dr);
-        const wl = beamHalfWidthCm(r, focusCm);
-        const we = sliceHalfWidthCm(r);
         for (let il = 0; il < nLat; il++) {
-          const du = ((il + rng.next()) / nLat - 0.5) * latSpan * wl;
           for (let ie = 0; ie < nEl; ie++) {
-            const dv = ((ie + rng.next()) / nEl - 0.5) * elSpan * we;
+            const jAx = (il * 2 + ie + 0.5) / (nLat * nEl);
+            const jLat = (ia * 2 + ie + 0.5) / (nAx * nEl);
+            const jEl = (ia * 3 + il + 0.5) / (nAx * nLat);
+            const dr = ((ia + 0.06 + 0.88 * jAx) / nAx - 0.5) * 1.4 * g;
+            const r = Math.max(0.25, gDepth + dr);
+            const wl = beamHalfWidthCm(r, focusCm);
+            const we = sliceHalfWidthCm(r);
+            const du = ((il + 0.06 + 0.88 * jLat) / nLat - 0.5) * latSpan * wl;
+            const dv = ((ie + 0.06 + 0.88 * jEl) / nEl - 0.5) * elSpan * we;
             classify(r, dr, du, dv, invN, gateInLvot, isPrimary);
           }
         }
@@ -697,7 +703,7 @@ export function sampleSpectralColumn(
       LVOT_DIFFUSE_DISPLAY_POWER * lvotReturnPower,
       txPower,
       clickSig.instantWeight,
-      isTdi ? 1 : 2,
+      2,
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   } else {

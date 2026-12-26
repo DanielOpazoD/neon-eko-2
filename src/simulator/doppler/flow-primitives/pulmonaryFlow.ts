@@ -425,11 +425,11 @@ export function samplePulmonaryRegurgitation(
     }
   } else if (along < 0 && allowPisa && phSev > 0.15) {
     const d = Math.hypot(dx, dy, dz);
-    if (d > 0.08 && d < 1.45) {
+    if (d > 0.08 && d < 0.95) {
       const conv =
-        Math.min(vPr * 0.55, (vPr * r0 * r0) / (2 * d * d)) *
-        fadeOut(d, 0.8, 1.45) *
-        convergenceWeight(rho, -along, r0, 0.15, 0.42);
+        Math.min(vPr * 0.34, (vPr * r0 * r0) / (2 * d * d)) *
+        fadeOut(d, 0.5, 0.95) *
+        convergenceWeight(rho, -along, r0, 0.15, 0.38);
       if (conv > 0.03) {
         out.vx += (-dx / d) * conv;
         out.vy += (-dy / d) * conv;

@@ -44,7 +44,7 @@ type ImageQuickBarState = Pick<
   Partial<
     Pick<
       ReturnType<typeof useSimStore.getState>,
-      'mode' | 'presetAnim' | 'probe' | 'selectA4cCwValve' | 'setCursor' | 'targetViewId' | 'trCwPreset'
+      'mode' | 'presetAnim' | 'probe' | 'selectA4cCwValve' | 'selectA4cTdiSide' | 'setCursor' | 'targetViewId' | 'trCwPreset'
     >
   > & {
     activeViewId?: string | null;
@@ -72,6 +72,7 @@ export function ImageQuickBar({ docked = false }: { docked?: boolean } = {}) {
       presetAnim: st.presetAnim,
       probe: st.probe,
       selectA4cCwValve: st.selectA4cCwValve,
+      selectA4cTdiSide: st.selectA4cTdiSide,
       setAnatomicalMmode: st.setAnatomicalMmode,
       setColor: st.setColor,
       setCursor: st.setCursor,
@@ -174,6 +175,10 @@ export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState
     const tdiSide = showA4cTdiToggle ? activeA4cTdiSide(s.cursorThetaRad, steerDeg) : null;
     const cwValve = showA4cCwToggle ? activeA4cCwValve(s.cursorThetaRad, steerDeg) : null;
     const jumpA4cTdi = (side: 'septal' | 'lateral') => {
+      if (s.selectA4cTdiSide) {
+        s.selectA4cTdiSide(side);
+        return;
+      }
       if (!s.setCursor) return;
       const cur = a4cTdiAnnulusCursor(
         side,

@@ -69,6 +69,7 @@ export class SpectralRayCache {
   } {
     const inp = ctx.input;
     const sc = moment.scene;
+    const isCw = inp.modality === 'cw';
     const rayKey = [
       beam.origin.x.toFixed(4),
       beam.origin.y.toFixed(4),
@@ -83,6 +84,7 @@ export class SpectralRayCache {
       Math.round(sc.thorax.diaphragmRiseCm / BREATHING_KEY_CM),
       ctx.modelVersion,
       moment.tablesVersion,
+      isCw ? 1 : 0,
     ].join('|');
     if (this.rayAccessKey !== rayKey) {
       this.rayAccessKey = rayKey;
@@ -91,11 +93,18 @@ export class SpectralRayCache {
     const rayBin = Math.floor((((phase % 1) + 1) % 1) * 128) & 127;
     let received = this.rayAccessBins[rayBin];
     if (!received) {
-      received = relativeEchoAmplitude(sc, beam.origin, rayDir, beam.contact);
+      received = relativeEchoAmplitude(
+        sc,
+        beam.origin,
+        rayDir,
+        beam.contact,
+        PATH_STEP_CM,
+        sc.physics.frequencyMHz,
+        isCw,
+      );
       this.rayAccessBins[rayBin] = received;
     }
 
-    const isCw = inp.modality === 'cw';
     let cwBin = 0;
     if (isCw) {
       const cwKey = `${rayKey}|${cwReceiveRangeCm(spec).toFixed(2)}|${spectralFocusCm(inp, spec).toFixed(2)}|${inp.spectral.scaleMps}|${inp.spectral.baselineShiftMps}|${inp.spectral.wallFilterMps}|${inp.spectral.invert ? 1 : 0}`;
