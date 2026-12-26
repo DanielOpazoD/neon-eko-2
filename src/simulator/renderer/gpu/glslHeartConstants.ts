@@ -123,6 +123,7 @@ import {
   CLOSED_DEPTH,
   CLOSED_REACH,
   MV_BINS,
+  SHEET_MARGIN_CM,
 } from '@/simulator/anatomy/mitralValve';
 import {
   SKIRT_ABOVE_CM,
@@ -274,6 +275,7 @@ const float LA_ROOT_GAP_CM = ${f(LA_ROOT_GAP_CM)};
 const float LA_ROOT_NEAR_CM = ${f(LA_ROOT_NEAR_CM)};
 const float LA_ROOT_TOP_CM = ${f(LA_ROOT_TOP_CM)};
 const float LA_ROOT_RELEASE_CM = ${f(LA_ROOT_RELEASE_CM)};
+const float SHEET_MARGIN_CM = ${f(SHEET_MARGIN_CM)};
 const int MV_BINS = ${MV_BINS};
 const float AML_ARC_EXTENSION = ${f(AML_ARC_EXTENSION)};
 const float MV_CLOSED_REACH[3] = float[3](${CLOSED_REACH.map(f).join(', ')});
@@ -328,6 +330,9 @@ struct Sample {
   float extra;
   float mineralFraction;
   float membraneCm;
+  float thinCm;
+  float sheetGap;
+  vec3 sheetN;
   bool isLaaWall;
   float transmural; // depth across the LV wall, 0 endocardium → 1 epicardium; −1 elsewhere (decision 144)
   MyoFrame myo;
@@ -335,7 +340,8 @@ struct Sample {
   float scar; // chronic scar share of LV compact myocardium, 0-1 from its regional motion; read only where segment > 0
 };
 
-void setSample(out Sample s, int tissue, float sdf, vec3 n, vec3 m, float extra, int structure) {
+// Keep the nearest sheet through the subsequent blood classification.
+void setSample(inout Sample s, int tissue, float sdf, vec3 n, vec3 m, float extra, int structure) {
   float l = length(n);
   s.tissue = tissue;
   s.sdf = sdf;

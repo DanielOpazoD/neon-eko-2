@@ -69,6 +69,7 @@ const GLSL_BEFORE_ATRIA = /* glsl */ `
 bool classifyHeart(vec3 p0, out Sample s) {
   s.mineralFraction = 0.0;
   s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0; s.isLaaWall = false;
+  s.thinCm = 0.0;
   s.sdf = FAR_FROM_HEART_CM;
   if (classifyAorticExtension(p0, s)) return true;
   float vascularDistance = s.sdf;
@@ -110,20 +111,26 @@ bool classifyHeart(vec3 p0, out Sample s) {
   // ---------- valves ----------
   // src/simulator/anatomy/classify/valves.ts: classifyValves
   {
+  s.thinCm = 0.0;
+  s.sheetGap = SHEET_MARGIN_CM;
   {
-    float dM, fr, qM;
+    float dM, fr, qM, padding;
     int lf;
     vec3 nM;
     vec2 inset;
-    float t = mitralDistance(p, dM, fr, lf, qM, nM, inset);
+    float t = mitralDistance(p, dM, fr, lf, qM, nM, inset, padding);
+    nearSheet(s, dM - (t - padding), t - padding, nM);
     if (dM < t) {
+      s.thinCm = 2.0 * (t - padding);
+      s.sheetGap = dM - (t - padding);
       int profile = lf == 0 ? MVL_A_PROF_BASE : MVL_P_PROF_BASE;
       float fibreLength = 3.0 * length(vec2(P(profile), P(profile + 1)));
       vec2 hinge = vec2(MV_CX, MV_CY) + (p.xy - vec2(MVL_CX, MVL_CY) - inset) * (MV_R / MVL_R);
       float calcium = mitralLeafletCalcium(MV_CALC, fr, float(lf), MV_CALC_BASAL, qM);
       setSample(s, T_VALVE, dM - t, nM, vec3(hinge, fibreLength * fr), calcium, lf == 0 ? S_MV_ANT : S_MV_POST);
       if (MV_CALC_BASAL <= 0.5 && MV_CALC > 0.0) {
-        s.mineralFraction = 0.85 * MV_CALC * mitralCalciumPatch(fr, qM, float(lf));
+        float core = padding > 0.0 ? smoothstep(0.0, 2.0 * padding, t - dM) : 1.0;
+        s.mineralFraction = 0.85 * MV_CALC * core * mitralCalciumPatch(fr, qM, float(lf));
       }
       return true;
     }
@@ -149,7 +156,10 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float commAnchor = uCommA * uCommA * (3.0 - 2.0 * uCommA);
     float outReach = min(1.0, outNodule * (1.0 + 0.65 * sOpen));
     hA += 0.09 * AV_CALC * deposit + (0.30 + (0.36 + 1.12 * commAnchor) * sOpen) * AV_CALC * stiff * outReach;
+    if (hA > 0.0 && dA - hA < s.sheetGap)
+      nearSheet(s, dA - hA, hA, rootQ * (nA.x / max(rootRr, 1e-6)) + ax * nA.y);
     if (dA < hA) {
+      s.thinCm = 2.0 * hA;
       vec3 u = rootQ / max(rootRr, 1e-6);
       float calBase = 0.26 * (1.0 - sOpen);
       float commOpen = sOpen * clamp((aqA - 0.55) / 0.3, 0.0, 1.0);
@@ -185,13 +195,15 @@ bool classifyHeart(vec3 p0, out Sample s) {
       coaptHalf = aorticCoaptHalf(CUSP_T, coaptOv) * (1.0 + 1.05 * stiff * AV_CALC * coaptNod);
       axialDistance = max(max(band.x - rootT, rootT - band.y), 0.0);
     }
-    if (axialDistance < coaptHalf) {
+    if (axialDistance < coaptHalf + SHEET_MARGIN_CM) {
       float n = CUSP_COUNT;
       float per = TWO_PI / n;
       float dphi = mod(mod(rootPhi - 0.5 - PI / n, per) + per, per);
       if (dphi > PI / n) dphi = per - dphi;
       float dist = length(vec2(rootRr * sin(dphi), axialDistance));
+      nearSheet(s, dist - coaptHalf, coaptHalf, cross(ax, rootQ));
       if (dist < coaptHalf) {
+        s.thinCm = 2.0 * coaptHalf;
         vec3 u = rootQ / max(rootRr, 1e-6);
         float coaptPatch = cuspCalciumPatch(0.45 * (rest.x / max(1e-4, rootR)), rootPhi, n);
         float coaptCalc = AV_CALC > 0.0
@@ -211,9 +223,14 @@ bool classifyHeart(vec3 p0, out Sample s) {
       float fr;
       float dd = sdCuspChain(p, PV_SEGS_BASE + i * 12, PV_SEGLEN, w, PV_HALF, 0.75, fr);
       float t = PV_T * (1.0 - 0.3 * fr) * 0.5 + 0.03;
-      if (dd < t) {
+      if (dd < t + SHEET_MARGIN_CM) {
         int o = PV_SEGS_BASE + i * 12 + min(1, int(floor(fr * 2.0))) * 6;
         vec3 d = vec3(P(o + 3), P(o + 4), P(o + 5));
+        if (dd >= t) {
+          nearSheet(s, dd - t, t, cross(d, w));
+          continue;
+        }
+        s.thinCm = 2.0 * t;
         setSample(s, T_VALVE, dd - t, cross(d, w), vec3(p.x, p.y, p.z - PV_Z), 0.0, S_PV);
         return true;
       }
@@ -244,7 +261,9 @@ bool classifyHeart(vec3 p0, out Sample s) {
     vec3 nS;
     vec3 c = vec3(TVS_CX, TVS_CY, TVS_CZ);
     float t = skirtDistance(p, c, TVS_R, TVS_ZONES_BASE, TVS_PROF_BASE, int(TVS_NZ + 0.5), TVS_CLOSED, TVS_BLEND, TVS_T, TVS_SADDLE, dS, fr, zn, nS);
+    nearSheet(s, dS - t, t, nS);
     if (dS < t) {
+      s.thinCm = 2.0 * t;
       vec3 tvMat = vec3(TV_CX, TV_CY, TV_CZ) + (p - c) * vec3(vec2(TV_R / TVS_R), 1.0);
       setSample(s, T_VALVE, dS - t, nS, tvMat, 0.0, int(P(TVS_ZONES_BASE + zn * 6 + 5) + 0.5));
       return true;
@@ -278,6 +297,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       vec3 ca = vec3(P(o), P(o + 1), P(o + 2)), cb = vec3(P(o + 3), P(o + 4), P(o + 5));
       float d = sdCapsule(p, ca, cb, P(o + 6));
       if (d < 0.0) {
+        s.thinCm = 2.0 * P(o + 6);
         setSample(s, T_CHORDAE, d, cb - ca, p, 0.0, S_CHORDAE);
         return true;
       }

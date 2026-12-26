@@ -23,6 +23,9 @@ import {
   mitralCalciumPatch,
   mitralDistance,
   mitralHit,
+  mitralHalfThickness,
+  mitralTipFeatherScale,
+  SHEET_MARGIN_CM,
   mitralLeafletCalcium,
 } from '../mitralValve';
 import { TWO_PI, skirtDistance, skirtHit, skirtOffset, skirtWarpScale } from '../valveSkirt';
@@ -51,14 +54,30 @@ function tricuspidRingDistance(V: HeartPose['valves'], x: number, y: number, z: 
   );
 }
 
+function nearSheet(out: ClassifyCtx['out'], gap: number, half: number, nx: number, ny: number, nz: number) {
+  if (!(half > 0 && gap >= 0 && gap < out.sheetGap!)) return;
+  const length = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+  out.thinCm = 2 * half;
+  out.sheetGap = gap;
+  out.sheetNx = nx / length;
+  out.sheetNy = ny / length;
+  out.sheetNz = nz / length;
+}
+
 /** Valves, annuli and chordae (thin, highest priority). True when the point is one of them. */
 export function classifyValves(c: ClassifyCtx): boolean {
   const { m, hp, A, x, y, z, out, rootT, rootRr, rootR, rootQx, rootQy, rootQz, rootPhi } = c;
   const V = hp.valves;
   const hit = chainHit;
+  out.thinCm = 0;
+  out.sheetGap = SHEET_MARGIN_CM;
   // mitral leaflets: anterior leaflet on the aortomitral curtain, posterior around the rest of the D-shaped annulus
   {
     const t = mitralDistance(x, y, z, V.mitral);
+    // The geometric SDF includes a support margin on both sides. It is
+    // neither collagen nor mineral. The mid-surface does not move.
+    const padding = !V.mitral.reference && mitralHit.d < t + SHEET_MARGIN_CM
+      ? mitralHalfThickness(0, mitralHit.frac, mitralHit.w) * mitralTipFeatherScale(V.mitral.thickness, mitralHit.frac) : 0;
     if (mitralHit.d < t) {
       const mv = V.mitral;
       const mitral = m.anatomy.mitral;
@@ -79,13 +98,21 @@ export function classifyValves(c: ClassifyCtx): boolean {
         mitralLeafletCalcium(mitral.calcification, mitralHit.frac, mitralHit.leaflet, basal, mitralHit.q),
         mitralHit.leaflet === 0 ? Structure.MitralAnterior : Structure.MitralPosterior,
       );
+      out.thinCm = 2 * (t - padding);
+      out.sheetGap = mitralHit.d - (t - padding);
       // Only the plaques mineralize in rheumatic disease. Basal MAC belongs to the annulus below.
       if (!basal && mitral.calcification > 0) {
         // Even the fused tips retain a fibrous component.
-        out.mineralFraction = 0.85 * mitral.calcification * mitralCalciumPatch(mitralHit.frac, mitralHit.q, mitralHit.leaflet);
+        // A symmetric transition about the material face preserves the
+        // core's integrated mass independently of echo brightness.
+        const u = padding > 0 ? Math.min(1, (t - mitralHit.d) / (2 * padding)) : 1;
+        const core = u * u * (3 - 2 * u);
+        out.mineralFraction = 0.85 * mitral.calcification * core *
+          mitralCalciumPatch(mitralHit.frac, mitralHit.q, mitralHit.leaflet);
       }
       return true;
     }
+    nearSheet(out, mitralHit.d - (t - padding), t - padding, mitralHit.nx, mitralHit.ny, mitralHit.nz);
   }
   // aortic cusps: pockets hung from the crown-shaped attachment on the sinus wall
   if (rootT > -0.5 && rootRr < rootR + 0.02) {
@@ -145,6 +172,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
         calcium * (calBase + (1 - calBase) * nodSignal),
         Structure.AorticValve,
       );
+      out.thinCm = 2 * half;
       if (stiff > 0 && calcium > 0) {
         // Evaluate at the true material fraction even where the visual sinus bridge floors nodFrac.
         const nodule = aorticOutwardNodule(aorticHit.frac, rootPhi, V.cuspCount, aorticHit.aq);
@@ -157,6 +185,12 @@ export function classifyValves(c: ClassifyCtx): boolean {
         out.membraneCm = closedThickCm + (openContrastCm - closedThickCm) * sOpen;
       }
       return true;
+    }
+    if (half > 0 && aorticHit.d - half < out.sheetGap!) {
+      const radial = aorticHit.nr / (rootRr || 1);
+      const ax = A.avAxis;
+      nearSheet(out, aorticHit.d - half, half, radial * rootQx + aorticHit.nt * ax.x,
+        radial * rootQy + aorticHit.nt * ax.y, radial * rootQz + aorticHit.nt * ax.z);
     }
   }
   // aortic coaptation surfaces: when the valve is closed adjacent cusps press together along the lines from the
@@ -176,11 +210,16 @@ export function classifyValves(c: ClassifyCtx): boolean {
       ? aorticCoaptHalf(V.aortic.thickness, band.overlap) * (1 + 1.05 * stiff * calcium * coaptNod)
       : 0;
     const axialDistance = band ? Math.max(band.bottom - rootT, rootT - band.top, 0) : Infinity;
-    if (band && axialDistance < coaptHalf) {
+    if (band && axialDistance < coaptHalf + SHEET_MARGIN_CM) {
       const n = V.cuspCount;
       let dphi = (((rootPhi - 0.5 - Math.PI / n) % (TWO_PI / n)) + TWO_PI / n) % (TWO_PI / n);
       if (dphi > Math.PI / n) dphi = TWO_PI / n - dphi;
       const dist = Math.hypot(rootRr * Math.sin(dphi), axialDistance);
+      if (dist >= coaptHalf && dist - coaptHalf < out.sheetGap!) {
+        const ax = A.avAxis;
+        nearSheet(out, dist - coaptHalf, coaptHalf, ax.y * rootQz - ax.z * rootQy,
+          ax.z * rootQx - ax.x * rootQz, ax.x * rootQy - ax.y * rootQx);
+      }
       if (dist < coaptHalf) {
         // the surface normal is tangential (the band contains the axis and the radial direction)
         const ux = rootQx / (rootRr || 1),
@@ -207,6 +246,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
         );
         // Contact overlap changes the intersected volume, never its intrinsic density.
         out.mineralFraction = aorticMineralFraction(calcium, stiff, Math.max(coaptPatch, coaptNod), 0, 0);
+        out.thinCm = 2 * coaptHalf;
         out.membraneCm = 2 * coaptHalf;
         return true;
       }
@@ -237,11 +277,16 @@ export function classifyValves(c: ClassifyCtx): boolean {
         wz = V.pvWidths[i * 3 + 2]!;
       sdSegmentChain(x, y, z, V.pvSegs, i * 12, 2, V.pvSegLen, wx, wy, wz, V.pvHalf, hit, 0.75);
       const t = V.pvThickness * (1 - 0.3 * hit.frac) * 0.5 + 0.03;
-      if (hit.d < t) {
+      if (hit.d < t + SHEET_MARGIN_CM) {
         const o = i * 12 + Math.min(1, Math.floor(hit.frac * 2)) * 6;
         const dx = V.pvSegs[o + 3]!,
           dy = V.pvSegs[o + 4]!,
           dz = V.pvSegs[o + 5]!;
+        if (hit.d >= t) {
+          nearSheet(out, hit.d - t, t, dy * wz - dz * wy, dz * wx - dx * wz, dx * wy - dy * wx);
+          continue;
+        }
+        out.thinCm = 2 * t;
         setSample(
           out,
           Tissue.Valve,
@@ -290,6 +335,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
     const t = skirtDistance(x, y, z, V.tv, Boolean(m.atrialVolumeReference));
     if (skirtHit.d < t) {
       const scale = A.tvR / V.tv.R;
+      out.thinCm = 2 * t;
       setSample(
         out,
         Tissue.Valve,
@@ -305,6 +351,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
       );
       return true;
     }
+    nearSheet(out, skirtHit.d - t, t, skirtHit.nx, skirtHit.ny, skirtHit.nz);
   }
   // mitral fibrous annulus (bright hinge points in long-axis views)
   {
@@ -360,6 +407,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
       ch[o + 6]!,
     );
     if (d < 0) {
+      out.thinCm = 2 * ch[o + 6]!;
       setSample(
         out,
         Tissue.Chordae,

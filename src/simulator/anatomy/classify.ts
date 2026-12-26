@@ -39,6 +39,7 @@ export function classifyHeart(
 ): boolean {
   out.segment = 0;
   out.mineralFraction = 0;
+  out.thinCm = 0;
   if (out.myo) out.myo.u = -1;
   out.sdf = FAR_FROM_HEART_CM;
   if (classifyAorticExtension(hp.aorta, x0, y, z, out)) return true;

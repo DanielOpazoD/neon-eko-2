@@ -1,3 +1,4 @@
+import { SHEET_MARGIN_CM } from '@/simulator/anatomy/mitralValve';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { ImageFormation, PolarFrame, PolarFrameSpec, RendererBackend, Scene } from '../types';
 import type { Phasor } from '../acoustic/scatterers';
@@ -167,6 +168,13 @@ import {
   focusingGain,
   harmonicEchoGain,
   membraneWeight,
+  membraneSigma,
+  membraneOccupancy,
+  membraneFaceGain,
+  cordAngularGain,
+  cordOccupancy,
+  HARMONIC_ELEVATION_WIDTH_SCALE,
+  CUSP_REFERENCE_CM,
   coaptationWeight,
   cordAlignment,
   cordWeight,
@@ -1431,6 +1439,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     // Analytic myocardial z is relative to the apex.
     const materialZOrigin = heart.lv.lengthCm;
     const rxK = wavenumberRadPerCm(ctx.scene.physics.frequencyMHz, harm);
+    const lensSigmaRatio = ELEVATION_SIGMA_PER_HALF_WIDTH * (harm ? HARMONIC_ELEVATION_WIDTH_SCALE : 1);
     const wallPhasePerCm = 2 * rxK;
     let lastLvWall = -1, wallPhase = 0;
     const mix = { fixed: 1, re: 1, im: 0 };
@@ -1461,6 +1470,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       q: TissueSample,
       inH: boolean,
       centralPlane: boolean,
+      range: number,
       a: { sigma: number; spec: number; bundle: number },
     ): void => {
       a.bundle = 1;
@@ -1738,8 +1748,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
       }
       let specular = 0;
       if (reflection > 0) {
-        const sScale = reflection * interfaceGain * SPECULAR_GAIN;
-        const absSdf = Math.abs(q.sdf);
+        const useCore = !line && q.thinCm &&
+          (q.structure === Structure.MitralAnterior || q.structure === Structure.MitralPosterior);
+        const absSdf = Math.abs(useCore ? q.sheetGap! : q.sdf);
+        // The interface tent is calibrated for samples inside the face.
+        // Mitral support also samples its outer half. Count the tent once.
+        const bothSides = useCore && q.sheetGap! > q.sdf;
+        const sScale = reflection * interfaceGain * SPECULAR_GAIN * (bothSides ? 0.5 : 1);
         const kh = rxK * wallRoughnessCm(q.tissue, q.structure);
         const effDr = lk && q.tissue === Tissue.Valve ? drSpecValve : dr;
         const sp0 = sScale * wallInterfaceEcho(absSdf, nd, effDr, kh);
@@ -1749,6 +1764,48 @@ export class ProceduralSliceRenderer implements RendererBackend {
           specular = 0.5 * sp0 + 0.25 * spP + 0.25 * spM;
         } else {
           specular = sp0;
+        }
+      }
+      // A valve hit substitutes for the full elevation sum. On a side
+      // plane integrate only the local interval, since the sum follows.
+      if (!line && inH) {
+        const cord = q.tissue === Tissue.Chordae;
+        const leaflet = q.tissue === Tissue.Valve && q.structure !== Structure.RaWall;
+        const adjacent = q.tissue === Tissue.Blood && (q.thinCm ?? 0) > 0;
+        const hepatic = q.tissue === Tissue.Liver && q.structure === Structure.HepaticVein;
+        if (cord || leaflet || adjacent || hepatic) {
+          const e = sliceHalfWidthCm(range);
+          const lens = e * lensSigmaRatio;
+          const nx = adjacent ? q.sheetNx! : q.nx, ny = adjacent ? q.sheetNy! : q.ny, nz = adjacent ? q.sheetNz! : q.nz;
+          const ne = nx * nrmH.x + ny * nrmH.y + nz * nrmH.z;
+          const nb = nx * dhx + ny * dhy + nz * dhz;
+          const h = hepatic ? 0.03 : q.thinCm ?? 0;
+          if (cord && h > 0) {
+            const fill = cordOccupancy(q.sdf, h, ne, lens);
+            const gain = cordAngularGain(nb, h, rxK);
+            // Centre replaces the slice (RMS). The two side pressures are
+            // averaged with blood, so use their intercepted length fraction.
+            sigma *= (centralPlane ? Math.sqrt(fill) : fill) * gain;
+            specular *= fill * gain;
+          } else if (h > 0) {
+            const mv = q.structure === Structure.MitralAnterior || q.structure === Structure.MitralPosterior;
+            const gap = adjacent || mv ? q.sheetGap! : q.sdf;
+            const local = !centralPlane || (adjacent && nElev > 1);
+            const width = membraneSigma(ne, nb, dr, range * dTheta, local ? e / Math.sqrt(12) : lens);
+            const fill = membraneOccupancy(gap + 0.5 * h, h, width);
+            const strength = Math.min(1, h / CUSP_REFERENCE_CM);
+            if (adjacent) {
+              // Partial volume beyond the last occupied tap. Retain the blood
+              // label and its motion, and never extend calcium into the lumen.
+              const envelope = 1 - smoothstep(0, SHEET_MARGIN_CM, gap);
+              const scatter = TISSUE_PROPS[Tissue.Valve]!.reflect * LEAFLET_DIFFUSE_FLOOR * envelope * strength;
+              sigma = Math.sqrt(sigma * sigma + fill * scatter * scatter);
+            } else {
+              const gain = q.structure === Structure.AorticValve ? strength : 1;
+              sigma *= gain * Math.sqrt(fill);
+              specular *= gain * fill * membraneFaceGain(h * nb, rxK);
+            }
+          }
         }
       }
       a.sigma = sigma;
@@ -1975,10 +2032,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
         dead = true;
         continue;
       }
-      acoustic(s, inHeart, true, acA);
+      acoustic(s, inHeart, true, r, acA);
       let sigma = acA.sigma;
       let specular = acA.spec;
-      if (tissue === Tissue.Valve) {
+      if (tissue === Tissue.Valve && (line || !s.thinCm || s.structure === Structure.RaWall)) {
         // a leaflet is a membrane thinner than the slice: it reads by the fraction of the slice it fills, full where it
         // stands across the plane and MEMBRANE_CM over the slice thickness where it lies in it; the side planes of the
         // high tier would miss it, so it takes no elevation average (decision 147)
@@ -1997,7 +2054,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const diffuseFill = mitral ? w + mitralInsertionShare(s.mz) * (Math.sqrt(w) - w) : w;
         sigma *= diffuseFill;
         specular *= w;
-      } else if (tissue === Tissue.Chordae) {
+      } else if (tissue === Tissue.Chordae && (line || !s.thinCm)) {
         // a cord thinner than the slice reads by the fraction of the slice it fills, and takes no elevation average
         // either (decision 227); center elevation plane scales incoherent scatter by sqrt(w)
         const w = cordWeight(s.nx * nrmH.x + s.ny * nrmH.y + s.nz * nrmH.z, sliceHalfWidthCm(r));
@@ -2022,7 +2079,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const kk = classifyAt(px + pxT * off, py + pyT * off, pz + pzT * off, s2);
           if (kk !== 2 || s2.structure !== Structure.TricuspidAnnulus) continue;
           const wLat = Math.exp((-0.5 * off * off) / (0.30 * 0.30)) * 1.35;
-          acoustic(s2, true, true, acB);
+          acoustic(s2, true, true, r, acB);
           const ls = acB.sigma * wLat;
           const lp = acB.spec * wLat;
           if (ls + lp > bestS + bestP) {
@@ -2059,10 +2116,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
             mineralFill += wSide * s2.mineralFraction;
             if (membrane) continue;
             const inH2 = kk === 2;
-            acoustic(s2, inH2, false, acB);
+            acoustic(s2, inH2, false, r, acB);
             // Match GLSL_PASS_A_ECHO on elevation side planes (uElevK != 0): apply membrane/cord slice occupancy
             // without centralMitral so side-plane leaflets and chordae match WebGL2 1:1.
-            if (s2.tissue === Tissue.Valve) {
+            if (s2.tissue === Tissue.Valve && (!s2.thinCm || s2.structure === Structure.RaWall)) {
               const nn = inH2
                 ? s2.nx * nrmH.x + s2.ny * nrmH.y + s2.nz * nrmH.z
                 : s2.nx * nX + s2.ny * nY + s2.nz * nZ;
@@ -2079,7 +2136,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
                   : membraneWeight(nn, e);
               acB.sigma *= wm;
               acB.spec *= wm;
-            } else if (s2.tissue === Tissue.Chordae) {
+            } else if (s2.tissue === Tissue.Chordae && !s2.thinCm) {
               const nn = inH2
                 ? s2.nx * nrmH.x + s2.ny * nrmH.y + s2.nz * nrmH.z
                 : s2.nx * nX + s2.ny * nY + s2.nz * nZ;
@@ -2541,7 +2598,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           const kk = classifyAt(px + pxT * off, py + pyT * off, pz + pzT * off, s2);
           if (kk !== 2 || s2.structure !== Structure.MitralAnterior) continue;
           const wLat = Math.exp((-0.5 * off * off) / (0.16 * 0.16));
-          acoustic(s2, true, true, acB);
+          acoustic(s2, true, true, r, acB);
           const nn2 = s2.nx * nrmH.x + s2.ny * nrmH.y + s2.nz * nrmH.z;
           const hw2 = sliceHalfWidthCm(r);
           const wm2 = s2.membraneCm

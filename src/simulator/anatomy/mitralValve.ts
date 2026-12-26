@@ -101,10 +101,8 @@ export const SAM_MAX_BLEND = 1.2;
  * SAM's regurgitant orifice too (cycleModel, 'sam'). Released over 0.4 ejection times from 0.9, the anterior free edge
  * was still 29 mm from the posterior one at aortic closure and coapted 90 ms into isovolumic relaxation: the 2D and the
  * M-mode showed the valve open with no regurgitation in colour or CW, and the end-systolic LV diameter cut the leaflet.
- * In the HOCM case (ejection 301 ms) the free edge meets the septum 114 ms after aortic opening and leaves it at 262 ms;
- * by Pollick's relation of the gradient to the time from SAM onset to septal contact (y) and the contact's duration (x),
- * 25·x/y + 25 mmHg (Circulation 1984;69:43–49), that is 58 mmHg, and the case declares 64. Its fastest point travels at
- * 0.50 m/s going and 1.26 m/s returning, the speed of a valve closing.
+ * The release interval stays fixed. Rounded acceleration and braking at its
+ * ends spread the return over the interval, reducing peak tip velocity.
  * The drag followed the aortic opening, √(Q/Qmax), whose slope is infinite as the ejection starts: the tip moved 0.98 cm in
  * the first 1/256 of the cycle of ejection and 2.5 cm in 18 ms (1–3 m/s), a step in M-mode instead of the anterior slope
  * of SAM, and it fell back as steeply as the ejection ended.
@@ -153,7 +151,7 @@ export function mitralClosedArchCm(tent: number, seg: number): number {
 }
 
 /** How far the outflow has dragged the anterior leaflet toward the septum (0…1) at `u` ejection times from aortic opening. */
-export function samDrag(u: number): number {
+export function samDrag(u: number, reference = false): number {
   if (!(u > 0)) return 0;
   if (u < SAM_DRAG_RISE) {
     const s = u / SAM_DRAG_RISE;
@@ -162,7 +160,14 @@ export function samDrag(u: number): number {
   const r = (u - SAM_RELEASE_START) / SAM_RELEASE;
   if (r <= 0) return 1;
   if (r >= 1) return 0;
-  return 1 - r * r * (3 - 2 * r);
+  if (reference) return 1 - r * r * (3 - 2 * r);
+  // Integral of a trapezoidal velocity profile. Zero slopes at both stops,
+  // peak normalized speed 1 / (1 - ramp) instead of 1.5.
+  const ramp = 0.04;
+  const scale = 1 / (1 - ramp);
+  if (r < ramp) return 1 - scale * r * r / (2 * ramp);
+  if (r > 1 - ramp) return scale * (1 - r) * (1 - r) / (2 * ramp);
+  return scale * (1 - r - ramp / 2);
 }
 /** Linear shortening of the annulus at end systole (area −19 %). */
 export const MV_SYSTOLIC_SHORTENING = 0.1;
@@ -337,21 +342,29 @@ export function rheumaticDomingFactor(maxOpeningDeg: number): number {
 }
 
 /**
- * Rheumatic opening-snap plateau curve: under elevated LA pressure, a commissurally fused rheumatic
- * valve snaps rapidly to its mechanical opening limit (`cap = 1 - 0.46 * dome`, ~0.58 for severe MS)
- * and holds a steady elliptical "fish-mouth" orifice (~1.1–1.35 cm², ACC/AHA 2020 severe <= 1.5 cm²)
- * across diastole instead of swinging wide open into a round ~2.4 cm² ring at peak E.
- * Exact pass-through when dome <= 0 so all non-rheumatic valves stay bit-identical.
+ * The fused portion of the leaflet reaches its stop early. The compliant remainder
+ * follows the full inflow excursion, preserving the small E–F slope. Both Hermite
+ * ramps have zero slope at closure and at their stops. This pose value is sent to
+ * both renderers (MVL_OPEN), independently of the Doppler effective area and PHT.
  */
-export function rheumaticOpeningCurve(open: number, dome: number): number {
+export function rheumaticOpeningCurve(open: number, dome: number, reference = false): number {
   if (!(dome > 0)) return open;
   const clamped = Math.max(0, Math.min(1, open));
   if (!(clamped > 0)) return clamped;
   const d = Math.min(1, dome);
   const cap = 1 - 0.46 * d;
-  if (clamped >= 1) return cap;
-  const k = Math.max(0.105, 1 - 1.0 * d);
-  return cap * (clamped / (clamped + k * (1 - clamped)));
+  if (reference) {
+    // The CT registration mesh was baked with the original opening profile.
+    const k = Math.max(0.105, 1 - d);
+    return cap * (clamped / (clamped + k * (1 - clamped)));
+  }
+  const snap = Math.min(1, clamped / 0.6);
+  const early = snap * snap * (3 - 2 * snap);
+  const full = clamped * clamped * (3 - 2 * clamped);
+  // Blend continuously from free motion at 52° to the restricted profile at
+  // 32°. At the severe stop, dy/dx ≤ cap × (0.84 × 2.5 + 0.16 × 1.5).
+  const restricted = Math.min(1, d / rheumaticDomingFactor(32));
+  return cap * ((1 - restricted) * clamped + restricted * (0.84 * early + 0.16 * full));
 }
 
 /**
@@ -409,14 +422,35 @@ export function buildMitralValve(
   const saddle = 0.3;
   const openScale = (p.maxOpeningDeg * Math.PI) / 180 / 1.22;
   const dome = rheumaticDomingFactor(p.maxOpeningDeg);
-  const centralAreaCm2 = p.prolapse === 0 && p.samSeverity === 0 ? effectiveAreaCm2 : 0;
+  // For a mobile valve, convert inflow to excursion. Near coaptation a
+  // longer lever needs less angular travel for the same tip speed. Restore
+  // full excursion progressively, keeping the two stops and event times.
+  // The fused valve and the registered CT model have their own profiles.
+  const stroke = Math.min(contraction, 1 - contraction);
+  // Limit the correction to early filling and terminal closure. In slow
+  // mid-diastolic filling the equilibrium angle still follows the inflow.
+  const u = Math.max(0, Math.min(1, (0.30 - stroke) / 0.20));
+  const fastSlope = 0.9 * Math.min(1, 2.4 / p.anteriorLeafletLengthCm);
+  const initialSlope = 1 - u * u * (3 - 2 * u) * (1 - fastSlope);
+  const excursion = dome > 0 || reference
+    ? rheumaticOpeningCurve(open, dome, reference)
+    : open * (initialSlope + (1 - initialSlope) * open * open * open);
+  // Q/v is gated when the regurgitant jet is too slow to measure. Let the
+  // tethered tips separate and return over the first and last 0.5% of stroke
+  // instead of jumping a full half-gap at that threshold. Only the reach tables
+  // (MVL_A_TAB / MVL_P_TAB) change. The flow and effective area remain untouched.
+  const tGap = Math.max(0, Math.min(1, (stroke - 0.0002) / (0.005 - 0.0002)));
+  const gap = reference ? 1 : tGap * tGap * (3 - 2 * tGap);
+  const centralAreaCm2 = p.prolapse === 0 && p.samSeverity === 0 ? effectiveAreaCm2 * gap : 0;
   const ar = dome <= 0 ? Math.max(0, Math.min(1.5, arImpingement)) : 0;
   const antAngles =
     dome > 0
       ? [
           -0.61 * openScale - 0.5 * dome,
           -0.7 * openScale + 0.06 * dome,
-          -0.79 * openScale + 0.78 * dome,
+          // Limit the inward curl of the distal third. The early tip polygon
+          // recovers its area without widening the whole short-axis cut.
+          -0.79 * openScale + (reference ? 0.78 : 0.68) * dome,
         ]
       : [
           (-0.61 + 0.25 * ar) * openScale,
@@ -442,10 +476,10 @@ export function buildMitralValve(
     saddle,
     lift,
     thickness: p.thickeningCm,
-    open: rheumaticOpeningCurve(open, dome),
+    open: excursion,
     samBlend: Math.min(
       SAM_MAX_BLEND,
-      (p.samSeverity / SAM_CONTACT_SEVERITY) * samDrag(ejectionProgress),
+      (p.samSeverity / SAM_CONTACT_SEVERITY) * samDrag(ejectionProgress, reference),
     ),
     reference,
     inflowSlope: 0,
@@ -510,6 +544,9 @@ export function papillaryTether(
     dist - CHORDAL_REACH_PER_CM * (p.anteriorLeafletLengthCm + p.posteriorLeafletLengthCm);
   return beyond > 0 ? (beyond * dz) / dist : 0;
 }
+
+/** Finite support (cm) of the valve-cell overlap calculation outside a leaflet. */
+export const SHEET_MARGIN_CM = 0.12;
 
 /** Result of the last query: distance, fraction hinge→free edge, leaflet (0 anterior, 1 posterior), weight, fan azimuth q, normal. */
 export const mitralHit = { d: 1e3, frac: 0, leaflet: 0, w: 1, q: 0, nx: 0, ny: 0, nz: 1, insetX: 0, insetY: 0 };
@@ -740,7 +777,7 @@ export function mitralDistance(x: number, y: number, z: number, mv: MitralValve)
     mitralHalfThickness(mv.thickness, mitralHit.frac, mitralHit.w) *
       (mv.reference ? 1 : mitralTipFeatherScale(mv.thickness, mitralHit.frac)) +
     (mv.reference ? 0 : mitralCommissuralFusionCm(mv.thickness, mitralHit.q, mv.open));
-  if (best < half) {
+  if (best < half + SHEET_MARGIN_CM) {
     // A saddle or a prolapsing scallop also slopes across fibres. Keep the meridional
     // normal and add its circumferential component so it is orthogonal to both tangents.
     const leaf = mitralHit.leaflet === 0 ? 0 : 1;

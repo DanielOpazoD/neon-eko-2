@@ -706,6 +706,60 @@ float membraneWeight(float normalDotPlane, float sliceHalfWidthCm) {
   return MEMBRANE_CM / (MEMBRANE_CM + 2.0 * sliceHalfWidthCm * along);
 }
 
+// src/simulator/renderer/acoustic/acoustics.ts: sheetCdf
+float sheetCdf(float x) {
+  if (x == 0.0) return 0.5;
+  float t = 1.0 / (1.0 + 0.2316419 * abs(x));
+  float series = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  float tail = 0.3989422804014327 * exp(-0.5 * x * x) * series;
+  return x < 0.0 ? tail : 1.0 - tail;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: membraneOccupancy
+float membraneOccupancy(float d, float h, float sigmaN) {
+  if (h <= 0.0) return 0.0;
+  float inv = 1.0 / max(1e-6, sigmaN);
+  float offset = abs(d);
+  return max(0.0, min(1.0, sheetCdf((0.5 * h - offset) * inv) - sheetCdf((-0.5 * h - offset) * inv)));
+}
+// src/simulator/renderer/acoustic/acoustics.ts: membraneSigma
+float membraneSigma(float ne, float nb, float dr, float dl, float elevSigma) {
+  float lateral2 = max(0.0, 1.0 - nb * nb - ne * ne);
+  float subcell = (nb * nb * dr * dr + lateral2 * dl * dl) / 12.0;
+  return sqrt(subcell + ne * ne * elevSigma * elevSigma);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: membraneFaceGain
+float membraneFaceGain(float deltaR, float k) {
+  float phase = 2.0 * k * deltaR;
+  // 1 − a cos φ = (1 − a) + 2a sin²(φ/2). Evaluating the difference
+  // directly loses the near-null return in float32. Range-reduce the
+  // half phase modulo π and use the same odd series on both backends.
+  if (abs(phase) >= 36.0) return 1.0;
+  float pi = 3.141592653589793;
+  float x = 0.5 * phase - pi * floor(0.5 + 0.5 * phase / pi);
+  float z = x * x;
+  float sine = x * (1.0 + z * (-1.0 / 6.0 + z * (1.0 / 120.0 + z * (-1.0 / 5040.0 +
+    z * (1.0 / 362880.0 + z * (-1.0 / 39916800.0 + z / 6227020800.0))))));
+  float u = phase * phase / 32.0;
+  float a = exp(-u);
+  float loss = u < 0.01 ? u * (1.0 - u * (0.5 - u * (1.0 / 6.0 - u / 24.0))) : 1.0 - a;
+  return sqrt(max(0.0, loss + 2.0 * a * sine * sine));
+}
+// src/simulator/renderer/acoustic/acoustics.ts: cordOccupancy
+float cordOccupancy(float sdf, float diameter, float ne, float elevSigma) {
+  float radius = 0.5 * diameter;
+  float offset = max(0.0, radius + sdf);
+  float section = 2.0 * sqrt(max(0.0, radius * radius - offset * offset));
+  float excursion = elevSigma * ne;
+  float projected = sqrt(max(0.0, 1.0 - ne * ne) * diameter * diameter /
+    max(1e-12, diameter * diameter + excursion * excursion));
+  return projected * membraneOccupancy(0.0, section, elevSigma);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: cordAngularGain
+float cordAngularGain(float nb, float diameter, float k) {
+  float along = min(1.0, abs(nb));
+  float phase = min(1.5707963267948966, 0.5 * abs(k * diameter)) * along;
+  return (1.0 - along * along) * exp(-2.0 * phase * phase);
+}
 // src/simulator/renderer/acoustic/acoustics.ts: coaptationWeight
 float coaptationWeight(float thickness, float elevation, float normalElevation, float normalBeam, float axialPitch, float lateralPitch) {
   float lateral = sqrt(max(0.0, 1.0 - normalElevation * normalElevation - normalBeam * normalBeam));
