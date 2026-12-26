@@ -29,9 +29,9 @@ export const ST_PINHOLE_MIN_COUNT = 5;
 export const ST_PINHOLE_MIN_POWER = 0.34;
 
 /** Maximum circular phasor spatial smoothing mix in pure laminar flow (at smoothing = 1.0). */
-export const ST_SPATIAL_LAMINAR_MIX = 0.78;
+export const ST_SPATIAL_LAMINAR_MIX = 0.74;
 /** Residual circular phasor spatial smoothing mix in turbulent mosaic flow (at smoothing = 1.0). */
-export const ST_SPATIAL_TURB_MIX = 0.14;
+export const ST_SPATIAL_TURB_MIX = 0.03;
 /** Circular phase-similarity bilateral sharpness: weight = exp(-(1 - cos(dPhi)) * K). */
 export const ST_PHASE_BILATERAL_K = 1.8;
 /** Laminar variance cleanup strength: damps isolated stochastic variance spikes in coherent laminar flow. */

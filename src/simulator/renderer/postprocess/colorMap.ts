@@ -61,24 +61,23 @@ export const COLOR_MAP = {
   DOMINANT_BASE: 28,
   DOMINANT_RANGE: 227,
   DOMINANT_GAIN: 1.25,
-  /** Green channel: pure red/blue up to 66% Nyquist, brightening smoothly to warm gold-yellow/ice-cyan at Nyquist. */
+  /** Green channel: pure red/blue up to 70% Nyquist, brightening smoothly to luminous gold/cerulean at Nyquist. */
   GREEN_BASE_TOWARD: 6,
   GREEN_BASE_AWAY: 16,
-  GREEN_RANGE_TOWARD: 230,
-  GREEN_RANGE_AWAY: 220,
-  GREEN_KNEE: 0.66,
+  GREEN_RANGE_TOWARD: 216,
+  GREEN_RANGE_AWAY: 208,
+  GREEN_KNEE: 0.7,
   GREEN_GAIN: 2.8,
   /** Level of the quiet channel. */
   QUIET: 10,
   /**
-   * Variance display: keeps normal laminar valves pure BART while giving turbulent jets authentic multi-color mosaics.
-   * Softened slope & headroom prevent mid-variance Kasai plateaus (~0.5) from clipping to flat solid-green bars,
-   * preserving rich red-yellow and cyan-blue aliased peaks inside turbulent plumes.
+   * Variance display: keeps normal laminar valves pure BART while giving turbulent jets authentic
+   * GE Vivid E95 crimson/gold/emerald/cobalt autocorrelation mosaics (draining neon yellow-cyan glare).
    */
   VARIANCE_MIN: 0.24,
-  VARIANCE_GAIN: 1.95,
-  VARIANCE_GREEN: 204,
-  VARIANCE_FADE: 0.18,
+  VARIANCE_GAIN: 2.02,
+  VARIANCE_GREEN: 188,
+  VARIANCE_FADE: 0.56,
 } as const;
 
 export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
@@ -103,8 +102,8 @@ export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
     QUIET_BOOST_AWAY: 0,
     VARIANCE_MIN: 0.22,
     VARIANCE_GAIN: 2.8,
-    VARIANCE_GREEN: 214,
-    VARIANCE_FADE: 0.22,
+    VARIANCE_GREEN: 196,
+    VARIANCE_FADE: 0.52,
   },
   /** Enhanced Vel-Var diagnostic palette: earlier, stronger emerald-lime turbulence mosaic on regurgitant jets. */
   variance: {
@@ -122,8 +121,8 @@ export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
     QUIET_BOOST_AWAY: 0,
     VARIANCE_MIN: 0.12,
     VARIANCE_GAIN: 3.4,
-    VARIANCE_GREEN: 250,
-    VARIANCE_FADE: 0.42,
+    VARIANCE_GREEN: 242,
+    VARIANCE_FADE: 0.58,
   },
   /** High-luminance Fire/Ice perceptual map: burnt amber→white-gold toward, indigo→ice-white away. */
   'ice-fire': {
@@ -147,13 +146,13 @@ export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
 };
 
 /** Colour over grey inside the colour box: lets subtle chamber speckle texture breathe through. */
-export const COLOR_BLEND = 0.74;
+export const COLOR_BLEND = 0.66;
 /**
  * Extra chroma opacity inside dark anechoic blood pools (`lum <= COLOR_DARK_LUM_LO`), smoothly
  * returning to `COLOR_BLEND` over mid-gray SEC/myocardium (`lum >= COLOR_DARK_LUM_HI`).
  * Preserves vivid saturation inside dark chambers while letting subtle B-mode blood speckle breathe through.
  */
-export const COLOR_DARK_CHROMA_BOOST = 0.14;
+export const COLOR_DARK_CHROMA_BOOST = 0.08;
 export const COLOR_DARK_LUM_LO = 18;
 export const COLOR_DARK_LUM_HI = 56;
 /**
@@ -162,8 +161,8 @@ export const COLOR_DARK_LUM_HI = 56;
  * (`lum <= LO`) while letting bright valve cusps, calcified leaflets, and crisp endocardium cut cleanly
  * through color plumes (`lum >= HI`), relaxed only by clutter flash / overgain breakthrough.
  */
-export const COLOR_TISSUE_PRIO_LO = 86;
-export const COLOR_TISSUE_PRIO_HI = 154;
+export const COLOR_TISSUE_PRIO_LO = 76;
+export const COLOR_TISSUE_PRIO_HI = 146;
 /**
  * Shared Color Doppler / CMM boundary-feathering and low-velocity opacity ramp constants,
  * single-sourced across CPU `overlayColorField`, CMM `paintMmodeStripColumn`, and GPU `GLSL_PRESENT_FRAG`.
@@ -233,9 +232,12 @@ export function colorMap(
   }
   const gBase = showVariance ? colorVarianceBlend(variance, palette) : 0;
   if (gBase > 0) {
-    // Temper green blend near |t| -> 1 so high-speed aliased peaks stay rich yellow/red & cyan/blue
-    const peakKeep = Math.min(1, Math.max(0, (a - 0.62) / 0.38));
-    const g = gBase * (1 - 0.45 * peakKeep);
+    // Taper variance green smoothly near zero-velocity crossings (dark micro-valleys) and temper
+    // high-speed aliased peaks (|t| -> 1) so turbulent jets show rich crimson/gold/emerald/cobalt mosaic.
+    const zU = Math.min(1, a / 0.18);
+    const zeroTaper = zU * zU * (3 - 2 * zU);
+    const peakKeep = Math.min(1, Math.max(0, (a - 0.58) / 0.42));
+    const g = gBase * zeroTaper * (1 - 0.62 * peakKeep);
     out[1] = out[1] * (1 - g) + M.VARIANCE_GREEN * g;
     out[0] = out[0] * (1 - g * M.VARIANCE_FADE);
     out[2] = out[2] * (1 - g * M.VARIANCE_FADE);
@@ -317,8 +319,10 @@ ${branches}
     ? vec3(dominant, min(255.0, gBaseT + gRangeT * gCurve), min(255.0, quiet + qBoostT * hotTip))
     : vec3(min(255.0, quiet + qBoostA * hotTip), min(255.0, gBaseA + gRangeA * gCurve), dominant);
   if (showVariance && variance > varMin) {
-    float peakKeep = clamp((a - 0.62) / 0.38, 0.0, 1.0);
-    float g = min(1.0, (variance - varMin) * varGain) * (1.0 - 0.45 * peakKeep);
+    float zU = min(1.0, a / 0.18);
+    float zeroTaper = zU * zU * (3.0 - 2.0 * zU);
+    float peakKeep = clamp((a - 0.58) / 0.42, 0.0, 1.0);
+    float g = min(1.0, (variance - varMin) * varGain) * zeroTaper * (1.0 - 0.62 * peakKeep);
     c.g = c.g * (1.0 - g) + varGreen * g;
     c.r = c.r * (1.0 - g * varFade);
     c.b = c.b * (1.0 - g * varFade);

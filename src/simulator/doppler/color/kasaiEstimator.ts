@@ -44,6 +44,13 @@ export const NOISE_POWER = 0.02;
 export const TRANSIT_JITTER_RAD = 0.4;
 /** Low-speed coherent blood transit jitter floor (rad): ramps smoothly with |v|/scale up to TRANSIT_JITTER_RAD. */
 export const TRANSIT_JITTER_FLOOR_RAD = 0.22;
+/**
+ * Phase-jitter floor (rad) below which spectral dispersion stays resolution-cell correlated (`+2..8`),
+ * keeping laminar flow, geometric broadening, laminar RV/LV PISA, and tissue clutter bit-identical while
+ * routing excess broadband turbulent variance (`turbulent > TURB_DECOUPLE_FLOOR_RAD`) to per-cell
+ * independent Gaussians (`+10..16`) with exact total variance conservation (`corr² + indep² = base² + turb²`).
+ */
+export const TURB_DECOUPLE_FLOOR_RAD = 0.85;
 /** Lag-one coherence below which thermal noise and a broad blood spectrum need a power test. */
 export const NOISE_COHERENCE = 0.5;
 export const NOISE_POWER_GATE = 2.5;
@@ -402,7 +409,7 @@ const XR_BUF = new Float64Array(COLOR_PACKET);
 const XI_BUF = new Float64Array(COLOR_PACKET);
 const JIT_LOCAL = new Float64Array(COLOR_PACKET);
 const PAIR_TMP = { a: 0, b: 0 };
-/** Stream offsets matching GPU Pass D1 (`glslDoppler.ts`): zSpec, zSpec2, and 4 jitter pairs (8 pulses). */
+/** Stream offsets matching GPU Pass D1 (`glslDoppler.ts`): zSpec, zSpec2, and 4 laminar-correlated jitter pairs (8 pulses). */
 const CORR_STREAM_OFFSETS = [0, 40, 2, 4, 6, 8] as const;
 const INV_SQRT2 = Math.SQRT1_2;
 
@@ -520,7 +527,10 @@ export function kasaiEstimate(
   if (validCount === 0) return { velocity, power, variance, coherence, passband };
 
   // Sparse 2×2 corner hash evaluation (6 correlated Gaussian pairs = 12 floats per active corner),
-  // matching GPU Pass D1 `correlatedGaussianPair` stream-for-stream.
+  // matching GPU Pass D1 `correlatedGaussianPair` stream-for-stream: 2-look blood amplitude speckle plus
+  // resolution-cell-correlated laminar transit jitter (`jitCorr`). Excess broadband turbulent phase dispersion
+  // (`turbulent > TURB_DECOUPLE_FLOOR_RAD`) uses an independent per-cell Gaussian stream (`+10..16`) so turbulent mosaic grain
+  // matches Pass D2's physical 3×5 PSF without 2×2 camo blobbing while keeping laminar/venous flow exact.
   const rawPairs = colorScratch('rawPairs', gN * 12);
   const baseStream = (estimate.realization * 64) >>> 0;
   const seed = estimate.seed >>> 0;
@@ -623,20 +633,34 @@ export function kasaiEstimate(
       const ar = z1r * lookBoost;
       const ai = z1i * lookBoost;
 
-      for (let j = 0; j < N; j++) {
-        const off = 4 + j;
-        JIT_LOCAL[j] =
-          0.5 * (rawPairs[b00 + off]! + rawPairs[b01 + off]! + rawPairs[b10 + off]! + rawPairs[b11 + off]!);
-      }
-
       const phi = (Math.PI * v) / scale;
       const turbulent = ((Math.PI * cellSigmaV[g]!) / scale) * INV_SQRT2;
       const baseJitter = isClutter ? CLUTTER_JITTER_RAD : colorTransitJitterRad(v, scale);
-      const jitter = Math.hypot(baseJitter, turbulent);
+      const turbCorr = Math.min(turbulent, TURB_DECOUPLE_FLOOR_RAD);
+      const corrJitter = Math.hypot(baseJitter, turbCorr);
+      const turbIndep =
+        turbulent > TURB_DECOUPLE_FLOOR_RAD
+          ? Math.sqrt(Math.max(0, turbulent * turbulent - turbCorr * turbCorr))
+          : 0;
+
+      for (let j = 0; j < N; j++) {
+        const off = 4 + j;
+        JIT_LOCAL[j] =
+          corrJitter *
+          0.5 *
+          (rawPairs[b00 + off]! + rawPairs[b01 + off]! + rawPairs[b10 + off]! + rawPairs[b11 + off]!);
+      }
+      if (turbIndep > 0) {
+        for (let pair = 0; pair < 4; pair++) {
+          hashGaussianPair(li, si, (baseStream + 10 + 2 * pair) >>> 0, seed, PAIR_TMP);
+          JIT_LOCAL[2 * pair]! += turbIndep * PAIR_TMP.a;
+          JIT_LOCAL[2 * pair + 1]! += turbIndep * PAIR_TMP.b;
+        }
+      }
 
       let receivedEnergy = 0;
       for (let p = 0; p < N; p++) {
-        const ph = p * phi + jitter * JIT_LOCAL[p]!;
+        const ph = p * phi + JIT_LOCAL[p]!;
         const c = Math.cos(ph);
         const sn = Math.sin(ph);
         hashGaussianPair(li, si, (baseStream + 24 + 2 * p) >>> 0, seed, PAIR_TMP);

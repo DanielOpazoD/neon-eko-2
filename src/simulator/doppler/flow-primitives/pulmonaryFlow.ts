@@ -12,7 +12,6 @@ import { Structure } from '@/simulator/anatomy/tissue';
 import { meanPulmonaryPressureMmHg } from '@/simulator/cardiac-cycle/cycleState';
 import { sampleTable, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { smoothstep } from '@/core/vec3';
-import { aorticVelocityProfile } from './aorticNetwork';
 import type { FlowFieldParams } from './flowField';
 import {
   convergenceWeight,
@@ -24,7 +23,17 @@ import {
   type FlowSample,
 } from './jetProfiles';
 
-/** Upstream convergence distance (cm) before the RVOT infundibular inlet (`rvotA`). */
+/**
+ * Blunted-parabolic systolic pulmonary artery velocity profile: retains the exact 4/3 centerline
+ * peak-to-mean factor (keeping RVOT/PA PW Vmax and VTI invariant) while rolling off earlier toward
+ * the vessel wall than the flat (4/3)(1 − r⁶) aortic plug so normal PSAX-AV PA flow paints a clean
+ * deep-blue-to-cyan laminar profile without premature broadband red aliasing across the trunk.
+ */
+export function pulmonaryVelocityProfile(relativeRadius: number): number {
+  if (!(relativeRadius < 1)) return 0;
+  const r = Math.max(0, relativeRadius);
+  return (4 / 3) * (1 - Math.pow(r, 2.8));
+}
 const RVOT_INLET_FADE_CM = 1.2;
 
 /**
@@ -107,7 +116,7 @@ function accumulateSegment(
   if (dNorm >= 1.08) return;
 
   const rNorm = Math.min(1, dNorm / 1.04);
-  const prof = aorticVelocityProfile(rNorm) * axialFade;
+  const prof = pulmonaryVelocityProfile(rNorm) * axialFade;
   if (prof <= 1e-4) return;
 
   const areaCm2 = Math.PI * rEff * rEff;

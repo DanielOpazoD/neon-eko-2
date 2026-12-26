@@ -355,7 +355,7 @@ export function inflowJet(
   const rNorm2 = rNorm * rNorm;
   const distalTaper = 0.18 + 0.6 * smoothstep(INFLOW_CORE_CM, INFLOW_CORE_CM + 2.2, zr);
   // Off-axis laminar-to-turbulent roll-off past the stenotic leaflet tips (strictly = 1.00 on centerline rho = 0,
-  // preserving PW E/A/PHT, CW mean gradient, and CMM Vp while softening the artificial cylindrical red border).
+  // preserving PW E/A/PHT, CW mean gradient, CMM Vp, and distal flame width while softening cylindrical borders).
   const msCoreFall = isStenoticAv
     ? 0.72 * smoothstep(INFLOW_CORE_CM * 0.6, INFLOW_CORE_CM + 2.2, zr)
     : 0;
@@ -383,6 +383,10 @@ export function inflowJet(
   const turbNow =
     Math.min(turbulence, 0.08) + Math.max(0, turbulence - 0.08) * smoothstep(0.35, 0.95, zr);
   out.dispersion = Math.max(out.dispersion, turbNow + decelShear + 0.05 * Math.min(1, rho / r));
+  if (isStenoticAv && zr > 0.6 && turbulence > 0.14) {
+    const msMix = 0.22 * smoothstep(0.6, 1.5, zr) * Math.min(1, rNorm) * (q / areaCm2 / 100);
+    out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, msMix);
+  }
   out.present = 1;
 }
 

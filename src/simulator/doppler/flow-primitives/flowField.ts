@@ -753,7 +753,7 @@ export function sampleFlow(
       const samActive = p.lvotObstruction ? smoothstep(0.03, 0.28, narrowPeak) : 0;
       const rSinus = p.avR * 1.72;
       const rSamSinus = p.avR * 1.58;
-      const inSinusPlume = isStenotic && tAv > 0.02 && tAv < 4.2 && rho < rSinus;
+      const inSinusPlume = isStenotic && tAv > 0.02 && tAv < 5.0 && rho < rSinus;
       const rSamMax = rLvot * 1.15 + (rSamSinus - rLvot * 1.15) * smoothstep(-0.15, 0.35, tAv);
       const inSamPlume =
         samActive > 0.04 && tAv > LVOT_OBSTRUCTION_T - 0.25 && tAv < 2.8 && rho < rSamMax;
@@ -776,7 +776,7 @@ export function sampleFlow(
         if (inSinusPlume) {
           eddyEnv =
             smoothstep(0.02, 0.22, tAv) *
-            fadeOut(tAv, 2.8, 4.2) *
+            fadeOut(tAv, 3.3, 5.0) *
             (1 - smoothstep(rSinus * 0.84, rSinus, rho));
           const vBaseAs = (qao / areaAsc / 100) * (0.55 + 0.65 * asSev);
           const vJetEntrain = 0.34 * asSev * (qao / p.avAreaCm2 / 100);

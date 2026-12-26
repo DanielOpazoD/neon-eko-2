@@ -406,23 +406,24 @@ function cmmSweep(
  * The same sweep on the HEAD snapshot, before the console had a power: coloured cells, Σ velocity, Σ |velocity| (coloured),
  * Σ variance, Σ power (all cells), and three coloured cells (first, middle, last) as [index, velocity, variance, power].
  * Gain 8 was re-pinned when the incoherent-blood gate stopped scaling with gain and when inter-column blood smoothing
- * was restored at gainDb > 4 dB (gain 0 and clutter cell 75 did not change).
+ * was restored at gainDb > 4 dB, and re-pinned in Wave 15 for broadband turbulent samples (`turbulent > TURB_DECOUPLE_FLOOR_RAD`)
+ * while laminar cells 384/1217 and clutter cell 75 remained bit-identical.
  */
 const HEAD_CMM: Record<number, { sums: number[]; cells: number[][] }> = {
   0: {
-    sums: [1262, -35.064250722527504, 673.6983872801065, 72.7622935594629, 890.925164192915],
+    sums: [1262, -35.08561807870865, 673.8668140769005, 72.55823263791555, 891.0350974500179],
     cells: [
       [384, 0.6368324756622314, 8.983357474789955e-6, 0.8952596187591553],
       [1217, -0.31581026315689087, 0, 0.8281395435333252],
-      [2303, 0.5486479997634888, 0.06609731167554855, 0.44386690855026245],
+      [2303, 0.5500825643539429, 0.0667407363653183, 0.44921398162841797],
     ],
   },
   8: {
-    sums: [1351, -31.607743993401527, 709.1841275840998, 88.09087491234655, 1654.581252336502],
+    sums: [1351, -31.639177724719048, 709.3326152414083, 87.92156205915717, 1654.581252336502],
     cells: [
       [75, -0.27228686213493347, 0.27748119831085205, 1.0703415870666504],
-      [1213, -0.5605361461639404, 0.21357858180999756, 1.225000023841858],
-      [2303, 0.5494475364685059, 0.06609731167554855, 1.225000023841858],
+      [1213, -0.5601925253868103, 0.21357858180999756, 1.225000023841858],
+      [2303, 0.5511086583137512, 0.0667407363653183, 1.225000023841858],
     ],
   },
 };
