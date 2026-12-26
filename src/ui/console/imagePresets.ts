@@ -37,7 +37,7 @@ export const BMODE_IMAGE_PRESETS: readonly BmodeImagePreset[] = [
     patch: {
       dynamicRangeDb: 70,
       sri: 0.25,
-      spatialCompound: 0.4,
+      spatialCompound: 0.24,
       edgeEnhance: 0.1,
       persistence: 0.35,
       grayMap: 'clinical',

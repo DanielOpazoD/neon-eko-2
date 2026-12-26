@@ -4,7 +4,9 @@ import { Tissue } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
 import {
   ATTEN_NP_PER_DB,
+  TX_APERTURE_SPREAD,
   chestWallPathSurvival,
+  chestWallScreen,
   LOOK_SHIFT,
   PHASOR_NORM,
   PLEURA_AMP,
@@ -15,7 +17,7 @@ import {
   PLEURA_Z,
   pleuraFarAberration,
   pleuralDiffuseModulation,
-  pleuralMultiple,
+  pleuralApertureEcho,
   pleuralCoda,
   contactCoupling,
   lungClutterDecay,
@@ -171,20 +173,23 @@ export function drawLungFrame(
   const end = pulse ? pulse.li + 1 : lines;
   for (let li = pulse?.li ?? 0; li < end; li++) {
     const base = pulse ? 0 : li * samples;
-    const sinT = Math.fround(Math.sin(-spec.sectorRad / 2 + dTheta * (li + 0.5)));
-    const cosT = Math.fround(Math.cos(-spec.sectorRad / 2 + dTheta * (li + 0.5)));
+    const theta = -spec.sectorRad / 2 + (spec.sectorRad * (li + 0.5)) / lines;
+    const sinT = Math.fround(Math.sin(theta));
+    const cosT = Math.fround(Math.cos(theta));
     const edge = Math.min(li, lines - 1 - li);
     const steer = pulse?.steer ?? steeringGain(sinT, ctx.steerKTx, ctx.steerKRx);
+    const [, screenIm] = chestWallScreen(ctx.beam, theta, ctx.scene.thorax.chestWall, ctx.scene.physics);
     const start = pulse ? Math.max(0, rays.entry[li]! - 1) : 0;
     for (let si = start; si < samples; si++) {
       const idx = base + si;
       if (ti[idx] === Tissue.None ||
         (share && share[idx] === 0 && (si + 1 === samples || share[idx + 1] === 0))) continue;
       const r = (si + 0.5) * dr;
-      const K = beamWindowHalfLines(r, spec.focusCm, dTheta, ctx.spatialCompound);
+      const K = beamWindowHalfLines(r, spec.focusCm, dTheta, TX_APERTURE_SPREAD);
       const weights = pleuralWeights[K]!;
       const modulation = reverbModulation(ctx, li, r, mPulse);
       const late = reverbModulation(ctx, li, r - Math.max(0, rays.range[li]!), mPulse);
+      const rough = Math.sqrt(late);
       let weight = 0, specular = 0, diffuse = 0;
       for (let q = Math.max(0, li - K); q <= Math.min(lines - 1, li + K); q++) {
         if (!pulse && ti[q * samples + si] === Tissue.None) continue;
@@ -206,13 +211,15 @@ export function drawLungFrame(
           const early = earlyScale * pleuralDiffuseModulation(r, rp, modulation, ctx.harm && !pulse ? 1 : 0);
           const scale = kernels ? kernels.smooth * kernels.lateralCoherent[si]! : 1;
           // Partition pulse power between phase-locked and rough returns.
-          const multiple = gain * pleuralMultiple(r, rp, rays.path[q]!, coh * echo);
+          const multiple = gain * pleuralApertureEcho(r, rp, rays.path[q]!, coh * echo, sinT, screenIm);
           specular += scale * 0.8 * multiple;
           diffuse += 0.6 * multiple;
-          // A second, incoherent path through the cardiac window contributes
-          // to the late modulation through its transmission and specular alignment.
-          const feedback = 1 + coh * Math.max(0, rays.wall[q]!);
-          diffuse += gain * pleuralCoda(r, rp, early, late * feedback, ctx.fAtten);
+          // Rough facets contribute linearly in streamer power. Bound the
+          // combined amplitude before the coda squares it at oblique incidence.
+          const scatter = 4.2 * (1 - coh) * Math.abs(sinT);
+          const feedback = 0.5 + 0.25 * coh * Math.max(0, rays.wall[q]!);
+          const delayed = Math.min(3, (late * feedback + rough * scatter) / (1 + 0.8 * Math.abs(screenIm)));
+          diffuse += gain * pleuralCoda(r, rp, early, delayed, ctx.fAtten);
         }
       }
       specular /= weight;

@@ -232,7 +232,10 @@ float bmodeReceiverEnvelope(float sig, float prev, float next, float noiseRe, fl
   float weight = closed + (1.0 - closed) * release;
   float inputScale = closed * (RX_INPUT_SCALE + (1.0 - RX_INPUT_SCALE) * confidence);
   float inputNoise = inputScale + (RX_OPEN_SCALE - inputScale) * release;
-  float noisePower = inputNoise * inputNoise + RX_OUTPUT_POWER * invDepthGain * invDepthGain;
+  float invPower = invDepthGain * invDepthGain;
+  float tracked = RX_FRONT_POWER * invPower / (RX_REJECT_SHARE + (1.0 - RX_REJECT_SHARE) * invPower);
+  float downstream = RX_OUTPUT_POWER / (1.0 + invPower);
+  float noisePower = inputNoise * inputNoise + tracked * (1.0 - release) + downstream * invPower;
   float noiseScale = sqrt(noisePower);
   // Strong reflectors retain their own amplitude and axial resolution.
   // The automatic ramp can make deep specular returns bright even at modest
@@ -245,6 +248,14 @@ float bmodeReceiverEnvelope(float sig, float prev, float next, float noiseRe, fl
   float y = noiseIm * noiseScale;
   float meanPower = echo * echo + RX_LOCAL_POWER_SHARE * overlap * diffuse * weight * weight * (localPower - s2) + noisePower * NOISE_RMS * NOISE_RMS;
   return sqrt(RX_LOOK_SHARE * (x * x + y * y) + (1.0 - RX_LOOK_SHARE) * meanPower) * comp;
+}
+
+// src/simulator/renderer/postprocess/consolePipeline.ts: bmodeToe
+float bmodeToe(float y, float borderFraction, float rangeLeftCm) {
+  if (y >= 0.24) return y;
+  float level = y < 0.04 ? 0.04 / (2.0 - y / 0.04) : y;
+  float coverage = 0.5 + 0.5 * smoothstep(0.0, 1.0, min(borderFraction / 0.015, rangeLeftCm / 0.3));
+  return level * (coverage + (1.0 - coverage) * smoothstep(0.13, 0.24, level));
 }
 
 // src/simulator/renderer/postprocess/consolePipeline.ts: softKneeCompress
@@ -374,7 +385,10 @@ void main() {
                                   nz.r, nz.b, invDepthGain, compSi, receiverPulseOverlap(10.0 * dr, uPulseFwhmMm));
   float db = 20.0 * log(a + LOG_FLOOR) * 0.4342944819032518 - REF_DB;
   // as applyConsole: the range spans uDynRange about DR_PIVOT_DB (mid grey); at 70 dB the offset is exactly 70
-  float y = softKneeCompress((db + (0.5 * uDynRange - DR_PIVOT_DB)) / uDynRange);
+  float lines = float(textureSize(uEnv, 0).y);
+  float border = min(float(li) + 0.5, lines - float(li) - 0.5) / lines;
+  float level = (db + (0.5 * uDynRange - DR_PIVOT_DB)) / uDynRange;
+  float y = softKneeCompress(bmodeToe(level, border, (float(uSamples - si) - 0.5) * dr));
   outLog = vec4(y, 0.0, 0.0, 1.0);
 }
 `;
@@ -569,6 +583,11 @@ layout(location = 1) out vec4 outPacked;
 #define EDGE_AXIAL_WEIGHT ${glslFloat(EDGE_AXIAL_WEIGHT)}
 #define EDGE_LATERAL_WEIGHT ${glslFloat(EDGE_LATERAL_WEIGHT)}
 
+// src/simulator/renderer/postprocess/consolePipeline.ts: clinicalToe
+float clinicalToe(float y) {
+  return 0.37 + 0.63 * smoothstep(0.03, 0.12, y);
+}
+
 float logAt(int si, int li) {
   return texelFetch(uLog, ivec2(si, li), 0).r;
 }
@@ -603,7 +622,7 @@ void main() {
   float g = uGrayMap == 0 ? y : floor(y * GRAY_LUT_SIZE + 0.5) / GRAY_LUT_SIZE;
   if (uGrayMap == 1) g = g * g * (3.0 - 2.0 * g) * S_CURVE_MIX + g * (1.0 - S_CURVE_MIX);
   else if (uGrayMap == 2) g = pow(g, HIGH_CONTRAST_GAMMA);
-  else if (uGrayMap == 3) g = (exp(g * GREY_LOG) - 1.0) / GREY_C;
+  else if (uGrayMap == 3) g = clinicalToe(g) * ((exp(g * GREY_LOG) - 1.0) / GREY_C);
   else if (uGrayMap == 4) {
     float vt = clamp((g - VIVID_TOE_LO) / (VIVID_TOE_HI - VIVID_TOE_LO), 0.0, 1.0);
     float vw = vt * vt * (3.0 - 2.0 * vt);

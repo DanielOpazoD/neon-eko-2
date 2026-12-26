@@ -383,7 +383,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
     int structure = wall == 1 ? S_LV_SEPT : wall == 2 ? S_LV_ANT : wall == 3 ? S_LV_INF : S_LV_LAT;
     if (z > LV_LEN - 0.6) structure = S_LV_APEX;
     bool nearEpi = wallT - dWall < dWall;
-    // only the smooth epicardium reflects coherently; the trabeculated endocardium scatters (decision 144)
+    // Keep the classifier distance for the coherent epicardium (decision 144).
+    // Pass A infers endocardial microfacet depth from wallT and transmural.
     float dIn = nearEpi ? -(wallT - dWall) : -wallT;
     float sg = nearEpi ? 1.0 : -1.0;
     float ct = myoCos(twistRad), st = myoSin(twistRad);

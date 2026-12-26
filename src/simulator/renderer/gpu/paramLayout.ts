@@ -16,6 +16,7 @@ import type { BeamFrame } from '@/simulator/probe/pose';
 import type { PolarFrameSpec, Scene } from '../types';
 import {
   attenuationFrequencyMHz,
+  chestWallScreen,
   ELEVATION_SIGMA_PER_HALF_WIDTH,
   HARMONIC_ELEVATION_WIDTH_SCALE,
   contactCoupling,
@@ -363,6 +364,7 @@ const ARRAYS: [string, number][] = [
   ['SAC_R', PARIETAL_AZ_BINS * PARIETAL_POLAR_BINS],
   ['LINE_DROP', MAX_GPU_LINES],
   ['LINE_TRIG', MAX_GPU_LINES * 2],
+  ['LINE_SCREEN', MAX_GPU_LINES * 2],
   ['MV_JUNCTION', MITRAL_JUNCTION_SAMPLES],
 ];
 
@@ -792,6 +794,7 @@ export function packScene(
     const theta = -spec.sectorRad / 2 + (spec.sectorRad * (li + 0.5)) / spec.lines;
     d[lt + 2 * li] = Math.cos(theta);
     d[lt + 2 * li + 1] = Math.sin(theta);
+    d.set(chestWallScreen(beam, theta, thorax.chestWall, physics), PARAM_OFFSET['LINE_SCREEN']! + 2 * li);
   }
 }
 

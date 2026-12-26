@@ -57,7 +57,9 @@ export function computeChamberStasis(c: CaseDefinition): { secLa: number; secLv:
   const efPct = Math.max(0, ((edv - c.physiology.esvMl) / edv) * 100);
   const lvDil = clamp01((edv - 165) / 90);
   const lvHypo = clamp01((34 - efPct) / 14);
-  const secLv = clamp01(lvDil * lvHypo * 0.85);
+  // The apical field already tapers toward the base and disperses with
+  // instantaneous flow. Use the full stasis product at the apex.
+  const secLv = clamp01(lvDil * lvHypo);
 
   return { secLa, secLv };
 }

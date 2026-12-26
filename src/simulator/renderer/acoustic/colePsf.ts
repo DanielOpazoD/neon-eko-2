@@ -25,7 +25,7 @@ import {
   MAX_AXIAL_RADIUS,
   MAX_LATERAL_RADIUS,
   psfKey,
-  SIDE_LOBE_COUNT,
+  addSideLobes,
   SIDE_LOBE_DB,
   sideLobePeriodRad,
   type PsfKernels,
@@ -146,19 +146,10 @@ export function buildColeKernels(
       ) {
         mainRadius++;
       }
-      const span = SIDE_LOBE_COUNT * lobePeriod;
-      const lobeR = Math.min(MAX_LATERAL_RADIUS, mainRadius + Math.ceil(span));
       const sgn = mainRadius < MAX_LATERAL_RADIUS && lateral[centre + mainRadius + 1]! < 0 ? -1 : 1;
-      const amp = sgn * peak * excessLobeAmp;
-      for (let j = mainRadius + 1; j <= lobeR; j++) {
-        const u = j - mainRadius;
-        if (u >= span) break;
-        const w =
-          lateral[centre + j]! +
-          amp * Math.sin((Math.PI * u) / lobePeriod) * Math.cos((Math.PI / 2) * (u / span));
-        lateral[centre + j] = w;
-        lateral[centre - j] = w;
-        if (Math.abs(w) >= TAP_FLOOR * peak && j > R) R = j;
+      const lobeR = addSideLobes(lateral, centre, mainRadius, lobePeriod, sgn * peak * excessLobeAmp, r - spec.focusCm);
+      for (let j = R + 1; j <= lobeR; j++) {
+        if (Math.abs(lateral[centre + j]!) >= TAP_FLOOR * peak) R = j;
       }
     }
     for (let j = R + 1; j <= MAX_LATERAL_RADIUS; j++) lateral[centre + j] = lateral[centre - j] = 0;
