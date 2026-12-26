@@ -630,9 +630,8 @@ function leafletDistance(
  * Rheumatic mitral calcification field `deposit ∈ [0, 1]` at profile fraction `frac` (0 hinge → 1 free edge),
  * fan azimuth `q ∈ [-1, 1]` (commissures near `±1`), and `leaflet` (0 anterior, 1 posterior).
  * Combines commissural fusion calcification (`|q| ∈ [0.60, 0.95]`), asymmetric distal rough-zone tip nodules,
- * and focal mid-body plaques so fibrous mid-body zones fall below `CALCIUM_ATTEN_THRESHOLD` (breaking up the
- * flat uniform ring in PSAX-MV and removing blanket shadowing behind PML in PLAX) while commissures and
- * nodules peak brightly with focal shadows. Mirrored in GLSL (`glslGenerated.ts`).
+ * and focal mid-body plaques. The mineral field is zero in the intervening fibrous zones even
+ * where the leaflet still has a bright interface. Mirrored in GLSL (`glslGenerated.ts`).
  */
 export function mitralCalciumPatch(frac: number, q: number, leaflet: number): number {
   const f = Math.max(0, Math.min(1, frac));
@@ -879,8 +878,7 @@ export function mitralAnnulusMacThickCm(
 
 /**
  * Local mitral annulus calcification (`extraReflect` 0..0.82): baseline diffuse fibrous share everywhere
- * plus focal posterior C-shaped nodular MAC on degenerative-basal cases (casting subtle acoustic shadow
- * above `CALCIUM_ATTEN_THRESHOLD = 0.40`). Mirrored in GLSL (`glslGenerated.ts`).
+ * plus focal posterior C-shaped nodular MAC on degenerative-basal cases. Mirrored in GLSL (`glslGenerated.ts`).
  */
 export function mitralAnnulusCalcium(
   calc: number,
@@ -895,6 +893,16 @@ export function mitralAnnulusCalcium(
   const macScale = Math.min(1, calc / 0.3);
   const nod = 0.72 + 0.28 * Math.cos(3.2 * uNorm + 1.25);
   return Math.min(0.85, base + 0.68 * Math.sqrt(macScale) * arc * nod);
+}
+
+/** Homogenize the thin MAC shell over the local annular tube, preserving its mineral cross-section.
+ * The shell is confined to the posterior mural arc, away from both fibrous trigones. */
+export function mitralAnnulusMineralFraction(calc: number, basal: number, mural: number, uNorm: number): number {
+  const shell = mitralAnnulusMacThickCm(calc, basal, mural, uNorm);
+  if (shell <= 0) return 0;
+  const radius = MITRAL_ANNULUS_RADIUS_CM * (1 - 0.30 * mural * mural);
+  const core = radius / (radius + shell);
+  return 1 - core * core;
 }
 
 /** Signed distance to the fibrous annulus: a tube of radius `tube` around the D curve (saddle and curtain lift included). */

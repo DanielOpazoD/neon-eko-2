@@ -62,6 +62,7 @@ bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
   return false;
 }
 bool classifyHeart(vec3 p0, out Sample s) {
+  s.mineralFraction = 0.0;
   s.segment = 0; s.scar = 0.0; s.membraneCm = 0.0;
   s.sdf = FAR_FROM_HEART_CM;
   if (classifyAorticExtension(p0, s)) return true;
@@ -116,6 +117,9 @@ bool classifyHeart(vec3 p0, out Sample s) {
       vec2 hinge = vec2(MV_CX, MV_CY) + (p.xy - vec2(MVL_CX, MVL_CY) - inset) * (MV_R / MVL_R);
       float calcium = mitralLeafletCalcium(MV_CALC, fr, float(lf), MV_CALC_BASAL, qM);
       setSample(s, T_VALVE, dM - t, nM, vec3(hinge, fibreLength * fr), calcium, lf == 0 ? S_MV_ANT : S_MV_POST);
+      if (MV_CALC_BASAL <= 0.5 && MV_CALC > 0.0) {
+        s.mineralFraction = 0.85 * MV_CALC * mitralCalciumPatch(fr, qM, float(lf));
+      }
       return true;
     }
   }
@@ -153,6 +157,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
       float nodSignal = max(depScale * deposit, nodScale * openNod);
       setSample(s, T_VALVE, dA - hA, u * nA.x + ax * nA.y, avC + u * rest.x + ax * rest.y, AV_CALC * (calBase + (1.0 - calBase) * nodSignal), S_AV);
       if (stiff > 0.0 && AV_CALC > 0.0) {
+        float nodule = aorticOutwardNodule(frA, rootPhi, CUSP_COUNT, aqA);
+        s.mineralFraction = aorticMineralFraction(AV_CALC, stiff, deposit, nodule, signedOutA);
         float closedThickCm = 2.0 * hA;
         float stromaFloor = 0.056 + 0.072 * outerOpen;
         float focal = min(1.0, nodSignal * 2.5) * (0.28 + 0.72 * mottle);
@@ -187,6 +193,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
           ? AV_CALC * coaptOv * (0.2 + 0.55 * max(coaptPatch, 0.78 * stiff * coaptNod))
           : 0.0;
         setSample(s, T_VALVE, dist - coaptHalf, cross(ax, u), avC + u * rest.x + ax * rest.y, coaptCalc, S_AV);
+        s.mineralFraction = aorticMineralFraction(AV_CALC, stiff, max(coaptPatch, coaptNod), 0.0, 0.0);
         s.membraneCm = 2.0 * coaptHalf;
         return true;
       }
@@ -252,6 +259,9 @@ bool classifyHeart(vec3 p0, out Sample s) {
         ? MITRAL_ANNULUS_CALCIUM_SHARE * MV_CALC
         : mitralAnnulusCalcium(MV_CALC, MV_CALC_BASAL, mural, uM / rhoM);
       setSample(s, T_FIBROUS, dR, ringNormal, vec3(hinge, ringNormal.z), annCalc, S_MV_ANN);
+      if (MVL_REF <= 0.5) {
+        s.mineralFraction = mitralAnnulusMineralFraction(MV_CALC, MV_CALC_BASAL, mural, uM / rhoM);
+      }
       return true;
     }
   }

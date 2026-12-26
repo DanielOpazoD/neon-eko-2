@@ -40,7 +40,7 @@ import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
 import {
   ATTEN_NP_PER_DB,
   attenuationFrequencyMHz,
-  calciumAttenDb,
+  mineralAttenNp,
   CHEST_WALL_ATTEN_DB,
   contactCoupling,
   refractionEdgeLossNp,
@@ -1438,10 +1438,8 @@ export function litAtDefaultSector(
             ? CHEST_WALL_ATTEN_DB * windowAttenuation
             : 0;
         attenGrid[idx] =
-          ATTEN_NP_PER_DB *
-          (props.attenuation + wallExtraDb + calciumAttenDb(q.extraReflect)) *
-          fAtten *
-          dr;
+          ATTEN_NP_PER_DB * (props.attenuation + wallExtraDb) * fAtten * dr +
+          mineralAttenNp(q.mineralFraction * dr, fAtten);
       }
     }
 

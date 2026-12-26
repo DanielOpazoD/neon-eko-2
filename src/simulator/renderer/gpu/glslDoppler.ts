@@ -203,7 +203,7 @@ precision highp float;
 precision highp int;
 precision highp sampler2D;
 
-uniform sampler2D uGbufEnv;   // Polar G-Buffer: envelope (r), exact two-way transmission (g)
+uniform sampler2D uGbufEnv;   // Polar G-Buffer: envelope (r), transmission with fundamental mineral loss (b)
 uniform sampler2D uGbufIds;   // Polar G-Buffer: structure/255 (r), tissue/255 (g)
 uniform sampler2D uFlowRaw;   // Sparse ROI flow: axial v m/s (r), absolute sigmaVMps (g), present (b)
 uniform int uSamples;
@@ -242,7 +242,7 @@ void main() {
   }
 
   // 1. Acoustic shadow gate against the Polar G-Buffer's exact two-way transmission
-  float trans = texelFetch(uGbufEnv, ivec2(si, li), 0).g;
+  float trans = texelFetch(uGbufEnv, ivec2(si, li), 0).b;
   float rCm = ((float(si) + 0.5) / float(uSamples)) * uDepthCm;
   float expectedTrans = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * uAttenFreqMHz * rCm);
   float relTrans = trans / max(1e-12, expectedTrans);
@@ -657,7 +657,7 @@ precision highp sampler2D;
 
 uniform sampler2D uShade;    // Pass D2 output (RGBA16F): cos(phi), sin(phi), var, power
 uniform sampler2D uCorr;     // Pass D1: sign(.a) = +1 blood, -1 tissue/valve clutter, 0 invalid
-uniform sampler2D uGbufEnv;  // Polar G-Buffer: exact two-way transmission (g), the noise's shadow gate
+uniform sampler2D uGbufEnv;  // Polar G-Buffer: transmission with fundamental mineral loss (b), the noise's shadow gate
 uniform sampler2D uGbufIds;  // Polar G-Buffer: tissue/255 (g), the noise's blood gate
 uniform ivec4 uBoxBounds;    // (siMin, liMin, siMax, liMax) inclusive
 uniform int uSamples;        // Total polar sample count per scanline (depth-aware lateral weighting)
@@ -693,7 +693,7 @@ vec4 emptyCell(int si, int li) {
   float p = colorGainNoiseProbability(uGainDb);
   if (p <= 0.0) return vec4(0.0);
   if (int(floor(texelFetch(uGbufIds, ivec2(si, li), 0).g * 255.0 + 0.5)) == T_BLOOD) return vec4(0.0);
-  float trans = texelFetch(uGbufEnv, ivec2(si, li), 0).g;
+  float trans = texelFetch(uGbufEnv, ivec2(si, li), 0).b;
   float rCm = ((float(si) + 0.5) / float(uSamples)) * uDepthCm;
   float expectedTrans = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * uAttenFreqMHz * rCm);
   if (trans / max(1e-12, expectedTrans) < DOPPLER_SHADOW_TRANSMISSION) return vec4(0.0);

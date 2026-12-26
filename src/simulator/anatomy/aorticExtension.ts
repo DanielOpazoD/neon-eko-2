@@ -109,6 +109,7 @@ export function classifyAorticExtension(
   out.my = y;
   out.mz = z;
   out.extraReflect = 0;
+  out.mineralFraction = 0;
   out.segment = 0;
   out.transmural = -1;
   return true;

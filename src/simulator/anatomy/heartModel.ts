@@ -175,6 +175,7 @@ export function estimateStructureVolume(
     my: 0,
     mz: 0,
     extraReflect: 0,
+    mineralFraction: 0,
     structure: Structure.None,
     transmural: -1,
     segment: 0,

@@ -460,6 +460,25 @@ export function cuspCalciumPatch(frac: number, phi: number, cuspCount: number): 
   return Math.min(1, env * peak * cuspBias * 1.15);
 }
 
+/**
+ * Mineral content of the rigid cusp matrix and its focal deposits. The footprint follows the
+ * material profile (frac, phi), including the outer nodule on the sinus face. Use signed distance
+ * from that profile in cm: the outer fibrous support of a large boss is only sparsely mineralized
+ * (half the loading at 1.2 mm). Neither optical thickness nor brightness determines this fraction.
+ */
+export function aorticMineralFraction(
+  calcium: number,
+  stiff: number,
+  deposit: number,
+  nodule: number,
+  signedOut: number,
+): number {
+  const face = Math.max(0, Math.min(1, 0.4 + signedOut / 0.2));
+  const depth = Math.max(0, signedOut) / 0.12;
+  const plaque = Math.max(deposit, nodule * face);
+  return calcium * stiff * (0.11 + 0.56 * plaque) / (1 + depth * depth);
+}
+
 /** Result of the last query: distance, fraction along the profile (0 attachment → 1 free end), edge weight, normal in (r, t), signed distance toward the aortic/sinus face (>0 radially outward when open, axially upward when closed), and normalized sector offset `aq`. */
 export const aorticHit = { d: 1e3, frac: 0, w: 1, nr: 0, nt: 1, restR: 0, restT: 0, signedOut: 0, aq: 0 };
 

@@ -8,12 +8,23 @@ import {
   aorticContactBand,
   aorticCuspDistance,
   aorticHit,
+  aorticMineralFraction,
   aorticOutwardNodule,
   aorticPlaqueMottle,
   aorticStiffness,
   cuspCalciumPatch,
 } from '../aorticValve';
-import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM, mitralAnnulusCalcium, mitralAnnulusDistance, mitralDistance, mitralHit, mitralLeafletCalcium } from '../mitralValve';
+import {
+  MITRAL_ANNULUS_CALCIUM_SHARE,
+  MITRAL_ANNULUS_RADIUS_CM,
+  mitralAnnulusCalcium,
+  mitralAnnulusDistance,
+  mitralAnnulusMineralFraction,
+  mitralCalciumPatch,
+  mitralDistance,
+  mitralHit,
+  mitralLeafletCalcium,
+} from '../mitralValve';
 import { TWO_PI, skirtDistance, skirtHit, skirtOffset, skirtWarpScale } from '../valveSkirt';
 import { setSample, type ClassifyCtx } from './context';
 
@@ -68,6 +79,11 @@ export function classifyValves(c: ClassifyCtx): boolean {
         mitralLeafletCalcium(mitral.calcification, mitralHit.frac, mitralHit.leaflet, basal, mitralHit.q),
         mitralHit.leaflet === 0 ? Structure.MitralAnterior : Structure.MitralPosterior,
       );
+      // Only the plaques mineralize in rheumatic disease. Basal MAC belongs to the annulus below.
+      if (!basal && mitral.calcification > 0) {
+        // Even the fused tips retain a fibrous component.
+        out.mineralFraction = 0.85 * mitral.calcification * mitralCalciumPatch(mitralHit.frac, mitralHit.q, mitralHit.leaflet);
+      }
       return true;
     }
   }
@@ -130,6 +146,9 @@ export function classifyValves(c: ClassifyCtx): boolean {
         Structure.AorticValve,
       );
       if (stiff > 0 && calcium > 0) {
+        // Evaluate at the true material fraction even where the visual sinus bridge floors nodFrac.
+        const nodule = aorticOutwardNodule(aorticHit.frac, rootPhi, V.cuspCount, aorticHit.aq);
+        out.mineralFraction = aorticMineralFraction(calcium, stiff, deposit, nodule, aorticHit.signedOut);
         const closedThickCm = 2 * half;
         // Mottled fibrotic stroma studded with discrete bright calcific nodules
         const stromaFloor = 0.056 + 0.072 * outerOpen;
@@ -186,6 +205,8 @@ export function classifyValves(c: ClassifyCtx): boolean {
           coaptCalc,
           Structure.AorticValve,
         );
+        // Contact overlap changes the intersected volume, never its intrinsic density.
+        out.mineralFraction = aorticMineralFraction(calcium, stiff, Math.max(coaptPatch, coaptNod), 0, 0);
         out.membraneCm = 2 * coaptHalf;
         return true;
       }
@@ -314,6 +335,9 @@ export function classifyValves(c: ClassifyCtx): boolean {
         annCalc,
         Structure.MitralAnnulus,
       );
+      if (!V.mitral.reference) {
+        out.mineralFraction = mitralAnnulusMineralFraction(mvCalc, mvBasal, mural, uM / rhoM);
+      }
       return true;
     }
   }

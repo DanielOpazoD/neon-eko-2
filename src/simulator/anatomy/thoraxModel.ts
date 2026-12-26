@@ -665,6 +665,7 @@ export function classifyThorax(
 ): boolean {
   const zs = skinZ(t, x, y);
   const depth = zs - z; // depth below skin along z
+  out.mineralFraction = 0;
   if (depth < 0) {
     out.tissue = Tissue.None;
     out.structure = Structure.None;

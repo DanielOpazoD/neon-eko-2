@@ -9,7 +9,7 @@ import {
 } from '../acoustic/psf';
 import type { AcquisitionSettings, PolarFrameSpec } from '../types';
 
-/** Texture unit used only to upload data, never sampled. */
+/** Scratch texture unit for uploads outside the draw sequence. Pass B rebinds it for mineral transmission. */
 export const UPLOAD_UNIT = 9;
 
 export const LOG_UNIFORMS = [
@@ -135,6 +135,8 @@ export function initPassAUniforms(gl: WebGL2RenderingContext, prog: WebGLProgram
     tp[t * 4 + 3] = p.grain;
   }
   gl.uniform4fv(gl.getUniformLocation(prog, 'uTissue'), tp);
+  gl.uniform1i(gl.getUniformLocation(prog, 'uMineralLeft'), 4);
+  gl.uniform1i(gl.getUniformLocation(prog, 'uMineralRight'), 5);
   gl.uniform1i(gl.getUniformLocation(prog, 'uParams'), 0);
   gl.uniform1i(gl.getUniformLocation(prog, 'uNoise'), 1);
 }

@@ -29,7 +29,7 @@ import {
 import { colorPaletteIndex } from '../postprocess/colorMap';
 import { tintMapIndex } from '../postprocess/tintMap';
 import type { ScanLut } from '../scanConvert';
-import { TRANS_DECODE } from '../transmissionCode';
+import { packedDopplerCode, STRUCTURE_STRIDE, TISSUE_STRIDE, TRANS_DECODE } from '../transmissionCode';
 import type {
   AcquisitionSettings,
   ColorPresentSettings,
@@ -228,7 +228,7 @@ export class Webgl2Renderer implements RendererBackend {
       `${common}${GLSL_HEART}${GLSL_THORAX}${GLSL_PASS_A_SIDE_MAIN}`,
     );
     this.progB = buildProgram(gl, GLSL_VERT, `${common}${GLSL_PASS_B_MAIN}`);
-    this.progL = buildProgram(gl, GLSL_VERT, `${preamble}${GLSL_PASS_L_MAIN}`);
+    this.progL = buildProgram(gl, GLSL_VERT, `${common}${GLSL_PASS_L_MAIN}`);
     this.progP = buildProgram(gl, GLSL_VERT, `${common}${GLSL_PASS_P_MAIN}`);
     this.progC = buildProgram(gl, GLSL_VERT, `${preamble}${GLSL_PASS_C_MAIN}`);
     this.progD = buildProgram(gl, GLSL_VERT, `${preamble}${GLSL_PASS_D_MAIN}`);
@@ -296,6 +296,7 @@ export class Webgl2Renderer implements RendererBackend {
       ['uPassC', 6],
       ['uDead', 7],
       ['uPassD', 8],
+      ['uMineral', 9],
       ['uPsf', 10],
     ] as const) {
       gl.uniform1i(gl.getUniformLocation(this.progB, name), unit);
@@ -306,6 +307,7 @@ export class Webgl2Renderer implements RendererBackend {
     gl.useProgram(this.progP);
     gl.uniform1i(gl.getUniformLocation(this.progP, 'uPassA'), 2);
     gl.uniform1i(gl.getUniformLocation(this.progP, 'uDead'), 3);
+    gl.uniform1i(gl.getUniformLocation(this.progP, 'uPencilMineral'), 4);
     gl.useProgram(this.progC);
     gl.uniform1i(gl.getUniformLocation(this.progC, 'uSig'), 2);
     gl.uniform1i(gl.getUniformLocation(this.progC, 'uPsf'), 3);
@@ -655,6 +657,8 @@ export class Webgl2Renderer implements RendererBackend {
     const uElevK = progA === this.progA ? this.uElevK : gl.getUniformLocation(progA, 'uElevK');
     scene.scatterGpu?.frame(gl, progA, scene.physics);
     gl.uniform1f(uElevK, 0);
+    this.bindAt(4, t.texS0);
+    this.bindAt(5, t.texS1);
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbA);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -670,6 +674,7 @@ export class Webgl2Renderer implements RendererBackend {
     gl.useProgram(this.progP);
     this.bindAt(2, t.texA0);
     this.bindAt(3, t.texL0);
+    this.bindAt(4, t.texMineralL);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     // Pass B: complex signal + structure/tissue/segment ids
@@ -683,6 +688,7 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(6, t.texA2);
     this.bindAt(7, t.texL0);
     this.bindAt(8, t.texA3);
+    this.bindAt(9, t.texMineralP);
     this.bindAt(10, this.psfTex);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -702,8 +708,7 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(3, this.psfTex);
     this.bindAt(4, t.texC1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    for (let u = 2; u <= 8; u++) this.bindAt(u, null);
-    this.bindAt(10, null);
+    for (let u = 2; u <= 10; u++) this.bindAt(u, null);
     // Polar G-Buffer (texD0 exact transmission + texB1 structure/tissue IDs) is now fresh on GPU
     this.gbufferReady = true;
     this.gbufferVersion++;
@@ -741,11 +746,13 @@ export class Webgl2Renderer implements RendererBackend {
       st = out.structure,
       ti = out.tissue,
       sg = out.segment;
+    const doppler = out.dopplerTransmission ??= new Float32Array(n);
     const ra = t.readAmp,
       ri = t.readIds;
     for (let i = 0; i < n; i++) {
       amp[i] = ra[i * 4]!;
       tr[i] = ra[i * 4 + 1]!;
+      doppler[i] = ra[i * 4 + 2]!;
       st[i] = ri[i * 4]!;
       ti[i] = ri[i * 4 + 1]!;
       sg[i] = ri[i * 4 + 3]!;
@@ -1008,23 +1015,15 @@ export class Webgl2Renderer implements RendererBackend {
       ti = out.tissue,
       tr = out.transmission,
       sg = out.segment;
-    if (readSeg) {
-      const ri = t.readIds;
-      for (let i = 0, o = 0; i < n; i++, o += 4) {
-        display[i] = rp[o]!;
-        st[i] = rp[o + 1]!;
-        ti[i] = rp[o + 2]!;
-        tr[i] = TRANS_DECODE[rp[o + 3]!]!;
-        sg[i] = ri[o + 3]!;
-      }
-    } else {
-      for (let i = 0, o = 0; i < n; i++, o += 4) {
-        display[i] = rp[o]!;
-        st[i] = rp[o + 1]!;
-        ti[i] = rp[o + 2]!;
-        tr[i] = TRANS_DECODE[rp[o + 3]!]!;
-      }
-      sg.fill(0);
+    const doppler = out.dopplerTransmission ??= new Float32Array(n);
+    for (let i = 0, o = 0; i < n; i++, o += 4) {
+      const structure = rp[o + 1]!, tissue = rp[o + 2]!, code = rp[o + 3]!;
+      display[i] = rp[o]!;
+      st[i] = structure % STRUCTURE_STRIDE;
+      ti[i] = tissue % TISSUE_STRIDE;
+      tr[i] = TRANS_DECODE[code]!;
+      doppler[i] = TRANS_DECODE[packedDopplerCode(structure, tissue, code)]!;
+      sg[i] = readSeg ? t.readIds[o + 3]! : 0;
     }
     this.lastSegRead = readSeg;
     this.lastOutput = 'display';

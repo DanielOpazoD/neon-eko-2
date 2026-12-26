@@ -721,19 +721,27 @@ export function softTissueTransmission(
       depthCm,
   );
 }
-/** Calcification (a sample's extraReflect) below which a leaflet is fibrous and above which it holds calcium. */
+/** Reflectivity threshold for the bright interface tail only. It does not gate propagation. */
 export const CALCIUM_ATTEN_THRESHOLD = 0.28;
 /** Mitral annular mineralization threshold at which soft-collagen angular blending reaches zero (decoupled from shadow onset). */
 export const MITRAL_SOFT_ANNULUS_CALC_THRESHOLD = 0.4;
 /** Attenuation of calcium (dB·cm⁻¹·MHz⁻¹, one way): the model's own `Tissue.Calcium` (decision 251). */
 export const CALCIUM_ATTEN_DB = 25;
 
-/**
- * Attenuation (dB·cm⁻¹·MHz⁻¹, one way) that a sample's calcification adds (decision 251): the share of the sample that
- * is calcium, rising from none at CALCIUM_ATTEN_THRESHOLD to all of it at 1, takes calcium's attenuation. It used to add
- * a fixed ≈ 4.4 dB·cm⁻¹·MHz⁻¹ (0.09 Np per 0.07 cm at 2.5 MHz), a sixth of calcium's: the severely stenotic valve cast
- * a 5–8 dB shadow on the image, where a calcified valve shadows what lies behind it.
- */
+/** Two passes × ln(10)/20 for amplitude. Keep the original soft-tissue calibration separate. */
+export const MINERAL_NP_PER_DB = Math.LN10 / 10;
+
+/** Beer–Lambert excess in two-way amplitude nepers. Thickness is the line integral of the mineral fraction in cm. */
+export function mineralAttenNp(thicknessCm: number, frequencyMHz: number): number {
+  return MINERAL_NP_PER_DB * CALCIUM_ATTEN_DB * frequencyMHz * thicknessCm;
+}
+
+/** Linear apodization of the subrays. At least one neighbouring line shares the edge of a subpixel deposit. */
+export function mineralRayWeight(offset: number, radius: number): number {
+  return Math.max(0, 1 + Math.max(1, radius) - Math.abs(offset));
+}
+
+/** Legacy Wave 20 reflectivity proxy retained for the R25 texture regression only. */
 export function calciumAttenDb(extraReflect: number): number {
   const share = Math.max(
     0,
@@ -1574,6 +1582,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CALCIUM_ATTEN_THRESHOLD,
   MITRAL_SOFT_ANNULUS_CALC_THRESHOLD,
   CALCIUM_ATTEN_DB,
+  MINERAL_NP_PER_DB,
+  HARMONIC_ATTEN_FACTOR,
   TRANSMISSION_FLOOR,
   CLUTTER_MAX_CM,
   CLUTTER_DECAY_CM,

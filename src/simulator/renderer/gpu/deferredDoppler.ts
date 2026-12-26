@@ -80,6 +80,7 @@ export interface PolarGBuffer {
   readonly w: number;
   readonly h: number;
   readonly version: number;
+  /** R envelope, G B-mode transmission, B transmission through deposits at the Doppler fundamental. */
   readonly envTex: WebGLTexture | null;
   readonly idsTex: WebGLTexture | null;
   readonly packedTex: WebGLTexture | null;
@@ -476,6 +477,8 @@ export class DeferredDopplerPipeline {
 
     const bloomSamples = Math.max(0, Math.round((settings.gainDb - 2) * 0.6));
     const gainLin = Math.pow(10, settings.gainDb / 20);
+    // D1 and D3 read envTex.b. Its soft path retains the B-mode calibration used by
+    // computeColorField. Pass L already charged the mineral at req.frequencyMHz.
     const attenFreqMHz = attenuationFrequencyMHz(req.frequencyMHz, req.harmonics);
 
     gl.viewport(0, 0, w, h);

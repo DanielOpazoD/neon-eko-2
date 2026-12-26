@@ -100,8 +100,10 @@ export interface PolarFrame {
   amplitude: Float32Array;
   /** Per-sample structure id (for view analysis, Doppler masks, measurements). */
   structure: Uint8Array;
-  /** Per-sample two-way transmission reaching that sample (for shadow-aware Doppler). */
+  /** Per-sample two-way B-mode transmission, including the mineral loss at the imaging frequency. */
   transmission: Float32Array;
+  /** Same soft-tissue calibration as transmission, with the mineral path evaluated at the Doppler fundamental. */
+  dopplerTransmission?: Float32Array;
   /** Per-sample tissue class. */
   tissue: Uint8Array;
   /**
