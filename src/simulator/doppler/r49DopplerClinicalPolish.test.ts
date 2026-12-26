@@ -31,6 +31,7 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import {
+  A5C_2D_FRAMING_TILT_DEG,
   a4cCwValveCursor,
   activeA4cCwValve,
   defaultA4cCwValveForCase,
@@ -557,7 +558,7 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         const c = loadCaseById(cid);
         const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
         const canon = canonicalControl(getViewTarget('a5c'), heart, thorax);
-        const framed = nudgedControl(canon, -4.25, 0);
+        const framed = nudgedControl(canon, A5C_2D_FRAMING_TILT_DEG, 0);
 
         // 1) A5C preset in 2D keeps exact -4.25° framing pose
         useHudStore.setState({ hud: { view: { bestViewId: 'a5c', score: 80 } } as unknown as SimOutput });
@@ -651,8 +652,11 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
       assert.equal(useSimStore.getState().presetAnim, null);
       const { heart: hH, thorax: tH } = buildCaseModels(loadCaseById('hocm-sam'), REST_PATIENT);
       const canonH = canonicalControl(getViewTarget('a5c'), hH, tH);
-      const framedH = nudgedControl(canonH, -4.25, 0);
-      assert.ok(isUntouchedPresetPose(framedH, useSimStore.getState().probe), 'settled 2D A5C preset sits on -4.25° framing pose');
+      const framedH = nudgedControl(canonH, A5C_2D_FRAMING_TILT_DEG, 0);
+      assert.ok(
+        isUntouchedPresetPose(framedH, useSimStore.getState().probe),
+        `settled 2D A5C preset sits on ${A5C_2D_FRAMING_TILT_DEG}° framing pose`,
+      );
       assert.ok(useSimStore.getState().a5cFramedPreset !== null, 'settled 2D A5C retains a5cFramedPreset');
       useSimStore.getState().setModality('cw');
       assert.ok(isUntouchedPresetPose(canonH, useSimStore.getState().probe), 'entering CW after settled 2D A5C animation steps to canonical outflow');
@@ -764,7 +768,7 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
       const c = loadCaseById('aortic-stenosis-severe');
       const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
       const canon = canonicalControl(getViewTarget('a5c'), heart, thorax);
-      const framed = nudgedControl(canon, -4.25, 0);
+      const framed = nudgedControl(canon, A5C_2D_FRAMING_TILT_DEG, 0);
       const avCwPose = { ...canon, u: canon.u + 1.8, v: canon.v - 1.1 };
 
       frameBus.request = async (req) => {
@@ -786,7 +790,10 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
       });
       await useSimStore.getState().startPresetView('a5c', { byLearner: true });
       const anim2d = useSimStore.getState().presetAnim;
-      assert.ok(anim2d && isUntouchedPresetPose(framed, anim2d.to), '2D A5C targets -4.25° framed pose');
+      assert.ok(
+        anim2d && isUntouchedPresetPose(framed, anim2d.to),
+        `2D A5C targets ${A5C_2D_FRAMING_TILT_DEG}° framed pose`,
+      );
       useSimStore.getState().tickPresetAnimation(anim2d.startMs + anim2d.durationMs + 50);
       useSimStore.getState().setModality('cw');
       assert.ok(

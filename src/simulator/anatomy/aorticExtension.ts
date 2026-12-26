@@ -1,6 +1,7 @@
 import type { HeartModel, HeartPose } from './heartModel';
 import { DESC_AORTA_R, descAortaScale } from './thoraxModel';
 import {
+  AORTIC_BRANCH_SUBSEGS,
   buildAorticArch,
   reconnectAscendingAorta,
   type AorticArchGeometry,
@@ -20,10 +21,10 @@ import type { Vec3 } from '@/core/vec3';
 export const AORTIC_EXTENSION_WALL_CM = 0.2;
 /** Thinner arterial wall (cm) on the three proximal supra-aortic branches (BCA, LCCA, LSA). */
 export const AORTIC_BRANCH_WALL_CM = 0.13;
-/** 16 ascending and 32 arch segments and three proximal supra-aortic branches. */
-export const AORTIC_EXTENSION_SEGMENTS = 51;
 /** First segment index belonging to the three supra-aortic arch branches (16 ascending + 32 arch). */
 export const AORTIC_ARCH_SEGMENTS_END = 48;
+/** 16 ascending and 32 arch segments plus 3 smoothly curved sub-segments per supra-aortic trunk. */
+export const AORTIC_EXTENSION_SEGMENTS = AORTIC_ARCH_SEGMENTS_END + 3 * AORTIC_BRANCH_SUBSEGS;
 /** The first segments, the ascending aorta: the only ones the plane of the sinotubular junction bounds. */
 export const AORTIC_ASCENDING_SEGMENTS = 16;
 export interface AorticExtension {

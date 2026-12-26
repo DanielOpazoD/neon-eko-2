@@ -131,7 +131,7 @@ describe('R103 Wave 8 · Suprasternal Arch 3-Branch Anatomy & Acoustic Polish (P
     // Analytic 3D tip clearance & ascending anatomical trident fan (BCA right-anterior -> LCCA -> LSA left-posterior)
     const torsoBranches = hp.aorta.geometry.branches.map((br) => [
       heartToTorso(heart.frame, br[0]!.p),
-      heartToTorso(heart.frame, br[1]!.p),
+      heartToTorso(heart.frame, br.at(-1)!.p),
     ] as const);
     const [bca, lcca, lsa] = torsoBranches;
     assert.ok(bca && lcca && lsa);
@@ -151,7 +151,7 @@ describe('R103 Wave 8 · Suprasternal Arch 3-Branch Anatomy & Acoustic Polish (P
     );
     const refTipDirs = refArch.branches.map((br) => {
       const a = heartToTorso(refHeart.frame, br[0]!.p);
-      const b = heartToTorso(refHeart.frame, br[1]!.p);
+      const b = heartToTorso(refHeart.frame, br.at(-1)!.p);
       const len = distance(a, b);
       return { x: (b.x - a.x) / len, y: (b.y - a.y) / len, z: (b.z - a.z) / len };
     });

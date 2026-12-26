@@ -184,12 +184,19 @@ export function lvTrabecularRelief(
   levelFrac: number,
   coarseCentered: number,
 ): number {
-  const w = Math.max(0, Math.min(1, (levelFrac - 0.45) / 0.32));
+  const u = Math.max(0, Math.min(1, (levelFrac - 0.45) / 0.36));
+  if (u <= 0) return 0;
+  const w = u * u * (3 - 2 * u);
   const freeShare = 1 - Math.min(1, Math.abs(az) * 0.3183098861837907);
-  const freeWeight = 0.74 + 0.42 * (freeShare + 0.45 * w * (1 - freeShare));
+  const freeWeight = 0.72 + 0.46 * (freeShare + 0.48 * w * (1 - freeShare));
   const a = az * INV_TAU;
-  const ridge = 0.076 * cWave(6 * a + mz * 0.21 - 0.25) + 0.036 * w * cWave(10 * a - mz * 0.26);
-  return w * freeWeight * (0.19 * coarseCentered + ridge);
+  const ridge =
+    0.128 * cWave(6 * a + mz * 0.22 - 0.25) +
+    0.074 * w * cWave(10 * a - mz * 0.28 + 0.14) +
+    0.044 * w * cWave(14 * a + mz * 0.19 - 0.33);
+  const capT = Math.max(0, Math.min(1, (levelFrac - 0.88) / 0.12));
+  const capKeep = 1 - 0.55 * capT * capT * (3 - 2 * capT);
+  return w * capKeep * freeWeight * (0.26 * coarseCentered + ridge);
 }
 
 /**

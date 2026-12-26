@@ -863,7 +863,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const dRaWallBase = flatRaWall ? dFlatRaWall : dFreeRaWall;
   const dRaWall =
     !m.atrialVolumeReference && dRaWallBase < raWallHere + 0.04 && dRaa >= 0
-      ? Math.max(0, smin(dRaWallBase, dRaa, 0.14))
+      ? Math.max(0, smin(dRaWallBase, dRaa, 0.22))
       : dRaWallBase;
   if (
     !inSeptum &&

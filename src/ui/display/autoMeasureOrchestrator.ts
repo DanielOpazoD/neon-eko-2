@@ -17,6 +17,7 @@ import { formatAtrialSize } from '../format';
 import { acquireGuidedPlaxSweep, recoverGuidedPlaxRoot } from './guidedPlaxSweep';
 import { placeAppProbe } from './appProbe';
 import { examClosed, modePolicy } from '@/app/modePolicy';
+import { A5C_2D_FRAMING_TILT_DEG } from '@/app/store/acquisitionSlice';
 import { useHudStore, useSimStore } from '@/app/store';
 import { clampProbe, clampSettings } from '@/app/store/helpers';
 import { sameAcquisitionPose, sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
@@ -976,7 +977,8 @@ async function ensureViewReady(
   const postureMatches =
     st0.patient.position === posture && st0.patient.respiration === respiration;
   const sufficientOutflowAlignment = (view: NonNullable<typeof hud0>['view']) =>
-    targetViewId !== 'a5c' || (view?.planeAngleDeg ?? Infinity) <= 3;
+    targetViewId !== 'a5c' ||
+    (view?.planeAngleDeg ?? Infinity) <= Math.min(2, Math.abs(A5C_2D_FRAMING_TILT_DEG) - 0.5);
   // an LA- or RA-focused plane left by one-click atrial measurement is not the view preset for the ventricles
   // (atrial actions re-aim from any plane of their view by themselves)
   const otherPlane =

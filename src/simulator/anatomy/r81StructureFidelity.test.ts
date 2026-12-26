@@ -6,7 +6,7 @@ import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, nudgedControl, poseFromControl, steerSectorInPlane } from '@/simulator/probe/pose';
 import { frameBus } from '@/app/frameBus';
 import { useSimStore } from '@/app/store';
-import { spectralCursorForView } from '@/app/store/acquisitionSlice';
+import { A5C_2D_FRAMING_TILT_DEG, spectralCursorForView } from '@/app/store/acquisitionSlice';
 import type { SimRequest } from '@/simulator/core/protocol';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { aha17FromCode } from './lvSegments';
@@ -254,7 +254,10 @@ describe('R81 · Structure fidelity: clean A3C (no basal RV J-hook), full A5C LA
         `analytic A3C preset must steer 6° in-plane (angle=${anaSteer.angleDeg.toFixed(3)}°, normDot=${anaSteer.normDot.toFixed(6)})`,
       );
       const anaA5c = await acquire('a5c');
-      assert.ok(Math.abs(anaA5c.tiltDeg - nudgedControl(a5cCanon, -4.25, 0).tiltDeg) < 0.2, 'analytic A5C preset must tilt -4.25°');
+      assert.ok(
+        Math.abs(anaA5c.tiltDeg - nudgedControl(a5cCanon, A5C_2D_FRAMING_TILT_DEG, 0).tiltDeg) < 0.2,
+        `analytic A5C preset must tilt ${A5C_2D_FRAMING_TILT_DEG}°`,
+      );
 
       // Spectral cursor compensates -6° steering on A3C PW/CW
       const curSteered = spectralCursorForView('cw', 'a3c', 16, (80 * Math.PI) / 180, -6);

@@ -1,6 +1,11 @@
 import type { Vec3 } from '@/core/vec3';
 import { smoothstep } from '@/core/vec3';
-import type { AorticExtension } from '@/simulator/anatomy/aorticExtension';
+import { AORTIC_BRANCH_SUBSEGS } from '@/simulator/anatomy/aorticArch';
+import {
+  AORTIC_ARCH_SEGMENTS_END,
+  AORTIC_EXTENSION_SEGMENTS,
+  type AorticExtension,
+} from '@/simulator/anatomy/aorticExtension';
 import { heartToTorso, torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { computeHeartPose, type HeartModel, type HeartPose } from '@/simulator/anatomy/heartModel';
 import {
@@ -18,6 +23,13 @@ import {
 } from '@/simulator/anatomy/thoraxModel';
 import { cycleStateAt, sampleTable, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import type { FlowSample } from './flowField';
+
+/** Edge index of the descending thoracic aorta continuation in `AorticNetwork.edges`. */
+export const AORTIC_DESCENDING_EDGE = AORTIC_EXTENSION_SEGMENTS;
+/** First sub-segment edge index in `AorticNetwork.edges` for supra-aortic branch `branch` (0=BCA, 1=LCCA, 2=LSA). */
+export function aorticBranchEdgeStart(branch: number): number {
+  return AORTIC_ARCH_SEGMENTS_END + branch * AORTIC_BRANCH_SUBSEGS;
+}
 
 /** Reduced incompressible network: dV/dt + Qout - Qin = 0 on each material edge.
  * This solves continuity with prescribed wall motion, not momentum or pulse-wave propagation.
@@ -124,11 +136,14 @@ export function buildAorticNetwork(
   }
   const inflowMlps = qAo - qAr + qWindkessel;
   const available = inflowMlps - storageMlps.reduce((a, b) => a + b, 0);
-  // Poiseuille r⁴ weights in antegrade systole; during diastolic AR retrograde runoff (available < 0),
-  // the large-capacitance descending aorta reservoir supplies ~78% of retrograde return (while
-  // autoregulated cerebral/upper-body beds carry lower retrograde share), reproducing ASE holodiastolic
-  // flow reversal (> 20 cm/s) in the proximal descending thoracic aorta in severe AR.
-  const rawWeights = [48, 49, 50, 51].map((i) => edges[i]![0].radiusCm ** 4);
+  // Poiseuille r⁴ weights in antegrade systole using proximal trunk caliber (just distal to ostial flare)
+  // vs descending thoracic aorta; during diastolic AR retrograde runoff (available < 0), the large-capacitance
+  // descending aorta reservoir supplies ~78% of retrograde return (while autoregulated cerebral/upper-body beds
+  // carry lower retrograde share), reproducing ASE holodiastolic flow reversal (> 20 cm/s) in severe AR.
+  const trunkIdx = (b: number) => aorticBranchEdgeStart(b) + Math.min(1, AORTIC_BRANCH_SUBSEGS - 1);
+  const rawWeights = [trunkIdx(0), trunkIdx(1), trunkIdx(2), AORTIC_DESCENDING_EDGE].map(
+    (i) => edges[i]![0].radiusCm ** 4,
+  );
   const weights =
     available < 0
       ? [rawWeights[0]! * 0.35, rawWeights[1]! * 0.35, rawWeights[2]! * 0.35, rawWeights[3]!]
@@ -138,11 +153,12 @@ export function buildAorticNetwork(
   const startMlps = new Float64Array(edges.length);
   const junctions: { segment: number; u: number; branch: number }[] = [];
   for (let branch = 0; branch < 3; branch++) {
-    const point = edges[48 + branch]![0].p;
+    const base = aorticBranchEdgeStart(branch);
+    const point = edges[base]![0].p;
     let best = Infinity,
       segment = 0,
       u = 0;
-    for (let i = 0; i < 48; i++) {
+    for (let i = 0; i < AORTIC_ARCH_SEGMENTS_END; i++) {
       const e = edges[i]!,
         v = projection(e, point),
         a = e[0].p,
@@ -159,24 +175,28 @@ export function buildAorticNetwork(
       }
     }
     junctions.push({ segment, u, branch });
-    startMlps[48 + branch] = outletsMlps[branch]! + storageMlps[48 + branch]!;
+    let qb = outletsMlps[branch]!;
+    for (let k = AORTIC_BRANCH_SUBSEGS - 1; k >= 0; k--) {
+      qb += storageMlps[base + k]!;
+      startMlps[base + k] = qb;
+    }
   }
   let q = inflowMlps;
-  for (let i = 0; i < 48; i++) {
+  for (let i = 0; i < AORTIC_ARCH_SEGMENTS_END; i++) {
     startMlps[i] = q;
     q -= storageMlps[i]!;
-    for (const j of junctions) if (j.segment === i) q -= startMlps[48 + j.branch]!;
+    for (const j of junctions) if (j.segment === i) q -= startMlps[aorticBranchEdgeStart(j.branch)]!;
   }
-  startMlps[51] = q;
+  startMlps[AORTIC_DESCENDING_EDGE] = q;
   return { edges, before, after, dtS, storageMlps, startMlps, outletsMlps, inflowMlps, junctions };
 }
 export function aorticSectionFlow(n: AorticNetwork, edge: number, u: number): number {
   let q =
     n.startMlps[edge]! -
     (vascularEdgeVolume(n.after[edge]!, u) - vascularEdgeVolume(n.before[edge]!, u)) / n.dtS;
-  if (edge < 48)
+  if (edge < AORTIC_ARCH_SEGMENTS_END)
     for (const j of n.junctions)
-      if (j.segment === edge && u >= j.u) q -= n.startMlps[48 + j.branch]!;
+      if (j.segment === edge && u >= j.u) q -= n.startMlps[aorticBranchEdgeStart(j.branch)]!;
   return q;
 }
 /** Normalized pulsatile aortic (Womersley-like blunt) profile: disk average = ∫₀¹ 2r·(4/3)(1−r⁶) dr = 1,
@@ -225,7 +245,7 @@ export function sampleAorticNetwork(
       p.y >= diaphragmY(thorax, p.x, p.z) &&
       Math.hypot(p.x - DESC_AORTA_X, p.z - az) < r
     )
-      segment = 51;
+      segment = AORTIC_DESCENDING_EDGE;
   }
   if (segment < 0) return false;
   let saved = cache.get(hp);

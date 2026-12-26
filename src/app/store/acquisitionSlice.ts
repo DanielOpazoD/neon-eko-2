@@ -1,3 +1,9 @@
+/**
+ * Anatomical 2D A5C framing tilt offset (degrees from canonical +8.5° outflow A5C): opens a wide,
+ * continuous LVOT -> aortic valve -> sinuses corridor while preserving a clear left atrium and 0 LAA.
+ */
+export const A5C_2D_FRAMING_TILT_DEG = -3.0;
+
 import {
   clearResidualSteering,
   manipulateProbe,
@@ -309,7 +315,7 @@ export function spectralCursorForView(
     return { cursorThetaRad: clampTheta(0.0 - steerRad), gateDepthCm: clampDepth(9.4) };
   }
   if (modality === 'pw' && viewId === 'a5c') {
-    // LVOT sample volume ~0.5 cm proximal to aortic valve on live A5C (-4.25° anatomical tilt) for LVOT VTI.
+    // LVOT sample volume ~0.5 cm proximal to aortic valve on live A5C (-3.0° anatomical tilt) for LVOT VTI.
     return { cursorThetaRad: clampTheta(-0.06 - steerRad), gateDepthCm: clampDepth(10.9) };
   }
   if (modality === 'pw' && viewId === 'psax-av') {
@@ -1390,7 +1396,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           (viewId === 'a5c' || viewId === 'psax-av') &&
           s.modality === 'pw' &&
           Boolean(pwAligned);
-        const framedA5cPose = frameA5cFor2d ? nudgedControl(canonical, -4.25, 0) : baseTo;
+        const framedA5cPose = frameA5cFor2d
+          ? nudgedControl(canonical, A5C_2D_FRAMING_TILT_DEG, 0)
+          : baseTo;
         if (usePwAligned && pwAligned) to = pwAligned.control;
         else if (frameA5cFor2d) to = framedA5cPose;
         else if (useA5cCwAligned && cwOutflow) to = cwOutflow.control;

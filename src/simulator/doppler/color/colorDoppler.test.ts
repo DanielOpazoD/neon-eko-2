@@ -38,6 +38,8 @@ import { normalExcellentCase } from '@/cases/normal-excellent';
 import { normalizeCase } from '@/cases/normalizeCase';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import {
+  AORTIC_DESCENDING_EDGE,
+  aorticBranchEdgeStart,
   aorticSectionFlow,
   aorticVelocityProfile,
   buildAorticNetwork,
@@ -2122,8 +2124,8 @@ test('aortic regurgitation produces LVOT jet with 3D aortic PISA and holodiastol
 
   // 3. Holodiastolic retrograde flow reversal in proximal descending thoracic aorta (> 20 cm/s centerline in severe AR)
   const net = buildAorticNetwork(models.heart, models.thorax, models.tables, hp, phase);
-  const qDesc = aorticSectionFlow(net, 51, 0.5);
-  const descR = net.edges[51]![0].radiusCm;
+  const qDesc = aorticSectionFlow(net, AORTIC_DESCENDING_EDGE, 0.5);
+  const descR = net.edges[AORTIC_DESCENDING_EDGE]![0].radiusCm;
   const vDescCenter = (qDesc / (Math.PI * descR * descR * 100)) * aorticVelocityProfile(0);
   assert.ok(
     vDescCenter < -0.2,
@@ -2207,10 +2209,10 @@ test('competent aortic arch & descending aorta sustain antegrade Windkessel dias
   const netEarly = buildAorticNetwork(models.heart, models.thorax, models.tables, hpEarly, phEarlyDia);
   const netLate = buildAorticNetwork(models.heart, models.thorax, models.tables, hpLate, phLateDia);
 
-  const qDescEarly = aorticSectionFlow(netEarly, 51, 0.5);
-  const qDescLate = aorticSectionFlow(netLate, 51, 0.5);
-  const qCarotidEarly = aorticSectionFlow(netEarly, 49, 0.5);
-  const descR = netEarly.edges[51]![0].radiusCm;
+  const qDescEarly = aorticSectionFlow(netEarly, AORTIC_DESCENDING_EDGE, 0.5);
+  const qDescLate = aorticSectionFlow(netLate, AORTIC_DESCENDING_EDGE, 0.5);
+  const qCarotidEarly = aorticSectionFlow(netEarly, aorticBranchEdgeStart(1), 0.5);
+  const descR = netEarly.edges[AORTIC_DESCENDING_EDGE]![0].radiusCm;
   const vDescEarlyCenter = (qDescEarly / (Math.PI * descR * descR * 100)) * aorticVelocityProfile(0);
 
   assert.ok(
