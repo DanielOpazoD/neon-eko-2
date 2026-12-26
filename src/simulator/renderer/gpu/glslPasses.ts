@@ -379,7 +379,7 @@ export const GLSL_PASS_A_MAIN = /* glsl */ `${GLSL_PASS_A_SHARED}
 layout(location = 0) out vec4 outA; // backscatter σ (or lung-entry echo weight), attenNp, lungFlag, inBody
 layout(location = 1) out vec4 outB; // structure/255, tissue/255, extra, LV segment code/255 (decision 152)
 layout(location = 2) out vec4 outC; // specular echo, scatterer phasor re, im, grain coefficient (0–1)
-layout(location = 3) out vec4 outD; // scatterer phasor of the second compounding look re, im, LV wall travel along beam (cm), 0
+layout(location = 3) out vec4 outD; // second look re/im, LV wall travel (cm), superficial interface pressure
 
 // Matches lungBoundaryEchoWeight on the CPU. Only the coherent echo uses it.
 float aorticCuffEchoWeight(vec3 p) {
@@ -511,7 +511,9 @@ ${GLSL_PASS_A_ECHO}
     reference.z += LV_LEN; // analytic myocardial material is measured from the apex
     wallMotion = dot(pH - reference, dirH);
   }
-  outD = vec4(zr1, zi1, wallMotion, 0.0);
+  float wallSource = chestWallSource(s.structure, specular);
+  if (wallSource > 0.0) wallSource *= focusingGain(r, FOCUS);
+  outD = vec4(zr1, zi1, wallMotion, wallSource);
 }
 `;
 
@@ -586,7 +588,7 @@ uniform sampler2D uSideA;   // pass A side (sigma, specular, lungFlag, inBody) o
 uniform sampler2D uSideB;   // pass A side (sigma, specular, lungFlag, inBody) on elevation plane +e
 uniform sampler2D uDead;    // pass L: (dead, pencil, lungEntryK or negative LV wall index, bodyCountBeforeSi)
 uniform float uWallPhasePerCm;
-uniform sampler2D uPassD;   // second look and myocardial travel along the beam
+uniform sampler2D uPassD;   // second look, myocardial travel and chest-wall interface pressure
 uniform sampler2D uPsf;     // PSF table: row 1 + si, col PSF_LATERAL_RADIUS, channel .b holds speckleScale[si]
 layout(location = 0) out vec4 outSig;   // complex signal of the first look re, transmission, im, 1
 layout(location = 1) out vec4 outIds;   // structure/255, tissue/255, extra, LV segment code/255
@@ -654,11 +656,30 @@ float windowClutterAt(int li) {
   return windowClutterMod(n);
 }
 
-// the chest wall's reverberation at depth r on line li, times the clutter level (decisions 238, 258, 270)
+// Mirrors beamMarch.ts. Pass A classifies behind lung, where the CPU stops tracing.
+float wallEchoAt(int li, int si, float order, int entryK) {
+  float x = (float(si) + 0.5) / order - 0.5;
+  int k = int(floor(x));
+  float a = k < entryK ? texelFetch(uPassD, ivec2(k, li), 0).w : 0.0;
+  float b = k + 1 < entryK ? texelFetch(uPassD, ivec2(k + 1, li), 0).w : 0.0;
+  return mix(a, b, x - float(k));
+}
+
+float chestWallReverbAt(int li, int si, float r, int entryK) {
+  if (si < 2 || r >= CLUTTER_MAX_CM) return 0.0;
+  float second = wallEchoAt(li, si, 2.0, entryK);
+  float third = wallEchoAt(li, si, 3.0, entryK);
+  if (second == 0.0 && third == 0.0) return 0.0;
+  return chestWallMultiples(r, HARM, second, third) * windowClutterAt(li) * CLUTTER;
+}
+
+// Unresolved source before path loss. Arcs come only from the measured wall above.
 float chestWallClutter(int li, float r) {
   float cm = 0.0;
-  // near-field clutter: multi-layer reverberation in the chest wall under the footprint, suppressed in THI
-  if (r < CLUTTER_MAX_CM) cm = chestWallNearEnvelope(r, TH_CHESTWALL, HARM) * (CLUTTER_BASE + CLUTTER_AMP * lat(vec3(B_OX * CLUTTER_MOD_FREQ + float(li) * CLUTTER_MOD_LINE_FREQ, B_OY * CLUTTER_MOD_FREQ + B_OZ * CLUTTER_MOD_FREQ, r * CLUTTER_MOD_DEPTH_FREQ), 2));
+  if (r < CLUTTER_MAX_CM) {
+    float nearScale = HARM > 0.5 ? CLUTTER_THI_NEAR_SCALE : CLUTTER_FUND_NEAR_SCALE;
+    cm = exp(-r / CLUTTER_DECAY_CM) * nearScale * (CLUTTER_BASE + CLUTTER_AMP * lat(vec3(B_OX * CLUTTER_MOD_FREQ + float(li) * CLUTTER_MOD_LINE_FREQ, B_OY * CLUTTER_MOD_FREQ + B_OZ * CLUTTER_MOD_FREQ, r * CLUTTER_MOD_DEPTH_FREQ), 2));
+  }
   // decision 296: texture comes from the incoherent phasors and receive PSF, not coarse image-plane spots;
   // windowClutterAt applies purely 1D angular intercostal variation (constant along r, unit mean).
   cm += chestWallDiffuseHaze(r, TH_CHESTWALL, HARM);
@@ -743,7 +764,7 @@ void main() {
     }
   }
   if (dead) {
-    float n = reverbMod(li, r);
+    float n = pleuralDiffuseModulation(r, lungEntryR, reverbMod(li, r), HARM);
     // a.y holds lungShare from pass P (aperture fraction hitting lung)
     float lungGain = (clutterWall > 0.0 && !seenFluid)
       ? sqrt(periBloodEnhanceGain(lungEntryT, max(TRANSMISSION_FLOOR, softTransmission * clutterWall), lineDhzAt(li)))
@@ -752,13 +773,16 @@ void main() {
     float amp = a.y * steerG * pleuralReverberation(r, lungEntryR, lungEntryT, n, pleuralCoherenceAt(li, lungEntryK, dr) * lungEntryEcho, F_ATTEN) * lungGain;
     // decision 270: the chest wall's reverberation over the lung, with the soft-tissue loss of its depth capped at the pleura,
     // or past the heart's surface what it had there (decision 312)
+    float wallReturn = 0.0;
     if (CLUTTER > 0.0) {
       float softR = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * F_ATTEN * r);
-      amp += chestWallClutter(li, r) * (clutterWall < 0.0 ? min(softR, lungEntryT) : drop * softR * clutterWall) * lungClutterDecay(r, lungEntryR, steerG);
+      float loss = (clutterWall < 0.0 ? min(softR, lungEntryT) : drop * softR * clutterWall) * lungClutterDecay(r, lungEntryR, steerG);
+      amp += chestWallClutter(li, r) * chestWallPathSurvival(r, HARM) * loss;
+      wallReturn = chestWallReverbAt(li, si, r, lungEntryK) * loss;
     }
     vec4 zp = reverbPhasors(li, r);
-    outSig = vec4(amp * zp.x, 0.0, amp * zp.y, 1.0);
-    outSig2 = vec4(amp * zp.z, amp * zp.w, 0.0, 1.0);
+    outSig = vec4(amp * zp.x + wallReturn, 0.0, amp * zp.y, 1.0);
+    outSig2 = vec4(amp * zp.z + wallReturn, amp * zp.w, 0.0, 1.0);
     outIds = vec4(float(S_LUNG) / 255.0, float(T_LUNG) / 255.0, 0.0, 0.0);
     return;
   }
@@ -921,15 +945,16 @@ void main() {
   int stIdG = int(b.x * 255.0 + 0.5);
   bool isLvMyoG = tid == T_MYO && stIdG >= S_LV_SEPT && stIdG <= S_LV_APEX;
   float grain = sigma * GRAIN_GAIN * (isLvMyoG ? lvMyoGrainScale(MYO_IB) : 1.0) * c.w;
-  // near-field clutter: reverberation in the chest wall under the footprint, incoherent, fixed to the probe position
+  // Coherent multiples and unresolved multipath see the same chest-wall transmission.
   if (a.w > 1.0 && clutterWall < 0.0) clutterWall = min(1.0, transmission / softTransmission);
-  float cm = 0.0, sourceClutter = 0.0;
+  float cm = 0.0, sourceClutter = 0.0, wallReturn = 0.0;
   if (CLUTTER > 0.0) {
-    cm = chestWallClutter(li, r);
-    sourceClutter = cm;
+    sourceClutter = chestWallClutter(li, r);
     // the wall's reverberation pays the wall's loss, at most the soft-tissue one, and past the heart's surface carries on
     // with the soft-tissue loss from what it had there (decision 312)
-    cm *= (clutterWall < 0.0 ? min(transmission, softTransmission) : softTransmission * clutterWall) / transmission;
+    float loss = clutterWall < 0.0 ? min(transmission, softTransmission) : softTransmission * clutterWall;
+    cm = sourceClutter * chestWallPathSurvival(r, HARM) * loss;
+    wallReturn = chestWallReverbAt(li, si, r, si) * steerG * loss;
   }
   vec3 cc = vec3(B_OX * CLUTTER_FREQ + float(li) * CLUTTER_LINE_FREQ, B_OY * CLUTTER_FREQ + B_OZ * CLUTTER_FREQ, r * SCATTER_FREQ);
   float latFrac = LINES > 1.0 ? (float(li) / (LINES - 1.0)) * 2.0 - 1.0 : 0.0;
@@ -966,9 +991,9 @@ void main() {
     echoGain = min(echoGain, max(echoGain, 1.0) * effusionEnhanceCap(transmission, effSoftRef));
   }
   float trEcho = transmission * echoGain;
-  float sigRe1 = sRe * trEcho;
+  float sigRe1 = sRe * trEcho + wallReturn;
   float sigIm1 = sIm * trEcho;
-  float sigRe2 = sRe2 * trEcho;
+  float sigRe2 = sRe2 * trEcho + wallReturn;
   float sigIm2 = sIm2 * trEcho;
   if (cm > 0.0) {
     vec3 cf = vec3(cc.x * SCATTER_FREQ_RATIO, cc.y, cc.z * SCATTER_FREQ_RATIO);
@@ -989,11 +1014,10 @@ void main() {
       secondary = mixture * secondary;
       secondary2 = mixture * secondary2;
     }
-    float cmTr = cm * transmission;
-    sigRe1 += cmTr * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z), 0) - 0.5) + secondary.x) * PHASOR_NORM;
-    sigIm1 += cmTr * (fixedGain * (lat(cc + CLUTTER_IM_A, 2) - 0.5) + secondary.y) * PHASOR_NORM;
-    sigRe2 += cmTr * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z) + LOOK_SHIFT_1, 0) - 0.5) + secondary2.x) * PHASOR_NORM;
-    sigIm2 += cmTr * (fixedGain * (lat(cc + CLUTTER_IM_A + LOOK_SHIFT_1, 2) - 0.5) + secondary2.y) * PHASOR_NORM;
+    sigRe1 += cm * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z), 0) - 0.5) + secondary.x) * PHASOR_NORM;
+    sigIm1 += cm * (fixedGain * (lat(cc + CLUTTER_IM_A, 2) - 0.5) + secondary.y) * PHASOR_NORM;
+    sigRe2 += cm * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z) + LOOK_SHIFT_1, 0) - 0.5) + secondary2.x) * PHASOR_NORM;
+    sigIm2 += cm * (fixedGain * (lat(cc + CLUTTER_IM_A + LOOK_SHIFT_1, 2) - 0.5) + secondary2.y) * PHASOR_NORM;
   }
   // Partial-aperture pleural haze on non-lung body lines whose beam window straddles a lung margin (a.z = -lungShare)
   float lungShare = max(0.0, -a.z);
@@ -1059,7 +1083,7 @@ void main() {
         sigRe1 += pl;
         sigRe2 += pl;
       } else {
-        float n = reverbMod(li, r);
+        float n = pleuralDiffuseModulation(r, qEntryR, reverbMod(li, r), HARM);
         float amp = lungShare * steerG * pleuralReverberation(r, qEntryR, qEntryT, n, qCoh * qEcho, F_ATTEN) * qRevGain;
         vec4 zp = reverbPhasors(li, r);
         sigRe1 += amp * zp.x;

@@ -1,5 +1,5 @@
 import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM } from '@/simulator/anatomy/mitralValve';
-import { Tissue, TISSUE_IMPEDANCE_MRAYL } from '@/simulator/anatomy/tissue';
+import { Structure, Tissue, TISSUE_IMPEDANCE_MRAYL } from '@/simulator/anatomy/tissue';
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import { smoothstep } from '@/core/vec3';
 
@@ -397,6 +397,18 @@ export const REVERB_GAIN = 0.9;
  */
 export const REVERB_DIFFUSE = 0.19;
 export const REVERB_DIFFUSE_DECAY_CM = 1.15;
+/**
+ * The diffuse pleural coda mixes a strong first return with weak, multiply
+ * scattered paths. Approximate the latter's second-harmonic pressure by the
+ * square of the fundamental survival. Ramp the extra exponent from 0 to 1 over
+ * two decay lengths. Only the excess travel past the interface contributes.
+ * This modifies the diffuse modulation alone, preserving specular A-lines.
+ */
+export function pleuralDiffuseModulation(rCm: number, entryCm: number, modulation: number, harm: number): number {
+  if (harm <= 0.5 || rCm <= entryCm) return modulation;
+  const delay = (rCm - entryCm) / REVERB_DIFFUSE_DECAY_CM;
+  return modulation * Math.exp(-delay * smoothstep(0, 2, delay));
+}
 /** Depth decay (cm) of chest-wall clutter past the pleural line inside the shadowed lung dead zone. */
 export const LUNG_CLUTTER_DECAY_CM = 2.5;
 /** Attenuation of chest-wall clutter behind the pleura: element directivity × smooth decay past lung entry. */
@@ -611,6 +623,32 @@ export const ELEVATION_SIGMA_PER_HALF_WIDTH = 2 / (2 * Math.sqrt(2 * Math.log(2)
  * LOOK_SHIFT[k] (lattice units), which decorrelates it fully; the M-mode line keeps one look.
  */
 export const COMPOUND_LOOKS = 2;
+/** B-mode receiver calibration in units of the band-limited complex reference noise.
+ * The input term is a pressure ratio. The electronics after automatic compensation
+ * contribute independent noise after the time-gain ramp. At full manual
+ * release, the input term recovers the reference single-look noise amplitude. */
+export const RECEIVER_CONSTANTS = {
+  RX_INPUT_SCALE: 0.25,
+  RX_OUTPUT_POWER: 2.75,
+  RX_OPEN_SCALE: Math.sqrt(COMPOUND_LOOKS),
+  RX_LOOK_SHARE: 1 / COMPOUND_LOOKS,
+  RX_LOCAL_POWER_SHARE: 0.375, // fraction of the unobserved look estimated from local power
+  RX_LOCAL_RESIDUAL: 0.15,
+  RX_HALF_POWER_SNR: 3.5,
+  RX_SPECULAR_POWER: 0.01, // −20 dB relative to unity pressure after the automatic ramp
+  RX_COHERENT_SNR: 60, // ~18 dB, above which the measured echo dominates the local estimate
+  // First-order mean-envelope to RMS correction for the measured look only.
+  // The Rayleigh ratio 2/sqrt(pi) is weighted by that look's share of the compound.
+  RX_RMS_CORRECTION: (2 / Math.sqrt(Math.PI) - 1) / COMPOUND_LOOKS,
+  RX_AXIAL_WEIGHT: 0.25,
+  RX_PULSE_EXPONENT: Math.LN2,
+  RX_OVERLAP_LO: Math.sqrt(0.1), // −10 dB pressure
+  RX_OVERLAP_HI: 0.5, // half amplitude (−6 dB)
+  // Linear manual drive at the ends of the reject release (roughly +9.5 to +18 dB).
+  RX_RELEASE_START: 3,
+  RX_RELEASE_END: 8,
+} as const;
+
 export const LOOK_SHIFT: readonly (readonly [number, number, number])[] = [
   [0, 0, 0],
   [61.7, 23.9, 47.3],
@@ -713,7 +751,7 @@ export const TRANSMISSION_FLOOR = 1e-4;
 export function contactCoupling(contact: number): number {
   return Math.max(TRANSMISSION_FLOOR, Math.min(1, contact));
 }
-/** Near-field clutter: reverberation in the chest wall under the footprint, incoherent, fixed to the probe. */
+/** Near-field clutter from the chest wall beneath the probe. */
 export const CLUTTER_MAX_CM = 4.5;
 export const CLUTTER_DECAY_CM = 0.8;
 export const CLUTTER_ARC_DECAY_CM = 1.8;
@@ -723,6 +761,11 @@ export const CLUTTER_FUND_NEAR_SCALE = 1.15;
 export const CLUTTER_ARC_FUND_GAIN = 0.32;
 export const CLUTTER_ARC_THI_GAIN = 0.11;
 export const CLUTTER_ARC_WIDTH = 0.18;
+/** Pressure retained on the extra face–wall bounce, before propagation loss. */
+export const CLUTTER_BOUNCE_RATIO = 0.35;
+/** Effective path length of unresolved harmonic reverberation, in cm of
+ * displayed range. Reduced-model assumption, independent of soft-tissue loss. */
+export const CLUTTER_PATH_THI_CM = 2.15;
 export const CLUTTER_BASE = 0.15;
 export const CLUTTER_AMP = 0.5;
 export const CLUTTER_MOD_FREQ = 6;
@@ -741,8 +784,35 @@ export function windowClutterMod(angNoise: number): number {
   return 1 + CLUTTER_WIN_DEPTH * (2 * Math.max(0, Math.min(1, angNoise)) - 1);
 }
 
+/** Only actual on-axis superficial interfaces can seed a face–wall multiple.
+ * The specular pressure already includes SDF coverage, incidence and steering compounding. */
+export function chestWallSource(structure: number, specular: number): number {
+  return structure === Structure.ChestWall || structure === Structure.Rib || structure === Structure.Sternum
+    ? specular : 0;
+}
+
+/** The fundamental already decays via chestWallDiffuseHaze and the march.
+ * Keep the near-field source intact. Beyond one wall path length, model
+ * decorrelation of unresolved harmonic paths with a Gaussian range envelope.
+ * Both unresolved components share the factor, preserving their phase mix. */
+export function chestWallPathSurvival(rCm: number, harm: number): number {
+  const excess = Math.max(0, rCm / CLUTTER_PATH_THI_CM - 1);
+  return harm > 0.5 ? Math.exp(-excess * excess) : 1;
+}
+
+/** Coherent second and third returns from interfaces at r/2 and r/3. Resampling
+ * a source at n times its range stretches it over n bins, hence the 1/n weights.
+ * Propagation, aperture directivity and coupling are applied once by the march. */
+export function chestWallMultiples(rCm: number, harm: number, second: number, third: number): number {
+  if (rCm <= 0 || rCm >= CLUTTER_MAX_CM) return 0;
+  const gain = harm > 0.5 ? CLUTTER_ARC_THI_GAIN : CLUTTER_ARC_FUND_GAIN;
+  const fade = smoothstep(0, CLUTTER_DECAY_CM, CLUTTER_MAX_CM - rCm);
+  return gain * fade * Math.exp(-rCm / CLUTTER_ARC_DECAY_CM) *
+    (second / 2 + CLUTTER_BOUNCE_RATIO * third / 3);
+}
+
 /**
- * Near-field chest-wall reverberation envelope (0 < r < CLUTTER_MAX_CM): combines diffuse exponential decay with
+ * M-mode chest-wall reverberation envelope (0 < r < CLUTTER_MAX_CM): combines diffuse exponential decay with
  * concentric multi-layer chest-wall bounce arcs (period ~0.42 × chest wall thickness, fading smoothly to 0 before
  * CLUTTER_MAX_CM). Tissue Harmonic Imaging (harm > 0.5) suppresses superficial near-field reverberations because
  * 2nd-harmonic energy builds nonlinearly past the chest wall (Thomas & Rubin, JASE 1998; Szabo §12.4).
@@ -768,8 +838,8 @@ export function chestWallNearEnvelope(rCm: number, chestWallCm: number, harm: nu
  * Diffuse chest-wall clutter amplitude (decision 296). Its incoherent phasors pass through the receive PSF;
  * do not multiply them by a second, coarse image-plane noise envelope. That envelope made stationary
  * 3 mm bright/dark islands in normal blood, unrelated to scatterers, interfaces or the beam response.
- * The existing relative RMS scale is retained; case level, harmonics, frequency and propagation still apply.
- * This is a reduced diffuse reverberation model, not resolved multipath or spontaneous echo contrast.
+ * This is the diffuse source before harmonic path survival. Resolved multiples
+ * and spontaneous echo contrast have their own independent sources.
  * 0.05 until decision 312, which stopped the haze recovering through blood and dimming behind myocardium (it carries the
  * wall's loss to the heart's surface and the soft-tissue loss beyond); recalibrated against the four-chamber
  * end-diastolic cavity contrast of CAMUS Good (49 against 33-47).
@@ -1354,6 +1424,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   SCATTER_FREQ,
   SCATTER_FREQ_RATIO,
   PHASOR_NORM,
+  ...RECEIVER_CONSTANTS,
   LOOK_SHIFT_1: LOOK_SHIFT[1]!,
   GRAIN_GAIN,
   GRAIN_THRESHOLD,
@@ -1513,6 +1584,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   CLUTTER_ARC_FUND_GAIN,
   CLUTTER_ARC_THI_GAIN,
   CLUTTER_ARC_WIDTH,
+  CLUTTER_BOUNCE_RATIO,
+  CLUTTER_PATH_THI_CM,
   CLUTTER_BASE,
   CLUTTER_AMP,
   CLUTTER_MOD_FREQ,

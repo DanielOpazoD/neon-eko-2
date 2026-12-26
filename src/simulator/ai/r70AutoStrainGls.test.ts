@@ -177,14 +177,29 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
     assert.ok(resInc);
     assert.ok(Math.abs(resInc.glsPct - resNorm.glsPct) < 1e-9);
 
-    // Real static echo frame has near-zero optical flow (< 0.04 px)
-    const staticEchoFlow = runEchoFlowNet96(normA4c.frames96[0]!, normA4c.frames96[0]!);
-    let echoStaticMag = 0;
-    for (let i = 0; i < FLOW_INPUT_SIZE * FLOW_INPUT_SIZE; i++) {
-      echoStaticMag += Math.hypot(staticEchoFlow[i]!, staticEchoFlow[FLOW_INPUT_SIZE * FLOW_INPUT_SIZE + i]!);
-    }
-    echoStaticMag /= FLOW_INPUT_SIZE * FLOW_INPUT_SIZE;
-    assert.ok(echoStaticMag < 0.04, `real echo static flow=${echoStaticMag.toFixed(4)} px`);
+    // Real static echo frame (both identical and distinct live-noise realizations at phase=0)
+    // has near-zero optical flow over the cardiac ROI (< 0.04 px) through the pure Int8 CNN pass
+    const cardiacRoiStaticFlow = (a: Float32Array, b: Float32Array) => {
+      const f = runEchoFlowNet96(a, b);
+      let sum = 0;
+      let count = 0;
+      for (let y = 0; y < FLOW_INPUT_SIZE; y++) {
+        const my = Math.min(AI_INPUT_SIZE - 1, Math.floor(((y + 0.5) * AI_INPUT_SIZE) / FLOW_INPUT_SIZE));
+        for (let x = 0; x < FLOW_INPUT_SIZE; x++) {
+          const mx = Math.min(AI_INPUT_SIZE - 1, Math.floor(((x + 0.5) * AI_INPUT_SIZE) / FLOW_INPUT_SIZE));
+          if (normA4c.edMask128[my * AI_INPUT_SIZE + mx]! === 0) continue;
+          const idx = y * FLOW_INPUT_SIZE + x;
+          sum += Math.hypot(f[idx]!, f[FLOW_INPUT_SIZE * FLOW_INPUT_SIZE + idx]!);
+          count++;
+        }
+      }
+      assert.ok(count > 500, `expected substantial cardiac ROI, got ${count} px`);
+      return sum / count;
+    };
+    const echoStaticIdentical = cardiacRoiStaticFlow(normA4c.frames96[0]!, normA4c.frames96[0]!);
+    const echoStaticLiveNoise = cardiacRoiStaticFlow(normA4c.frames96[0]!, normA4c.frames96[normA4c.frames96.length - 1]!);
+    assert.ok(echoStaticIdentical < 0.04, `real echo static flow (identical)=${echoStaticIdentical.toFixed(4)} px`);
+    assert.ok(echoStaticLiveNoise < 0.04, `real echo static flow (live noise)=${echoStaticLiveNoise.toFixed(4)} px`);
 
     // HFrEF severely reduced GLS cleanly separated from Normal
     const hfrefA4c = renderBeatCrops('hfref-severe-mr', 'a4c', 13, false);

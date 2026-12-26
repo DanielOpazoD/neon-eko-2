@@ -973,20 +973,24 @@ export function segmentGrayscale128(
 ): AiSegmentationResult {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const net = getNet();
+  if (input128.length < S2) {
+    throw new RangeError(`MobileEchoUNet v3 expected ${S2} input pixels, got ${input128.length}`);
+  }
   const feed = invertLR ? (mirrorFloatGridX(input128, net.mirrorBuf), net.mirrorBuf) : input128;
-  const { segLogits, viewLogits, qualLogits, u2, s2 } = runMobileEchoUnetForward(feed);
 
-  // 1. Pixel-only image quality sanity check (rejects blackout/whiteout gain extremes honestly)
-  let sum = 0;
-  let sumSq = 0;
+  // Peak, saturation, active brightness and chamber luminance use unmodified pixels.
+  let total = 0, energy = 0, finiteCount = 0;
   let activeCount = 0;
   let activeSum = 0;
   let brightCount = 0;
   let maxVal = 0;
   for (let i = 0; i < S2; i++) {
-    const v = feed[i]!;
-    sum += v;
-    sumSq += v * v;
+    const rawV = feed[i]!;
+    if (!Number.isFinite(rawV)) continue;
+    const v = Math.max(0, Math.min(1, rawV));
+    total += v;
+    energy += v * v;
+    finiteCount++;
     if (v > maxVal) maxVal = v;
     if (v > 0.03) {
       activeCount++;
@@ -994,8 +998,39 @@ export function segmentGrayscale128(
       if (v > 0.88) brightCount++;
     }
   }
-  const mean = sum / S2;
-  const std = Math.sqrt(Math.max(0, sumSq / S2 - mean * mean));
+
+  // The frozen weights and their contrast calibration predate Wave 20. Approximate
+  // the earlier near/far noise profile only on the network's 128² input. The
+  // radial fit is empirical (8-bit greys, range normalized by crop height).
+  // A soft maximum preserves strong echoes. Zero stays zero, and a flat or
+  // very low-contrast image must never acquire an artificial radial gradient.
+  const modelInput = net.maxProb; // available until the segmentation softmax
+  const meanV = finiteCount > 0 ? total / finiteCount : 0;
+  const contrast = finiteCount > 0 ? Math.sqrt(Math.max(0, energy / finiteCount - meanV * meanV)) : 0;
+  const strength = clamp01((contrast - 0.07) / 0.03);
+  // Scale both the profile and its knee with measured frame variance.
+  // Bound this correction to keep dim echoes and strong returns distinguishable.
+  const profileScale = Math.min(1, Math.max(2 / 3, (contrast / 0.17) ** 2)) / 255;
+  const aspect = crop.sw / Math.max(1, crop.sh);
+  let sum = 0, sumSq = 0;
+  for (let y = 0; y < S; y++) {
+    const depth = (y + 0.5) / S;
+    for (let x = 0; x < S; x++) {
+      const i = y * S + x;
+      const rawV = feed[i]!;
+      const v = Number.isFinite(rawV) ? Math.max(0, Math.min(1, rawV)) : 0;
+      const lateral = ((x + 0.5) / S - 0.5) * aspect;
+      const r = Math.sqrt(depth * depth + lateral * lateral);
+      const background = strength * profileScale * (48 + 120 * (r - 0.4) ** 2);
+      const knee = profileScale * Math.max(4, 25 - 20 * r);
+      const residual = background * Math.min(1, v / knee);
+      modelInput[i] = Math.min(1, (v ** 8 + residual ** 8) ** (1 / 8));
+      sum += modelInput[i]!;
+      sumSq += modelInput[i]! ** 2;
+    }
+  }
+  const { segLogits, viewLogits, qualLogits, u2, s2 } = runMobileEchoUnetForward(modelInput);
+  const std = Math.sqrt(Math.max(0, sumSq / S2 - (sum / S2) ** 2));
   const activeMean = activeCount > 0 ? activeSum / activeCount : 0;
   const satFrac = activeCount > 0 ? brightCount / activeCount : 0;
   // Heavy HD zoom (>= 1.6x) that crops >28% of the sector fan truncates chamber landmarks; attenuate confidence honestly

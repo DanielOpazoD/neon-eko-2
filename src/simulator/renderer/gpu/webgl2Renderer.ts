@@ -3,6 +3,7 @@ import type { BeamFrame } from '@/simulator/probe/pose';
 import { COMPOUND_LOOKS } from '../acoustic/acoustics';
 import { bmodeEchoGain } from '../acoustic/acousticOutput';
 import {
+  axialFwhmMm,
   buildPsfKernels,
   effectiveBeamWidthBoost,
   effectiveSideLobeDb,
@@ -801,7 +802,8 @@ export class Webgl2Renderer implements RendererBackend {
     this.bindAt(3, this.noiseKernelTex);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    // Console pass 1 + 1b: physical mirror-image + detection + compensation + log compression (+ optional SRI)
+    // Console pass 1 + 1b: mirror echo, local SNR and I/Q detection, log compression, optional SRI.
+    // Unit 3 supplies both the net compensation and the inverse automatic ramp for receiver noise.
     // Writes the post-SRI (or post-log when SRI=0) polar intensity into ping-pong `fbPreRef[preRefNext]` so
     // the previous frame's pre-refiner intensity remains resident in `texPreRef[preRefCurrent]` with zero copy!
     const sri = s.sri && s.sri > 0 ? Math.min(1, s.sri) : 0;
@@ -815,6 +817,7 @@ export class Webgl2Renderer implements RendererBackend {
     gl.uniform1f(this.ul.uMirror, con.mirror ?? 0);
     gl.uniform1f(this.ul.uHarm, s.harmonics ? 1 : 0);
     gl.uniform1f(this.ul.uTxGain, bmodeEchoGain(s));
+    gl.uniform1f(this.ul.uPulseFwhmMm, axialFwhmMm(s.frequencyMHz, s.harmonics));
     this.bindAt(2, t.texD0);
     this.bindAt(3, this.uploads.compTex);
     this.bindAt(4, t.texNL);
