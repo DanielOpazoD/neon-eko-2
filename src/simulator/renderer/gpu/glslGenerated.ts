@@ -600,16 +600,24 @@ float cordAlignment(float axisDotBeam) {
 }
 // src/simulator/anatomy/lvWall.ts: lvTrabecularRelief
 float lvTrabecularRelief(float az, float mz, float levelFrac, float coarseCentered) {
-  float w = clamp((levelFrac - 0.45) / 0.32, 0.0, 1.0);
+  float u = clamp((levelFrac - 0.45) / 0.36, 0.0, 1.0);
+  if (u <= 0.0) return 0.0;
+  float w = u * u * (3.0 - 2.0 * u);
   float freeShare = 1.0 - min(1.0, abs(az) * 0.3183098861837907);
-  float freeWeight = 0.74 + 0.42 * (freeShare + 0.45 * w * (1.0 - freeShare));
+  float freeWeight = 0.72 + 0.46 * (freeShare + 0.48 * w * (1.0 - freeShare));
   float a = az * 0.15915494309189535;
-  float t1 = 6.0 * a + mz * 0.21 - 0.25;
+  float t1 = 6.0 * a + mz * 0.22 - 0.25;
   float u1 = abs(t1 - floor(t1 + 0.5)) * 2.0;
-  float t2 = 10.0 * a - mz * 0.26;
+  float t2 = 10.0 * a - mz * 0.28 + 0.14;
   float u2 = abs(t2 - floor(t2 + 0.5)) * 2.0;
-  float ridge = 0.076 * (1.0 - 2.0 * u1 * u1 * (3.0 - 2.0 * u1)) + 0.036 * w * (1.0 - 2.0 * u2 * u2 * (3.0 - 2.0 * u2));
-  return w * freeWeight * (0.19 * coarseCentered + ridge);
+  float t3 = 14.0 * a + mz * 0.19 - 0.33;
+  float u3 = abs(t3 - floor(t3 + 0.5)) * 2.0;
+  float ridge = 0.128 * (1.0 - 2.0 * u1 * u1 * (3.0 - 2.0 * u1))
+    + 0.074 * w * (1.0 - 2.0 * u2 * u2 * (3.0 - 2.0 * u2))
+    + 0.044 * w * (1.0 - 2.0 * u3 * u3 * (3.0 - 2.0 * u3));
+  float capT = clamp((levelFrac - 0.88) / 0.12, 0.0, 1.0);
+  float capKeep = 1.0 - 0.55 * capT * capT * (3.0 - 2.0 * capT);
+  return w * capKeep * freeWeight * (0.26 * coarseCentered + ridge);
 }
 // src/simulator/anatomy/lvWall.ts: papillaryFluting
 float papillaryFluting(float mx, float my, float mz) {
@@ -628,13 +636,18 @@ float papillaryFluting(float mx, float my, float mz) {
 // src/simulator/anatomy/rv.ts: rvTrabecularDepth
 float rvTrabecularDepth(float z, float lengthCm, float az) {
   float L = max(1.0, lengthCm);
-  float w = clamp((z - 0.38 * L) / (0.34 * L), 0.0, 1.0);
+  float w = clamp((z - 0.36 * L) / (0.34 * L), 0.0, 1.0);
   float a = az * 0.15915494309189535;
-  float u1 = abs(6.0 * a + z * 0.21 - 0.25 - floor(6.0 * a + z * 0.21 + 0.25)) * 2.0;
-  float u2 = abs(9.0 * a - z * 0.25 - floor(9.0 * a - z * 0.25 + 0.5)) * 2.0;
+  float t1 = 5.0 * a + z * 0.24 - 0.25;
+  float u1 = abs(t1 - floor(t1 + 0.5)) * 2.0;
+  float t2 = 8.0 * a - z * 0.29 + 0.15;
+  float u2 = abs(t2 - floor(t2 + 0.5)) * 2.0;
+  float t3 = 13.0 * a + z * 0.19 - 0.35;
+  float u3 = abs(t3 - floor(t3 + 0.5)) * 2.0;
   float c1 = 1.0 - 2.0 * u1 * u1 * (3.0 - 2.0 * u1);
   float m2 = 1.0 - u2 * u2 * (3.0 - 2.0 * u2);
-  return w * (0.14 * max(0.0, c1) + 0.09 * w * m2);
+  float m3 = 1.0 - u3 * u3 * (3.0 - 2.0 * u3);
+  return w * (0.28 * max(0.0, c1) + 0.18 * w * m2 + 0.08 * w * m3);
 }
 // src/simulator/anatomy/mitralValve.ts: mitralCalciumPatch
 float mitralCalciumPatch(float frac, float q, float leaflet) {

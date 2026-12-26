@@ -439,6 +439,9 @@ function designCourse(
   throw new Error('No course of the ascending aorta and arch that does not fold');
 }
 
+/** Number of tube sub-segments per supra-aortic arch branch (BCA, LCCA, LSA) for smooth anatomical curvature and taper. */
+export const AORTIC_BRANCH_SUBSEGS = 3;
+
 /** Join a registered root to the same arch and fixed supra-aortic branches. */
 export function reconnectAscendingAorta(
   geometry: AorticArchGeometry,
@@ -566,6 +569,27 @@ export function buildAorticArch(
       { x: 0.1, y: 0.96, z: -0.26 },
     ];
   }
+  // Per-segment torso-frame directions along each 4 cm supra-aortic trunk (analytic hearts):
+  // proximal ostial takeoff from the arch crest sweeping smoothly cephalad within the oblique arch plane.
+  const analyticCurveDirs: readonly (readonly [Vec3, Vec3, Vec3])[] = [
+    [
+      { x: -0.08, y: 0.98, z: 0.34 },
+      { x: -0.06, y: 1, z: 0.3 },
+      { x: -0.04, y: 1, z: 0.25 },
+    ],
+    [
+      { x: 0, y: 1, z: 0.08 },
+      { x: 0.01, y: 1, z: 0.04 },
+      { x: 0.02, y: 1, z: 0 },
+    ],
+    [
+      { x: 0.13, y: 0.95, z: -0.3 },
+      { x: 0.1, y: 0.97, z: -0.26 },
+      { x: 0.08, y: 0.98, z: -0.21 },
+    ],
+  ];
+  const analyticStepLens = [1.05, 1.45, 1.5] as const;
+  const analyticRadiusScales = [1.12, 0.96, 0.85, 0.76] as const;
   const branches = offsets.map((offset, index) => {
     let walked = 0;
     let origin: Vec3 | undefined;
@@ -581,14 +605,32 @@ export function buildAorticArch(
     }
     if (!origin) throw new Error('Aortic branch spacing exceeds the available rest path');
     const torsoOrigin = heartToTorso(heart.frame, origin);
-    const tip = torsoToHeart(
-      heart.frame,
-      add(torsoOrigin, scale(normalize(directions[index]!), 4)),
-    );
-    return [
-      { p: origin, radiusCm: branchRadii[index]! },
-      { p: tip, radiusCm: branchRadii[index]! * 0.85 },
-    ];
+    const r0 = branchRadii[index]!;
+    if (heart.atrialVolumeReference) {
+      // Rodero CT keeps the exact straight legacy direction and linear [1.0 -> 0.85] taper (0.000 mm drift).
+      const dir = normalize(directions[index]!);
+      const pts: AorticPathPoint[] = [];
+      for (let k = 0; k <= AORTIC_BRANCH_SUBSEGS; k++) {
+        const f = k / AORTIC_BRANCH_SUBSEGS;
+        const pT = add(torsoOrigin, scale(dir, 4 * f));
+        pts.push({
+          p: k === 0 ? origin : torsoToHeart(heart.frame, pT),
+          radiusCm: r0 * (1 - 0.15 * f),
+        });
+      }
+      return pts;
+    }
+    const segDirs = analyticCurveDirs[index]!;
+    const pts: AorticPathPoint[] = [{ p: origin, radiusCm: r0 * analyticRadiusScales[0] }];
+    let curTorso = torsoOrigin;
+    for (let k = 0; k < AORTIC_BRANCH_SUBSEGS; k++) {
+      curTorso = add(curTorso, scale(normalize(segDirs[k]!), analyticStepLens[k]!));
+      pts.push({
+        p: torsoToHeart(heart.frame, curTorso),
+        radiusCm: r0 * analyticRadiusScales[k + 1]!,
+      });
+    }
+    return pts;
   });
   return {
     arch: points,

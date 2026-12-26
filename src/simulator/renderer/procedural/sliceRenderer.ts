@@ -105,6 +105,7 @@ import {
   PERI_DIFFUSE_FLOOR,
   pericardiumRegionalGain,
   GREAT_VESSEL_DIFFUSE_SCALE,
+  GREAT_VESSEL_GRAZING_FLOOR,
   GREAT_VESSEL_SPECULAR_SCALE,
   ARCH_BRANCH_DIFFUSE_SCALE,
   ARCH_BRANCH_SPECULAR_SCALE,
@@ -884,19 +885,18 @@ export class ProceduralSliceRenderer implements RendererBackend {
         sigma *= (IAS_GRAZING_FLOOR + (1 - IAS_GRAZING_FLOOR) * (1 - grazing * grazing)) * (1 + IAS_WALL_OBLIQUE * grazing * grazing);
       }
       if (inHeart && vascular) {
+        const vesselInc = GREAT_VESSEL_GRAZING_FLOOR + (1 - GREAT_VESSEL_GRAZING_FLOOR) * (nd * nd);
         if (
           s.structure === Structure.BrachiocephalicArtery ||
           s.structure === Structure.LeftCommonCarotid ||
           s.structure === Structure.LeftSubclavian
         ) {
-          sigma *= ARCH_BRANCH_DIFFUSE_SCALE;
+          sigma *= ARCH_BRANCH_DIFFUSE_SCALE * vesselInc;
           reflection *= ARCH_BRANCH_SPECULAR_SCALE;
-        } else if (
-          s.structure === Structure.AorticArch ||
-          s.structure === Structure.AscendingAorta ||
-          s.structure === Structure.PulmonaryArtery ||
-          s.structure === Structure.Svc
-        ) {
+        } else if (s.structure === Structure.AorticArch || s.structure === Structure.AscendingAorta) {
+          sigma *= GREAT_VESSEL_DIFFUSE_SCALE * vesselInc;
+          reflection *= GREAT_VESSEL_SPECULAR_SCALE;
+        } else if (s.structure === Structure.PulmonaryArtery || s.structure === Structure.Svc) {
           sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
           reflection *= GREAT_VESSEL_SPECULAR_SCALE;
         }
@@ -1553,19 +1553,19 @@ export class ProceduralSliceRenderer implements RendererBackend {
         if (centralPlane && IAS_WALL_OBLIQUE > 0) sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
       }
       if (cardiacB && vascular) {
+        const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+        const vesselInc = GREAT_VESSEL_GRAZING_FLOOR + (1 - GREAT_VESSEL_GRAZING_FLOOR) * incidence;
         if (
           q.structure === Structure.BrachiocephalicArtery ||
           q.structure === Structure.LeftCommonCarotid ||
           q.structure === Structure.LeftSubclavian
         ) {
-          sigma *= ARCH_BRANCH_DIFFUSE_SCALE;
+          sigma *= ARCH_BRANCH_DIFFUSE_SCALE * vesselInc;
           reflection *= ARCH_BRANCH_SPECULAR_SCALE;
-        } else if (
-          q.structure === Structure.AorticArch ||
-          q.structure === Structure.AscendingAorta ||
-          q.structure === Structure.PulmonaryArtery ||
-          q.structure === Structure.Svc
-        ) {
+        } else if (q.structure === Structure.AorticArch || q.structure === Structure.AscendingAorta) {
+          sigma *= GREAT_VESSEL_DIFFUSE_SCALE * vesselInc;
+          reflection *= GREAT_VESSEL_SPECULAR_SCALE;
+        } else if (q.structure === Structure.PulmonaryArtery || q.structure === Structure.Svc) {
           sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
           reflection *= GREAT_VESSEL_SPECULAR_SCALE;
         }

@@ -397,12 +397,17 @@ export function rvCrescent(
  */
 export function rvTrabecularDepth(z: number, lengthCm: number, az: number): number {
   const L = Math.max(1, lengthCm);
-  const w = Math.max(0, Math.min(1, (z - 0.38 * L) / (0.34 * L)));
+  const w = Math.max(0, Math.min(1, (z - 0.36 * L) / (0.34 * L)));
   const a = az * 0.15915494309189535;
-  const u1 = Math.abs(6 * a + z * 0.21 - 0.25 - Math.floor(6 * a + z * 0.21 + 0.25)) * 2;
-  const u2 = Math.abs(9 * a - z * 0.25 - Math.floor(9 * a - z * 0.25 + 0.5)) * 2;
+  const t1 = 5 * a + z * 0.24 - 0.25;
+  const u1 = Math.abs(t1 - Math.floor(t1 + 0.5)) * 2;
+  const t2 = 8 * a - z * 0.29 + 0.15;
+  const u2 = Math.abs(t2 - Math.floor(t2 + 0.5)) * 2;
+  const t3 = 13 * a + z * 0.19 - 0.35;
+  const u3 = Math.abs(t3 - Math.floor(t3 + 0.5)) * 2;
   const c1 = 1 - 2 * u1 * u1 * (3 - 2 * u1);
   const m2 = 1 - u2 * u2 * (3 - 2 * u2);
-  return w * (0.14 * Math.max(0, c1) + 0.09 * w * m2);
+  const m3 = 1 - u3 * u3 * (3 - 2 * u3);
+  return w * (0.28 * Math.max(0, c1) + 0.18 * w * m2 + 0.08 * w * m3);
 }
 

@@ -184,10 +184,15 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     }
   }
   if (inHeart && vascular) {
+    float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+    float vesselInc = GREAT_VESSEL_GRAZING_FLOOR + (1.0 - GREAT_VESSEL_GRAZING_FLOOR) * incidence;
     if (structure == S_BCA || structure == S_LCCA || structure == S_LSA) {
-      sigma *= ARCH_BRANCH_DIFFUSE_SCALE;
+      sigma *= ARCH_BRANCH_DIFFUSE_SCALE * vesselInc;
       props.y *= ARCH_BRANCH_SPECULAR_SCALE;
-    } else if (structure == S_AO_ARCH || structure == S_ASC_AO || structure == S_PA || structure == S_SVC) {
+    } else if (structure == S_AO_ARCH || structure == S_ASC_AO) {
+      sigma *= GREAT_VESSEL_DIFFUSE_SCALE * vesselInc;
+      props.y *= GREAT_VESSEL_SPECULAR_SCALE;
+    } else if (structure == S_PA || structure == S_SVC) {
       sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
       props.y *= GREAT_VESSEL_SPECULAR_SCALE;
     }

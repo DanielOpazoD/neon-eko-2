@@ -552,12 +552,14 @@ export const DIAPHRAGM_GRAD_STEP_CM = 0.1;
 export const GASTRIC_FUNDUS_CENTER_CM = v3(5.3, -8.7, -10.1);
 export const GASTRIC_FUNDUS_RADII_CM = v3(3.2, 3.5, 2.7);
 /**
- * Compact deterministic intrahepatic portal triads in the anterior/left liver lobe (torso cm,
- * y relative to `diaphragmRiseCm` so they move with respiration). Each tuple is
- * `[ax, ay, az, bx, by, bz, lumenRadiusCm]`, surrounded by a thin fibrous Glisson cuff
- * (`PORTAL_TRIAD_CUFF_CM`), positioned well anterior of the IVC/hepatic-vein corridor.
+ * Compact deterministic intrahepatic portal triads distributed across both the right/anterior liver
+ * parenchyma (subcostal-IVC above and below the cava) and the left hepatic lobe (subcostal-4C near-field
+ * acoustic window), in torso cm with y relative to `diaphragmRiseCm` so they move with respiration.
+ * Each tuple is `[ax, ay, az, bx, by, bz, lumenRadiusCm]`, surrounded by a bright fibrous Glisson cuff
+ * (`PORTAL_TRIAD_CUFF_CM`), maintaining >= 0.75 cm 3D clearance from the IVC and hepatic vein across
+ * all cases, postures, and respiratory phases.
  */
-export const PORTAL_TRIAD_CUFF_CM = 0.055;
+export const PORTAL_TRIAD_CUFF_CM = 0.056;
 export const PORTAL_TRIADS_CM: readonly (readonly [
   number,
   number,
@@ -571,6 +573,10 @@ export const PORTAL_TRIADS_CM: readonly (readonly [
   [-2.8, -9.4, -4.9, -1.25, -9.1, -5.3, 0.22],
   [-3.2, -8.5, -5.7, -1.25, -8.2, -6.0, 0.18],
   [-2.9, -7.7, -3.5, -1.25, -7.9, -3.8, 0.18],
+  [-2.6, -10.8, -6.8, -1.1, -10.4, -7.2, 0.19],
+  [-2.7, -11.3, -5.2, -1.0, -10.9, -5.6, 0.17],
+  [-3.3, -6.8, -3.6, -2.0, -7.0, -4.0, 0.16],
+  [2.2, -6.7, -3.5, 3.3, -6.9, -3.9, 0.16],
 ];
 
 /**
@@ -750,9 +756,9 @@ export function classifyThorax(
       const gy = (y - t.diaphragmRiseCm - GASTRIC_FUNDUS_CENTER_CM.y) / GASTRIC_FUNDUS_RADII_CM.y;
       const gz = (z - GASTRIC_FUNDUS_CENTER_CM.z) / GASTRIC_FUNDUS_RADII_CM.z;
       const fundus = !fibrous && gx * gx + gy * gy + gz * gz < 1;
-      if (!fibrous && !fundus && x >= -3.6 && x <= 0.7 && z >= -6.4 && z <= -3.1) {
+      if (!fibrous && !fundus && x >= -3.6 && x <= 3.7 && z >= -7.6 && z <= -3.1) {
         const yl = y - t.diaphragmRiseCm;
-        if (yl >= -9.8 && yl <= -6.3) {
+        if (yl >= -11.7 && yl <= -6.3) {
           let bestD = PORTAL_TRIAD_CUFF_CM;
           let bestNx = 0,
             bestNy = 1,
