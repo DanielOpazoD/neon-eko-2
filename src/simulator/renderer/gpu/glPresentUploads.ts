@@ -122,7 +122,7 @@ export class GlPresentUploads {
     }
     const gl = this.gl;
     this.bindUpload(this.colorTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, samples, lines, 0, gl.RGBA, gl.FLOAT, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, samples, lines, 0, gl.RGBA, gl.FLOAT, t);
     this.bindUpload(null);
     this.colorKey = key;
   }

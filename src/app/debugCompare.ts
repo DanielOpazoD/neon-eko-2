@@ -625,6 +625,8 @@ export function compareDeferredDoppler(
     gpu.render(scene, beam, spec, phase, frameFloat);
     gpu.renderDisplay(scene, beam, spec, phase, frame, undefined, { settings, state: consoleState }, disp);
     frame.transmission.set(frameFloat.transmission);
+    // Pass D1 reads T11 at float precision. Do not feed the CPU the log-quantized cine copy.
+    frame.dopplerTransmission = frameFloat.dopplerTransmission;
     frame.tissue.set(frameFloat.tissue);
     frame.structure.set(frameFloat.structure);
 

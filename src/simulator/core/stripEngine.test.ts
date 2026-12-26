@@ -18,12 +18,13 @@ import { anchorsCached } from '@/simulator/anatomy/anchors';
 import { heartToTorso } from '@/simulator/anatomy/heartFrame';
 import { dot, sub } from '@/core/vec3';
 import { allocPolarFrame, DEFAULT_ACQUISITION, type Scene } from '@/simulator/renderer/types';
-import { attenuationFrequencyMHz, softTissueTransmission } from '@/simulator/renderer/acoustic/acoustics';
+import { softTissueTransmission } from '@/simulator/renderer/acoustic/acoustics';
 import {
   allocColorField,
   colorSpectralWidthMps,
   computeColorField,
   colorDepthSnrFactor,
+  colorCellVolumeRatio,
   DEFAULT_COLOR,
   type ColorAcquisition,
   type ColorSettings,
@@ -569,7 +570,7 @@ describe('StripEngine integration via SimulatorCore (M-mode, PW spectral & chrom
           persistence: 0,
           smoothing: 0,
         };
-        const { frequencyMHz, harmonics } = run.acquisition;
+        const { frequencyMHz } = run.acquisition;
         /** Blood samples in the box: speed, coloured in the strip (0/1), share of the 2D's inner lines coloured. */
         const blood: Array<[number, number, number]> = [];
         let realization = 0;
@@ -594,8 +595,10 @@ describe('StripEngine integration via SimulatorCore (M-mode, PW spectral & chrom
               frame.tissue[l * F + si] = Tissue.Blood;
               // The central CMM line already includes the depth-dependent SNR.
               // Reconstruct propagation alone: the 2D integrator applies that loss itself.
-              const depthSnr = colorDepthSnrFactor(r, attenuationFrequencyMHz(frequencyMHz, harmonics));
-              frame.transmission[l * F + si] = rel[si]! / depthSnr * softTissueTransmission(r, frequencyMHz, harmonics);
+              const depthSnr = colorDepthSnrFactor(r, frequencyMHz);
+              const power = rel[si]! / depthSnr;
+              const t = Math.sqrt(power / colorCellVolumeRatio(r));
+              frame.transmission[l * F + si] = t * softTissueTransmission(r, frequencyMHz, false);
             }
           }
           const field = allocColorField(NL * F);

@@ -35,9 +35,9 @@ export const ST_SPATIAL_TURB_MIX = 0.03;
 /** Circular phase-similarity bilateral sharpness: weight = exp(-(1 - cos(dPhi)) * K). */
 export const ST_PHASE_BILATERAL_K = 1.8;
 /** Laminar variance cleanup strength: damps isolated stochastic variance spikes in coherent laminar flow. */
-export const ST_LAMINAR_VAR_CLEANUP = 0.65;
+export const ST_LAMINAR_VAR_CLEANUP = 0.8;
 /** Subtle turbulent variance consolidation gain when spectral variance and spatial incoherence agree. */
-export const ST_TURB_VAR_BOOST = 0.18;
+export const ST_TURB_VAR_BOOST = 0.035;
 /** Minimum power-modulated overlay opacity at the hysteresis fade floor. */
 export const ST_POW_ALPHA_MIN = 0.2;
 /** Depth-dependent lateral Color beam-width weighting boost in complex phasor space (at full depth). */
@@ -512,11 +512,11 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
       const varLamBase = varC + (varSmooth - varC) * Math.min(1, sm * 0.85);
       const varLaminarClean =
         varLamBase *
-        (1 - sm * ST_LAMINAR_VAR_CLEANUP * laminarFactor * clamp01(1 - varSmooth / 0.25));
+        (1 - sm * ST_LAMINAR_VAR_CLEANUP * laminarFactor * clamp01(1 - varSmooth / 0.42));
 
       const turbConfirm = smoothstep(0.18, 0.45, varLocal);
       const varTurb = clamp01(
-        Math.max(varSmooth, varC * 0.88 + varSmooth * 0.12) +
+        varC + (varSmooth - varC) * sm * 0.3 +
           sm * ST_TURB_VAR_BOOST * turbConfirm * (1 - spatialCoherence),
       );
       const varOut = varTurb + (varLaminarClean - varTurb) * laminarFactor;

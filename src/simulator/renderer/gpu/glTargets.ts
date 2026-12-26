@@ -19,7 +19,7 @@ export class GlRenderTargets {
   texP0: WebGLTexture | null = null;
   texPleuralRay: WebGLTexture | null = null;
   texPleuralPath: WebGLTexture | null = null;
-  // Mineral-only pressure ratios (B-mode, fundamental) before and after aperture integration.
+  // Pass L: B mineral, fundamental soft pressure and mineral. Pass P: B mineral, full T11.
   texMineralL: WebGLTexture | null = null;
   texMineralP: WebGLTexture | null = null;
   texC0: WebGLTexture | null = null;
@@ -135,7 +135,7 @@ export class GlRenderTargets {
     this.texP0 = f16();
     this.texPleuralRay = mkSized(gl.RGBA32F, gl.RGBA, gl.FLOAT, 1, h);
     this.texPleuralPath = mkSized(gl.RGBA32F, gl.RGBA, gl.FLOAT, 1, h);
-    this.texMineralL = mk(gl.RG32F, gl.RG, gl.FLOAT);
+    this.texMineralL = f32();
     this.texMineralP = mk(gl.RG32F, gl.RG, gl.FLOAT);
     this.texC0 = f32();
     this.texC1 = f32();

@@ -61,6 +61,7 @@ const SCALARS = [
   'SECTOR',
   'DEPTH',
   'F_ATTEN',
+  'F_DOPPLER',
   'RX_K_CM',
   'GRAIN_LAT',
   'GRAIN_AX',
@@ -436,6 +437,7 @@ export function packScene(
   set('DEPTH', spec.depthCm);
   set('RX_K_CM', wavenumberRadPerCm(f, harm));
   set('F_ATTEN', attenuationFrequencyMHz(f, harm));
+  set('F_DOPPLER', f);
   set('GRAIN_LAT', Math.sqrt(f / 2.5));
   set('GRAIN_AX', (f / 2.5) * 2.2 * (harm ? 1.25 : 1));
   set('HARM', harm ? 1 : 0);

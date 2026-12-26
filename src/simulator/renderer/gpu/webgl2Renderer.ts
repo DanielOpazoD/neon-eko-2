@@ -45,6 +45,7 @@ import {
   buildProgram,
   CONSOLE_UNIFORMS,
   initPassAUniforms,
+  uploadTissueProps,
   LOG_UNIFORMS,
   makeTexture2D,
   NOISE_AXIAL_UNIFORMS,
@@ -309,6 +310,7 @@ export class Webgl2Renderer implements RendererBackend {
       ['uPassA', 2], ['uPassB', 3], ['uDead', 7], ['uMineral', 9], ['uPencilMineral', 4],
     ] as const) gl.uniform1i(gl.getUniformLocation(this.progR, name), unit);
     gl.useProgram(this.progL);
+    uploadTissueProps(gl, this.progL);
     gl.uniform1i(gl.getUniformLocation(this.progL, 'uPassA'), 2);
     gl.uniform1i(gl.getUniformLocation(this.progL, 'uPassB'), 3);
     gl.useProgram(this.progP);
@@ -1046,6 +1048,7 @@ export class Webgl2Renderer implements RendererBackend {
       tr = out.transmission,
       sg = out.segment;
     const doppler = out.dopplerTransmission ??= new Float32Array(n);
+    let haveIds = readSeg;
     for (let i = 0, o = 0; i < n; i++, o += 4) {
       const structure = rp[o + 1]!, tissue = rp[o + 2]!, code = rp[o + 3]!;
       display[i] = rp[o]!;
@@ -1053,7 +1056,23 @@ export class Webgl2Renderer implements RendererBackend {
       st[i] = structure % STRUCTURE_STRIDE;
       ti[i] = tissue % TISSUE_STRIDE;
       tr[i] = TRANS_DECODE[code]!;
-      doppler[i] = TRANS_DECODE[packedDopplerCode(structure, tissue, code)]!;
+      let txCode = packedDopplerCode(structure, tissue, code);
+      if (txCode < 0) {
+        // Rare off-axis mineral paths can exceed the signed packed range. Never
+        // clip T11 to the B-mode code, even in the quantized frozen fallback.
+        if (!haveIds) {
+          const start = performance.now();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbB);
+          gl.readBuffer(gl.COLOR_ATTACHMENT1);
+          gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, t.readIds);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          this.lastReadMs += performance.now() - start;
+          if (gl.isContextLost()) return false;
+          haveIds = true;
+        }
+        txCode = t.readIds[o + 2]!;
+      }
+      doppler[i] = TRANS_DECODE[txCode]!;
       sg[i] = readSeg ? t.readIds[o + 3]! : 0;
     }
     this.lastSegRead = readSeg;

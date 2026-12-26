@@ -71,7 +71,7 @@ function asGpuDeferred(cf: CineFrame, core: SimulatorCore): void {
   const frame = core.lastFrame!;
   cf.colorVel = cf.colorVar = cf.colorPower = null;
   cf.colorTissue = frame.tissue.slice();
-  cf.colorTransCode = Uint8Array.from(frame.transmission, (t) => encodeTransmission(t));
+  cf.colorTransCode = Uint8Array.from(frame.dopplerTransmission!, (t) => encodeTransmission(t));
 }
 
 const coloured = (vel: Float32Array): number => vel.reduce((n, v) => (Number.isFinite(v) ? n + 1 : n), 0);
@@ -193,8 +193,7 @@ test('the CPU colour field of the mitral inflow: unchanged at full power, thinne
     prev = run;
   }
   // the far end first: the annulus and the atrium keep a smaller share of their colour than the ventricular inflow,
-  // which lies nearer the probe, with more headroom over the calibration. Once spurious lateral wall clutter is
-  // removed at 0 dB, pure far-band inflow blood keeps ~98.5% at −10 dB (vs 100% near) and drops steeply at −14 dB.
+  // which lies nearer the probe, with more headroom over the calibration.
   const kept = (run: LiveColour) => ({ near: run.near / full.near, far: run.far / full.far });
   assert.ok(kept(minus10).far < kept(minus10).near - 0.01, `−10 dB: ${JSON.stringify(kept(minus10))}`);
   assert.ok(kept(minus14).far < kept(minus14).near - 0.15, `−14 dB: ${JSON.stringify(kept(minus14))}`);
@@ -210,15 +209,16 @@ test('the CPU colour field of the mitral inflow: unchanged at full power, thinne
 });
 
 test('at a lower power the mitral inflow keeps more colour at a lower frequency, as at full power', () => {
-  // the anchor of the headroom moves with the frequency: fixed, it gave 3.5 MHz more colour than 1.75 MHz at −14 dB
+  // Capture the E wave. The first six frames are systolic or pre-filling and carry no mitral inflow.
+  // The anchor of the headroom moves with the frequency: fixed, it gave 3.5 MHz more colour than 1.75 MHz at −14 dB
   const at = (frequencyMHz: number, harmonics: boolean) =>
-    liveColour(-14, 6, { frequencyMHz, harmonics }).perFrame;
+    liveColour(-14, 12, { frequencyMHz, harmonics }).perFrame;
   const low = at(1.75, false);
   const high = at(3.5, false);
   assert.ok(low > 1.3 * high, `−14 dB: ${low} coloured per frame at 1.75 MHz, ${high} at 3.5 MHz`);
   const fundamental = at(2.5, false);
   const harmonics = at(2.5, true);
-  assert.ok(harmonics <= fundamental, `−14 dB at 2.5 MHz: ${fundamental} fundamental, ${harmonics} with harmonics`);
+  assert.equal(harmonics, fundamental, `−14 dB at 2.5 MHz: ${fundamental} fundamental, ${harmonics} with harmonics`);
 });
 
 test('a frozen frame is re-formed at the power it was acquired at, not at the live console power', () => {
@@ -403,27 +403,24 @@ function cmmSweep(
 }
 
 /**
- * The same sweep on the HEAD snapshot, before the console had a power: coloured cells, Σ velocity, Σ |velocity| (coloured),
- * Σ variance, Σ power (all cells), and three coloured cells (first, middle, last) as [index, velocity, variance, power].
- * Gain 8 was re-pinned when the incoherent-blood gate stopped scaling with gain and when inter-column blood smoothing
- * was restored at gainDb > 4 dB, and re-pinned in Wave 15 for broadband turbulent samples (`turbulent > TURB_DECOUPLE_FLOOR_RAD`)
- * while laminar cells 384/1217 and clutter cell 75 remained bit-identical.
+ * Wave 28, full-power packets. Coloured cells, Σ velocity and Σ |velocity| on coloured cells,
+ * Σ variance and Σ power on the entire sweep, and first, middle and last coloured cells.
  */
 const HEAD_CMM: Record<number, { sums: number[]; cells: number[][] }> = {
   0: {
-    sums: [1262, -35.08561807870865, 673.8668140769005, 72.55823263791555, 891.0350974500179],
+    sums: [1263, -33.475740015506744, 659.8282947838306, 202.0258898987231, 899.6334097385406],
     cells: [
-      [384, 0.6368324756622314, 8.983357474789955e-6, 0.8952596187591553],
-      [1217, -0.31581026315689087, 0, 0.8281395435333252],
-      [2303, 0.5500825643539429, 0.0667407363653183, 0.44921398162841797],
+      [384, 0.6306431293487549, 0.12106199562549591, 0.8805434107780457],
+      [1209, 0.31656062602996826, 0, 0.7327525615692139],
+      [2303, 0.47151997685432434, 0.37198564410209656, 0.6490927338600159],
     ],
   },
   8: {
-    sums: [1351, -31.639177724719048, 709.3326152414083, 87.92156205915717, 1654.581252336502],
+    sums: [1343, -36.514182046055794, 691.707645252347, 216.12820870995347, 1645.1750320196152],
     cells: [
-      [75, -0.27228686213493347, 0.27748119831085205, 1.0703415870666504],
-      [1213, -0.5601925253868103, 0.21357858180999756, 1.225000023841858],
-      [2303, 0.5511086583137512, 0.0667407363653183, 1.225000023841858],
+      [384, 0.6284571886062622, 0.12106199562549591, 1.225000023841858],
+      [1213, -0.4932875633239746, 0.2412470132112503, 1.225000023841858],
+      [2303, 0.47759929299354553, 0.36275386810302734, 1.225000023841858],
     ],
   },
 };
@@ -459,24 +456,27 @@ function assertHeadCmm(run: CmmSweep, gainDb: number, label: string): void {
   });
 }
 
-test('the colour M-mode column at full power is the one HEAD wrote, and a power cut within the headroom leaves it so', () => {
+test('full power and power cuts within the headroom preserve every CMM velocity, variance and power', () => {
   // the headroom a traced line carries: of its received power over the calibration at each depth (fundamental 2.5 MHz)
   const ownHeadroom = (line: CmmLine) =>
     Float32Array.from(line.relTrans!, (rel, si) =>
       colorPowerHeadroom(rel, ((si + 0.5) / CMM_SAMPLES) * CMM_DEPTH_CM, 2.5),
     );
   for (const gainDb of [0, 8]) {
-    // as HEAD wrote it: no power, no headroom
-    assertHeadCmm(cmmSweep(gainDb, undefined, null), gainDb, `gain ${gainDb}, no power`);
-    assertHeadCmm(cmmSweep(gainDb, 1, null), gainDb, `gain ${gainDb}, full power without a headroom`);
-    assertHeadCmm(cmmSweep(gainDb, 1, ownHeadroom), gainDb, `gain ${gainDb}, full power with the line's headroom`);
-    // −5.2 dB on lines whose echo has 6 dB of headroom everywhere: the cut is taken by the headroom, the column is HEAD's
+    const reference = cmmSweep(gainDb, undefined, null);
+    assertHeadCmm(reference, gainDb, `gain ${gainDb}`);
+    const n = coloured(reference.cmm);
+    assert.ok(n > reference.cmm.length / 3 && n < reference.cmm.length);
+    assert.ok(reference.cmm.some(v => v < -0.2) && reference.cmm.some(v => v > 0.2));
+    assert.ok(reference.cmmVar.some(v => v > 0.25) && reference.cmmPow.some(v => v > 0.25));
+    assert.deepEqual(cmmSweep(gainDb, 1, null), reference);
+    assert.deepEqual(cmmSweep(gainDb, 1, ownHeadroom), reference);
     const roomy = (line: CmmLine) => new Float32Array(line.relTrans!.length).fill(4);
-    assertHeadCmm(cmmSweep(gainDb, 0.3, roomy), gainDb, `gain ${gainDb}, −5.2 dB within the headroom`);
+    assert.deepEqual(cmmSweep(gainDb, 0.3, roomy), reference);
     // not vacuous: the same cut on lines without a headroom thins the column
     const cut = cmmSweep(gainDb, 0.3, null);
     const colouredCut = cut.cmm.reduce((n, v) => (Number.isFinite(v) ? n + 1 : n), 0);
-    assert.ok(colouredCut < HEAD_CMM[gainDb]!.sums[0]!, `gain ${gainDb}: ${colouredCut} coloured cells at −5.2 dB`);
+    assert.ok(colouredCut < n, `gain ${gainDb}: ${colouredCut} coloured cells at −5.2 dB`);
   }
 });
 

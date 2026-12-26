@@ -7,12 +7,12 @@ import {
   COLOR_BLEND,
   COLOR_MAP,
   COLOR_PALETTE_IDS,
-  COLOR_PALETTES,
+  colorPaletteIndex,
   COLOR_TISSUE_PRIO_HI,
   COLOR_TISSUE_PRIO_LO,
   colorMap,
   colorMapDefinesGlsl,
-  type ColorPaletteId,
+  colorMapGlsl,
 } from '../postprocess/colorMap';
 import { glslFloat } from '../acoustic/acoustics';
 import { myoLaminarNoise } from '../acoustic/scatterers';
@@ -1128,59 +1128,17 @@ test('CPU colorMap matches GLSL_PRESENT_FRAG defines, uColorPalette, and formula
   }
   assert.ok(
     GLSL_PRESENT_FRAG.includes('float peakKeep = clamp((a - 0.58) / 0.42, 0.0, 1.0);') &&
-      GLSL_PRESENT_FRAG.includes('min(1.0, (variance - varMin) * varGain) * zeroTaper * (1.0 - 0.62 * peakKeep)'),
+      GLSL_PRESENT_FRAG.includes('gBase * (paletteId == 0 ? zeroTaper * zeroTaper : zeroTaper) * (1.0 - 0.56 * peakKeep)'),
     'GLSL_PRESENT_FRAG missing high-speed variance tempering & zero-crossing taper mirror',
   );
 
-  // Mirror of GLSL_PRESENT_FRAG colorMap() using the exact injected COLOR_PALETTES parameters
-  const glslColorMapRef = (
-    v: number,
-    scale: number,
-    variance: number,
-    showVariance: boolean,
-    baselineShift: number,
-    palette: ColorPaletteId,
-  ): [number, number, number] => {
-    const M = COLOR_PALETTES[palette];
-    const posSpan = Math.max(1e-3, scale + baselineShift);
-    const negSpan = Math.max(1e-3, scale - baselineShift);
-    const t = v >= 0 ? Math.min(1, v / posSpan) : -Math.min(1, -v / negSpan);
-    const a = Math.abs(t);
-    const uDom = Math.min(1, a * M.DOMINANT_GAIN);
-    const domFactor = 0.45 * uDom + 0.55 * (uDom * uDom * (3 - 2 * uDom));
-    const dominant = M.DOMINANT_BASE + M.DOMINANT_RANGE * domFactor;
-    const gStart = Math.max(0.16, M.GREEN_KNEE - 0.14);
-    const gSpan = Math.max(0.15, Math.min(1 - gStart, 1 / Math.max(0.5, M.GREEN_GAIN) + 0.16));
-    const gU = Math.min(1, Math.max(0, (a - gStart) / gSpan));
-    const gCurve = gU * gU * gU * (gU * (gU * 6 - 15) + 10);
-    const ht = Math.min(1, Math.max(0, (a - 0.72) / 0.28));
-    const hotTip = ht * ht * (3 - 2 * ht);
-    let r: number;
-    let g: number;
-    let b: number;
-    if (t >= 0) {
-      r = dominant;
-      g = Math.min(255, M.GREEN_BASE_TOWARD + M.GREEN_RANGE_TOWARD * gCurve);
-      b = Math.min(255, M.QUIET + M.QUIET_BOOST_TOWARD * hotTip);
-    } else {
-      r = Math.min(255, M.QUIET + M.QUIET_BOOST_AWAY * hotTip);
-      g = Math.min(255, M.GREEN_BASE_AWAY + M.GREEN_RANGE_AWAY * gCurve);
-      b = dominant;
-    }
-    if (showVariance && variance > M.VARIANCE_MIN) {
-      const zU = Math.min(1, a / 0.18);
-      const zeroTaper = zU * zU * (3 - 2 * zU);
-      const peakKeep = Math.min(1, Math.max(0, (a - 0.58) / 0.42));
-      const m =
-        Math.min(1, (variance - M.VARIANCE_MIN) * M.VARIANCE_GAIN) *
-        zeroTaper *
-        (1 - 0.62 * peakKeep);
-      g = g * (1 - m) + M.VARIANCE_GREEN * m;
-      r = r * (1 - m * M.VARIANCE_FADE);
-      b = b * (1 - m * M.VARIANCE_FADE);
-    }
-    return [r, g, b];
-  };
+  // Translate the actual injected GLSL, so a change confined to a shader
+  // branch cannot pass by comparing two TypeScript implementations.
+  const lut = colorMapGlsl();
+  assert.ok(GLSL_PRESENT_FRAG.includes(lut));
+  const annotated = lut.replace('vec3 colorMap(', '// src/simulator/renderer/postprocess/colorMap.ts: colorMap\nvec3 colorMap(');
+  const glslColorMapRef = glslMirrors([defs + '\n' + annotated]).find(m => m.glslName === 'colorMap')?.glsl;
+  assert.ok(glslColorMapRef);
 
   const cpuOut: [number, number, number] = [0, 0, 0];
   let maxErr = 0;
@@ -1193,7 +1151,7 @@ test('CPU colorMap matches GLSL_PRESENT_FRAG defines, uColorPalette, and formula
           const variance = ivar / 6;
           for (const showVar of [false, true]) {
             colorMap(v, scale, variance, showVar, cpuOut, baseline, palette);
-            const glOut = glslColorMapRef(v, scale, variance, showVar, baseline, palette);
+            const glOut = glslColorMapRef(v, scale, variance, showVar, baseline, colorPaletteIndex(palette)) as number[];
             for (let c = 0; c < 3; c++) {
               maxErr = Math.max(maxErr, Math.abs(cpuOut[c]! - glOut[c]!));
             }
@@ -1333,9 +1291,11 @@ test('Pass D3 draws the overgain colour noise as computeColorField does: mirrore
   ])
     assert.ok(defs.includes(def), `missing Doppler GLSL define: ${def}`);
 
-  // every outcome of Pass D3 that leaves a cell empty goes through emptyCell, which gates and draws as colorGainNoiseAt
+  // Only raster padding can bypass emptyCell. It is outside the physical ROI even at +20 dB.
   const main = GLSL_DOPPLER_SPATIAL_FRAG.slice(GLSL_DOPPLER_SPATIAL_FRAG.indexOf('void main()'));
-  assert.equal(main.match(/outDisplay = vec4\(0\.0\)/g)?.length ?? 0, 0, 'an empty outcome of Pass D3 without the noise');
+  const padding = /if \(si > uBoxBounds\.z\) \{\s*outDisplay = vec4\(0\.0\);\s*return;\s*\}/;
+  assert.match(main, padding);
+  assert.doesNotMatch(main.replace(padding, ''), /outDisplay = vec4\(0\.0\)/, 'an empty ROI cell without the noise gate');
   assert.equal(main.match(/outDisplay = emptyCell\(si, li\);/g)?.length ?? 0, 3);
   const emptyCell = /vec4 emptyCell\(int si, int li\) \{[\s\S]*?\n\}/.exec(GLSL_DOPPLER_SPATIAL_FRAG)?.[0] ?? '';
   for (const part of [

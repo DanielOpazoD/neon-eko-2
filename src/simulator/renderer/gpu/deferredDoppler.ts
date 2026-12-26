@@ -1,5 +1,5 @@
 import { aliasVelocity } from '@/clinical/formulas';
-import { attenuationFrequencyMHz, elementPhaseK } from '../acoustic/acoustics';
+import { elementPhaseK } from '../acoustic/acoustics';
 import type { ColorPresentSettings, PolarFrameSpec } from '../types';
 import {
   buildProgram,
@@ -11,6 +11,7 @@ import {
 import { COLOR_THRESHOLD } from '@/simulator/doppler/color/colorDoppler';
 import {
   wallFilterShares,
+  wallLagBias,
   type WallFilterShares,
 } from '@/simulator/doppler/color/kasaiEstimator';
 import {
@@ -28,6 +29,7 @@ export const DOPPLER_AUTOCORR_UNIFORMS = [
   'uGbufEnv',
   'uGbufIds',
   'uFlowRaw',
+  'uBoxBounds',
   'uSamples',
   'uLines',
   'uDepthCm',
@@ -37,6 +39,7 @@ export const DOPPLER_AUTOCORR_UNIFORMS = [
   'uSignalPower',
   'uScaleMps',
   'uWallShares',
+  'uWallLagBias',
   'uBloomSamples',
   'uInvert',
   'uRealization',
@@ -54,6 +57,7 @@ export const DOPPLER_SHADE_UNIFORMS = [
   'uScaleMps',
   'uBaselineMps',
   'uGainLin',
+  'uTrendShare',
   'uPersist',
   'uSmoothing',
   'uUseHistory',
@@ -80,7 +84,7 @@ export interface PolarGBuffer {
   readonly w: number;
   readonly h: number;
   readonly version: number;
-  /** R envelope, G B-mode transmission, B transmission through deposits at the Doppler fundamental. */
+  /** R envelope, G B-mode transmission, B independent fundamental two-way transmission T11. */
   readonly envTex: WebGLTexture | null;
   readonly idsTex: WebGLTexture | null;
   readonly packedTex: WebGLTexture | null;
@@ -221,8 +225,8 @@ export function computeDopplerBoxBounds(
  * Operates completely decoupled from B-mode anatomical raymarching: consumes the GPU-resident
  * Polar G-Buffer (`envTex`, `idsTex`) and sparse box-only flow samples, executes scissor-clipped
  * physical Doppler shading (acoustic shadow gate, gain blooming, 8-pulse Kasai packet estimator,
- * regression wall filter, 3×3 resolution-cell averaging, Nyquist aliasing, and ping-pong circular
- * phasor persistence), and outputs an `RGBA16F` complex-phasor texture directly consumable by the
+ * regression wall filter, 3×5 resolution-cell averaging, Nyquist aliasing, and ping-pong circular
+ * phasor persistence), and outputs an `RGBA32F` complex-phasor texture directly consumable by the
  * final deferred composite pass (`GLSL_PRESENT_FRAG`).
  *
  * All shaders, textures, and FBOs are allocated lazily on first Color Doppler use so 2D B-mode
@@ -285,7 +289,7 @@ export class DeferredDopplerPipeline {
     return this._version;
   }
 
-  /** Latest GPU-resident `RGBA16F` complex-phasor Doppler texture `(cos φ, sin φ, var, powConf)`. */
+  /** Latest GPU-resident `RGBA32F` complex-phasor Doppler texture `(cos φ, sin φ, var, powConf)`. */
   get outputTexture(): WebGLTexture | null {
     return this._valid ? this.texOut : null;
   }
@@ -374,10 +378,12 @@ export class DeferredDopplerPipeline {
     // eight pulses have accumulated phase can rotate the mean of a broad aliased spectrum.
     this.texFlowRaw = mk(gl.RGBA32F, gl.RGBA, gl.FLOAT);
     this.texCorr = mk(gl.RGBA32F, gl.RGBA, gl.FLOAT);
-    this.texRawShade = mk(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
-    this.texOut = mk(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
-    const hist0 = mk(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
-    const hist1 = mk(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
+    // A rounded phasor near cancellation changes the sign of the next circular mean.
+    // Keep D2, persistence and the D3 readback at the CPU field precision.
+    this.texRawShade = mk(gl.RGBA32F, gl.RGBA, gl.FLOAT);
+    this.texOut = mk(gl.RGBA32F, gl.RGBA, gl.FLOAT);
+    const hist0 = mk(gl.RGBA32F, gl.RGBA, gl.FLOAT);
+    const hist1 = mk(gl.RGBA32F, gl.RGBA, gl.FLOAT);
     this.texHist = [hist0, hist1];
     this.fbCorr = mkFb(this.texCorr);
     this.fbShade = [mkFb(this.texRawShade, hist0), mkFb(this.texRawShade, hist1)];
@@ -399,7 +405,7 @@ export class DeferredDopplerPipeline {
   }
 
   /**
-   * Execute the independent 2-pass scissor-clipped deferred Doppler shading pipeline against the
+   * Execute the independent 3-pass scissor-clipped deferred Doppler shading pipeline against the
    * GPU-resident Polar G-Buffer. Does NOT invoke or depend on B-mode geometry/envelope passes.
    */
   shade(gbuffer: PolarGBuffer, vao: WebGLVertexArrayObject, req: DeferredDopplerRequest): boolean {
@@ -477,20 +483,26 @@ export class DeferredDopplerPipeline {
 
     const bloomSamples = Math.max(0, Math.round((settings.gainDb - 2) * 0.6));
     const gainLin = Math.pow(10, settings.gainDb / 20);
-    // D1 and D3 read envTex.b. Its soft path retains the B-mode calibration used by
-    // computeColorField. Pass L already charged the mineral at req.frequencyMHz.
-    const attenFreqMHz = attenuationFrequencyMHz(req.frequencyMHz, req.harmonics);
+    // Both passes read T11 from envTex.b and reference it to soft tissue at f0.
+    const attenFreqMHz = req.frequencyMHz;
 
     gl.viewport(0, 0, w, h);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     gl.bindVertexArray(vao);
 
+    // Finish the last horizontal fragment pair. An odd exclusive right edge
+    // can drop whole tiles in ANGLE on Apple's software GL renderer. Only
+    // rasterization is padded. All three shaders zero the extra column and
+    // keep uploads, PSF taps, history and readback inside the exact ROI.
+    const drawWidth = box.boxW + ((box.siMax + 1) & 1);
+
     // ---- Pass D1: G-Buffer shadow/blooming gate + Kasai 8-pulse autocorrelation (scissor-clipped!) ----
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbCorr);
     gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(box.siMin, box.liMin, box.boxW, box.boxH);
+    gl.scissor(box.siMin, box.liMin, drawWidth, box.boxH);
     gl.useProgram(this.progAutocorr);
+    gl.uniform4i(ua.uBoxBounds, box.siMin, box.liMin, box.siMax, box.liMax);
     gl.uniform1i(ua.uSamples, w);
     gl.uniform1i(ua.uLines, h);
     gl.uniform1f(ua.uDepthCm, spec.depthCm);
@@ -502,6 +514,7 @@ export class DeferredDopplerPipeline {
     // the regression wall filter's shares, from the function the CPU estimator uses: both cut at the same −3 dB point
     const wf = wallFilterShares(settings.wallFilterMps, settings.scaleMps, WALL_SHARES);
     gl.uniform3f(ua.uWallShares, wf.mean, wf.trend, wf.quad);
+    gl.uniform1f(ua.uWallLagBias, wallLagBias(wf));
     gl.uniform1i(ua.uBloomSamples, bloomSamples);
     gl.uniform1i(ua.uInvert, settings.invert ? 1 : 0);
     gl.uniform1ui(ua.uRealization, req.estimate.realization >>> 0);
@@ -521,7 +534,7 @@ export class DeferredDopplerPipeline {
     gl.clearBufferfv(gl.COLOR, 0, ZERO4);
     gl.clearBufferfv(gl.COLOR, 1, ZERO4);
     gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(box.siMin, box.liMin, box.boxW, box.boxH);
+    gl.scissor(box.siMin, box.liMin, drawWidth, box.boxH);
     gl.useProgram(this.progShade);
     gl.uniform4i(us.uBoxBounds, box.siMin, box.liMin, box.siMax, box.liMax);
     gl.uniform1i(us.uSamples, w);
@@ -531,6 +544,7 @@ export class DeferredDopplerPipeline {
     gl.uniform1f(us.uScaleMps, settings.scaleMps);
     gl.uniform1f(us.uBaselineMps, settings.baselineShiftMps);
     gl.uniform1f(us.uGainLin, gainLin);
+    gl.uniform1f(us.uTrendShare, wf.trend);
     gl.uniform1f(us.uPersist, useHistory ? settings.persistence : 0);
     gl.uniform1f(us.uSmoothing, smoothing);
     gl.uniform1i(us.uUseHistory, useHistory ? 1 : 0);
@@ -543,7 +557,7 @@ export class DeferredDopplerPipeline {
     gl.disable(gl.SCISSOR_TEST);
     gl.clearBufferfv(gl.COLOR, 0, ZERO4);
     gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(box.siMin, box.liMin, box.boxW, box.boxH);
+    gl.scissor(box.siMin, box.liMin, drawWidth, box.boxH);
     gl.useProgram(this.progSpatial);
     gl.uniform4i(usp.uBoxBounds, box.siMin, box.liMin, box.siMax, box.liMax);
     gl.uniform1i(usp.uSamples, w);

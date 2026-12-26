@@ -1,4 +1,6 @@
 import { heartAnchors, type HeartPose } from '@/simulator/anatomy/heartModel';
+import { classifyHeart } from '@/simulator/anatomy/classify';
+import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import { smoothstep } from '@/core/vec3';
@@ -10,6 +12,34 @@ import { fadeOut, jetProfile, jetReach, type FlowSample } from './jetProfiles';
 /** Scratch for the pulmonary vein being sampled (no allocation per sample). */
 const PV_SEG = new Float64Array(6);
 const PV_WALL = { nx: 0, ny: 0, nz: 0, d: 0 };
+const inferiorOpenings = new WeakMap<HeartPose, Float64Array>();
+const mouth = makeSample();
+
+// The inferior veins' geometric anchors can lie over a centimetre inside the
+// atrial reservoir. Locate the actual end of each tube once per moving pose.
+function inferiorTubeLength(p: FlowFieldParams, hp: HeartPose, i: number, length: number): number {
+  let lengths = inferiorOpenings.get(hp);
+  if (!lengths) {
+    lengths = new Float64Array(2).fill(NaN);
+    inferiorOpenings.set(hp, lengths);
+  }
+  const known = lengths[i - 2]!;
+  if (Number.isFinite(known)) return known;
+  let lo = 0, hi = 1;
+  for (let k = 0; k < 7; k++) {
+    const t = (lo + hi) / 2;
+    const x = PV_SEG[3]! + (PV_SEG[0]! - PV_SEG[3]!) * t + hp.swingX;
+    const y = PV_SEG[4]! + (PV_SEG[1]! - PV_SEG[4]!) * t;
+    const z = PV_SEG[5]! + (PV_SEG[2]! - PV_SEG[5]!) * t;
+    if (classifyHeart(p.heart, hp, x, y, z, mouth) && mouth.structure === Structure.LaCavity) hi = t;
+    else lo = t;
+  }
+  // Approximate the flared mouth as starting half a radius upstream of the
+  // centreline crossing. The oblique wall opens before the axis enters LA.
+  const tube = Math.max(0, length * hi - 0.5 * PV_RADIUS);
+  lengths[i - 2] = tube;
+  return tube;
+}
 
 /** Pulmonary venous flow in the four vein stubs and their ostia (geometry mirrors heartModel's veins). */
 export function samplePulmonaryVeins(
@@ -142,15 +172,18 @@ export function samplePulmonaryVeins(
       qy = dy - uy * along,
       qz = dz - uz * along;
     const rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
-    // Blunt venous profile fills the full PV_RADIUS lumen inside the stub before spreading into the LA
-    const rHalf = along <= L ? PV_RADIUS : PV_RADIUS + (along - L) * 0.462;
-    const sOut = Math.max(0, along - L);
+    // Decelerate as the cross section expands into the reservoir. Extending
+    // the full-speed inferior stub to its anchor painted a free dot in PLAX.
+    const tube = i >= 2 ? inferiorTubeLength(p, hp, i, L) : L;
+    const sOut = Math.max(0, along - tube);
+    if (sOut >= 1.45) continue;
+    const rHalf = PV_RADIUS + sOut * 0.462;
     if (rho >= jetReach(rHalf, sOut)) continue;
     const prof = jetProfile(rho, rHalf, sOut);
     const decay =
-      (along <= L ? 1 : 1 / (1 + (along - L) / 0.72)) *
+      (i >= 2 ? (PV_RADIUS / rHalf) ** 2 : 1 / (1 + sOut / 0.72)) *
       smoothstep(0, 0.4, along) *
-      fadeOut(along, L + 0.5, L + 1.45);
+      fadeOut(sOut, 0.5, 1.45);
     const v = vAlong * prof * decay;
     out.vx += ux * v;
     out.vy += uy * v;

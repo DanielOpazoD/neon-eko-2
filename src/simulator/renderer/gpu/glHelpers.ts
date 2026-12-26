@@ -126,6 +126,15 @@ export function buildProgram(
 /** Pass A's constant uniforms: the tissue table, the parameter and noise units. */
 export function initPassAUniforms(gl: WebGL2RenderingContext, prog: WebGLProgram): void {
   gl.useProgram(prog);
+  uploadTissueProps(gl, prog);
+  gl.uniform1i(gl.getUniformLocation(prog, 'uMineralLeft'), 4);
+  gl.uniform1i(gl.getUniformLocation(prog, 'uMineralRight'), 5);
+  gl.uniform1i(gl.getUniformLocation(prog, 'uParams'), 0);
+  gl.uniform1i(gl.getUniformLocation(prog, 'uNoise'), 1);
+}
+
+/** Shared by Pass A and the independent fundamental attenuation integral in Pass L. */
+export function uploadTissueProps(gl: WebGL2RenderingContext, prog: WebGLProgram): void {
   const tp = new Float32Array(20 * 4);
   for (let t = 0; t < 20; t++) {
     const p = TISSUE_PROPS[t];
@@ -136,10 +145,6 @@ export function initPassAUniforms(gl: WebGL2RenderingContext, prog: WebGLProgram
     tp[t * 4 + 3] = p.grain;
   }
   gl.uniform4fv(gl.getUniformLocation(prog, 'uTissue'), tp);
-  gl.uniform1i(gl.getUniformLocation(prog, 'uMineralLeft'), 4);
-  gl.uniform1i(gl.getUniformLocation(prog, 'uMineralRight'), 5);
-  gl.uniform1i(gl.getUniformLocation(prog, 'uParams'), 0);
-  gl.uniform1i(gl.getUniformLocation(prog, 'uNoise'), 1);
 }
 
 /** Upload a PSF/noise kernel table: row 0 axial taps, row 1 + sample lateral taps. */

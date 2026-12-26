@@ -25,6 +25,7 @@ import {
   TRANSIT_JITTER_FLOOR_RAD,
   TRANSIT_JITTER_RAD,
   wallFilterShares,
+  wallLagBias,
 } from '@/simulator/doppler/color/kasaiEstimator';
 import { ATTEN_NP_PER_DB, glslFloat, SOFT_TISSUE_ATTEN_DB } from '../acoustic/acoustics';
 import { buildScanLut, computeSectorMapping } from '../scanConvert';
@@ -377,7 +378,7 @@ test('DeferredDopplerPipeline allocates lazily, clips to ROI scissor box, upload
   const box = computeDopplerBoxBounds(TEST_SPEC, TEST_DOPPLER);
   const rawFlow = new Float32Array(box.boxW * box.boxH * 4);
 
-  // First deferred pass: lazy allocation + sub-rect upload + 2 scissor-clipped draws (D1 + D2)
+  // First deferred pass: lazy allocation + sub-rect upload + 3 scissor-clipped draws (D1 + D2 + D3)
   const ok1 = pipe.shade(gbuf, vao, {
     spec: TEST_SPEC,
     settings: TEST_DOPPLER,
@@ -398,9 +399,13 @@ test('DeferredDopplerPipeline allocates lazily, clips to ROI scissor box, upload
     h: box.boxH,
   });
   assert.equal(mock.log.scissorCalls.length, 3, 'all 3 passes (D1, D2, D3) must be scissor-clipped');
-  assert.deepEqual(mock.log.scissorCalls[0], [box.siMin, box.liMin, box.boxW, box.boxH]);
-  assert.deepEqual(mock.log.scissorCalls[1], [box.siMin, box.liMin, box.boxW, box.boxH]);
-  assert.deepEqual(mock.log.scissorCalls[2], [box.siMin, box.liMin, box.boxW, box.boxH]);
+  const rasterEnd = 2 * Math.ceil((box.siMax + 1) / 2);
+  for (const rect of mock.log.scissorCalls) {
+    assert.deepEqual(rect, [box.siMin, box.liMin, rasterEnd - box.siMin, box.boxH]);
+  }
+  for (const pass of [GLSL_DOPPLER_AUTOCORR_FRAG, GLSL_DOPPLER_SHADE_FRAG, GLSL_DOPPLER_SPATIAL_FRAG]) {
+    assert.ok(pass.includes('if (si > uBoxBounds.z'), 'raster padding must never carry a Doppler sample');
+  }
   assert.equal(mock.log.drawCalls, 3);
   assert.equal(mock.log.uniform1i.get('uUseHistory'), 0, 'first frame has no prior phasor history');
   assert.equal(pipe.stats().independentPasses, 0);
@@ -476,6 +481,8 @@ test('DeferredDopplerPipeline gives Pass D1 the wall-filter shares of the CPU es
     const sent = mock.log.uniform3f.get('uWallShares');
     const cpu = wallFilterShares(wallFilterMps, scaleMps);
     assert.ok(sent, 'Pass D1 must receive uWallShares');
+    assert.equal(mock.log.uniform1f.get('uWallLagBias'), wallLagBias(cpu));
+    assert.equal(mock.log.uniform1f.get('uTrendShare'), cpu.trend);
     assert.deepEqual(sent, [cpu.mean, cpu.trend, cpu.quad], `WF ${wallFilterMps} at scale ${scaleMps}`);
   }
   assert.equal(mock.log.uniform1f.has('uWallFilterMps'), false, 'Pass D2 no longer takes uWallFilterMps');
@@ -574,6 +581,7 @@ test('DeferredDopplerPipeline gives Pass D3 the G-Buffer and the estimate of Pas
   assert.equal(d3Uniforms.get('uRealization'), 7);
   assert.equal(d3Uniforms.get('uSeed'), 4242);
   assert.equal(d3Uniforms.get('uDepthCm'), TEST_SPEC.depthCm);
+  assert.equal(d3Uniforms.get('uAttenFreqMHz'), 2.5, 'Both Doppler gates use f0 when B-mode uses THI');
   assert.equal(d3Uniforms.get('uAttenFreqMHz'), mock.log.drawUniforms[0]!.get('uAttenFreqMHz'));
   assert.equal(d3Uniforms.get('uGainDb'), 20);
   pipe.dispose();
@@ -709,7 +717,7 @@ test('Webgl2Renderer defers Doppler allocation in B-mode and binds GPU-resident 
   assert.equal(renderer.gbuffer.version, 3, 'shadeDoppler must NOT re-run or mutate B-mode G-Buffer');
   assert.equal(renderer.stats()['doppler'], 'gpu-deferred');
 
-  // Present with deferred color must NOT upload colorTex via texImage2D(RGBA16F)
+  // Present with deferred color must NOT upload colorTex via texImage2D(RGBA32F)
   const mapping = computeSectorMapping(TEST_SPEC, 64, 64, false, 1);
   const lut = buildScanLut(TEST_SPEC, mapping);
   const texImagesBefore = mock.log.texImageCalls.length;
@@ -720,8 +728,11 @@ test('Webgl2Renderer defers Doppler allocation in B-mode and binds GPU-resident 
     color: { deferred: true, settings: TEST_DOPPLER },
   });
   const newUploads = mock.log.texImageCalls.slice(texImagesBefore);
-  const colorUploads = newUploads.filter((u) => u.internalformat === 0x881a); // RGBA16F
-  assert.equal(colorUploads.length, 0, 'deferred present() must bypass CPU RGBA16F color upload completely');
+  const colorUploads = newUploads.filter((u) =>
+    (u.internalformat === mock.gl.RGBA16F || u.internalformat === mock.gl.RGBA32F) &&
+    u.w === TEST_SPEC.samples && u.h === TEST_SPEC.lines,
+  );
+  assert.equal(colorUploads.length, 0, 'deferred present() must bypass CPU RGBA32F color upload completely');
   assert.equal(mock.log.uniform1i.get('uColorOn'), 1);
 
   // Context loss safely short-circuits shadeDoppler

@@ -202,9 +202,12 @@ export function aorticSectionFlow(n: AorticNetwork, edge: number, u: number): nu
 /** Normalized pulsatile aortic (Womersley-like blunt) profile: disk average = ∫₀¹ 2r·(4/3)(1−r⁶) dr = 1,
  * no slip at the moving wall, realistic peak-to-mean ratio (~1.33) instead of steady parabolic Poiseuille (2.0).
  */
-export function aorticVelocityProfile(relativeRadius: number): number {
+export function aorticVelocityProfile(relativeRadius: number, reversal = false): number {
   if (relativeRadius >= 1) return 0;
   const r2 = relativeRadius * relativeRadius;
+  // Use a developed laminar return profile in the reversing aortic trunk. Both
+  // profiles integrate to the same section flux and vanish at the moving wall.
+  if (reversal) return 2 * (1 - r2);
   return (4 / 3) * (1 - r2 * r2 * r2);
 }
 const cache = new WeakMap<
@@ -264,9 +267,10 @@ export function sampleAorticNetwork(
     dy = b.y - a.y,
     dz = b.z - a.z;
   const radial = Math.hypot(x - a.x - u * dx, y - a.y - u * dy, z - a.z - u * dz);
-  const velocity =
-    (aorticSectionFlow(n, segment, u) / (Math.PI * r * r * 100)) *
-    aorticVelocityProfile(radial / r);
+  const q = aorticSectionFlow(n, segment, u);
+  const reversal = q < 0 && n.inflowMlps < 0 &&
+    (segment < AORTIC_ARCH_SEGMENTS_END || segment === AORTIC_DESCENDING_EDGE);
+  const velocity = (q / (Math.PI * r * r * 100)) * aorticVelocityProfile(radial / r, reversal);
   // Flux is relative to a moving material section. Doppler receives absolute velocity:
   // centre motion, radial expansion, and minimal rotation of the section (no imposed twist).
   const before = n.before[segment]!,

@@ -55,19 +55,19 @@ export interface ColorPaletteParams {
   readonly VARIANCE_FADE: number;
 }
 
-/** Default clinical BART constants (Vivid palette) — preserved verbatim for backward compatibility. */
+/** Default BART constants (Vivid palette). */
 export const COLOR_MAP = {
   /** Base level and range of the dominant channel (deep crimson/midnight-navy near zero -> saturated red/royal-blue). */
   DOMINANT_BASE: 28,
   DOMINANT_RANGE: 227,
   DOMINANT_GAIN: 1.25,
-  /** Green channel: pure red/blue up to 70% Nyquist, brightening smoothly to luminous gold/cerulean at Nyquist. */
+  /** Green channel: pure red/blue at low speeds, brightening smoothly to luminous gold/cerulean at Nyquist. */
   GREEN_BASE_TOWARD: 6,
   GREEN_BASE_AWAY: 16,
   GREEN_RANGE_TOWARD: 216,
   GREEN_RANGE_AWAY: 208,
-  GREEN_KNEE: 0.7,
-  GREEN_GAIN: 2.8,
+  GREEN_KNEE: 0.60,
+  GREEN_GAIN: 2.4,
   /** Level of the quiet channel. */
   QUIET: 10,
   /**
@@ -140,7 +140,7 @@ export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
     QUIET_BOOST_AWAY: 195,
     VARIANCE_MIN: 0.19,
     VARIANCE_GAIN: 3.0,
-    VARIANCE_GREEN: 238,
+    VARIANCE_GREEN: 253,
     VARIANCE_FADE: 0.26,
   },
 };
@@ -209,7 +209,12 @@ export function colorMap(
   const a = Math.abs(t);
   // Smooth C1 dominant saturation curve: velvety dark crimson/midnight navy near baseline,
   // rounding organically to full ruby/cobalt without a hard slope corner at 1 / DOMINANT_GAIN.
-  const uDom = Math.min(1, a * M.DOMINANT_GAIN);
+  // Near cancellation of opposing velocities a broad spectrum still carries
+  // energy. Lift only the low-speed shoulder, keeping the baseline and fast
+  // aliases fixed and the laminar transfer function unchanged.
+  const gBase = showVariance ? colorVarianceBlend(variance, palette) : 0;
+  const lift = palette === 'vivid' ? 0.4 * gBase * a / (a + 0.045) * Math.max(0, 1 - 2 * a) : 0;
+  const uDom = Math.min(1, (a + lift) * M.DOMINANT_GAIN);
   const domFactor = 0.45 * uDom + 0.55 * (uDom * uDom * (3 - 2 * uDom));
   const dominant = M.DOMINANT_BASE + M.DOMINANT_RANGE * domFactor;
   // C2 smootherstep (6u^5 - 15u^4 + 10u^3) green highlight onset: eliminates the sharp Mach-band
@@ -230,14 +235,13 @@ export function colorMap(
     out[1] = Math.min(255, M.GREEN_BASE_AWAY + M.GREEN_RANGE_AWAY * gCurve);
     out[2] = dominant;
   }
-  const gBase = showVariance ? colorVarianceBlend(variance, palette) : 0;
   if (gBase > 0) {
     // Taper variance green smoothly near zero-velocity crossings (dark micro-valleys) and temper
     // high-speed aliased peaks (|t| -> 1) so turbulent jets show rich crimson/gold/emerald/cobalt mosaic.
-    const zU = Math.min(1, a / 0.18);
+    const zU = Math.min(1, a / (palette === 'vivid' ? 0.43 : 0.18));
     const zeroTaper = zU * zU * (3 - 2 * zU);
     const peakKeep = Math.min(1, Math.max(0, (a - 0.58) / 0.42));
-    const g = gBase * zeroTaper * (1 - 0.62 * peakKeep);
+    const g = gBase * (palette === 'vivid' ? zeroTaper * zeroTaper : zeroTaper) * (1 - 0.56 * peakKeep);
     out[1] = out[1] * (1 - g) + M.VARIANCE_GREEN * g;
     out[0] = out[0] * (1 - g * M.VARIANCE_FADE);
     out[2] = out[2] * (1 - g * M.VARIANCE_FADE);
@@ -306,7 +310,9 @@ ${branches}
   float negSpan = max(1e-3, scale - baselineShift);
   float t = v >= 0.0 ? min(1.0, v / posSpan) : -min(1.0, -v / negSpan);
   float a = abs(t);
-  float uDom = min(1.0, a * domGain);
+  float gBase = showVariance ? clamp((variance - varMin) * varGain, 0.0, 1.0) : 0.0;
+  float lift = paletteId == 0 ? 0.4 * gBase * a / (a + 0.045) * max(0.0, 1.0 - 2.0 * a) : 0.0;
+  float uDom = min(1.0, (a + lift) * domGain);
   float domFactor = 0.45 * uDom + 0.55 * (uDom * uDom * (3.0 - 2.0 * uDom));
   float dominant = domBase + domRange * domFactor;
   float gStart = max(0.16, gKnee - 0.14);
@@ -318,11 +324,11 @@ ${branches}
   vec3 c = t >= 0.0
     ? vec3(dominant, min(255.0, gBaseT + gRangeT * gCurve), min(255.0, quiet + qBoostT * hotTip))
     : vec3(min(255.0, quiet + qBoostA * hotTip), min(255.0, gBaseA + gRangeA * gCurve), dominant);
-  if (showVariance && variance > varMin) {
-    float zU = min(1.0, a / 0.18);
+  if (gBase > 0.0) {
+    float zU = min(1.0, a / (paletteId == 0 ? 0.43 : 0.18));
     float zeroTaper = zU * zU * (3.0 - 2.0 * zU);
     float peakKeep = clamp((a - 0.58) / 0.42, 0.0, 1.0);
-    float g = min(1.0, (variance - varMin) * varGain) * zeroTaper * (1.0 - 0.62 * peakKeep);
+    float g = gBase * (paletteId == 0 ? zeroTaper * zeroTaper : zeroTaper) * (1.0 - 0.56 * peakKeep);
     c.g = c.g * (1.0 - g) + varGreen * g;
     c.r = c.r * (1.0 - g * varFade);
     c.b = c.b * (1.0 - g * varFade);
