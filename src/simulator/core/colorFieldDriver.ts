@@ -196,7 +196,7 @@ export interface ColorSamplingInput {
   phase: number;
 }
 
-const MR_ELEV_MAX_STEP_CM = 0.58;
+const MR_ELEV_MAX_STEP_CM = 0.66;
 const MR_ELEV_CENTRAL_LA_MAX_STEP_CM = 0.84;
 const MR_ELEV_LV_MAX_STEP_CM = 0.85;
 const MR_ELEV_CENTRAL_LV_MAX_STEP_CM = 0.98;

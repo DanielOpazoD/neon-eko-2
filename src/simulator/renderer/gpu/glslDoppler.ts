@@ -27,6 +27,7 @@ import {
   NOISE_POWER_GATE,
   TRANSIT_JITTER_FLOOR_RAD,
   TRANSIT_JITTER_RAD,
+  TURB_DECOUPLE_FLOOR_RAD,
   TURB_SOFT_PASSBAND_HI,
   TURB_SOFT_PASSBAND_LO,
   TURB_SOFT_RAW_FLOOR_SNR,
@@ -66,6 +67,7 @@ export function dopplerDefinesGlsl(): string {
     `#define NOISE_POWER ${glslFloat(NOISE_POWER)}`,
     `#define TRANSIT_JITTER_RAD ${glslFloat(TRANSIT_JITTER_RAD)}`,
     `#define TRANSIT_JITTER_FLOOR_RAD ${glslFloat(TRANSIT_JITTER_FLOOR_RAD)}`,
+    `#define TURB_DECOUPLE_FLOOR_RAD ${glslFloat(TURB_DECOUPLE_FLOOR_RAD)}`,
     `#define CLUTTER_BLOOD_RATIO_POW ${glslFloat(CLUTTER_BLOOD_RATIO_POW)}`,
     `#define VALVE_CLUTTER_RATIO_POW ${glslFloat(VALVE_CLUTTER_RATIO_POW)}`,
     `#define CLUTTER_SIGMA_V_MPS ${glslFloat(CLUTTER_SIGMA_V_MPS)}`,
@@ -305,30 +307,44 @@ void main() {
   float ar = zSpec.x * lookBoost;
   float ai = zSpec.y * lookBoost;
 
-  float jit[COLOR_PACKET];
-  vec2 jp0 = correlatedGaussianPair(li, si, baseStream + 2u, uSeed);
-  vec2 jp1 = correlatedGaussianPair(li, si, baseStream + 4u, uSeed);
-  vec2 jp2 = correlatedGaussianPair(li, si, baseStream + 6u, uSeed);
-  vec2 jp3 = correlatedGaussianPair(li, si, baseStream + 8u, uSeed);
-  jit[0] = jp0.x; jit[1] = jp0.y;
-  jit[2] = jp1.x; jit[3] = jp1.y;
-  jit[4] = jp2.x; jit[5] = jp2.y;
-  jit[6] = jp3.x; jit[7] = jp3.y;
-
   float phi = (PI * v) / scale;
   float turbulent = (PI * sigmaV) / scale * INV_SQRT2;
   float speedFrac = min(1.25, abs(v) / scale);
   float baseJitter = useBlood
     ? (TRANSIT_JITTER_FLOOR_RAD + (TRANSIT_JITTER_RAD - TRANSIT_JITTER_FLOOR_RAD) * speedFrac)
     : CLUTTER_JITTER_RAD;
-  float jitter = length(vec2(baseJitter, turbulent));
+
+  // Laminar transit + geometric/PISA dispersion stay resolution-cell correlated (+2..8), while excess
+  // broadband turbulent dispersion (> TURB_DECOUPLE_FLOOR_RAD) uses per-cell independent Gaussians (+10..16)
+  // so turbulent mosaic matches Pass D2's 3x5 PSF without 2x2 blobs (exact variance baseJitter^2 + turbulent^2).
+  float turbCorr = min(turbulent, TURB_DECOUPLE_FLOOR_RAD);
+  float corrJitter = length(vec2(baseJitter, turbCorr));
+  float turbIndep = turbulent > TURB_DECOUPLE_FLOOR_RAD
+    ? sqrt(max(0.0, turbulent * turbulent - turbCorr * turbCorr))
+    : 0.0;
+  float jit[COLOR_PACKET];
+  vec2 jp0 = correlatedGaussianPair(li, si, baseStream + 2u, uSeed) * corrJitter;
+  vec2 jp1 = correlatedGaussianPair(li, si, baseStream + 4u, uSeed) * corrJitter;
+  vec2 jp2 = correlatedGaussianPair(li, si, baseStream + 6u, uSeed) * corrJitter;
+  vec2 jp3 = correlatedGaussianPair(li, si, baseStream + 8u, uSeed) * corrJitter;
+  if (turbIndep > 0.0) {
+    jp0 += hashGaussianPair(li, si, baseStream + 10u, uSeed) * turbIndep;
+    jp1 += hashGaussianPair(li, si, baseStream + 12u, uSeed) * turbIndep;
+    jp2 += hashGaussianPair(li, si, baseStream + 14u, uSeed) * turbIndep;
+    jp3 += hashGaussianPair(li, si, baseStream + 16u, uSeed) * turbIndep;
+  }
+  jit[0] = jp0.x; jit[1] = jp0.y;
+  jit[2] = jp1.x; jit[3] = jp1.y;
+  jit[4] = jp2.x; jit[5] = jp2.y;
+  jit[6] = jp3.x; jit[7] = jp3.y;
+
   float noiseAmp = sqrt(NOISE_POWER * 0.5);
 
   float xr[COLOR_PACKET];
   float xi[COLOR_PACKET];
   float receivedEnergy = 0.0;
   for (int p = 0; p < COLOR_PACKET; p++) {
-    float ph = float(p) * phi + jitter * jit[p];
+    float ph = float(p) * phi + jit[p];
     float cs = cos(ph);
     float sn = sin(ph);
     vec2 nz = hashGaussianPair(li, si, baseStream + 24u + 2u * uint(p), uSeed);

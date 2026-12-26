@@ -51,8 +51,9 @@ export function mrJetInitialDirection(mrJetDirRad: number): { x: number; y: numb
   const sinT = Math.sin(theta);
   const cosT = Math.cos(theta);
   if (mrJetDirRad < 0) {
-    // Posterior leaflet prolapse: anteromedial toward the aortic root (+y) and IAS (-x)
-    return { x: -0.72 * sinT, y: 0.693974 * sinT, z: -cosT };
+    // Posterior P2 leaflet prolapse: anteromedial toward the aortic root (+y) and IAS (-x), aligned
+    // closely with the canonical PLAX long-axis plane so the vena contracta bridges continuously to the Coanda jet.
+    return { x: -0.55 * sinT, y: 0.835165 * sinT, z: -cosT };
   }
   // SAM-related MR: posterolateral toward the posterior LA wall (-y) and lateral wall (+x)
   return { x: 0.64 * sinT, y: -0.768375 * sinT, z: -cosT };
@@ -545,44 +546,47 @@ export function sampleRegurgitantJets(
         fDisp = 0,
         fMixWidth = 0,
         fSpeed = 0;
-      if (dz <= 0 && allowMrJet && along >= 0 && along < Math.min(5.8, hitAlong + 0.5)) {
+      if (dz <= 0.06 && allowMrJet && along >= -0.06 && along < Math.min(5.8, hitAlong + 0.5)) {
+        const alongPos = Math.max(0, along);
         // Before the wall the eccentric jet is a straight free jet; a central jet that never reaches it keeps the gentle
         // Coanda roll toward the roof of decision-era jets.
-        const coandaU = ecc > 0 && !wall ? smoothstep(1.0, 3.6, along) : 0;
-        const bend = ecc * 0.42 * coandaU * Math.max(0, along - 1.0);
-        const sHoriz = along - bend;
+        const coandaU = ecc > 0 && !wall ? smoothstep(1.0, 3.6, alongPos) : 0;
+        const bend = ecc * 0.42 * coandaU * Math.max(0, alongPos - 1.0);
+        const sHoriz = alongPos - bend;
         const cx = ox + dir.x * sHoriz;
         const cy = oy + dir.y * sHoriz;
-        const cz = oz + dir.z * along - 0.14 * bend;
+        const cz = oz + dir.z * alongPos - 0.14 * bend;
         const rx = x - cx,
           ry = y - cy,
           rz = z - cz;
         const rho = Math.hypot(rx, ry, rz);
 
         // Vena contracta neck (first 0.35 cm beyond coaptation): collimated core matching rVc before
-        // organic free-jet / Coanda shear expansion into the LA.
-        const expandAlong = Math.max(0, along - 0.35);
-        const spreadSlope = 0.28 * (1 - 0.055 * Math.min(4, expandAlong));
-        const coandaBroaden = 1 + 0.26 * ecc * (wall ? 0 : 1) * smoothstep(1.2, 3.5, along);
+        // organic free-jet / Coanda shear expansion into the LA (central functional MR fans slightly wider).
+        const expandAlong = Math.max(0, alongPos - 0.35);
+        const baseSlope = ecc < 0.25 ? 0.33 - 0.05 * (ecc / 0.25) : 0.28;
+        const spreadSlope = baseSlope * (1 - 0.055 * Math.min(4, expandAlong));
+        const coandaBroaden = 1 + 0.26 * ecc * (wall ? 0 : 1) * smoothstep(1.2, 3.5, alongPos);
         const baseRHalf = 0.84 * (rVc + expandAlong * spreadSlope) * coandaBroaden;
         // Shear-layer eddy modulation strictly gated past along > 0.45 cm so VC neck stays 100% invariant.
-        const shearRamp = smoothstep(0.45, 1.4, along);
-        const distalPinch = 1 - 0.16 * smoothstep(3.6, 5.6, along);
+        const shearRamp = smoothstep(0.45, 1.4, alongPos);
+        const distalPinch = 1 - 0.16 * smoothstep(3.6, 5.6, alongPos);
         let phi = 0;
         let rHalf = baseRHalf * distalPinch;
         if (shearRamp > 0) {
           phi = rho > 1e-5 ? jetAzimuth(dir.x, dir.y, dir.z, rx, ry, rz) : 0;
-          rHalf *= 1 + 0.17 * shearRamp * jetRadiusEddy(along, phase, phi);
+          rHalf *= 1 + 0.17 * shearRamp * jetRadiusEddy(alongPos, phase, phi);
         }
-        if (rho < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
+        const insideNeckSeam = dz <= 0 || rho < rVc * 1.15;
+        if (insideNeckSeam && rho < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
           const rhoNorm = rho / Math.max(0.08, rHalf);
           const prof = jetProfile(rho, rHalf, expandAlong, FAST_JET_SHEAR);
-          const wallFade = wall ? fadeOut(along, hitAlong - 0.25, hitAlong + 0.45) : 1;
-          const centreDecay = freeJetCentreline(along, 2 * rVc) * wallFade;
-          const centreSpeed = vj * centreDecay * fadeOut(along, 3.6, 5.6);
+          const wallFade = wall ? fadeOut(alongPos, hitAlong - 0.25, hitAlong + 0.45) : 1;
+          const centreDecay = freeJetCentreline(alongPos, 2 * rVc) * wallFade;
+          const centreSpeed = vj * centreDecay * fadeOut(alongPos, 3.6, 5.6);
           // Parabolic rounded distal plume taper (outer flank fades ahead of axis, zero flat horizontal cutoff)
           const rPar = Math.min(1, rhoNorm);
-          const alongEff = along + 1.3 * shearRamp * rPar * rPar;
+          const alongEff = alongPos + 1.3 * shearRamp * rPar * rPar;
           const decay = centreDecay * fadeOut(alongEff, 3.6, 5.6);
           const vBase = vj * prof * decay;
           let v = vBase;

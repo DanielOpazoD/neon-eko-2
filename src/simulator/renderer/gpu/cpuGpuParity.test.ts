@@ -1093,9 +1093,9 @@ test('CPU colorMap matches GLSL_PRESENT_FRAG defines, uColorPalette, and formula
     assert.ok(GLSL_PRESENT_FRAG.includes(`paletteId == ${i}`), `GLSL_PRESENT_FRAG missing palette branch ${i}`);
   }
   assert.ok(
-    GLSL_PRESENT_FRAG.includes('float peakKeep = clamp((a - 0.62) / 0.38, 0.0, 1.0);') &&
-      GLSL_PRESENT_FRAG.includes('min(1.0, (variance - varMin) * varGain) * (1.0 - 0.45 * peakKeep)'),
-    'GLSL_PRESENT_FRAG missing high-speed variance tempering mirror',
+    GLSL_PRESENT_FRAG.includes('float peakKeep = clamp((a - 0.58) / 0.42, 0.0, 1.0);') &&
+      GLSL_PRESENT_FRAG.includes('min(1.0, (variance - varMin) * varGain) * zeroTaper * (1.0 - 0.62 * peakKeep)'),
+    'GLSL_PRESENT_FRAG missing high-speed variance tempering & zero-crossing taper mirror',
   );
 
   // Mirror of GLSL_PRESENT_FRAG colorMap() using the exact injected COLOR_PALETTES parameters
@@ -1134,8 +1134,13 @@ test('CPU colorMap matches GLSL_PRESENT_FRAG defines, uColorPalette, and formula
       b = dominant;
     }
     if (showVariance && variance > M.VARIANCE_MIN) {
-      const peakKeep = Math.min(1, Math.max(0, (a - 0.62) / 0.38));
-      const m = Math.min(1, (variance - M.VARIANCE_MIN) * M.VARIANCE_GAIN) * (1 - 0.45 * peakKeep);
+      const zU = Math.min(1, a / 0.18);
+      const zeroTaper = zU * zU * (3 - 2 * zU);
+      const peakKeep = Math.min(1, Math.max(0, (a - 0.58) / 0.42));
+      const m =
+        Math.min(1, (variance - M.VARIANCE_MIN) * M.VARIANCE_GAIN) *
+        zeroTaper *
+        (1 - 0.62 * peakKeep);
       g = g * (1 - m) + M.VARIANCE_GREEN * m;
       r = r * (1 - m * M.VARIANCE_FADE);
       b = b * (1 - m * M.VARIANCE_FADE);

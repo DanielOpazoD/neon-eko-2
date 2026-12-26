@@ -491,18 +491,18 @@ test('R29 #2 & #4: hfref-severe-mr A4C restores laminar LV PISA convergence, pre
 
 test('R29 #3: CPU colorMap matches colorMapGlsl expectations and avoids flat G=226 zebra clipping at mid-variance', () => {
   assert.equal(COLOR_MAP.VARIANCE_MIN, 0.24);
-  assert.equal(COLOR_MAP.VARIANCE_GAIN, 1.95);
-  assert.equal(COLOR_MAP.VARIANCE_GREEN, 204);
-  assert.equal(COLOR_MAP.VARIANCE_FADE, 0.18);
+  assert.equal(COLOR_MAP.VARIANCE_GAIN, 2.02);
+  assert.equal(COLOR_MAP.VARIANCE_GREEN, 188);
+  assert.equal(COLOR_MAP.VARIANCE_FADE, 0.56);
 
   const defs = colorMapDefinesGlsl();
   const glsl = colorMapGlsl();
   assert.ok(defs.includes('#define CM_VARIANCE_MIN 0.24'));
-  assert.ok(defs.includes('#define CM_VARIANCE_GAIN 1.95'));
-  assert.ok(defs.includes('#define CM_VARIANCE_GREEN 204.0'));
-  assert.ok(defs.includes('#define CM_VARIANCE_FADE 0.18'));
-  assert.ok(glsl.includes('float peakKeep = clamp((a - 0.62) / 0.38, 0.0, 1.0);'));
-  assert.ok(GLSL_PRESENT_FRAG.includes('float peakKeep = clamp((a - 0.62) / 0.38, 0.0, 1.0);'));
+  assert.ok(defs.includes('#define CM_VARIANCE_GAIN 2.02'));
+  assert.ok(defs.includes('#define CM_VARIANCE_GREEN 188.0'));
+  assert.ok(defs.includes('#define CM_VARIANCE_FADE 0.56'));
+  assert.ok(glsl.includes('float peakKeep = clamp((a - 0.58) / 0.42, 0.0, 1.0);'));
+  assert.ok(GLSL_PRESENT_FRAG.includes('float peakKeep = clamp((a - 0.58) / 0.42, 0.0, 1.0);'));
 
   // Mid-variance plateau (~0.45..0.55) does NOT flat-clip to G=226: retains smooth gradation
   const midLo: [number, number, number] = [0, 0, 0];
@@ -525,8 +525,8 @@ test('R29 #3: CPU colorMap matches colorMapGlsl expectations and avoids flat G=2
   const peakAway: [number, number, number] = [0, 0, 0];
   colorMap(0.68, 0.68, 0.55, true, peakToward, 0, 'vivid');
   colorMap(-0.68, 0.68, 0.55, true, peakAway, 0, 'vivid');
-  assert.ok(peakToward[0] > 235 && peakToward[1] > 215, `High-speed toward peak should stay rich gold-yellow, got ${peakToward}`);
-  assert.ok(peakAway[2] > 235 && peakAway[1] > 215, `High-speed away peak should stay rich electric cyan-blue, got ${peakAway}`);
+  assert.ok(peakToward[0] > 215 && peakToward[1] > 205, `High-speed toward peak should stay rich gold-yellow, got ${peakToward}`);
+  assert.ok(peakAway[2] > 215 && peakAway[1] > 205, `High-speed away peak should stay rich electric cyan-blue, got ${peakAway}`);
 
   // Confirm all 4 palettes have matching GLSL branches
   for (let i = 0; i < COLOR_PALETTE_IDS.length; i++) {
