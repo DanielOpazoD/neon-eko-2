@@ -5,6 +5,7 @@ import {
   IAS_MUSCULAR_CM,
   IAS_MUSCULAR_ANALYTIC_CM,
   iasThicknessFor,
+  iasThicknessSlope,
   iasBow,
   iasBowSlope,
   IAS_FOSSA_DESCENT_SHARE,
@@ -42,6 +43,7 @@ import {
   leftAtrialFreeSdf,
   RA_LA_MIN_CM,
 } from '../laGeometry';
+import { latticeNoise3 } from '@/core/noise';
 import { DESC_AORTA_X, DESC_AORTA_MAX_OUTER_R } from '../thoraxModel';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdEllipsoid, smax, smin } from '../sdf';
@@ -49,6 +51,9 @@ import { ROOT_EXCURSION } from '../heartFrame';
 import { mitralOutlineSdf } from '../mitralValve';
 import { rvFloorZ, rvRadii } from '../rv';
 import { skirtOffsetAt, skirtWarpScale } from '../valveSkirt';
+import { setSurfaceNormal, Surface } from './surfaceGradient';
+import { rootCoordinates } from './root';
+import { lvWallFields } from './leftVentricle';
 import { setSample, type ClassifyCtx } from './context';
 import { AORTIC_ROOT_WALL_CM } from '../aorticValve';
 import { pulmonaryVeinCourseX, pulmonaryVeinCourseY } from '../pulmonaryVeins';
@@ -58,7 +63,7 @@ import {
   LAA_WALL_CM,
   RA_WALL_ANALYTIC_CM,
   RA_WALL_CM,
-} from './pericardium';
+} from '../laGeometry';
 import {
   LAA_OSTIUM_BLEND_CM,
   LAA_OSTIUM_WALL_CUTOFF_CM,
@@ -193,6 +198,26 @@ function raWallMaterial(c: ClassifyCtx, freeX: number, radiusScale: number, top:
  * venae cavae with the hepatic vein, and the coronary sinus. True when the point is one of them.
  */
 export function classifyAtria(c: ClassifyCtx): boolean {
+  c.atrialFace = Surface.Sample;
+  const hit = atrialFields(c, Surface.Sample);
+  if (hit && c.atrialFace !== Surface.Sample) setSurfaceNormal(c, atrialDistance, c.atrialFace);
+  return hit;
+}
+
+function atrialDistance(q: ClassifyCtx, face: number): number {
+  rootCoordinates(q);
+  lvWallFields(q);
+  atrialFields(q, face);
+  return q.out.sdf;
+}
+
+/**
+ * One geometry for classification, the sac and its local derivatives. For a
+ * gradient query stop as soon as the requested field exists, before any
+ * competing lumen, valve or opening can replace its distance.
+ */
+export function atrialFields(c: ClassifyCtx, face: number): boolean {
+  const query = Math.abs(face);
   const { m, hp, A, x, y, z, out } = c;
   const zAnn = hp.zAnn;
   const V = hp.valves;
@@ -251,6 +276,12 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   // the atrium's epicardium, for the pericardial sac: the outer face of the appendage's wall here, and of the body's below,
   // once its clips are known (decision 273)
   const laaWallT = m.atrialVolumeReference ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
+  if (query === Surface.LeftAppendage) {
+    const lob = 0.12 * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
+    const dApp = leftAppendageDistance(la, lr, czL, bo, lob, x, y, z, Boolean(m.atrialVolumeReference));
+    out.sdf = face < 0 ? -dApp : dApp - laaWallT;
+    return false;
+  }
   const dAppSmooth = leftAppendageDistance(la, lr, czL, bo, 0, x, y, z, Boolean(m.atrialVolumeReference));
   c.laEpi = dAppSmooth - laaWallT;
   // The corner between the septum and the annulus belongs to the atrium (decision 318)
@@ -538,7 +569,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   c.laCav = d;
   const nearRoot = atSinuses && rootOuter < LA_ROOT_NEAR_CM;
   const nearLaBody = nearLa || (nearRoot && x <= xFace && d < tIas + LA_TOUCH_CM);
-  if (d < 0 || (laaBlend > 0 && dLaApp < 0 && dAppSmooth >= 0)) {
+  if (!query && (d < 0 || (laaBlend > 0 && dLaApp < 0 && dAppSmooth >= 0))) {
     setSample(
       out,
       Tissue.Blood,
@@ -564,7 +595,14 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       : dLaBodyBase;
   const dLaWallRaw = antNeed > 0.05 ? Math.min(dLaWallBase, Math.max(0, dLaBody)) : dLaWallBase;
   const dLaWallSdf = !m.atrialVolumeReference && dLaWallRaw > 0 ? dLaWallRaw / gRoof : dLaWallRaw;
-  if (dLaWallSdf < laWallHere && x > xFace && leftAtrialMouthLumen(c, x, y, z, la, lr, bo, czL) >= 0) {
+  const dMedLaWall = !m.atrialVolumeReference && d > 0 ? d / gRoof : d;
+  if (query === Surface.Left || query === Surface.Medial) {
+    const depth = query === Surface.Left ? dLaWallSdf : dMedLaWall;
+    out.sdf = face < 0 ? -depth : depth - laWallHere;
+    return false;
+  }
+  if (!query && dLaWallSdf < laWallHere && x > xFace && leftAtrialMouthLumen(c, x, y, z, la, lr, bo, czL) >= 0) {
+    c.atrialFace = dLaWallSdf < laWallHere - dLaWallSdf ? -Surface.Left : Surface.Left;
     let lnx = (x - la.x) / lr.x;
     let lny = (y - la.y) / lr.y;
     let lnz = (z - czL) / rzL;
@@ -704,6 +742,11 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     c.rootT > -90 ? LAA_WALL_CM - rootOuter : -1e3,
   );
   c.raaEpi = dRaa - LAA_WALL_CM;
+  if (query === Surface.Column || query === Surface.RightAppendage) {
+    const depth = query === Surface.Column ? dColumn : dRaa;
+    out.sdf = face < 0 ? -depth : depth - (query === Surface.Column ? raWallHere : raaWallT);
+    return false;
+  }
   const dSvc = svcDistance(A, x, y, z);
   const dIvc = ivcDistance(A, hp.ivcWallCollapse, x, y, z, Boolean(m.atrialVolumeReference));
   // where the atrium borders the septal crest it takes the thickness the crest gave up (decision 223)
@@ -820,7 +863,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
   const iasLaAllowed = nearLaBody && (m.atrialVolumeReference || raNearForIas || nearRoot);
   const inSeptum = x <= xFace && x >= xFace - tIas && (iasLaAllowed || nearRaSept);
   const dRaWithRaa = m.atrialVolumeReference ? dR : smin(dR, dRaa, 0.22);
-  if ((dR < 0 || (!m.atrialVolumeReference && dRaWithRaa < 0 && dRaa >= 0 && c.laCav > raLaMin)) && !inSeptum) {
+  if (!query && (dR < 0 || (!m.atrialVolumeReference && dRaWithRaa < 0 && dRaa >= 0 && c.laCav > raLaMin)) && !inSeptum) {
     if (!m.atrialVolumeReference) {
       const dEust = eustachianValveDistance(A, A.ivcR * (1 - hp.ivcWallCollapse), x, y, z);
       if (dEust < 0) {
@@ -858,6 +901,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     if (dFlatRaWall < RA_WALL_CM) c.raBody = Math.min(c.raBody, dFlatRaWall);
     if (dFreeRaNoSleeve < RA_WALL_CM) c.raBody = Math.min(c.raBody, dFreeRaNoSleeve);
   }
+  if (query === Surface.Epicardium) return false;
   const flatRaWall =
     !m.atrialVolumeReference && z > zTopR - 0.45 && z < zBotR + raWallHere && dFlatRaWall < dFreeRaWall;
   const dRaWallBase = flatRaWall ? dFlatRaWall : dFreeRaWall;
@@ -865,6 +909,10 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     !m.atrialVolumeReference && dRaWallBase < raWallHere + 0.04 && dRaa >= 0
       ? Math.max(0, smin(dRaWallBase, dRaa, 0.22))
       : dRaWallBase;
+  if (query === Surface.Right) {
+    out.sdf = face < 0 ? -dRaWall : dRaWall - raWallHere;
+    return false;
+  }
   if (
     !inSeptum &&
     dRaWall < raWallHere &&
@@ -902,6 +950,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       );
       return true;
     }
+    c.atrialFace = dRaWall < raWallHere - dRaWall ? -Surface.Right : Surface.Right;
     const rnx = flatRaWall ? (dMedRa / medGrad > dCrossRa ? 1 : 0) : (x - ra.x) / rr.x;
     setSample(
       out,
@@ -947,6 +996,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       return true;
     }
     if (dColumn < raWallHere) {
+      c.atrialFace = dColumn < raWallHere - dColumn ? -Surface.Column : Surface.Column;
       setSample(
         out,
         Tissue.Myocardium,
@@ -984,6 +1034,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     return true;
   }
   if (dRaa < raaWallT) {
+    c.atrialFace = dRaa < raaWallT - dRaa ? -Surface.RightAppendage : Surface.RightAppendage;
     const nRaa = capsuleNormal(
       x,
       y,
@@ -1022,10 +1073,18 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       ((!m.atrialVolumeReference && x < xRaFace + 0.15) ||
         leftAtrialMouthLumen(c, x, y, z, la, lr, bo, czL) >= 0)
     ) {
+      // d = max(x - xFace, xFace - thickness - x). Only the right face
+      // includes the slope of the rim around the fossa.
+      const side = xFace - x <= x - xRaFace ? 1 : -1;
       let iny = 0,
         inz = 0;
       if (fo > 1e-4) {
-        const slope = iasBowSlope(fo, hp.state.contraction, iasBias) / fo;
+        const rim = side > 0 ? 0 : iasThicknessSlope(
+          fo,
+          m.atrialVolumeReference ? IAS_FOSSA_REF_CM : IAS_FOSSA_CM,
+          m.atrialVolumeReference ? IAS_MUSCULAR_CM : IAS_MUSCULAR_ANALYTIC_CM,
+        );
+        const slope = side * (iasBowSlope(fo, hp.state.contraction, iasBias) + rim) / fo;
         iny = slope * ((y - A.fossaY) / 0.36);
         inz = slope * ((z - A.fossaZ - IAS_FOSSA_DESCENT_SHARE * zAnn) / 0.49);
       }
@@ -1033,7 +1092,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
         out,
         Tissue.Myocardium,
         -Math.min(xFace - x, x - (xFace - tIas)),
-        1,
+        side,
         iny,
         inz,
         x + A.iasX - xIas,
@@ -1045,7 +1104,6 @@ export function classifyAtria(c: ClassifyCtx): boolean {
       return true;
     }
   }
-  const dMedLaWall = !m.atrialVolumeReference && d > 0 ? d / gRoof : d;
   if (
     !m.atrialVolumeReference &&
     dMedLaWall < laWallHere &&
@@ -1053,6 +1111,7 @@ export function classifyAtria(c: ClassifyCtx): boolean {
     dCs >= 0 &&
     leftAtrialMouthLumen(c, x, y, z, la, lr, bo, czL) >= 0
   ) {
+    c.atrialFace = dMedLaWall < laWallHere - dMedLaWall ? -Surface.Medial : Surface.Medial;
     setSample(
       out,
       Tissue.Myocardium,

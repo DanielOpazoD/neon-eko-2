@@ -14,10 +14,10 @@ import {
   CLUTTER_HAZE_THI_LOSS,
   DIAPHRAGM_DIFFUSE_SCALE,
   DIAPHRAGM_SPECULAR,
-  IAS_GRAZING_FLOOR,
-  IAS_WALL_OBLIQUE,
+  IAS_RMS_CM,
+  IAS_DIFFUSE_FLOOR,
   MITRAL_SOFT_ANNULUS_CALC_THRESHOLD,
-  RA_WALL_OBLIQUE,
+  ATRIAL_DIFFUSE_FLOOR,
   softMitralAnnulusShare,
 } from './acoustic/acoustics';
 import { calcificShadowControl, median } from './calcificShadowControl.testSupport';
@@ -68,9 +68,9 @@ describe('R109 Wave 14 · Vivid E95 THI B-Mode Acoustic Physics & Specular Reali
     assert.equal(CLUTTER_HAZE_THI_LOSS, 0.72);
     assert.equal(DIAPHRAGM_DIFFUSE_SCALE, 0.62);
     assert.equal(DIAPHRAGM_SPECULAR, 0.38);
-    assert.equal(IAS_WALL_OBLIQUE, 0.45);
-    assert.equal(IAS_GRAZING_FLOOR, 0.78);
-    assert.equal(RA_WALL_OBLIQUE, 2.25);
+    assert.equal(IAS_DIFFUSE_FLOOR, 0.44);
+    assert.equal(IAS_RMS_CM, 0.0008);
+    assert.equal(ATRIAL_DIFFUSE_FLOOR, 0.92);
 
     // Decoupled softMitralAnnulusShare keeps mild AS basal calcification (0.30) smoothly blended
     assert.ok(softMitralAnnulusShare(0.3) > 0.2 && softMitralAnnulusShare(0.3) < 0.3);
@@ -85,7 +85,7 @@ describe('R109 Wave 14 · Vivid E95 THI B-Mode Acoustic Physics & Specular Reali
     assert.equal(slice.ui.neuralRealism, false);
 
     // Exact GLSL constant & formula parity
-    assert.equal(ACOUSTIC_GLSL_CONSTANTS.IAS_GRAZING_FLOOR, IAS_GRAZING_FLOOR);
+    assert.equal(ACOUSTIC_GLSL_CONSTANTS.IAS_RMS_CM, IAS_RMS_CM);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.CALCIUM_ATTEN_THRESHOLD, CALCIUM_ATTEN_THRESHOLD);
     assert.equal(
       ACOUSTIC_GLSL_CONSTANTS.MITRAL_SOFT_ANNULUS_CALC_THRESHOLD,
@@ -94,10 +94,9 @@ describe('R109 Wave 14 · Vivid E95 THI B-Mode Acoustic Physics & Specular Reali
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.CLUTTER_HAZE_THI_LOSS, CLUTTER_HAZE_THI_LOSS);
     assert.match(GLSL_GENERATED, /MITRAL_SOFT_ANNULUS_CALC_THRESHOLD/);
     for (const src of [GLSL_PASS_A_MAIN, GLSL_PASS_A_SIDE_MAIN]) {
-      assert.match(
-        src,
-        /sigma \*= IAS_GRAZING_FLOOR \+ \(1\.0 - IAS_GRAZING_FLOOR\) \* \(1\.0 - grazing \* grazing\);/,
-      );
+      assert.match(src, /sigma \*= atrialDiffuseGain\(isLaaWall \? S_LAA : structure, incidence\);/);
+      assert.match(src, /RX_K_CM \* wallRoughnessCm\(tissue, structure\)/);
+      assert.doesNotMatch(src, /(?:IAS|LA|RA)_WALL_OBLIQUE/);
     }
   });
 

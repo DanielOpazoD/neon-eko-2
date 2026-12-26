@@ -543,7 +543,13 @@ export const ANTERIOR_CORRIDOR_FAT_BOOST_CM = 0.65;
 export const DIAPHRAGM_THICKNESS_CM = 0.25;
 export const DIAPHRAGM_CONTACT_BAND_CM = [1.05, 1.2] as const;
 export const DIAPHRAGM_CONTACT_Z_CM = [-8.5, -7.5] as const;
-export const DIAPHRAGM_GRAD_STEP_CM = 0.1;
+export const DIAPHRAGM_GRAD_STEP_CM = 0.003;
+
+export function contactSlope(a: number, b: number, x: number): number {
+  if (x <= a || x >= b) return 0;
+  const t = (x - a) / (b - a);
+  return 6 * t * (1 - t) / (b - a);
+}
 /**
  * Gastric gas pocket posterior to the left liver lobe. A bounded ovoid in torso
  * coordinates gives a curved air interface independent of chest-wall depth.
@@ -662,6 +668,7 @@ export function classifyThorax(
   heartDistCm = 0,
   daScale = 1,
   recess = 0,
+  contactGradient?: (out: TissueSample) => void,
 ): boolean {
   const zs = skinZ(t, x, y);
   const depth = zs - z; // depth below skin along z
@@ -816,10 +823,25 @@ export function classifyThorax(
       out.sdf = fibrous ? -Math.min(dSurf, DIAPHRAGM_THICKNESS_CM - dSurf) : -1;
       if (fibrous) {
         const h = DIAPHRAGM_GRAD_STEP_CM;
-        const nx = -(diaphragmY(t, x + h, z) - yDome);
-        const ny = h;
-        const nz = -(diaphragmY(t, x, z + h) - yDome);
-        const inv = 1 / Math.hypot(nx, ny, nz);
+        // -∇dDome, then -∇(heartDist + thickness · (1 - contact))
+        // where the pericardial surface wins the minimum.
+        let nx = (-(diaphragmY(t, x + h, z) - yDome) + (diaphragmY(t, x - h, z) - yDome)) / (2 * h);
+        let ny = 1;
+        let nz = (-(diaphragmY(t, x, z + h) - yDome) + (diaphragmY(t, x, z - h) - yDome)) / (2 * h);
+        if (dSurf < dDome && contactGradient) {
+          contactGradient(out);
+          const wd = DIAPHRAGM_THICKNESS_CM * smoothstep(...DIAPHRAGM_CONTACT_Z_CM, z)
+            * contactSlope(...DIAPHRAGM_CONTACT_BAND_CM, dDome);
+          const wz = DIAPHRAGM_THICKNESS_CM * (1 - smoothstep(...DIAPHRAGM_CONTACT_BAND_CM, dDome))
+            * contactSlope(...DIAPHRAGM_CONTACT_Z_CM, z);
+          if (out.nx * out.nx + out.ny * out.ny + out.nz * out.nz > 1e-10) {
+            nx = wd * nx - out.nx;
+            ny = wd * ny - out.ny;
+            nz = wd * nz + wz - out.nz;
+          }
+        }
+        const length = Math.hypot(nx, ny, nz);
+        const inv = (dSurf < DIAPHRAGM_THICKNESS_CM - dSurf ? 1 : -1) / (length || 1);
         out.nx = nx * inv;
         out.ny = ny * inv;
         out.nz = nz * inv;
@@ -840,7 +862,8 @@ export function classifyThorax(
     const r = DESC_AORTA_R * daScale;
     const dx = x - DESC_AORTA_X,
       dz = z - DESC_AORTA_Z - t.columnShiftCm;
-    const d = Math.sqrt(dx * dx + dz * dz) - r;
+    const rho = Math.sqrt(dx * dx + dz * dz);
+    const d = rho - r;
     if (d < 0) {
       out.tissue = Tissue.Blood;
       out.structure = Structure.DescendingAorta;
@@ -853,8 +876,10 @@ export function classifyThorax(
       out.tissue = Tissue.VesselWall;
       out.structure = Structure.DescendingAorta;
       out.sdf = -Math.min(d, DESC_AORTA_WALL - d);
-      out.nx = dx / r;
-      out.nz = dz / r;
+      const inv = (d < DESC_AORTA_WALL - d ? -1 : 1) / rho;
+      out.nx = dx * inv;
+      out.ny = 0;
+      out.nz = dz * inv;
       return true;
     }
   }

@@ -1,9 +1,10 @@
+import { Surface } from './surfaceGradient';
 import { LA_POSTERIOR_FLOOR_DROP_CM, LA_POSTERIOR_RATIO } from '../laGeometry';
 import { Structure, Tissue, type TissueSample } from '../tissue';
 import { sdCapsule, sdRoundCone, smax, smin } from '../sdf';
 import { latticeNoise3 } from '@/core/noise';
 import { setSample, type ClassifyCtx } from './context';
-import { LA_WALL_ANALYTIC_CM, LA_WALL_CM, LAA_WALL_CM } from './pericardium';
+import { LA_WALL_ANALYTIC_CM, LA_WALL_CM, LAA_WALL_CM } from '../laGeometry';
 import { IVC_HEPATIC_SEGMENT_CM, type AnchorsCached } from '../anchors';
 import { PV_RADIUS, PV_WALL_CM, pulmonaryVeinSegment } from '../pulmonaryVeins';
 import {
@@ -568,6 +569,7 @@ export function classifyAtrialVessels(
         setSample(out, Tissue.Blood, dApp, nApp[0]!, nApp[1]!, nApp[2]!, x, y, z, 0, Structure.LaAppendage);
         return true;
       }
+      c.atrialFace = dApp < laaWallT - dApp ? -Surface.LeftAppendage : Surface.LeftAppendage;
       setSample(
         out,
         Tissue.Myocardium,
@@ -581,6 +583,7 @@ export function classifyAtrialVessels(
         0,
         Structure.LaWall,
       );
+      out.isLaaWall = true;
       return true;
     }
   }

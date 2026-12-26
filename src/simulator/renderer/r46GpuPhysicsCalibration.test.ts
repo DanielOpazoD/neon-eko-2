@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
-import { computeHeartPose } from '@/simulator/anatomy/heartModel';
+import { classifyHeart, computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { Structure, Tissue, TISSUE_PROPS } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
@@ -14,14 +14,14 @@ import {
   elevSideWeight,
   HETERO_DB_LV_MYO,
   HETERO_DB_MYO,
-  LA_WALL_OBLIQUE,
+  LA_DIFFUSE_RMS,
   MYO_CVIB_DB,
 } from './acoustic/acoustics';
 import { GLSL_PASS_A_MAIN, GLSL_PASS_A_SIDE_MAIN, GLSL_PASS_B_MAIN } from './gpu/glslPasses';
 import { applyConsole, createConsoleState } from './postprocess/consolePipeline';
 import { ProceduralSliceRenderer } from './procedural/sliceRenderer';
 import { scenePhysicsFor } from './scenePhysics';
-import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from './types';
+import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor, type Scene } from './types';
 
 function renderHighView(
   caseId: string,
@@ -67,12 +67,12 @@ function stats(vals: number[]) {
 }
 
 describe('R46 · GPU/CAMUS-calibrated B-mode physics & 3D COLE THI elevation parity', () => {
-  it('exports calibrated acoustic/console constants and mirrors LA_WALL_OBLIQUE + ventricular-only CVIB in GLSL', () => {
+  it('exports calibrated acoustic/console constants and mirrors LA_DIFFUSE_RMS + ventricular-only CVIB in GLSL', () => {
     assert.equal(TISSUE_PROPS[Tissue.Myocardium]!.reflect, 0.21);
     assert.equal(TISSUE_PROPS[Tissue.Myocardium]!.attenuation, 0.9);
     assert.equal(HETERO_DB_MYO, 6);
     assert.equal(HETERO_DB_LV_MYO, 8.4);
-    assert.equal(LA_WALL_OBLIQUE, 1.05);
+    assert.equal(LA_DIFFUSE_RMS, 1.6);
     assert.equal(ELEV_SIDE_WEIGHT_FUND, 0.25);
     assert.equal(ELEV_SIDE_WEIGHT_THI, 0.15);
     assert.equal(elevSideWeight(1), 0.15);
@@ -82,14 +82,14 @@ describe('R46 · GPU/CAMUS-calibrated B-mode physics & 3D COLE THI elevation par
     assert.equal(DEFAULT_ACQUISITION.gainDb, -3);
 
     // GLSL constant export & shader parity checks (central, side elevation, and Pass B)
-    assert.equal(ACOUSTIC_GLSL_CONSTANTS.LA_WALL_OBLIQUE, LA_WALL_OBLIQUE);
+    assert.equal(ACOUSTIC_GLSL_CONSTANTS.LA_DIFFUSE_RMS, LA_DIFFUSE_RMS);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.HETERO_DB_MYO, HETERO_DB_MYO);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.HETERO_DB_LV_MYO, HETERO_DB_LV_MYO);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.ELEV_SIDE_WEIGHT_THI, ELEV_SIDE_WEIGHT_THI);
     assert.equal(ACOUSTIC_GLSL_CONSTANTS.MYO_CVIB_DB, MYO_CVIB_DB);
     for (const src of [GLSL_PASS_A_MAIN, GLSL_PASS_A_SIDE_MAIN]) {
-      assert.match(src, /if\s*\(inHeart\s*&&\s*structure\s*==\s*S_LA_WALL\)/);
-      assert.match(src, /float\s+laBoost\s*=\s*uElevK\s*==\s*0\.0\s*\?\s*LA_WALL_OBLIQUE\s*\:\s*0\.0;/);
+      assert.match(src, /if \(inHeart && tissue == T_MYO && \(structure == S_RA_WALL \|\| structure == S_LA_WALL \|\| structure == S_IAS\)\)/);
+      assert.match(src, /sigma \*= atrialDiffuseGain\(isLaaWall \? S_LAA : structure, incidence\);/);
     }
     assert.match(GLSL_PASS_B_MAIN, /if\s*\(stId\s*!=\s*S_LA_WALL\s*&&\s*stId\s*!=\s*S_RA_WALL\s*&&\s*stId\s*!=\s*S_IAS\s*&&\s*stId\s*!=\s*S_PVEIN\)/);
   });
@@ -100,6 +100,10 @@ describe('R46 · GPU/CAMUS-calibrated B-mode physics & 3D COLE THI elevation par
     const c = loadCaseById('normal-excellent-window');
     const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
     const basePose = computeHeartPose(heart, cycleStateAt(tables, 0.0));
+    // The reservoir, septal bow and RV thickness also read state.contraction.
+    // Sample the actual ED anatomy in both arms to isolate ventricular CVIB.
+    const testHeartClassifier: Scene['testHeartClassifier'] = (x, y, z, sample) =>
+      classifyHeart(heart, basePose, x, y, z, sample);
     const bm = beamFrameFromPose(
       poseFromControl(thorax, canonicalControl(getViewTarget('a4c')!, heart, thorax)),
       1,
@@ -111,11 +115,13 @@ describe('R46 · GPU/CAMUS-calibrated B-mode physics & 3D COLE THI elevation par
     const renderAtContraction = (contraction: number) => {
       const frame = allocPolarFrame(spec);
       const hp = { ...basePose, state: { ...basePose.state, contraction } };
-      renderer.render({ heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq) }, bm, spec, 0.0, frame);
+      renderer.render({ heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq), testHeartClassifier }, bm, spec, 0.0, frame);
       return frame;
     };
     const f0 = renderAtContraction(0.0);
     const f1 = renderAtContraction(1.0);
+    assert.deepEqual(f0.structure, f1.structure);
+    assert.deepEqual(f0.transmission, f1.transmission);
 
     const meanAmp = (frame: ReturnType<typeof allocPolarFrame>, pred: (st: number) => boolean) => {
       const vals: number[] = [];

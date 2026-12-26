@@ -891,6 +891,11 @@ export function applyConsole(
       useRefPrev ? state.prevPreRef : null,
       settings.neuralStyle ?? 'vivid',
     );
+    // Keep the raw network and its recurrent input unchanged. This display
+    // composition is fused into the output write of R6 on WebGL2.
+    if (settings.harmonics) {
+      for (let i = 0; i < n; i++) tmp[i] = harmonicDetail(cur[i]!, tmp[i]!);
+    }
     // Preserve current pre-refiner buffer for the next consecutive frame BEFORE swapping `cur` with refined `tmp`.
     if (state.prevPreRef && state.prevPreRef.length === n) {
       state.prevPreRef.set(cur.subarray(0, n));
@@ -984,4 +989,15 @@ export function applyConsole(
   }
   state.gpuHistory = false;
   state.frameIndex++;
+}
+
+/**
+ * Preserve angular contrast in the midtones of the THI log image. The optional
+ * refiner predates harmonic formation and can lift a dim wall by >10 grey levels.
+ * Use a bounded blend in log space, independent of labels, case and view. This
+ * smooth window preserves the toe and shoulder of the display curve. Both inputs are in [0,1].
+ */
+export function harmonicDetail(physical: number, refined: number): number {
+  const mid = 4 * physical * (1 - physical);
+  return physical + (refined - physical) * (1 - 0.8 * mid * mid * mid);
 }

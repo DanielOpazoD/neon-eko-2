@@ -19,9 +19,9 @@ export { sliceHalfWidthCm };
  * imaging — followed by envelope detection. Speckle statistics (Rayleigh) and its anisotropic cell that
  * grows with depth emerge here instead of being painted with noise.
  *
- * Kernels have unit energy (Σw² = 1): incoherent scattering keeps its mean level for any kernel width,
- * while coherent interfaces spread with the kernel and gain with their lateral extent. Both renderers use
- * the same Float32 kernel table, so CPU and GPU agree to float precision.
+ * Each Gaussian weight integrates the pulse over a finite range or azimuth cell. The kernels have unit
+ * energy (Σw² = 1) for diffuse scattering. Before mixing, the coherent echo of a thin membrane is calibrated
+ * to unit mean axial peak and still gains with its lateral extent. Both renderers read the same Float32 table.
  */
 export const MAX_AXIAL_RADIUS = 4;
 /** Radius cap (lines) of the Gaussian main lobe, as before the side lobes (decision 155). */
@@ -168,17 +168,38 @@ export interface PsfKernels {
    * preventing coherent scatterer-phasor summation drift when `dr` or `r·dθ` falls below the scatterer cell.
    */
   speckleScale: Float32Array;
+  /** Inverse mean peak of an axially unresolved interface. Noise and measured kernels keep unity. */
+  coherentPeakScale?: number;
 }
 
-/** Unit-energy Gaussian taps for offsets −R..R written at `offset` (centre = offset + centre); returns R. */
+/**
+ * Φ(z) − ½, z ≥ 0. Integrating the normal density gives
+ * φ(z) (z + z³/3 + z⁵/15 + …). All terms are positive and the omitted tail at 8σ is < 7e−16.
+ * Evaluate once per shared cell boundary when building the CPU/WebGL2 kernel texture, never per pixel.
+ */
+function normalHalfMass(z: number): number {
+  if (z >= 8) return 0.5;
+  let term = z, sum = z;
+  for (let n = 3; term > sum * 1e-14; n += 2) {
+    term *= (z * z) / n;
+    sum += term;
+  }
+  return (sum * Math.exp(-0.5 * z * z)) / Math.sqrt(2 * Math.PI);
+}
+
+/** Unit-energy cell integrals Φ((j+½)/σ) − Φ((j−½)/σ), with σ in cells. */
 function gaussianTaps(sigma: number, maxRadius: number, out: Float32Array, centre: number): number {
-  const s = Math.max(0.3, sigma);
+  const s = Math.max(Number.EPSILON, sigma);
   const R = Math.min(maxRadius, Math.max(1, Math.ceil(3 * s)));
-  let e = 0;
-  for (let j = -R; j <= R; j++) {
-    const w = Math.exp(-(j * j) / (2 * s * s));
-    out[centre + j] = w;
-    e += w * w;
+  let left = normalHalfMass(0.5 / s);
+  out[centre] = 2 * left;
+  let e = out[centre]! ** 2;
+  for (let j = 1; j <= R; j++) {
+    const right = normalHalfMass((j + 0.5) / s);
+    const w = Math.max(0, right - left);
+    out[centre - j] = out[centre + j] = w;
+    e += 2 * w * w;
+    left = right;
   }
   const k = 1 / Math.sqrt(e);
   for (let j = -R; j <= R; j++) out[centre + j] = (out[centre + j] ?? 0) * k;
@@ -324,10 +345,15 @@ export function buildPsfKernels(
       speckleScale[si] = spec.elevationSamples >= 3 ? rawScale : Math.min(1, rawScale);
     }
   }
+  // The SDF tent deposits 1−u and u at adjacent samples. At a uniformly random offset the
+  // distance to the nearer sample is uniform in [0, ½]. Its expected peak is ¾ w₀ + ¼ w₁.
+  // Correct that scalar before adding the diffuse phasor. No gain on extended walls or tails.
+  const meanPeak = 0.75 * compact[axialRadius]! + 0.25 * compact[axialRadius + 1]!;
   return {
     key: psfKey(spec, frequencyMHz, harmonics, beamWidthBoost, sideLobeDb),
     axialRadius,
     axial: compact,
+    coherentPeakScale: Math.fround(1 / meanPeak),
     lateralRadius,
     lateral,
     speckleScale,

@@ -97,14 +97,13 @@ import {
   FIBROUS_CENTRE_DB,
   RIGHT_WALL_DIFFUSE,
   RIGHT_WALL_OBLIQUE,
-  RA_WALL_NORMAL_GAIN,
-  RA_WALL_OBLIQUE,
-  LA_WALL_OBLIQUE,
-  IAS_WALL_OBLIQUE,
-  IAS_GRAZING_FLOOR,
-  CT_SEPTAL_DIFFUSE_GAIN,
+  atrialDiffuseGain,
+  wallRoughnessCm,
   LEAFLET_DIFFUSE_FLOOR,
   PERI_DIFFUSE_FLOOR,
+  PERI_LAMINAR_GAIN,
+  DIAPHRAGM_LAMINAR_GAIN,
+  laminarDiffuseGain,
   pericardiumRegionalGain,
   GREAT_VESSEL_DIFFUSE_SCALE,
   GREAT_VESSEL_GRAZING_FLOOR,
@@ -153,6 +152,7 @@ import {
   ringdownMod,
   RINGDOWN_CM,
   focusingGain,
+  harmonicEchoGain,
   membraneWeight,
   coaptationWeight,
   cordAlignment,
@@ -165,11 +165,10 @@ import {
   SCATTER_FREQ,
   SCATTER_FREQ_RATIO,
   SPECULAR_GAIN,
-  SPECULAR_HARMONIC,
   SPEC_TAIL_DECAY_CM,
   SPEC_TAIL_GAIN,
   SPEC_TAIL_THRESHOLD,
-  interfaceEcho,
+  wallInterfaceEcho,
   interfaceTailSource,
   contactCoupling,
   TRANSMISSION_FLOOR,
@@ -390,7 +389,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         this.clutRe,
         this.clutIm,
         this.heartFlag,
-        kernels.speckleScale,
+        kernels,
         mineral,
       );
     }
@@ -432,6 +431,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       this.lungPlGain,
       this.lungRevGain,
       { fraction: mineral, doppler, frequencyMHz: scene.physics.frequencyMHz, fAtten: ctx.fAtten },
+      ctx.harm ? { frequencyMHz: scene.physics.frequencyMHz, direct: this.tmpIm } : undefined,
     );
     applyLungMarginPenumbra(
       ctx,
@@ -568,6 +568,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
 
     const { heart, physics } = scene;
     const { fAtten, harm, clutter, contact, fwdH, latH, nrmH, latA, latB, latC } = ctx;
+    const rxK = wavenumberRadPerCm(physics.frequencyMHz, harm);
     const incAxial = kFrame.incoherentAxial;
     const mPulse = line.bloodCells / BLOOD_DECORRELATION_CELLS;
     const drSpecValve = Math.max(ds, Math.min(kFrame.frameDr, 0.055));
@@ -891,18 +892,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
           reflection += softMitral * (MITRAL_ANNULUS_BLOOD_SPECULAR - reflection);
         }
       }
-      if (inHeart && s.structure === Structure.RaWall) {
-        const grazing = Math.max(0, 1 - nd * nd);
-        sigma *= RA_WALL_NORMAL_GAIN + RA_WALL_OBLIQUE * grazing;
-      } else if (inHeart && s.structure === Structure.LaWall) {
-        const grazing = Math.max(0, 1 - nd * nd);
-        const ctSeptal = s.ctSeptalWeight ? CT_SEPTAL_DIFFUSE_GAIN * s.ctSeptalWeight : 0;
-        const boost = Math.max(LA_WALL_OBLIQUE, ctSeptal);
-        sigma *= 1 + boost * grazing * grazing;
-      } else if (inHeart && s.structure === Structure.InteratrialSeptum) {
-        const incidence = nd * nd;
-        const grazing = Math.max(0, 1 - incidence);
-        sigma *= (IAS_GRAZING_FLOOR + (1 - IAS_GRAZING_FLOOR) * (1 - grazing * grazing)) * (1 + IAS_WALL_OBLIQUE * grazing * grazing);
+      if (inHeart && tissue === Tissue.Myocardium && (s.structure === Structure.RaWall || s.structure === Structure.LaWall ||
+          s.structure === Structure.InteratrialSeptum)) {
+        sigma *= atrialDiffuseGain(s.isLaaWall ? Structure.LaAppendage : s.structure, nd * nd);
       }
       if (inHeart && vascular) {
         const vesselInc = GREAT_VESSEL_GRAZING_FLOOR + (1 - GREAT_VESSEL_GRAZING_FLOOR) * (nd * nd);
@@ -923,10 +915,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
       }
       if (tissue === Tissue.Pericardium) {
         const periReg = pericardiumRegionalGain(s.mz, scene.heartPose.lengthNow, scene.heartPose.effusion, dhz);
-        sigma *= (PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * (nd * nd)) * periReg;
+        sigma *= laminarDiffuseGain(nd, PERI_DIFFUSE_FLOOR, PERI_LAMINAR_GAIN) * periReg;
         reflection *= periReg;
       } else if (!inHeart && s.structure === Structure.Diaphragm) {
-        sigma *= DIAPHRAGM_DIFFUSE_SCALE * (PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * (nd * nd));
+        sigma *= DIAPHRAGM_DIFFUSE_SCALE * laminarDiffuseGain(nd * nd, PERI_DIFFUSE_FLOOR, DIAPHRAGM_LAMINAR_GAIN);
         reflection = DIAPHRAGM_SPECULAR;
       } else if (inHeart && tissue === Tissue.Chordae) {
         sigma *= CHORD_DIFFUSE_FLOOR + (1 - CHORD_DIFFUSE_FLOOR) * (nd * nd);
@@ -1042,9 +1034,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
       }
       let specular = 0;
       if (reflection > 0) {
-        const sScale = reflection * interfaceGain * SPECULAR_GAIN * (harm ? SPECULAR_HARMONIC : 1);
+        const sScale = reflection * interfaceGain * SPECULAR_GAIN;
         const effDr = tissue === Tissue.Valve ? drSpecValve : ds;
-        specular = sScale * interfaceEcho(Math.abs(s.sdf), nd, effDr);
+        const kh = rxK * wallRoughnessCm(tissue, s.structure);
+        specular = sScale * wallInterfaceEcho(Math.abs(s.sdf), nd, effDr, kh);
       }
       if (tissue === Tissue.Valve) {
         const nn = inHeart
@@ -1166,6 +1159,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
       }
 
+      if (harm) trAmmEcho *= harmonicEchoGain(transmission / lineDrop, rBeam, ctx.spec.focusCm, physics.frequencyMHz);
       const parenchyma = tissue === Tissue.Myocardium || tissue === Tissue.Muscle;
       if (parenchyma) {
         const gScale = isLvMyo ? lvMyoGrainScale(myoIb) : 1;
@@ -1216,7 +1210,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           ? transducerRingdown(rBeam) *
             ringdownMod(harm ? 1 : 0, ctx.spec.lines > 1 ? (li / (ctx.spec.lines - 1)) * 2 - 1 : 0)
           : 0;
-      if (ringDown > 0) sRe += ringDown * kFrame.smooth * latCoh * trAmmEcho;
+      if (ringDown > 0) sRe += ringDown * kFrame.smooth * latCoh * transmission;
 
       re[si] = sRe;
       im[si] = sIm;
@@ -1282,7 +1276,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     clutRe: Float32Array | null = null,
     clutIm: Float32Array | null = null,
     heartFlag: Uint8Array | null = null,
-    speckleScale: Float32Array | null = null,
+    framePsf: PsfKernels | null = null,
     mineral: Float32Array | null = null,
   ): void {
     const {
@@ -1396,7 +1390,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
     const emitterRange = emitter.x * dhx + emitter.y * dhy + emitter.z * dhz;
     // Analytic myocardial z is relative to the apex.
     const materialZOrigin = heart.lv.lengthCm;
-    const wallPhasePerCm = 2 * wavenumberRadPerCm(ctx.scene.physics.frequencyMHz, harm);
+    const rxK = wavenumberRadPerCm(ctx.scene.physics.frequencyMHz, harm);
+    const wallPhasePerCm = 2 * rxK;
     let lastLvWall = -1, wallPhase = 0;
     const mix = { fixed: 1, re: 1, im: 0 };
     let clutterRe = 0, clutterIm = 0;
@@ -1558,22 +1553,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
           reflection += softMitral * (MITRAL_ANNULUS_BLOOD_SPECULAR - reflection);
         }
       }
-      if (cardiacB && q.structure === Structure.RaWall) {
+      if (cardiacB && q.tissue === Tissue.Myocardium && (q.structure === Structure.RaWall || q.structure === Structure.LaWall ||
+          q.structure === Structure.InteratrialSeptum)) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-        const grazing = Math.max(0, 1 - incidence);
-        sigma *= RA_WALL_NORMAL_GAIN + RA_WALL_OBLIQUE * grazing;
-      } else if (cardiacB && q.structure === Structure.LaWall) {
-        const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-        const grazing = Math.max(0, 1 - incidence);
-        const laOblique = centralPlane ? LA_WALL_OBLIQUE : 0;
-        const ctSeptal = q.ctSeptalWeight ? CT_SEPTAL_DIFFUSE_GAIN * q.ctSeptalWeight : 0;
-        const boost = Math.max(laOblique, ctSeptal);
-        if (boost > 0) sigma *= 1 + boost * grazing * grazing;
-      } else if (cardiacB && q.structure === Structure.InteratrialSeptum) {
-        const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-        const grazing = Math.max(0, 1 - incidence);
-        sigma *= IAS_GRAZING_FLOOR + (1 - IAS_GRAZING_FLOOR) * (1 - grazing * grazing);
-        if (centralPlane && IAS_WALL_OBLIQUE > 0) sigma *= 1 + IAS_WALL_OBLIQUE * grazing * grazing;
+        sigma *= atrialDiffuseGain(q.isLaaWall ? Structure.LaAppendage : q.structure, incidence);
       }
       if (cardiacB && vascular) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
@@ -1596,11 +1579,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
       if (q.tissue === Tissue.Pericardium) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
         const periReg = pericardiumRegionalGain(q.mz, ctx.scene.heartPose.lengthNow, ctx.scene.heartPose.effusion, dhz);
-        sigma *= (PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * incidence) * periReg;
+        sigma *= laminarDiffuseGain(Math.sqrt(incidence), PERI_DIFFUSE_FLOOR, PERI_LAMINAR_GAIN) * periReg;
         reflection *= periReg;
       } else if (!inH && q.structure === Structure.Diaphragm) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
-        sigma *= DIAPHRAGM_DIFFUSE_SCALE * (PERI_DIFFUSE_FLOOR + (1 - PERI_DIFFUSE_FLOOR) * incidence);
+        sigma *= DIAPHRAGM_DIFFUSE_SCALE * laminarDiffuseGain(incidence, PERI_DIFFUSE_FLOOR, DIAPHRAGM_LAMINAR_GAIN);
         reflection = DIAPHRAGM_SPECULAR;
       } else if (cardiacB && q.tissue === Tissue.Chordae) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
@@ -1728,13 +1711,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
       }
       let specular = 0;
       if (reflection > 0) {
-        const sScale = reflection * interfaceGain * SPECULAR_GAIN * (harm ? SPECULAR_HARMONIC : 1);
+        const sScale = reflection * interfaceGain * SPECULAR_GAIN;
         const absSdf = Math.abs(q.sdf);
+        const kh = rxK * wallRoughnessCm(q.tissue, q.structure);
         const effDr = lk && q.tissue === Tissue.Valve ? drSpecValve : dr;
-        const sp0 = sScale * interfaceEcho(absSdf, nd, effDr);
+        const sp0 = sScale * wallInterfaceEcho(absSdf, nd, effDr, kh);
         if (sc > 0) {
-          const spP = sScale * interfaceEcho(absSdf, ndP, effDr);
-          const spM = sScale * interfaceEcho(absSdf, ndM, effDr);
+          const spP = sScale * wallInterfaceEcho(absSdf, ndP, effDr, kh);
+          const spM = sScale * wallInterfaceEcho(absSdf, ndM, effDr, kh);
           specular = 0.5 * sp0 + 0.25 * spP + 0.25 * spM;
         } else {
           specular = sp0;
@@ -2194,6 +2178,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const fg = focusGain * steer;
       sigma *= fg;
       specular *= fg;
+      // coaptationWeight already integrates the leaflet over both in-plane pitches and elevation.
+      // Calibrate only the direct echo of membranes unresolved within the imaging plane.
+      const cellIntegrated = tissue === Tissue.Valve && (s.membraneCm ?? 0) > 0;
+      if (framePsf && membrane && !cellIntegrated) specular *= framePsf.coherentPeakScale ?? 1;
       let tailCoh = 0;
       if (!line) {
         const tail = tail0 * td1 + tail1 * td2 + tail2 * td3;
@@ -2229,7 +2217,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         lineTailCalc += caTail * lineCalcTailScale * 0.42;
       }
       // Per-depth grid-density speckle normalization in 2D frames (exact mirror of GLSL_PASS_B_MAIN uPsf .b)
-      if (!line && speckleScale) sigma *= speckleScale[si]!;
+      if (framePsf) sigma *= framePsf.speckleScale[si]!;
       // complex scatterer phasor of the central plane, anchored in tissue coordinates (moves with the tissue). Across the
       // plane its lattice cell is the slice thickness, as for an M-mode line (decision 99): at the scatterer cell (0.4 mm)
       // a probe tilt that moved the plane by 0.31 mm at 9 cm left the myocardial speckle with a correlation of 0.71, for a
@@ -2304,6 +2292,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           Math.max(trLineEcho, transmission) * effusionEnhanceCap(transmission, softRefM),
         );
       }
+      if (line && harm) trLineEcho *= harmonicEchoGain(transmission / lineDrop, r, focus, ctx.scene.physics.frequencyMHz);
       // point scatterers draw parenchyma's bright grains with their strong scatterers (decision 356);
       // liver relies on double-scale parenchymal heterogeneity instead of coherent polka-dot spikes
       if (grainTissue && !field) {
@@ -2403,9 +2392,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
         cz = r * SCATTER_FREQ;
       const ringDown = r < RINGDOWN_CM ? transducerRingdown(r) * ringdownScale : 0; // concentric near-field transducer ring-down
       if (line && lk) {
-        if (ringDown > 0) sRe += ringDown * lk.smooth * latCoh;
         // an M-mode line scales its echoes by its own transmission (no lateral neighbours), with clutter untouched
-        let outRe = sRe * trLineEcho;
+        let outRe = sRe * trLineEcho + ringDown * lk.smooth * latCoh * transmission;
         let outIm = sIm * trLineEcho;
         if (cm > 0) {
           const isBlood = tissue === Tissue.Blood;
@@ -2422,6 +2410,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
         re[idx] = outRe;
         im[idx] = outIm;
       } else {
+        // Ring-down originates in the transducer and has no tissue buildup.
+        if (harm) this.tmpIm[idx] = ringDown;
         // a frame's echoes are scaled by the beam's transmission in the beam march
         for (let k = 0; k < looks; k++) {
           const sx = LOOK_SHIFT[k]![0],
@@ -2464,7 +2454,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
                 1) *
               PHASOR_NORM;
           }
-          re[k * nFrame + idx] = sigma * zr + specular + grain + ringDown;
+          re[k * nFrame + idx] = sigma * zr + specular + grain + (harm ? 0 : ringDown);
           im[k * nFrame + idx] = sigma * zi;
           if (clutter > 0 && clutRe && clutIm) {
             if (cm > 0) sampleClutter(cx, cy, cz, sx, sy, sz);

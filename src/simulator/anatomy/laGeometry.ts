@@ -2,6 +2,15 @@ import { sdEllipsoid, smax } from './sdf';
 
 export const LA_POSTERIOR_RATIO = 0.72;
 
+export const LA_WALL_CM = 0.25;
+/** Physiological adult left atrial free wall thickness (cm) for analytic hearts (1.6 mm; Rodero CT keeps LA_WALL_CM). */
+export const LA_WALL_ANALYTIC_CM = 0.16;
+export const RA_WALL_CM = 0.22;
+/** Physiological adult right atrial free wall thickness (cm) for analytic hearts (1.6 mm; Rodero CT keeps RA_WALL_CM). */
+export const RA_WALL_ANALYTIC_CM = 0.16;
+export const LAA_WALL_CM = 0.18;
+
+
 /** Thickness (cm) of the muscular interatrial septum; the fossa thins it, shared with GLSL. */
 export const IAS_MUSCULAR_CM = 0.55;
 /** Physiological muscular IAS thickness (cm) for analytic hearts (2.8 mm muscular rim → 1.6 mm fossa ovalis). */
@@ -27,6 +36,12 @@ export function iasThicknessFor(fo: number, fossaCm: number, muscularCm: number)
     Math.max(0, (fo - IAS_FOSSA_EDGE_FROM) / (IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM)),
   );
   return fossaCm + (muscularCm - fossaCm) * t * t * (3 - 2 * t);
+}
+/** Slope of the right face's extra relief around the fossa, per unit elliptical radius. */
+export function iasThicknessSlope(fo: number, fossaCm: number, muscularCm: number): number {
+  const span = IAS_FOSSA_EDGE_TO - IAS_FOSSA_EDGE_FROM;
+  const t = Math.min(1, Math.max(0, (fo - IAS_FOSSA_EDGE_FROM) / span));
+  return (muscularCm - fossaCm) * 6 * t * (1 - t) / span;
 }
 export const IAS_FOSSA_CM = 0.16;
 /** Legacy thin fossa membrane preserved exclusively for `atrialVolumeReference` (Rodero CT fit). */

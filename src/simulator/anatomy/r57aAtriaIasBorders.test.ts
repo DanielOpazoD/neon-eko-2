@@ -4,7 +4,7 @@ import { loadCaseById } from '@/cases';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import {
   ACOUSTIC_GLSL_CONSTANTS,
-  IAS_WALL_OBLIQUE,
+  IAS_DIFFUSE_FLOOR,
 } from '@/simulator/renderer/acoustic/acoustics';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
@@ -78,7 +78,7 @@ describe('R57a · Atria, interatrial septum, great veins & borders fidelity', ()
   });
 
   it('seals RaWall over the posteromedial dFlatRa lobe in PSAX-AV and excludes RaWall/PV from LV CVIB', () => {
-    assert.equal(ACOUSTIC_GLSL_CONSTANTS.IAS_WALL_OBLIQUE, IAS_WALL_OBLIQUE);
+    assert.equal(ACOUSTIC_GLSL_CONSTANTS.IAS_DIFFUSE_FLOOR, IAS_DIFFUSE_FLOOR);
     for (const cid of ['normal-excellent-window', 'mitral-stenosis-severe', 'pulmonary-hypertension-rv'] as const) {
       const c = loadCaseById(cid);
       const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);

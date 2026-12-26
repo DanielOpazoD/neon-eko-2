@@ -17,7 +17,7 @@ import {
   elevSideWeightAt,
   HETERO_DB_LV_MYO,
   HETERO_DB_MYO,
-  LA_WALL_OBLIQUE,
+  LA_DIFFUSE_RMS,
   lvMyoHeteroDb,
   MYO_DISARRAY_IB_FULL,
   MYO_DISARRAY_IB_MIN,
@@ -77,7 +77,7 @@ describe('R47 · GPU Forensic B-mode Calibration (HOCM Non-Stacking, 3D COLE Dep
   it('keeps highlight soft-knee C1 monotonic with CAMUS specular headroom and preserves calibrated tissue/console anchors', () => {
     assert.equal(LOG_KNEE_START, 0.81);
     assert.equal(LOG_KNEE_SPAN, 0.41);
-    assert.equal(LA_WALL_OBLIQUE, 1.05);
+    assert.equal(LA_DIFFUSE_RMS, 1.6);
     assert.equal(TISSUE_PROPS[Tissue.Myocardium]!.attenuation, 0.9);
     assert.equal(DEFAULT_ACQUISITION.dynamicRangeDb, 70);
 
@@ -142,7 +142,7 @@ describe('R47 · GPU Forensic B-mode Calibration (HOCM Non-Stacking, 3D COLE Dep
     assert.ok(myoP50 - lvP50 >= 42, `Normal A4C ED myo-LV contrast=${myoP50 - lvP50} should be >= 42`);
     assert.ok(p99 >= 175 && p99 <= 245, `Normal A4C ED p99=${p99} should match CAMUS brightGreyP99 [175, 245]`);
 
-    // 2) Normal A2C ES: LA_WALL_OBLIQUE = 1.05 keeps grazing systolic LA wall clearly distinct over LA cavity
+    // 2) Normal A2C ES: The diffuse return keeps the systolic LA wall clearly distinct over LA cavity
     const a2cEs = render('normal-excellent-window', 'a2c', 0.36);
     const laWall: number[] = [];
     const laCav: number[] = [];

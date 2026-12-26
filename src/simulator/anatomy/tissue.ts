@@ -153,6 +153,8 @@ export interface TissueSample {
   transmural: number;
   /** Contribution of the native shared interatrial wall to the local diffuse return. */
   ctSeptalWeight?: number;
+  /** The lobulated appendage scatters as myocardium, while retaining its LA wall label. */
+  isLaaWall?: boolean;
   /** Physical thickness of a resolved membrane in cm, when known from its geometry. */
   membraneCm?: number;
   /**
@@ -255,6 +257,7 @@ export function makeSample(): TissueSample {
     extraReflect: 0,
     mineralFraction: 0,
     membraneCm: 0,
+    isLaaWall: false,
     structure: Structure.None,
     transmural: -1,
     segment: 0,

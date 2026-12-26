@@ -1,3 +1,4 @@
+import { Surface, SURFACE_STEP_CM } from '@/simulator/anatomy/classify/surfaceGradient';
 import {
   AORTIC_ARCH_SEGMENTS_END,
   AORTIC_ASCENDING_SEGMENTS,
@@ -591,5 +592,138 @@ float eustachianValveDistance(vec3 p, out vec3 nOut, out float membraneCm) {
   nOut = nrm;
   membraneCm = 2.0 * halfThick;
   return length(vec3(wNorm - arch, dLat, dEnd)) - halfThick;
+}
+
+// Four offsets of the active distance field, only on wall hits. Their signed
+// sum is proportional to the gradient; no neighbouring material is classified.
+const float SURFACE_STEP_CM = ${SURFACE_STEP_CM};
+const int FACE_LA = ${Surface.Left};
+const int FACE_MEDIAL = ${Surface.Medial};
+const int FACE_RA = ${Surface.Right};
+const int FACE_COLUMN = ${Surface.Column};
+const int FACE_RAA = ${Surface.RightAppendage};
+const int FACE_LAA = ${Surface.LeftAppendage};
+const int FACE_EPI = ${Surface.Epicardium};
+const int FACE_VENTRICLES = ${Surface.Ventricles};
+const int FACE_PAR = ${Surface.Parietal};
+vec3 stencilCorner(int i) {
+  float a = i < 2 ? 1.0 : -1.0, b = i == 0 || i == 2 ? 1.0 : -1.0;
+  return vec3(a, b, a * b);
+}
+vec3 surfaceUnit(vec3 g, vec3 fallback) {
+  float n = length(g);
+  return n > 1e-7 ? g / n : fallback;
+}
+// Use the same polynomial azimuth at all four offsets as on CPU. The central
+// geometry retains its native atan convention.
+vec3 rootProbe(vec3 p) {
+  vec3 ax = vec3(AV_AXX, AV_AXY, AV_AXZ);
+  vec3 d = p - vec3(AV_CX, AV_CY, AV_CZ + ZANN * ROOT_EXCURSION);
+  float t = dot(d, ax);
+  if (t <= -1.6 || t >= AO_ROOT_END) return vec3(-99.0, 0.0, 0.0);
+  vec3 q = d - ax * t - vec3(AV_BX, AV_BY, AV_BZ) * rootBend(t);
+  float phi = fastAtan2(dot(q, vec3(AV_E2X, AV_E2Y, AV_E2Z)), dot(q, vec3(AV_E1X, AV_E1Y, AV_E1Z)));
+  return vec3(t, length(q), rootRadiusAt(t, phi));
+}
+vec3 rootSurfaceNormal(vec3 p, float side, vec3 fallback) {
+  vec3 g = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    vec3 v = stencilCorner(i);
+    vec3 root = rootProbe(p + v * SURFACE_STEP_CM);
+    g += v * (side * (root.y - root.z));
+  }
+  return surfaceUnit(g, fallback);
+}
+
+// lvWallFields: smooth profile, regional offset, inflow and crest, before trabeculae.
+float lvWallFields(vec3 p, float az, vec3 root, out float levelFrac, out vec3 n0,
+                   out float motion, out float profileDist, out float dInflow,
+                   out float wallT, out float crestLoss, out float zHinge) {
+  float x = p.x, y = p.y, z = p.z, zAnn = ZANN;
+  levelFrac = clamp((z - zAnn) / max(LENGTH_NOW, 1.0), 0.0, 1.0);
+  float septalShift = septalShiftAt(SEPTAL_SHIFT, az, levelFrac);
+  float xs = x - septalShift;
+  float dProf = lvCavitySdf(xs, y, z, n0);
+  // regional wall motion, continuous across the segment borders (lvRegionalMotion, as on the CPU): an akinetic wall keeps
+  // its end-diastolic radius and thickness
+  motion = lvMotionAt(az, levelFrac);
+  float regional = regionalCavityOffset(az, levelFrac, motion);
+  float tFull = wallThicknessAt(az, levelFrac, motion);
+  // decision 223
+  wallT = tFull * septalCrestFactor(az, z - zAnn);
+  crestLoss = tFull - wallT;
+  // mitral inflow: cavity and wall are the smooth union of the profile with the narrowing annular outline
+  bool inRootTube = root.x > -1.6 && root.y < root.z + 0.2;
+  zHinge = mvHingeZ(p.xy);
+  dInflow = inRootTube ? 1e3 : mvOutlineSdf(p.xy) + 0.04 + mvInflowTaper(z - zHinge);
+  profileDist = dProf - regional;
+  return smin(profileDist, dInflow, 0.3);
+}
+vec3 lvEpicardialNormal(vec3 p, vec3 fallback) {
+  vec3 g = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    vec3 v = stencilCorner(i), q = p + v * SURFACE_STEP_CM, n0;
+    float frac, motion, profileDist, inflow, wallT, crestLoss, hinge;
+    float d = lvWallFields(q, fastAtan2(q.y, q.x), rootProbe(q), frac, n0, motion, profileDist, inflow, wallT, crestLoss, hinge);
+    g += v * (d - wallT);
+  }
+  return surfaceUnit(g, fallback);
+}
+
+float rvWallFields(vec3 p, float az, out vec3 rvc, out float tvOffRv, out float dRvU, out float dRvot, out vec3 rvotB) {
+  rvc = rvCrescent(p, az);
+  float dRv = rvc.x;
+  tvOffRv = tvOffsetAt(p.xy);
+  // decision 243: the inflow column inside the free wall below the hinges (rv.ts rvInflowSdf)
+  float dIn = max(tvInflowSdf(p), length(p.xy) - rvc.z - rvInflowSlack(p.z - (TVS_CZ + tvOffRv)));
+  dRvU = smin(dRv, dIn, 0.3);
+  float sc = CONTRACTION;
+  float sEff = rvRadialState(TVZ, RV_TAPSE, sc) * RV_RADIAL_SCALE;
+  float kB = rvOutflowScale(sc);
+  float cA = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : rvotContractionScale(sEff, RVOT_INWARD_A);
+  float cM = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : rvotContractionScale(sEff, RVOT_INWARD_M);
+  float kA = LA_FREE_WALL_CURVE < 0.5 ? kB : rvotContractionScale(sEff, RVOT_RADIAL_A);
+  float kM = LA_FREE_WALL_CURVE < 0.5 ? kB : rvotContractionScale(sEff, RVOT_RADIAL_M);
+  // the outflow tract and the pulmonary root move with the base; proximal/mid muscular infundibulum contracts inward with the RV free wall
+  vec3 rvotA = vec3(RVOT_AX * cA, RVOT_AY * cA, RVOT_AZ + PV_Z);
+  vec3 rvotM = vec3(RVOT_MX * cM, RVOT_MY * cM, RVOT_MZ + PV_Z);
+  rvotB = vec3(RVOT_BX, RVOT_BY, RVOT_BZ + PV_Z);
+  float dRvotA = sdRoundCone(p, rvotA, rvotM, RVOT_RA * kA, RVOT_RM * kM);
+  float dRvotB = sdRoundCone(p, rvotM, rvotB, RVOT_RM * kM, RVOT_R * kB);
+  dRvot = LA_FREE_WALL_CURVE < 0.5 ? min(dRvotA, dRvotB) : smin(dRvotA, dRvotB, 0.06);
+  return smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
+}
+vec3 rvSurfaceNormal(vec3 p, float side, vec3 fallback) {
+  vec3 g = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    vec3 v = stencilCorner(i), q = p + v * SURFACE_STEP_CM, rvc, rvotB;
+    float off, inflow, outflow;
+    float d = rvWallFields(q, fastAtan2(q.y, q.x), rvc, off, inflow, outflow, rvotB);
+    g += v * (side * d);
+  }
+  return surfaceUnit(g, fallback);
+}
+
+float rightAtrialEpi(float raSleeve, float raBody, float raaEpi, float raColumn) {
+  return min(min(min(raSleeve + mix(RA_WALL_CM, -RA_WALL_CM, LA_FREE_WALL_CURVE), raBody - RA_WALL_CM), raaEpi), raColumn - RA_WALL_CM);
+}
+float epicardialDistance(vec3 p, vec3 root, float dEllR, float wallT, float crestLoss, float zHinge,
+                         float dCavRv, float atria, float dPaEpi, float colDist, out float rawEpi) {
+  float z = p.z;
+  float dLvEpi = dEllR - wallT - crestLoss;
+  // decision 380: the ventricle's epicardium ends at its base, but around the root
+  float rootGap = root.x > -90.0 ? root.y - root.z : 1e3;
+  float dLvSac = smax(dLvEpi, min(zHinge - LV_SAC_ABOVE_HINGE_CM - z, rootGap - LV_SAC_ROOT_KEEP_CM), 0.2);
+  float fw = RV_FW;
+  // the outer face of the free wall as the RV block draws it now (pericardium.ts)
+  float dRvEpi = dCavRv - rvFreeWallNow(fw, CONTRACTION);
+  // the sac around the outflow tract and the trunk stays where the pericardium is anchored (decision 111)
+  vec3 rvotA = vec3(RVOT_AX, RVOT_AY, RVOT_AZ);
+  vec3 rvotB = vec3(RVOT_BX, RVOT_BY, RVOT_BZ);
+  float dRvotEpi = sdCapsule(p, rvotA, rvotB, RVOT_RA + fw);
+  // decision 387: the atrioventricular groove's blend narrows above the groove
+  float outBlend = LA_FREE_WALL_CURVE > 0.5 ? 0.5 : 0.8;
+  rawEpi = smin(smin(smin(dLvSac, dRvEpi, 0.8), atria, avGrooveBlend(zHinge - z)), smin(dRvotEpi, dPaEpi, outBlend), outBlend);
+  return smax(rawEpi, PERICARDIUM_CM - colDist, 0.2);
 }
 `;

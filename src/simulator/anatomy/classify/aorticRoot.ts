@@ -4,6 +4,14 @@ import { LA_CORNER_ANTERIOR_MARGIN_CM } from '../laGeometry';
 import { AORTIC_ROOT_WALL_CM } from '../aorticValve';
 import { setSample, type ClassifyCtx } from './context';
 
+import { setSurfaceNormal } from './surfaceGradient';
+import { rootCoordinates } from './root';
+
+function rootSurface(q: ClassifyCtx, side: number): number {
+  rootCoordinates(q);
+  return side * (q.rootRr - q.rootR);
+}
+
 /** Aortic root / LVOT (tube along avAxis) and the aorto-mitral curtain. True when the point is one of them. */
 export function classifyAorticRoot(c: ClassifyCtx): boolean {
   const { hp, x, y, z, out, rootT, rootRr, rootR, rootQx, rootQy, rootQz, inAnnularRegion } = c;
@@ -44,6 +52,7 @@ export function classifyAorticRoot(c: ClassifyCtx): boolean {
         0,
         Structure.AorticRoot,
       );
+      setSurfaceNormal(c, rootSurface, rr - R < R + wall - rr ? -1 : 1);
       return true;
     }
   }

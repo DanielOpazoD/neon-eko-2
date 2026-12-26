@@ -13,26 +13,23 @@ import {
 import { pulmonaryTrunkEpiDistance, trunkFrontDistance } from '../greatVessels';
 import { rvCrescent, rvInflowSdf } from '../rv';
 import { rootCoordinates } from './root';
-import { classifyLeftVentricle } from './leftVentricle';
-import { rvFreeWallNow } from './rightVentricle';
+import { atrialFields } from './atria';
+import { setSurfaceNormal, Surface } from './surfaceGradient';
+import { classifyLeftVentricle, lvWallFields } from './leftVentricle';
+import { rvFreeWallNow, rvWallFields } from './rightVentricle';
 import { leftAppendageDistance, rightAppendageLumen } from '../atrialAppendages';
 import type { AnchorsCached } from '../anchors';
 import type { HeartModel } from '../heartModel';
 import type { ChamberPose } from '../heartPose';
 
-/** Left atrial wall (cm) and the appendage's. */
+import { LA_WALL_ANALYTIC_CM, LAA_WALL_CM, RA_WALL_CM } from '../laGeometry';
+export { LA_WALL_CM, LA_WALL_ANALYTIC_CM, LAA_WALL_CM, RA_WALL_CM, RA_WALL_ANALYTIC_CM } from '../laGeometry';
+
 /**
  * The mediastinal fat in front of the pulmonary trunk that the lung does not cross (cm; decision 336), straight in front
  * of the trunk and less as the point turns to its sides.
  */
 export const PA_ANTERIOR_FAT_CM = 1.0;
-export const LA_WALL_CM = 0.25;
-/** Physiological adult left atrial free wall thickness (cm) for analytic hearts (1.6 mm; Rodero CT keeps LA_WALL_CM). */
-export const LA_WALL_ANALYTIC_CM = 0.16;
-export const RA_WALL_CM = 0.22;
-/** Physiological adult right atrial free wall thickness (cm) for analytic hearts (1.6 mm; Rodero CT keeps RA_WALL_CM). */
-export const RA_WALL_ANALYTIC_CM = 0.16;
-export const LAA_WALL_CM = 0.18;
 /** Thickness (cm) of the pericardium the sac draws outside the epicardium. */
 export const PERICARDIUM_CM = 0.12;
 /**
@@ -466,9 +463,23 @@ export function parietalSacDistance(sac: ParietalSac, x: number, y: number, z: n
   return (rad - R) / Math.sqrt(1 + Math.min(9, sa * sa + sp * sp));
 }
 
-/** Pericardium & effusion: the outer envelope of all epicardial surfaces. True when the point is in the sac. */
-export function classifyPericardium(c: ClassifyCtx): boolean {
-  const { m, hp, A, x, y, z, out, dEllR, wallT, nx0, ny0, nz0, rvSdf, raSleeve, raBody } = c;
+/** The posterior column and parietal sac are fixed before the cardiac swing. */
+function columnAt(c: ClassifyCtx): number {
+  const { colU: u, colAorta: a, colSpine: s, laPostN: n } = c.A;
+  return posteriorColumnDistance(
+    c.x + c.hp.swingX, c.y, c.z, u.x, u.y, u.z, a.x, a.y, a.z, s.x, s.y, s.z, n.x, n.y, n.z,
+  );
+}
+
+function rightAtrialEpi(c: ClassifyCtx): number {
+  return Math.min(
+    c.m.atrialVolumeReference ? c.raSleeve + RA_WALL_CM : c.raSleeve - RA_WALL_CM,
+    c.raBody - RA_WALL_CM, c.raaEpi, c.raColumn - RA_WALL_CM,
+  );
+}
+
+function epicardialDistance(c: ClassifyCtx, atria: number, dPaEpi: number): number {
+  const { m, hp, A, x, y, z, dEllR, wallT, rvSdf } = c;
   // the epicardium is the outer face of the wall shell; the sac keeps the septum's full thickness where its crest narrows
   // (decision 223), so no hole opens between the root, the crest and the atrium
   const dLvEpi = dEllR - wallT - c.crestLoss;
@@ -489,31 +500,49 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
   // lung or the fluid. None do now.
   const fw = m.anatomy.rv.freeWallThicknessCm;
   const dRvEpi = rvSdf[0]! - rvFreeWallNow(fw, hp.state.contraction); // the RV block's cavity, computed just before
-  // the atrium's own outer face (decision 273): a fixed ellipsoid 0.25 cm over its largest size, it left up to 1.7 cm of
-  // fat behind the posterior wall, where the cavity is flattened and, at end-diastole, smaller
-  const dLaEpi = c.laEpi;
-  // the right atrium's outer face is its own wall's (decision 378), as the left's is: the anchor ellipsoid 0.22 cm over its
-  // largest size laid 8-10 cm³ of fat over its free walls, a layer 4 mm thick at the median and up to 1.6 cm, that the
-  // subcostal view showed as a band around the atrium
-  const dRaEpi = Math.min(
-    m.atrialVolumeReference ? raSleeve + RA_WALL_CM : raSleeve - RA_WALL_CM, // the lengthened atrium over the vacated base (decision 133)
-    raBody - RA_WALL_CM, // the outer face of its body's wall, with the lateral wall over the tricuspid hinge (decision 367)
-    c.raaEpi, // and its appendage (decision 323)
-    c.raColumn - RA_WALL_CM, // and the vestibule's column over the ring (decision 379)
-  );
   const dRvotEpi = rvotEpiDistance(A, fw, x, y, z);
-  const dPaEpi = pulmonaryTrunkEpiDistance(A, x, y, z);
   // the cardiac silhouette is the smooth union of the epicardial surfaces: the grooves between chambers and
   // the space between outflow and root are filled with epicardial fat, and one pericardium wraps the whole heart
   // the sac lies against the descending aorta, esophagus and vertebral body and does not run into them (decision 273)
   const outBlend = m.atrialVolumeReference ? 0.8 : 0.5;
   const rawEpi = smin(
-    smin(smin(dLvSac, dRvEpi, 0.8), smin(dLaEpi, dRaEpi, 0.8), avGrooveBlend(c.zHinge - z)),
+    smin(smin(dLvSac, dRvEpi, 0.8), atria, avGrooveBlend(c.zHinge - z)),
     smin(dRvotEpi, dPaEpi, outBlend),
     outBlend,
   );
   c.rawEpi = rawEpi;
-  const dEpi = smax(rawEpi, PERICARDIUM_CM - c.colDist, 0.2);
+  return smax(rawEpi, PERICARDIUM_CM - c.colDist, 0.2);
+}
+
+export function sacSurface(q: ClassifyCtx, face: number): number {
+  const surface = Math.abs(face);
+  q.colDist = columnAt(q);
+  if (surface === Surface.Parietal) {
+    const sac = q.A.parietal!;
+    const d = parietalSacDistance(sac, q.x + q.hp.swingX, q.y, q.z);
+    return Math.sign(face) * parietalSdf(d, q.colDist);
+  }
+  rootCoordinates(q);
+  lvWallFields(q);
+  rvWallFields(q);
+  let atria = 1e3;
+  if (surface === Surface.Epicardium) {
+    atrialFields(q, Surface.Epicardium);
+    atria = smin(q.laEpi, rightAtrialEpi(q), 0.8);
+  }
+  const pa = pulmonaryTrunkEpiDistance(q.A, q.x, q.y, q.z);
+  return Math.sign(face) * epicardialDistance(q, atria, pa);
+}
+
+/** Pericardium & effusion: the outer envelope of all epicardial surfaces. True when the point is in the sac. */
+export function classifyPericardium(c: ClassifyCtx): boolean {
+  const { m, hp, A, x, y, z, out, nx0, ny0, nz0 } = c;
+  const dPaEpi = pulmonaryTrunkEpiDistance(A, x, y, z);
+  const atria = smin(c.laEpi, rightAtrialEpi(c), 0.8);
+  const dEpi = epicardialDistance(c, atria, dPaEpi);
+  // Beyond the support of the smooth minimum the atria cannot affect its
+  // derivative. The extra margin covers the finite stencil at the boundary.
+  const surface = atria - c.rawEpi > AV_GROOVE_BLEND_CM + 0.1 ? Surface.Ventricles : Surface.Epicardium;
   // the parietal layer over an effusion is the fixed sac (ParietalSac), read at the point before the tamponade swing: the
   // heart beats and swings inside it, including over the oblique sinus where the still sac clears all cycle extremes.
   const sac = A.parietal;
@@ -539,6 +568,7 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
       0,
       Structure.Pericardium,
     );
+    setSurfaceNormal(c, sacSurface, dEpi < PERICARDIUM_CM - dEpi ? -surface : surface);
     return true;
   }
   if (par < 0) {
@@ -562,6 +592,7 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
       out, Tissue.Pericardium, -Math.min(par, PERICARDIUM_CM - par),
       nx0, ny0, nz0, x0, y, z, 0, Structure.Pericardium,
     );
+    setSurfaceNormal(c, sacSurface, par < PERICARDIUM_CM - par ? -Surface.Parietal : Surface.Parietal);
     return true;
   }
   // outside the sac: how far beyond the parietal pericardium, or beyond the wall of the ascending aorta, which leaves

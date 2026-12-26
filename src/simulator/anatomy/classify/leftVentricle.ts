@@ -1,3 +1,5 @@
+import { setSurfaceNormal } from './surfaceGradient';
+import { rootCoordinates } from './root';
 import { Structure, Tissue } from '../tissue';
 import { sdRoundCone, smax, smin } from '../sdf';
 import { lvCavitySdf } from '../lvShape';
@@ -23,15 +25,10 @@ export const LV_TWIST_REF_RADIAL_STRAIN = 0.33;
 /** Organic mural shoulder fillet (cm) blending analytic papillary muscles into the LV endocardium. */
 export const PAP_MURAL_FILLET_CM = 0.2;
 
-/**
- * LV cavity, papillary muscles, wall and the annular-plane blood. Writes az, levelFrac, the cavity normal, dEllR,
- * wallT and inAnnularRegion for the blocks after it. True when the point is one of these.
- */
-export function classifyLeftVentricle(c: ClassifyCtx): boolean {
-  const { m, hp, A, x, y, z, out, rootT, rootRr, rootR, inRootLumen, inOutflowLumen } = c;
-  const lv = m.lv;
-  const zAnn = hp.zAnn;
-  const V = hp.valves;
+/** Smooth LV surface only. Does not sample trabeculae, papillary muscles or labels. */
+export function lvWallFields(c: ClassifyCtx): void {
+  const { m, hp, x, y, z, rootT, rootRr, rootR } = c;
+  const lv = m.lv, zAnn = hp.zAnn, V = hp.valves;
   // local wall thickness by azimuth (septal thicker if IVS > PW) & level, regional motion across the segments
   const az = fastAtan2(y, x);
   const levelFrac = Math.min(1, Math.max(0, (z - zAnn) / Math.max(hp.lengthNow, 1)));
@@ -50,13 +47,59 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
   c.nx0 = nx0;
   c.ny0 = ny0;
   c.nz0 = nz0;
-  // segment of the tissue here (decision 152)
-  const segCode = lvSegmentCode(az, levelFrac, A.rvAzA, A.rvAzP);
   // Regional wall motion, continuous across the segment borders: the share of the normal excursion the wall makes here
   // (1 when the case has no regional abnormality). An akinetic wall keeps its end-diastolic radius → the local cavity SDF
   // is shifted outward by the excursion it withholds, and the wall keeps its end-diastolic thickness (wallThicknessAt).
   const motion = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, az, levelFrac) : 1;
   const regional = regionalCavityOffset(lv, hp.rMax, az, levelFrac, motion);
+  const tFull = wallThicknessAt(m, hp.thickK, az, levelFrac, motion);
+  // the septum narrows under the membranous septum (decision 223); the atrium and the ventricle take the space
+  const tNow = tFull * septalCrestFactor(az, z - zAnn);
+  c.crestLoss = tFull - tNow;
+
+  // Mitral inflow: the ventricle opens onto the whole annulus. The bullet profile is centred on the long axis and the
+  // annulus 0.9 cm behind it, so the posterior and commissural hinges used to lie 0.2-0.8 cm (diastole) and up to
+  // 1.2 cm (systole) inside the wall: the posterior leaflet grew out of myocardium and its insertion was lost. The
+  // cavity and the wall around it are the smooth union of the profile with the annular outline, which narrows apically
+  // into the profile (inflowTaper); basal to the hinges the column is atrium. The outflow tract and root keep their own
+  // geometry.
+  const inRootTube = rootT > -1.6 && rootRr < rootR + 0.2;
+  const zHinge = mitralHingeZ(x, y, V.mitral);
+  c.zHinge = zHinge;
+  const dInflow = inRootTube ? 1e3 : mitralInflowSdf(x, y, z, V.mitral);
+  // these are read by the aortic root, atria and pericardium blocks even when this one classifies nothing
+  const wallT = tNow;
+  // the regional offset moves the profile, as in the cavity above, not the inflow column: offset after the union, it
+  // pushed the column out too, and at end-systole the akinetic basal inferior wall began 1-5 mm outside the blood, the
+  // gap between them filled by the epicardial fat of the blocks below
+  const dEllR = smin(dProf - regional, dInflow, 0.3);
+  c.wallT = wallT;
+  c.dEllR = dEllR;
+  c.lvMotion = motion;
+  c.lvInflow = dInflow;
+  c.lvProfile = dProf - regional;
+}
+
+function lvEpicardium(q: ClassifyCtx): number {
+  rootCoordinates(q);
+  lvWallFields(q);
+  return q.dEllR - q.wallT;
+}
+
+/**
+ * LV cavity, papillary muscles, wall and the annular-plane blood. Writes az, levelFrac, the cavity normal, dEllR,
+ * wallT and inAnnularRegion for the blocks after it. True when the point is one of these.
+ */
+export function classifyLeftVentricle(c: ClassifyCtx): boolean {
+  const { m, hp, A, x, y, z, out, rootT, rootRr, rootR, inRootLumen, inOutflowLumen } = c;
+  const lv = m.lv;
+  const zAnn = hp.zAnn;
+  const V = hp.valves;
+  lvWallFields(c);
+  const { az, levelFrac, nx0, ny0, nz0, zHinge, dEllR, wallT, lvMotion: motion } = c;
+  const inRootTube = rootT > -1.6 && rootRr < rootR + 0.2;
+  // segment of the tissue here (decision 152)
+  const segCode = lvSegmentCode(az, levelFrac, A.rvAzA, A.rvAzP);
   const rsc = hp.radialScale;
   const lsc = hp.longScale;
   // The wall's own radial scale: its endocardium is at that share of its end-diastolic radius, so its material
@@ -77,31 +120,8 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
       : 0;
   // Radial regional motion cannot displace the basal clipping plane into the atrium.
   // Apply deformation before intersecting the ventricular half-space (decision 291).
-  const dCavR = smax(dProf - regional + trab, zAnn - z, 0.6);
-  const tFull = wallThicknessAt(m, hp.thickK, az, levelFrac, motion);
-  // the septum narrows under the membranous septum (decision 223); the atrium and the ventricle take the space
-  const tNow = tFull * septalCrestFactor(az, z - zAnn);
-  c.crestLoss = tFull - tNow;
-
-  // Mitral inflow: the ventricle opens onto the whole annulus. The bullet profile is centred on the long axis and the
-  // annulus 0.9 cm behind it, so the posterior and commissural hinges used to lie 0.2-0.8 cm (diastole) and up to
-  // 1.2 cm (systole) inside the wall: the posterior leaflet grew out of myocardium and its insertion was lost. The
-  // cavity and the wall around it are the smooth union of the profile with the annular outline, which narrows apically
-  // into the profile (inflowTaper); basal to the hinges the column is atrium. The outflow tract and root keep their own
-  // geometry.
-  const inRootTube = rootT > -1.6 && rootRr < rootR + 0.2;
-  const zHinge = mitralHingeZ(x, y, V.mitral);
-  c.zHinge = zHinge;
-  const dInflow = inRootTube ? 1e3 : mitralInflowSdf(x, y, z, V.mitral);
-  const dLvBlood = smin(dCavR, dInflow, 0.3);
-  // these are read by the aortic root, atria and pericardium blocks even when this one classifies nothing
-  const wallT = tNow;
-  // the regional offset moves the profile, as in the cavity above, not the inflow column: offset after the union, it
-  // pushed the column out too, and at end-systole the akinetic basal inferior wall began 1-5 mm outside the blood, the
-  // gap between them filled by the epicardial fat of the blocks below
-  const dEllR = smin(dProf - regional, dInflow, 0.3);
-  c.wallT = wallT;
-  c.dEllR = dEllR;
+  const dCavR = smax(c.lvProfile + trab, zAnn - z, 0.6);
+  const dLvBlood = smin(dCavR, c.lvInflow, 0.3);
   c.inAnnularRegion = dEllR < 0 && z < zAnn && !inRootLumen;
   // Papillary muscles inside the cavity (smoothly filleted into the LV endocardium for organic mural shoulders)
   if (dLvBlood < 0) {
@@ -197,6 +217,7 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
     );
     // where across the wall the sample lies, for the fibre helix of the renderer (decision 144)
     out.transmural = Math.min(1, Math.max(0, dWall / wallT));
+    if (nearEpi) setSurfaceNormal(c, lvEpicardium, 0);
     out.segment = segCode;
     // chronic scar where the wall has lost its motion: full when akinetic, none above half the normal excursion
     out.scar = Math.min(1, Math.max(0, (0.5 - motion) / 0.4));

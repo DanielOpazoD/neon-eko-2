@@ -37,6 +37,14 @@ export interface ClassifyCtx {
   inOutflowLumen: boolean;
 
   // ---- left ventricle (leftVentricle.ts) ----
+  /** Intermediate distances shared by the central classifier and the local surface stencil. */
+  lvProfile: number;
+  lvMotion: number;
+  lvInflow: number;
+  rvBody: number;
+  rvInflow: number;
+  rvOutflow: number;
+  atrialFace: number;
   az: number;
   levelFrac: number;
   /** Normal of the cavity surface at the point (from lvCavitySdf). */
@@ -117,6 +125,13 @@ export const ctx: ClassifyCtx = {
   rootPhi: 0,
   inRootLumen: false,
   inOutflowLumen: false,
+  lvProfile: 0,
+  lvMotion: 1,
+  lvInflow: 0,
+  rvBody: 0,
+  rvInflow: 0,
+  rvOutflow: 0,
+  atrialFace: 0,
   az: 0,
   levelFrac: 0,
   nx0: 0,
@@ -173,6 +188,7 @@ export function setSample(
   out.membraneCm = 0;
   out.transmural = -1;
   out.ctSeptalWeight = 0;
+  out.isLaaWall = false;
   out.segment = 0;
   out.scar = 0;
   out.structure = structure;
