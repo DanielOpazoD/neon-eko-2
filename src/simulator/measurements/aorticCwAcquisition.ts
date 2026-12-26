@@ -17,6 +17,7 @@ import {
   type ProbeControl,
 } from '@/simulator/probe/pose';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
+import { focusMitralRegurgitation } from '@/simulator/windows/mitralRegurgitationFocus';
 import { chamberCineRun } from './acquisitionPose';
 import type { AutoDopplerTargetResult } from './autoDopplerTarget';
 import { outflowEjectionFrames } from './lvotPwAcquisition';
@@ -420,6 +421,205 @@ export function focusRvTdiCursor(
     }
   }
   return best ?? fallback;
+}
+
+/**
+ * Deterministic basal mitral annular TDI gate locator for `a4c` (septal or lateral): scans the
+ * exact 16-phase cardiac cycle so dilated/remodeled ventricles (e.g. HFrEF where the basal septum
+ * sits at ~12.5 cm rather than 10.9 cm) keep the TDI sample volume locked squarely inside basal
+ * myocardium across the entire beat with minimal Doppler angle and zero dropout.
+ */
+export function focusA4cTdiCursor(
+  scene: CineFrame['scene'],
+  tables: BeatTables,
+  control: ProbeControl,
+  side: 'septal' | 'lateral',
+): { cursorThetaRad: number; gateDepthCm: number } | undefined {
+  const { heart, thorax } = scene;
+  const hf = heart.frame;
+  const beam = beamFrameFromPose(poseFromControl(thorax, control));
+  const targetStruct = side === 'septal' ? Structure.LvWallSeptal : Structure.LvWallLateral;
+  const poses16 = Array.from({ length: 16 }, (_, k) =>
+    computeHeartPose(heart, cycleStateAt(tables, k / 16)),
+  );
+  const ePh = Math.min(0.92, (tables.timings.mitralOpenS + 0.85 * tables.timings.eAccelS) / tables.rrS);
+  const ePose = computeHeartPose(heart, cycleStateAt(tables, ePh));
+  const evalScene = { ...scene, heartPose: ePose };
+  const qSample = makeSample();
+  const thMin = side === 'septal' ? -0.28 : 0.08;
+  const thMax = side === 'septal' ? -0.04 : 0.36;
+  let bestScore = -Infinity;
+  let best: { cursorThetaRad: number; gateDepthCm: number } | undefined;
+  let fallbackScore = -Infinity;
+  let fallback: { cursorThetaRad: number; gateDepthCm: number } | undefined;
+  for (let th = thMin; th <= thMax; th += 0.015) {
+    const dir = add(scale(beam.forward, Math.cos(th)), scale(beam.lateral, Math.sin(th)));
+    const dhx = dir.x * hf.ex.x + dir.y * hf.ex.y + dir.z * hf.ex.z;
+    const dhy = dir.x * hf.ey.x + dir.y * hf.ey.y + dir.z * hf.ey.z;
+    const dhz = dir.x * hf.ez.x + dir.y * hf.ez.y + dir.z * hf.ez.z;
+    const acc = relativeEchoAmplitude(evalScene, beam.origin, dir, 1, 0.14, RAYLEIGH_REF_MHZ);
+    for (let r = 8.5; r <= 14.5; r += 0.2) {
+      const echo = acc(r);
+      if (echo < 0.4) continue;
+      let c16 = 0;
+      let centerMask = 0;
+      for (let pi = 0; pi < 16; pi++) {
+        const pt0 = torsoToHeart(hf, add(beam.origin, scale(dir, r)));
+        if (
+          classifyHeart(heart, poses16[pi]!, pt0.x, pt0.y, pt0.z, qSample) &&
+          qSample.structure === targetStruct &&
+          qSample.tissue === Tissue.Myocardium
+        ) {
+          c16++;
+          centerMask |= 1 << pi;
+        }
+      }
+      if (c16 < 5) continue;
+      let b16 = c16;
+      for (let pi = 0; pi < 16; pi++) {
+        if (centerMask & (1 << pi)) continue;
+        const hp = poses16[pi]!;
+        let hit = false;
+        for (let dr = -0.25; dr <= 0.251 && !hit; dr += 0.125) {
+          for (let du = -0.2; du <= 0.201 && !hit; du += 0.2) {
+            if (dr === 0 && du === 0) continue;
+            const pt = torsoToHeart(
+              hf,
+              add(add(beam.origin, scale(dir, r + dr)), scale(beam.lateral, du)),
+            );
+            if (
+              classifyHeart(heart, hp, pt.x, pt.y, pt.z, qSample) &&
+              qSample.structure === targetStruct &&
+              qSample.tissue === Tissue.Myocardium
+            ) {
+              hit = true;
+            }
+          }
+        }
+        if (hit) b16++;
+      }
+      if (b16 < 11) continue;
+      const ptE = torsoToHeart(hf, add(beam.origin, scale(dir, r)));
+      // Keep gate in the basal third near the mitral annulus (avoid mid-septal / mid-lateral tapering)
+      if (ptE.z > heart.lv.lengthCm * 0.38) continue;
+      const tv = sampleTissueVelocity(
+        heart,
+        tables,
+        ePh,
+        ptE.x,
+        ptE.y,
+        ptE.z,
+        targetStruct,
+        ePose.swingX,
+      );
+      const spd = Math.hypot(tv.vx, tv.vy, tv.vz);
+      if (spd < 0.015) continue;
+      const ax = Math.abs(tv.vx * dhx + tv.vy * dhy + tv.vz * dhz);
+      const ang = radToDeg(Math.acos(Math.min(1, ax / spd)));
+      // Strongly prioritize 15-16/16 full-cycle wall continuity alongside high basal e' velocity and <=18° alignment
+      const score =
+        b16 * 8.0 +
+        c16 * 3.0 +
+        ax * 220.0 -
+        Math.max(0, ang - 18.0) * 2.5 -
+        0.15 * ang +
+        echo * 3.0;
+      if (b16 >= 14 && c16 >= 10) {
+        if (score > bestScore) {
+          bestScore = score;
+          best = { cursorThetaRad: th, gateDepthCm: r };
+        }
+      } else if (score > fallbackScore) {
+        fallbackScore = score;
+        fallback = { cursorThetaRad: th, gateDepthCm: r };
+      }
+    }
+  }
+  return best ?? fallback;
+}
+
+/**
+ * Deterministic A4C mitral CW alignment for significant mitral regurgitation (`mrEroCm2 >= 0.2`):
+ * compares the canonical A4C plane against the MR-focused plane (`focusMitralRegurgitation`) across
+ * systolic phases and selects the unshadowed pose + CW ray maximizing axial systolic MR jet velocity.
+ * Prevents off-plane MR vena contractas (e.g. dilated HFrEF) from rendering as truncated low-velocity daggers.
+ */
+export function focusA4cMitralCw(
+  frame: CineFrame,
+  canonical: ProbeControl,
+): { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number } | undefined {
+  const { flow, tables, scene } = frame;
+  if (!(flow.mrEroCm2 >= 0.2)) return undefined;
+  const { heart, thorax } = scene;
+  const hf = heart.frame;
+  const es = tables.timings.ejectionStartS;
+  const ee = tables.timings.ejectionEndS;
+  const dur = Math.max(0.05, ee - es);
+  const phs = [
+    (es + 0.35 * dur) / tables.rrS,
+    (es + 0.55 * dur) / tables.rrS,
+    (es + 0.75 * dur) / tables.rrS,
+  ];
+  const poses = phs.map((ph) => computeHeartPose(heart, cycleStateAt(tables, ph, flow.flowPeaks)));
+  const candidates: ProbeControl[] = [
+    canonical,
+    focusMitralRegurgitation(canonical, heart, thorax, tables, flow),
+  ];
+  const s = makeSample();
+  const f = { vx: 0, vy: 0, vz: 0, present: 0, dispersion: 0 };
+  let bestScore = -Infinity;
+  let best: { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number } | undefined;
+  for (let ci = 0; ci < candidates.length; ci++) {
+    const ctrl = candidates[ci]!;
+    const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
+    for (let th = -0.10; th <= 0.101; th += 0.02) {
+      const dir = add(scale(beam.forward, Math.cos(th)), scale(beam.lateral, Math.sin(th)));
+      const dhx = dir.x * hf.ex.x + dir.y * hf.ex.y + dir.z * hf.ex.z;
+      const dhy = dir.x * hf.ey.x + dir.y * hf.ey.y + dir.z * hf.ey.z;
+      const dhz = dir.x * hf.ez.x + dir.y * hf.ez.y + dir.z * hf.ez.z;
+      const acc = relativeEchoAmplitude(
+        { ...scene, heartPose: poses[1]! },
+        beam.origin,
+        dir,
+        1,
+        0.16,
+        RAYLEIGH_REF_MHZ,
+        true,
+      );
+      let sumV = 0;
+      let peakV = 0;
+      let bestR = 10.5;
+      for (let pi = 0; pi < phs.length; pi++) {
+        const hp = poses[pi]!;
+        let mx = 0;
+        let mrR = 10.5;
+        for (let r = 8.0; r <= 15.5; r += 0.18) {
+          if (acc(r) < 0.35) continue;
+          const pt = torsoToHeart(hf, add(beam.origin, scale(dir, r)));
+          if (!classifyHeart(heart, hp, pt.x, pt.y, pt.z, s) || s.tissue !== Tissue.Blood) continue;
+          sampleFlow(flow, tables, hp, phs[pi]!, pt.x, pt.y, pt.z, f, s.structure);
+          if (!f.present) continue;
+          const away = f.vx * dhx + f.vy * dhy + f.vz * dhz;
+          if (away > mx) {
+            mx = away;
+            mrR = r;
+          }
+        }
+        sumV += mx;
+        if (mx > peakV) {
+          peakV = mx;
+          bestR = mrR;
+        }
+      }
+      // Small preference (+0.15 m/s) for canonical A4C when velocities are tied (e.g. eccentric MVP)
+      const score = sumV / phs.length + 0.35 * peakV + (ci === 0 ? 0.15 : 0);
+      if (peakV >= 2.0 && score > bestScore) {
+        bestScore = score;
+        best = { control: ctrl, cursorThetaRad: th, gateDepthCm: Math.min(13.5, Math.max(8.0, bestR)) };
+      }
+    }
+  }
+  return best;
 }
 
 /**

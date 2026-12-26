@@ -397,8 +397,8 @@ export function spectralDefaultForView(
       return { scaleMps: 1.0, baselineShiftMps: 0.3, wallFilterMps: 0.08, gainDb: 0 };
     }
     if (viewId === 'suprasternal-arch') {
-      // Descending aortic systole downward (-1.2 m/s) + AR diastolic reversal upward (+0.5 m/s).
-      return { scaleMps: 1.0, baselineShiftMps: -0.25, wallFilterMps: 0.08, gainDb: 0 };
+      // Descending aortic systole downward (-1.2 m/s) + AR diastolic reversal upward (+0.5 m/s) -> [+0.75, -1.45 m/s].
+      return { scaleMps: 1.1, baselineShiftMps: -0.35, wallFilterMps: 0.08, gainDb: 0 };
     }
     return SPECTRAL_MODE_DEFAULTS.pw;
   }
@@ -613,7 +613,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (
           s.trCwPreset &&
           isUntouchedPresetPose(
-            s.trCwPreset.alignedForTr ? s.trCwPreset.trAligned : s.trCwPreset.base,
+            s.trCwPreset.alignedForTr
+              ? s.trCwPreset.trAligned
+              : s.trCwPreset.alignedForMitral && s.trCwPreset.mitralCw
+                ? s.trCwPreset.mitralCw.control
+                : s.trCwPreset.base,
             activePoseForResolve,
           )
         ) {
@@ -797,6 +801,10 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const wantTr =
           tr.viewId === 'rv-focused' ||
           (tr.preferredValve ?? defaultA4cCwValveForCase(s.caseId)) === 'tricuspid';
+        const wantMitralAligned = !wantTr && Boolean(tr.mitralCw);
+        const half = Math.max(0, (s.settings.sectorDeg * Math.PI) / 360 - 0.04);
+        const clampTh = (th: number) => Math.max(-half, Math.min(half, th));
+        const clampDp = (r: number) => Math.max(2, Math.min(Math.max(2, s.settings.depthCm - 1), r));
         if (
           m === 'cw' &&
           s.modality !== 'cw' &&
@@ -809,38 +817,64 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           } else {
             out.probe = tr.trAligned;
           }
-          out.trCwPreset = { ...tr, alignedForTr: true };
-          const half = Math.max(0, (s.settings.sectorDeg * Math.PI) / 360 - 0.04);
+          out.trCwPreset = { ...tr, alignedForTr: true, alignedForMitral: false };
           trCwCursorOverride = {
-            cursorThetaRad: Math.max(-half, Math.min(half, tr.cursorThetaRad)),
-            gateDepthCm: Math.max(2, Math.min(Math.max(2, s.settings.depthCm - 1), tr.gateDepthCm)),
+            cursorThetaRad: clampTh(tr.cursorThetaRad),
+            gateDepthCm: clampDp(tr.gateDepthCm),
+          };
+        } else if (
+          m === 'cw' &&
+          s.modality !== 'cw' &&
+          wantMitralAligned &&
+          tr.mitralCw &&
+          !tr.alignedForMitral &&
+          isUntouchedPresetPose(tr.base, activePose)
+        ) {
+          if (s.presetAnim && s.presetAnim.viewId === tr.viewId) {
+            out.presetAnim = { ...s.presetAnim, to: tr.mitralCw.control };
+          } else {
+            out.probe = tr.mitralCw.control;
+          }
+          out.trCwPreset = { ...tr, alignedForTr: false, alignedForMitral: true };
+          trCwCursorOverride = {
+            cursorThetaRad: clampTh(tr.mitralCw.cursorThetaRad),
+            gateDepthCm: clampDp(tr.mitralCw.gateDepthCm),
           };
         } else if (
           m !== 'cw' &&
           s.modality === 'cw' &&
-          tr.alignedForTr &&
-          isUntouchedPresetPose(tr.trAligned, activePose)
+          ((tr.alignedForTr && isUntouchedPresetPose(tr.trAligned, activePose)) ||
+            (tr.alignedForMitral && tr.mitralCw && isUntouchedPresetPose(tr.mitralCw.control, activePose)))
         ) {
           if (s.presetAnim && s.presetAnim.viewId === tr.viewId) {
             out.presetAnim = { ...s.presetAnim, to: tr.base };
           } else {
             out.probe = tr.base;
           }
-          out.trCwPreset = { ...tr, alignedForTr: false };
+          out.trCwPreset = { ...tr, alignedForTr: false, alignedForMitral: false };
         }
       }
       let rvTdiCursorOverride: { cursorThetaRad: number; gateDepthCm: number } | null = null;
-      const rvTdiPreset = s.trCwPreset?.viewId === 'rv-focused' ? s.trCwPreset.rvTdi : undefined;
-      if (m === 'tdi' && s.modality !== 'tdi' && s.mode !== 'exam' && s.trCwPreset && rvTdiPreset) {
+      const tdiPreset =
+        s.trCwPreset?.viewId === 'rv-focused'
+          ? s.trCwPreset.rvTdi
+          : s.trCwPreset?.viewId === 'a4c'
+            ? s.trCwPreset.a4cTdi?.septal
+            : undefined;
+      if (m === 'tdi' && s.modality !== 'tdi' && s.mode !== 'exam' && s.trCwPreset && tdiPreset) {
         const tr = s.trCwPreset;
         const poseAfterCw = out.presetAnim
           ? out.presetAnim.to
           : (out.probe ?? (s.presetAnim ? s.presetAnim.to : s.probe));
         if (isUntouchedPresetPose(tr.base, poseAfterCw)) {
           const half = Math.max(0, (s.settings.sectorDeg * Math.PI) / 360 - 0.04);
+          // `a4cTdi` is solved in canonical (unsteered) A4C coordinates; compensate any in-plane
+          // electronic sector steering (e.g. -6° A4C overview) so the ray hits the exact same 3D wall.
+          const steerCompRad =
+            tr.viewId === 'a4c' ? (inPlaneSteerDeg(poseAfterCw) * Math.PI) / 180 : 0;
           rvTdiCursorOverride = {
-            cursorThetaRad: Math.max(-half, Math.min(half, rvTdiPreset.cursorThetaRad)),
-            gateDepthCm: Math.max(2, Math.min(Math.max(2, s.settings.depthCm - 1), rvTdiPreset.gateDepthCm)),
+            cursorThetaRad: Math.max(-half, Math.min(half, tdiPreset.cursorThetaRad - steerCompRad)),
+            gateDepthCm: Math.max(2, Math.min(Math.max(2, s.settings.depthCm - 1), tdiPreset.gateDepthCm)),
           };
         }
       }
@@ -1132,24 +1166,35 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       const clampDp = (r: number) => Math.max(2, Math.min(Math.max(2, s.settings.depthCm - 1), r));
       const tr = s.trCwPreset?.viewId === 'a4c' ? s.trCwPreset : null;
       const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
-      const canAlignProbe =
-        !s.frozen &&
-        tr !== null &&
-        isUntouchedPresetPose(tr.alignedForTr ? tr.trAligned : tr.base, activePose);
+      const currentAlignedPose = tr
+        ? tr.alignedForTr
+          ? tr.trAligned
+          : tr.alignedForMitral && tr.mitralCw
+            ? tr.mitralCw.control
+            : tr.base
+        : activePose;
+      const canAlignProbe = !s.frozen && tr !== null && isUntouchedPresetPose(currentAlignedPose, activePose);
       const out: Partial<SimStore> = {};
       let nextCur: { cursorThetaRad: number; gateDepthCm: number };
       if (canAlignProbe && tr) {
         const wantTr = valve === 'tricuspid';
-        const targetPose = wantTr ? tr.trAligned : tr.base;
+        const useMitralAligned = !wantTr && Boolean(tr.mitralCw);
+        const targetPose = wantTr
+          ? tr.trAligned
+          : useMitralAligned && tr.mitralCw
+            ? tr.mitralCw.control
+            : tr.base;
         if (s.presetAnim && s.presetAnim.viewId === 'a4c') {
           out.presetAnim = { ...s.presetAnim, to: targetPose };
         } else {
           out.probe = targetPose;
         }
-        out.trCwPreset = { ...tr, alignedForTr: wantTr, preferredValve: valve };
+        out.trCwPreset = { ...tr, alignedForTr: wantTr, alignedForMitral: useMitralAligned, preferredValve: valve };
         nextCur = wantTr
           ? { cursorThetaRad: clampTh(tr.cursorThetaRad), gateDepthCm: clampDp(tr.gateDepthCm) }
-          : a4cCwValveCursor('mitral', s.settings.depthCm, sectorRad, inPlaneSteerDeg(tr.base));
+          : useMitralAligned && tr.mitralCw
+            ? { cursorThetaRad: clampTh(tr.mitralCw.cursorThetaRad), gateDepthCm: clampDp(tr.mitralCw.gateDepthCm) }
+            : a4cCwValveCursor('mitral', s.settings.depthCm, sectorRad, inPlaneSteerDeg(tr.base));
       } else {
         nextCur = a4cCwValveCursor(valve, s.settings.depthCm, sectorRad, inPlaneSteerDeg(activePose));
       }
@@ -1170,6 +1215,28 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         ...nextCur,
         cursorCustom: true,
         cursorByMode: { ...(s.cursorByMode ?? {}), cw: nextCur },
+      });
+    }),
+  selectA4cTdiSide: (side) =>
+    set((s) => {
+      if (examClosed(s) || s.mode === 'exam' || s.modality !== 'tdi') return s;
+      const sectorRad = (s.settings.sectorDeg * Math.PI) / 180;
+      const half = Math.max(0, sectorRad / 2 - 0.04);
+      const clampTh = (th: number) => Math.max(-half, Math.min(half, th));
+      const clampDp = (r: number) => Math.max(2, Math.min(Math.max(2, s.settings.depthCm - 1), r));
+      const tr = s.trCwPreset?.viewId === 'a4c' ? s.trCwPreset : null;
+      const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
+      const dyn =
+        tr && tr.a4cTdi?.[side] && isUntouchedPresetPose(tr.base, activePose) ? tr.a4cTdi[side] : null;
+      const steerRad = (inPlaneSteerDeg(activePose) * Math.PI) / 180;
+      const nextCur = dyn
+        ? { cursorThetaRad: clampTh(dyn.cursorThetaRad - steerRad), gateDepthCm: clampDp(dyn.gateDepthCm) }
+        : a4cTdiAnnulusCursor(side, s.settings.depthCm, sectorRad, inPlaneSteerDeg(activePose));
+      return constrainWithAmm({
+        ...s,
+        ...nextCur,
+        cursorCustom: true,
+        cursorByMode: { ...(s.cursorByMode ?? {}), tdi: nextCur },
       });
     }),
   setAnatomicalMmode: (patch) =>
@@ -1262,7 +1329,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       control: ProbeControl;
       cursorThetaRad: number;
       gateDepthCm: number;
+      mitralCw?: { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
       rvTdi?: { cursorThetaRad: number; gateDepthCm: number };
+      a4cTdi?: {
+        septal?: { cursorThetaRad: number; gateDepthCm: number };
+        lateral?: { cursorThetaRad: number; gateDepthCm: number };
+      };
     };
     type PwAlignTarget = { control: ProbeControl; cursorThetaRad?: number; gateDepthCm?: number };
     const begin = (
@@ -1309,6 +1381,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === 'cw' &&
           Boolean(trCw) &&
           (viewId === 'rv-focused' || defaultA4cCwValveForCase(s.caseId) === 'tricuspid');
+        const useMitralCwAligned =
+          viewId === 'a4c' &&
+          s.modality === 'cw' &&
+          !useTrCwAligned &&
+          Boolean(trCw?.mitralCw);
         const usePwAligned =
           (viewId === 'a5c' || viewId === 'psax-av') &&
           s.modality === 'pw' &&
@@ -1318,6 +1395,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         else if (frameA5cFor2d) to = framedA5cPose;
         else if (useA5cCwAligned && cwOutflow) to = cwOutflow.control;
         else if (useTrCwAligned && trCw) to = trCw.control;
+        else if (useMitralCwAligned && trCw?.mitralCw) to = trCw.mitralCw.control;
         const a5cFramedPreset =
           frameA5cFor2d || frameA3cFor2d || (viewId === 'a3c' && useA5cCwAligned)
             ? {
@@ -1338,7 +1416,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 cursorThetaRad: trCw.cursorThetaRad,
                 gateDepthCm: trCw.gateDepthCm,
                 alignedForTr: useTrCwAligned,
+                ...(trCw.mitralCw ? { mitralCw: trCw.mitralCw, alignedForMitral: useMitralCwAligned } : {}),
                 ...(trCw.rvTdi ? { rvTdi: trCw.rvTdi } : {}),
+                ...(trCw.a4cTdi ? { a4cTdi: trCw.a4cTdi } : {}),
               }
             : null;
         const pwAlignPreset =
@@ -1414,10 +1494,23 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                   cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, trCw.cursorThetaRad)),
                   gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), trCw.gateDepthCm)),
                 }
+            : useMitralCwAligned && trCw?.mitralCw
+              ? {
+                  cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, trCw.mitralCw.cursorThetaRad)),
+                  gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), trCw.mitralCw.gateDepthCm)),
+                }
             : viewId === 'rv-focused' && s.modality === 'tdi' && trCw?.rvTdi
               ? {
                   cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, trCw.rvTdi.cursorThetaRad)),
                   gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), trCw.rvTdi.gateDepthCm)),
+                }
+            : viewId === 'a4c' && s.modality === 'tdi' && trCw?.a4cTdi?.septal
+              ? {
+                  cursorThetaRad: Math.max(
+                    -halfSector,
+                    Math.min(halfSector, trCw.a4cTdi.septal.cursorThetaRad - (inPlaneSteerDeg(to) * Math.PI) / 180),
+                  ),
+                  gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), trCw.a4cTdi.septal.gateDepthCm)),
                 }
               : spectralCursorForView(
                   s.modality,
@@ -1548,7 +1641,17 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 control: clampProbe(res.trCw.control),
                 cursorThetaRad: res.trCw.cursorThetaRad,
                 gateDepthCm: res.trCw.gateDepthCm,
+                ...(res.mitralCw
+                  ? {
+                      mitralCw: {
+                        control: clampProbe(res.mitralCw.control),
+                        cursorThetaRad: res.mitralCw.cursorThetaRad,
+                        gateDepthCm: res.mitralCw.gateDepthCm,
+                      },
+                    }
+                  : {}),
                 ...(res.rvTdi ? { rvTdi: res.rvTdi } : {}),
+                ...(res.a4cTdi ? { a4cTdi: res.a4cTdi } : {}),
               }
             : undefined;
         const pwTarget: PwAlignTarget | undefined =

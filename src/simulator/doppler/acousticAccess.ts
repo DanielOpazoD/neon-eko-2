@@ -32,10 +32,18 @@ export function relativeEchoAmplitude(
    * unity cap, so the move gained nothing).
    */
   frequencyMHz = scene.physics.frequencyMHz,
+  /**
+   * Split-aperture CW probes transmit and receive across a wide (~8–10 mm) aperture rather than a
+   * pencil ray, so a localized ~2 mm calcified leaflet nodule only partially occludes the beam
+   * (capped here to <= ~7.4 dB amplitude loss) while rib, bone, and lung still produce full shadows.
+   */
+  splitAperture = false,
 ) {
   const classify = sceneClassifier(scene);
   const sample = makeSample();
   const transmission: number[] = [1];
+  let valveCalcNp = 0;
+  const maxValveCalcNp = 0.85;
   const coupling = Math.min(1, Math.max(0, contact));
   // Doppler is transmitted at the fundamental; the B-mode THI toggle does not change its propagation.
   const k = ATTEN_NP_PER_DB * frequencyMHz * stepCm;
@@ -69,13 +77,14 @@ export function relativeEchoAmplitude(
             cls === 1 && (sample.tissue === Tissue.Fat || sample.tissue === Tissue.Muscle)
               ? CHEST_WALL_ATTEN_DB * wallAtten
               : 0;
+          let calcNp = calciumAttenDb(sample.extraReflect) * k;
+          if (splitAperture && sample.tissue === Tissue.Valve && calcNp > 0) {
+            const avail = Math.max(0, maxValveCalcNp - valveCalcNp);
+            calcNp = Math.min(calcNp, avail);
+            valveCalcNp += calcNp;
+          }
           t *= Math.exp(
-            -(
-              TISSUE_PROPS[sample.tissue]!.attenuation +
-              wallExtraDb +
-              calciumAttenDb(sample.extraReflect) -
-              softTissueRefDb
-            ) * k,
+            -((TISSUE_PROPS[sample.tissue]!.attenuation + wallExtraDb - softTissueRefDb) * k + calcNp),
           );
         }
       }

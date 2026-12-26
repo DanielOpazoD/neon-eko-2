@@ -411,7 +411,12 @@ export type SimResponse =
       cursorThetaRad?: number;
       gateDepthCm?: number;
       trCw?: { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
+      mitralCw?: { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
       rvTdi?: { cursorThetaRad: number; gateDepthCm: number };
+      a4cTdi?: {
+        septal?: { cursorThetaRad: number; gateDepthCm: number };
+        lateral?: { cursorThetaRad: number; gateDepthCm: number };
+      };
     }
   | { kind: 'lvotSurvey'; aim: LvotSurveyAim }
   | { kind: 'trWindow'; aim: TrWindowAim }

@@ -288,13 +288,31 @@ const TDI_MIN_ACTIVE_PULSES = 60;
 const MAX_ACTIVE_PULSES = SPECTRAL_PACKET_PULSES;
 const CW_MAX_ACTIVE_SAMPLES = 256;
 const MIN_ACTIVE_PULSES = 32;
-const REALIZATIONS = 4;
+const REALIZATIONS = 8;
+const CW_REALIZATIONS = 8;
+// Exact 8x8 Walsh-Hadamard signs H_8(r, e) = (-1)^popcount(r & e). Assigning each adjacent tone
+// a distinct Hadamard row cancels cross-tone coherent interference to exact zero across the 8
+// FFT realizations, eliminating both cross-column barcode striping and frozen velocity notches.
+const HADAMARD_8_NEG = new Uint8Array(64);
+for (let r = 0; r < 8; r++) {
+  for (let e = 0; e < 8; e++) {
+    let x = r & e;
+    let p = 0;
+    while (x) {
+      p ^= x & 1;
+      x >>= 1;
+    }
+    HADAMARD_8_NEG[r * 8 + e] = p;
+  }
+}
 // 7-point midpoint quadrature of |N(0,1)|: Phi^-1((1 + (k+0.5)/7)/2).
 // Eliminates discrete micro-striations while preserving exact modal peak location.
 const HALF_NORMAL_QUANTILES = [
   0.08964234601606024, 0.2718802221644888, 0.4637080482311739, 0.6744897501960817,
   0.9208229761614358, 1.2418670193638584, 1.8027428562655142,
 ] as const;
+// Exact zero-mean symmetric 7-point transmural quantiles for myocardial TDI (eliminates inward peak bias).
+const TDI_SYMM_QUANTILES = [0, -0.34, 0.34, -0.74, 0.74, -1.26, 1.26] as const;
 const MICROSCATTERERS = HALF_NORMAL_QUANTILES.length;
 const re = new Float64Array(PACKET),
   im = new Float64Array(PACKET);
@@ -311,7 +329,7 @@ function cwBuffersFor(fftSize: number): { re: Float64Array; im: Float64Array } {
   }
   return { re: r, im: i };
 }
-const CW_STRATA = 128;
+const CW_STRATA = 256;
 // Potential-core (k=0) plus 12-point uniform velocity-deficit quadrature for the turbulent shear
 // and entrainment layer of a CW jet inside a wider ultrasound beam. In a turbulent free jet sampled
 // across a continuous-wave beam, the narrow vena contracta potential core (u = 1) occupies a modest
@@ -429,9 +447,10 @@ export function accumulatePulsedSpectrum(
   const { vMin, vMax } = spectralRange(effectiveSettings),
     span = vMax - vMin;
   out.fill(0);
-  // Decorrelate scatterer phase constellations across consecutive overlapping packets deterministically.
-  const tCell = Math.floor(timeS / Math.max(1e-4, activeDurationS * 0.5));
-  const packetSeed = (seed ^ Math.imul(tCell, 0x9e3779b1)) | 0;
+  // Keep expected-spectrum synthesis steady across columns (`packetSeed = seed`, `t0 = 0`) so
+  // inter-tone coherent phase beating never introduces 1–2 px vertical barcode striping on top of
+  // `displaySpectrum`'s correlated 2D STFT Welch Gamma speckle (`estimateSpeckleColumn`).
+  const packetSeed = seed | 0;
   for (let ensemble = 0; ensemble < REALIZATIONS; ensemble++) {
     let toneCount = 0;
     for (let j = 0; j < samples.length; j++) {
@@ -460,10 +479,18 @@ export function accumulatePulsedSpectrum(
         const peripheral = k === MICROSCATTERERS;
         // Half-normal deceleration, capped at zero; aperture rays span D/F uniformly.
         const speedDeficit = peripheral
-          ? absV * hash3(j, k, ensemble + 397, packetSeed)
+          ? absV * hash3(j, k, 397, packetSeed)
           : Math.min(absV, 0.9 * p.dispersion * turbFill * absV * HALF_NORMAL_QUANTILES[k]!);
-        const geometric = aperture * (hash3(j, k, ensemble + 103, packetSeed) - 0.5);
-        const v = p.v - signV * speedDeficit + geometric;
+        const geometric = aperture * (hash3(j, k, 103, packetSeed) - 0.5);
+        // Myocardial TDI spreads symmetrically across transmural fiber layers (preserving exact modal
+        // e′/a′/S′ peak velocity while giving a plush commercial ribbon), whereas blood flow decelerates
+        // asymmetrically inward toward zero from boundary-layer shear.
+        const v =
+          isTdi && !peripheral
+            ? p.v +
+              Math.max(-absV, Math.min(absV, 0.48 * p.dispersion * absV * TDI_SYMM_QUANTILES[k]!)) +
+              geometric
+            : p.v - signV * speedDeficit + geometric;
         const accelScale = hasV ? Math.max(0, Math.min(1.2, v / p.v)) : 1;
         let slot = tonePool[toneCount];
         if (!slot) {
@@ -479,20 +506,23 @@ export function accumulatePulsedSpectrum(
         }
         slot.velocityMps = v;
         slot.power = peripheral ? peripheralShare * p.weight : subPower;
-        slot.phaseRad = 2 * Math.PI * hash3(j, k, ensemble + 211, packetSeed);
+        const basePhase = 2 * Math.PI * hash3(j, k, 211, packetSeed);
+        slot.phaseRad = HADAMARD_8_NEG[(toneCount & 7) * 8 + ensemble]
+          ? basePhase + Math.PI
+          : basePhase;
         slot.transitTimeS = tau;
-        slot.transitCenterFrac = 0.25 + 0.5 * hash3(j, k, ensemble + 307, packetSeed);
+        slot.transitCenterFrac = 0.25 + 0.5 * hash3(j, k, 307, packetSeed);
         slot.accelMps2 = baseAccel * accelScale;
         toneCount++;
       }
     }
-    // Strip timestamps denote the active packet centre, not its first pulse.
+    // Evaluate expected spectrum at steady packet center `t0 = 0` (eliminating cross-column beat stripes).
     synthesizeIqRange(
       tonePool,
       toneCount,
       frequencyMHz,
       prfHz,
-      timeS - activeDurationS / 2,
+      -activeDurationS / 2,
       activeRe,
       activeIm,
     );
@@ -640,12 +670,13 @@ export function accumulateContinuousWaveSpectrum(
     source = cwMergedPool;
   }
 
-  const tCell = Math.floor(timeS / Math.max(1e-4, activeDurationS * 0.5));
-  const packetSeed = (seed ^ Math.imul(tCell, 0x9e3779b1) ^ 0x517cc1b7) | 0;
+  // Steady expected-spectrum seed & packet origin prevent inter-column coherent phase-beating
+  // stripes, letting `displaySpectrum` provide clean 2D-correlated commercial STFT speckle.
+  const packetSeed = (seed ^ 0x517cc1b7) | 0;
   const f0Hz = frequencyMHz * 1e6;
-  const normDenom = activeSamples * activeWinPower * REALIZATIONS;
+  const normDenom = activeSamples * activeWinPower * CW_REALIZATIONS;
 
-  for (let ensemble = 0; ensemble < REALIZATIONS; ensemble++) {
+  for (let ensemble = 0; ensemble < CW_REALIZATIONS; ensemble++) {
     let toneCount = 0;
     for (let j = 0; j < sourceCount; j++) {
       const p = source[j]!;
@@ -700,7 +731,7 @@ export function accumulateContinuousWaveSpectrum(
       toneCount,
       frequencyMHz,
       fsHz,
-      timeS - activeDurationS / 2,
+      -activeDurationS / 2,
       activeRe,
       activeIm,
     );

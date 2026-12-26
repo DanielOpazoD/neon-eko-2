@@ -178,8 +178,14 @@ export interface AcquisitionSlice {
     cursorThetaRad: number;
     gateDepthCm: number;
     alignedForTr: boolean;
+    mitralCw?: { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
+    alignedForMitral?: boolean;
     preferredValve?: 'mitral' | 'tricuspid';
     rvTdi?: { cursorThetaRad: number; gateDepthCm: number };
+    a4cTdi?: {
+      septal?: { cursorThetaRad: number; gateDepthCm: number };
+      lateral?: { cursorThetaRad: number; gateDepthCm: number };
+    };
   } | null;
   /** Paired canonical 2D pose and on-demand aligned PW outflow pose stored by analytic A5C (LVOT PW) and PSAX-AV (RVOT PW) presets so entering PW aligns <20° unless the learner moved the probe. */
   pwAlignPreset: {
@@ -253,6 +259,7 @@ export interface AcquisitionSlice {
   setCursor: (theta: number, depth?: number) => void;
   /** Toggle A4C CW target between mitral (VM) and tricuspid (VT), stepping onto the aligned TR-CW pose when the preset probe is untouched. */
   selectA4cCwValve: (valve: 'mitral' | 'tricuspid') => void;
+  selectA4cTdiSide: (side: 'septal' | 'lateral') => void;
   setAnatomicalMmode: (patch: Partial<AnatomicalMmodeLine>) => void;
   resetAnatomicalMmode: () => void;
   setQuality: (q: QualityChoice) => void;

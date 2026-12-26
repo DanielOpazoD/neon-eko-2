@@ -2,6 +2,8 @@ import { focusLvotPw, gateFromEjectionCine, pwViewInEjection } from '@/simulator
 import {
   aorticCwCursorFromCine,
   diastolicArCwCursorFromCine,
+  focusA4cMitralCw,
+  focusA4cTdiCursor,
   focusArCw,
   focusAvCw,
   focusRvotPw,
@@ -397,6 +399,15 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         const focused = focusTrCw(frame, control);
         const rvTdi =
           view.id === 'rv-focused' ? focusRvTdiCursor(frame.scene, ctx.tables, control) : undefined;
+        const a4cTdiSeptal =
+          view.id === 'a4c' ? focusA4cTdiCursor(frame.scene, ctx.tables, control, 'septal') : undefined;
+        const a4cTdiLateral =
+          view.id === 'a4c' ? focusA4cTdiCursor(frame.scene, ctx.tables, control, 'lateral') : undefined;
+        const a4cTdi =
+          a4cTdiSeptal || a4cTdiLateral
+            ? { ...(a4cTdiSeptal ? { septal: a4cTdiSeptal } : {}), ...(a4cTdiLateral ? { lateral: a4cTdiLateral } : {}) }
+            : undefined;
+        const mitralCw = view.id === 'a4c' ? focusA4cMitralCw(frame, control) : undefined;
         return {
           kind: 'canonicalControl',
           control,
@@ -405,7 +416,9 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
             cursorThetaRad: focused.cursorThetaRad,
             gateDepthCm: focused.gateDepthCm,
           },
+          ...(mitralCw ? { mitralCw } : {}),
           ...(rvTdi ? { rvTdi } : {}),
+          ...(a4cTdi ? { a4cTdi } : {}),
         };
       }
     }
