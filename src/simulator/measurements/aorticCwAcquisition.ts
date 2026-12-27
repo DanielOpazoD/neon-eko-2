@@ -13,6 +13,7 @@ import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
 import {
   beamFrameFromPose,
   controlAimingAt,
+  nudgedControl,
   poseFromControl,
   type ProbeControl,
 } from '@/simulator/probe/pose';
@@ -198,7 +199,6 @@ export function focusRvotPw(
       bestControl = cand.ctrl;
     }
   }
-  const finalBeam = beamFrameFromPose(poseFromControl(thorax, bestControl));
   // Place the RVOT PW gate strictly in the final imaging plane (never using 3D distance to an
   // out-of-plane PA midpoint that can land in pericardium or PA wall during early/mid systole).
   const pvDur = Math.max(0.05, tables.timings.pulmonaryCloseS - tables.timings.pulmonaryOpenS);
@@ -208,104 +208,132 @@ export function focusRvotPw(
   const sysPoses = sysPhases.map((ph) =>
     computeHeartPose(heart, cycleStateAt(tables, ph, flow.flowPeaks)),
   );
-  const paMidFallback = add(scale(paStj, 0.75), scale(paEnd, 0.25));
-  const paOffFallback = sub(paMidFallback, finalBeam.origin);
-  const fwd0 = dot(paOffFallback, finalBeam.forward);
-  const lat0 = dot(paOffFallback, finalBeam.lateral);
-  let bestTh = Math.atan2(lat0, fwd0);
-  let bestR = Math.max(2.5, Math.hypot(fwd0, lat0));
-  const stjOff = sub(paStj, finalBeam.origin);
-  const stjTh = Math.atan2(dot(stjOff, finalBeam.lateral), dot(stjOff, finalBeam.forward));
-  const stjR = Math.hypot(dot(stjOff, finalBeam.forward), dot(stjOff, finalBeam.lateral));
-  const qSample = makeSample();
-  const fs = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
-  const hf = heart.frame;
-  const isPaBlood = (
-    hp: ReturnType<typeof computeHeartPose>,
-    dir: { x: number; y: number; z: number },
-    r: number,
-    du: number,
-    allowRvot = false,
-  ) => {
-    const pt = torsoToHeart(
-      hf,
-      add(add(finalBeam.origin, scale(dir, r)), scale(finalBeam.lateral, du)),
-    );
-    return (
-      classifyHeart(heart, hp, pt.x, pt.y, pt.z, qSample) &&
-      qSample.tissue === Tissue.Blood &&
-      (qSample.structure === Structure.PulmonaryArtery ||
-        (allowRvot && qSample.structure === Structure.Rvot))
-    );
-  };
-  let bestGateScore = -Infinity;
-  let bestFallbackScore = -Infinity;
-  let fbTh = bestTh;
-  let fbR = bestR;
-  for (let dth = -0.16; dth <= 0.161; dth += 0.015) {
-    const th = stjTh + dth;
-    const dir = add(scale(finalBeam.forward, Math.cos(th)), scale(finalBeam.lateral, Math.sin(th)));
-    const dhx = dir.x * hf.ex.x + dir.y * hf.ex.y + dir.z * hf.ex.z;
-    const dhy = dir.x * hf.ey.x + dir.y * hf.ey.y + dir.z * hf.ey.z;
-    const dhz = dir.x * hf.ez.x + dir.y * hf.ez.y + dir.z * hf.ez.z;
-    for (let r = Math.max(2.5, stjR - 2.3); r <= stjR + 1.81; r += 0.1) {
-      let sysHits = 0;
-      let clearHits = 0;
-      let broadHits = 0;
-      for (const hp of sysPoses) {
-        if (isPaBlood(hp, dir, r, 0, false)) {
-          sysHits++;
-          broadHits++;
-          if (
-            isPaBlood(hp, dir, r - 0.25, 0, false) &&
-            isPaBlood(hp, dir, r + 0.25, 0, false) &&
-            isPaBlood(hp, dir, r, -0.25, false) &&
-            isPaBlood(hp, dir, r, 0.25, false)
-          ) {
-            clearHits++;
+  function locate(control: ProbeControl) {
+    const finalBeam = beamFrameFromPose(poseFromControl(thorax, control));
+    const paMidFallback = add(scale(paStj, 0.75), scale(paEnd, 0.25));
+    const paOffFallback = sub(paMidFallback, finalBeam.origin);
+    const fwd0 = dot(paOffFallback, finalBeam.forward);
+    const lat0 = dot(paOffFallback, finalBeam.lateral);
+    let bestTh = Math.atan2(lat0, fwd0);
+    let bestR = Math.max(2.5, Math.hypot(fwd0, lat0));
+    const stjOff = sub(paStj, finalBeam.origin);
+    const stjTh = Math.atan2(dot(stjOff, finalBeam.lateral), dot(stjOff, finalBeam.forward));
+    const stjR = Math.hypot(dot(stjOff, finalBeam.forward), dot(stjOff, finalBeam.lateral));
+    const qSample = makeSample();
+    const fs = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+    const hf = heart.frame;
+    const isPaBlood = (
+      hp: ReturnType<typeof computeHeartPose>,
+      dir: { x: number; y: number; z: number },
+      r: number,
+      du: number,
+      allowRvot = false,
+    ) => {
+      const pt = torsoToHeart(
+        hf,
+        add(add(finalBeam.origin, scale(dir, r)), scale(finalBeam.lateral, du)),
+      );
+      return (
+        classifyHeart(heart, hp, pt.x, pt.y, pt.z, qSample) &&
+        qSample.tissue === Tissue.Blood &&
+        (qSample.structure === Structure.PulmonaryArtery ||
+          (allowRvot && qSample.structure === Structure.Rvot))
+      );
+    };
+    let bestGateScore = -Infinity;
+    let bestFallbackScore = -Infinity;
+    let bestCoverage = 0;
+    let fbTh = bestTh;
+    let fbR = bestR;
+    for (let dth = -0.16; dth <= 0.161; dth += 0.015) {
+      const th = stjTh + dth;
+      const dir = add(scale(finalBeam.forward, Math.cos(th)), scale(finalBeam.lateral, Math.sin(th)));
+      const dhx = dir.x * hf.ex.x + dir.y * hf.ex.y + dir.z * hf.ex.z;
+      const dhy = dir.x * hf.ey.x + dir.y * hf.ey.y + dir.z * hf.ey.z;
+      const dhz = dir.x * hf.ez.x + dir.y * hf.ez.y + dir.z * hf.ez.z;
+      for (let r = Math.max(2.5, stjR - 2.3); r <= stjR + 1.81; r += 0.1) {
+        let sysHits = 0;
+        let clearHits = 0;
+        let broadHits = 0;
+        for (const hp of sysPoses) {
+          if (isPaBlood(hp, dir, r, 0, false)) {
+            sysHits++;
+            broadHits++;
+            if (
+              isPaBlood(hp, dir, r - 0.25, 0, false) &&
+              isPaBlood(hp, dir, r + 0.25, 0, false) &&
+              isPaBlood(hp, dir, r, -0.25, false) &&
+              isPaBlood(hp, dir, r, 0.25, false)
+            ) {
+              clearHits++;
+            }
+          } else if (isPaBlood(hp, dir, r, 0, true)) {
+            broadHits++;
           }
-        } else if (isPaBlood(hp, dir, r, 0, true)) {
-          broadHits++;
         }
-      }
-      if (broadHits < 2) continue;
-      const ptMid = torsoToHeart(hf, add(finalBeam.origin, scale(dir, r)));
-      const midStruct = sysHits >= 2 ? Structure.PulmonaryArtery : Structure.Rvot;
-      sampleFlow(flow, tables, sysPoses[1]!, sysPhases[1]!, ptMid.x, ptMid.y, ptMid.z, fs, midStruct);
-      const spd = Math.hypot(fs.vx, fs.vy, fs.vz);
-      if (spd < 0.08) continue;
-      const ax = Math.abs(fs.vx * dhx + fs.vy * dhy + fs.vz * dhz);
-      const ang = radToDeg(Math.acos(Math.min(1, ax / spd)));
-      // Prefer full 3-phase PA wall clearance, strong centerline axial speed, and low Doppler angle.
-      const gateScore =
-        clearHits * 4.0 +
-        ax * 6.0 -
-        Math.max(0, ang - 20) * 0.25 -
-        Math.abs(r - (stjR + 0.35)) * 0.3;
-      if (sysHits === 3 && gateScore > bestGateScore) {
-        bestGateScore = gateScore;
-        bestTh = th;
-        bestR = r;
-      } else if (bestGateScore === -Infinity) {
-        const fbScore = broadHits * 4.0 + sysHits * 2.0 + gateScore;
-        if (fbScore > bestFallbackScore) {
-          bestFallbackScore = fbScore;
-          fbTh = th;
-          fbR = r;
+        if (broadHits < 2) continue;
+        const ptMid = torsoToHeart(hf, add(finalBeam.origin, scale(dir, r)));
+        const midStruct = sysHits >= 2 ? Structure.PulmonaryArtery : Structure.Rvot;
+        sampleFlow(flow, tables, sysPoses[1]!, sysPhases[1]!, ptMid.x, ptMid.y, ptMid.z, fs, midStruct);
+        const spd = Math.hypot(fs.vx, fs.vy, fs.vz);
+        if (spd < 0.08) continue;
+        const ax = Math.abs(fs.vx * dhx + fs.vy * dhy + fs.vz * dhz);
+        const ang = radToDeg(Math.acos(Math.min(1, ax / spd)));
+        // Prefer full 3-phase PA wall clearance, strong centerline axial speed, and low Doppler angle.
+        const gateScore =
+          clearHits * 4.0 +
+          ax * 6.0 -
+          Math.max(0, ang - 20) * 0.25 -
+          Math.abs(r - (stjR + 0.35)) * 0.3;
+        if (sysHits === 3 && gateScore > bestGateScore) {
+          bestGateScore = gateScore;
+          bestTh = th;
+          bestR = r;
+        } else if (bestGateScore === -Infinity) {
+          // The sample may straddle the PA and RVOT during ejection. A
+          // strong jet on two phases cannot compensate for a third in the
+          // vessel wall. Compare speed and angle only at equal coverage.
+          const fbScore = sysHits * 2.0 + gateScore;
+          if (broadHits > bestCoverage || (broadHits === bestCoverage && fbScore > bestFallbackScore)) {
+            bestCoverage = broadHits;
+            bestFallbackScore = fbScore;
+            fbTh = th;
+            fbR = r;
+          }
         }
       }
     }
+    if (bestGateScore === -Infinity && bestFallbackScore > -Infinity) {
+      bestTh = fbTh;
+      bestR = fbR;
+    }
+    return {
+      gate: {
+        control,
+        minDepthCm: Math.max(12, distance(finalBeam.origin, paStj) + 4),
+        cursorThetaRad: bestTh,
+        gateDepthCm: bestR,
+      },
+      coverage: bestGateScore > -Infinity ? sysPoses.length : bestCoverage,
+    };
   }
-  if (bestGateScore === -Infinity && bestFallbackScore > -Infinity) {
-    bestTh = fbTh;
-    bestR = fbR;
+
+  let best = locate(bestControl);
+  if (best.coverage < sysPoses.length) {
+    // A tangential cut can lose the pulmonary lumen as the annulus
+    // travels. Tilt towards the STJ, retaining the interspace and the
+    // original acoustic/PSAX quality floor. Stop at the first full beat.
+    const beam = beamFrameFromPose(poseFromControl(thorax, bestControl));
+    const toward = dot(sub(paStj, beam.origin), beam.normal) < 0 ? 1 : -1;
+    for (let degrees = 1; degrees <= 3; degrees++) {
+      const next = nudgedControl(bestControl, toward * degrees, 0);
+      if (scoreView && scoreView(next) < 56) continue;
+      const trial = locate(next);
+      if (trial.coverage > best.coverage) best = trial;
+      if (best.coverage === sysPoses.length) break;
+    }
   }
-  return {
-    control: bestControl,
-    minDepthCm: Math.max(12, distance(finalBeam.origin, paStj) + 4),
-    cursorThetaRad: bestTh,
-    gateDepthCm: bestR,
-  };
+  return best.gate;
 }
 
 /**

@@ -353,24 +353,25 @@ export function focusRightVentricle(
         if (!left || !right) continue;
         // ASE RV-focused A4C stays in the four-chamber inflow plane with a ±4° tilt margin clear of the aortic valve (A5C).
         if (left.avHits > 0 || centre.avHits > 0 || right.avHits > 0) continue;
-        // In the analytic crescent, a tangential cut can still have a full
-        // diastolic section while missing the systolic body on the next scan.
-        // Compare physical extents within each phase across adjacent planes.
-        const edExtent = Math.min(left.ed, centre.ed, right.ed);
-        const esExtent = Math.min(left.es, centre.es, right.es);
+        // Measure both phases on the plane we will actually acquire. Use
+        // the adjacent sections to penalise lost coverage once. Also taking
+        // the smallest extent favoured short, uniformly tangential cuts when
+        // a papillary muscle entered one neighbouring section.
         const edCoverage = Math.min(left.edArea, centre.edArea, right.edArea)
           / Math.max(left.edArea, centre.edArea, right.edArea);
         const esCoverage = Math.min(left.esArea, centre.esArea, right.esArea)
           / Math.max(left.esArea, centre.esArea, right.esArea);
-        score = Math.sqrt(edExtent * esExtent) * Math.sqrt(edCoverage * esCoverage);
+        score = Math.sqrt(centre.ed * centre.es * edCoverage * esCoverage);
         // A tangential plane through solid myocardium can look full on the RV
         // side even when the neighbouring LV blood pool has left the slice.
         const support = Math.min(left.septum, centre.septum, right.septum);
         score *= 0.45 + 0.55 * Math.min(1, support / 0.6);
       }
-      score -= 0.035 * (Math.abs(tilt) + Math.abs(turn));
       const candidate = plane(tilt);
       const foreshortening = apicalForeshorteningDeg(heart, thorax, candidate);
+      // Among similarly full sections prefer the more elongated apical cut,
+      // even when both candidates are below the hard foreshortening limit.
+      score -= 0.035 * (Math.abs(tilt) + Math.abs(turn) + (analytic ? foreshortening : 0));
       if (foreshortening > MAX_FOCUS_FORESHORTENING_DEG) {
         if (
           foreshortening < fallbackForeshortening - 1e-6 ||

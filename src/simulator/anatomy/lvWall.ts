@@ -109,8 +109,13 @@ export function wallThicknessAt(
   const tBase =
     lv.lvpwd +
     (lv.ivsd - lv.lvpwd) * septalShare(az, RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD);
-  // end-diastolic thickness: septal / free-wall value over the basal half, tapering to the apical thickness
-  const tED = tBase * axialWallFactor(levelFrac, lv.apexT / tBase);
+  // Carry a fraction of concentric hypertrophy into the apical cap.
+  // Only the thickness shared by both walls beyond 1 cm contributes,
+  // so the pole stays independent of azimuth and of isolated septal bulk.
+  const cap = m.atrialVolumeReference || m.calibratingChambers
+    ? 0
+    : 0.15 * Math.max(0, Math.min(lv.ivsd, lv.lvpwd) - 1) * smoothstep(0.85, 1, levelFrac);
+  const tED = tBase * axialWallFactor(levelFrac, lv.apexT / tBase) + cap;
   // low-frequency thickness modulation (at most ±4 % at the base, fading to none at the apical cap)
   const wallMod =
     1 +
@@ -140,6 +145,14 @@ export function septalShiftAt(shiftCm: number, az: number, levelFrac: number): n
   if (zw <= 0) return 0;
   const flatBlend = Math.min(1, Math.max(0, (shiftCm - 0.55) / 0.3));
   return shiftCm * c * c * (1 + flatBlend * (1 - c)) * zw;
+}
+
+/** Round the shoulders of a loaded septum about the same central chord.
+ * No displacement at either orthogonal caliper axis or in diastole. */
+export function septalShoulder(shift: number, az: number): number {
+  if (shift <= 0.55) return 0;
+  const c = Math.max(0, -Math.cos(az));
+  return 0.045 * smoothstep(0.55, 0.88, shift) * 6.75 * c * c * (1 - c);
 }
 
 /**

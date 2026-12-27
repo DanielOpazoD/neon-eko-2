@@ -263,7 +263,9 @@ float regionalCavityOffset(float az, float levelFrac, float motion) {
 // src/simulator/anatomy/lvWall.ts: wallThicknessAt
 float wallThicknessAt(float az, float levelFrac, float motion) {
   float tBase = LV_LVPWD + (LV_IVSD - LV_LVPWD) * septalShare(az, RV_AZA, RV_AZP);
-  float tED = tBase * axialWallFactor(levelFrac, APEX_T / tBase);
+  float cap = FINE_ANATOMY > 0.5 ?
+    0.15 * max(0.0, min(LV_IVSD, LV_LVPWD) - 1.0) * smoothstep(0.85, 1.0, levelFrac) : 0.0;
+  float tED = tBase * axialWallFactor(levelFrac, APEX_T / tBase) + cap;
   float wallMod = 1.0 + ${WALL_MODULATION_GAIN.toFixed(8)} * (lat(vec3(cos(az) * 1.6 + 7.3, sin(az) * 1.6 + 2.1, levelFrac * 2.4), 3) - 0.5) * (1.0 - levelFrac * levelFrac);
   float scar = (LA_FREE_WALL_CURVE >= 0.5 && SCAR_IB_DB > 0.0) ? clamp((0.5 - motion) / 0.4, 0.0, 1.0) : 0.0;
   return tED * max(0.6, 1.0 + (LV_THICK_K - 1.0) * motion) * wallMod * (1.0 - ${SCAR_WALL_THIN_FRAC.toFixed(8)} * scar);
@@ -328,7 +330,8 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
   float below = clamp((z - (TV_CZ + tvZ - 0.6)) / 0.3, 0.0, 1.0);
   float crestLossR = wFull * (1.0 - septalCrestFactor(az, z - ZANN)) * below * below * (3.0 - 2.0 * below);
   float rEpi = rCav + wFull - crestLossR;
-  float rIn = rEpi - septalShiftAt(SEPTAL_SHIFT, az, levelFrac) + 0.05;
+  float shift = septalShiftAt(SEPTAL_SHIFT, az, levelFrac);
+  float rIn = rEpi - shift - (FINE_ANATOMY > 0.5 ? septalShoulder(shift, az) : 0.0) + 0.05;
   if (u <= 1e-6 || u >= 1.0 - 1e-6) return vec4(rIn, u, rIn, 0.0);
   float tvPlane = TV_CZ + tvZ;
   float sRad = rvRadialState(tvZ, RV_TAPSE, contraction);
@@ -422,6 +425,7 @@ vec3 rvCrescent(vec3 p, float az) {
   if (LA_FREE_WALL_CURVE < 0.5) {
     zBase = u >= 0.35 ? TV_CZ + TVZ + offTv : TV_CZ + PV_Z + (TVZ + offTv - PV_Z) * (u / 0.35) - 2.6 * (1.0 - u / 0.35);
   } else {
+    offTv *= 1.0 - smoothstep(1.0, 3.0, p.y - TV_CY - TV_R);
     float sRadFloor = rvRadialState(TVZ, RV_TAPSE, CONTRACTION);
     float wdFloor = clamp((u - 0.45) / 0.22, 0.0, 1.0);
     float descentFloor = PV_Z + (TVZ - PV_Z) * wdFloor * wdFloor * (3.0 - 2.0 * wdFloor);
@@ -621,7 +625,11 @@ float leftAppendageDistance(vec3 p, vec3 la, vec3 lr, float czL, float bo, float
     LAA_TIP_R_CM * bo + lobe
   );
 }
-float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float colDist, float compression) {
+float venousMouthDistance(float vein, float atrium) {
+  return FINE_ANATOMY > 0.5 ? max(vein - PV_OSTIUM_FLARE_CM, smin(vein, atrium, 2.0 * PV_OSTIUM_FLARE_CM)) : vein;
+}
+
+float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float colDist, float compression, float atrium) {
   float x = p.x, y = p.y, z = p.z;
   float d = leftAppendageDistance(p, la, lr, czL, bo, 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5));
   for (int i = 0; i < 4; i++) {
@@ -641,7 +649,8 @@ float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float 
     vec3 o = vec3(ox, la.y - eb * sin(t), pz);
     float pvX = pulmonaryVeinCourseX(i, compression);
     float pvY = pulmonaryVeinCourseY(i, compression);
-    d = min(d, smax(sdCapsule(p, o, o + vec3(pvX, pvY, PV_COURSE[3 * i + 2]), PV_RADIUS), 0.12 - colDist, 0.2));
+    float vein = smax(sdCapsule(p, o, o + vec3(pvX, pvY, PV_COURSE[3 * i + 2]), PV_RADIUS), 0.12 - colDist, 0.2);
+    d = min(d, venousMouthDistance(vein, atrium));
   }
   return d;
 }
@@ -681,7 +690,8 @@ float coronarySinusDistance(vec3 p, vec3 la, vec3 lr, float bo, float czL, float
   float x1 = min(CS_LATERAL_X_CM, la.x + 0.85 * rx);
   float xc = min(x1, max(x0, p.x));
   float csOstR = CS_OSTIUM_RADIUS_CM * (CS_R / CS_RADIUS_CM);
-  float grooveOff = LA_WALL_CM + CS_WALL_CM + CS_R;
+  float grooveOff = LA_WALL_CM + CS_WALL_CM + CS_R - (FINE_ANATOMY > 0.5 ?
+    (0.20 - 0.14 * clamp((lr.x - 1.9) / 1.1, 0.0, 1.0)) / (1.0 + 2.0 * EFFUSION) : 0.0);
   float annulusOff = 0.15 + CS_WALL_CM + CS_R;
   // under the atrium's floor at the back and in front of the posterior wall plane (decision 330)
   float yc = max(min(laPosteriorY(max(xc, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - grooveOff, MVL_CY - sqrt(max(0.0, MVL_R * MVL_R - (xc - MVL_CX) * (xc - MVL_CX))) - annulusOff), csWallFloor(xc, zs));
@@ -698,7 +708,8 @@ vec3 coronarySinusNormal(vec3 p, vec3 la, vec3 lr, float czL, float rzL, float z
   float x1 = min(CS_LATERAL_X_CM, la.x + 0.85 * rx);
   float xc = min(x1, max(x0, p.x));
   float csOstR = CS_OSTIUM_RADIUS_CM * (CS_R / CS_RADIUS_CM);
-  float grooveOff = LA_WALL_CM + CS_WALL_CM + CS_R;
+  float grooveOff = LA_WALL_CM + CS_WALL_CM + CS_R - (FINE_ANATOMY > 0.5 ?
+    (0.20 - 0.14 * clamp((lr.x - 1.9) / 1.1, 0.0, 1.0)) / (1.0 + 2.0 * EFFUSION) : 0.0);
   float annulusOff = 0.15 + CS_WALL_CM + CS_R;
   float yc = max(min(laPosteriorY(max(xc, la.x), zs, la, rx, ry, czL, rzL) - LA_POSTERIOR_FLOOR_DROP_CM - grooveOff, MVL_CY - sqrt(max(0.0, MVL_R * MVL_R - (xc - MVL_CX) * (xc - MVL_CX))) - annulusOff), csWallFloor(xc, zs));
   float body = length(vec3(p.x - xc, p.y - yc, p.z - zs)) - CS_R;
@@ -796,7 +807,7 @@ float lvWallFields(vec3 p, float az, vec3 root, out float levelFrac, out vec3 n0
   float x = p.x, y = p.y, z = p.z, zAnn = ZANN;
   levelFrac = clamp((z - zAnn) / max(LENGTH_NOW, 1.0), 0.0, 1.0);
   float septalShift = septalShiftAt(SEPTAL_SHIFT, az, levelFrac);
-  float xs = x - septalShift;
+  float xs = x - septalShift - (FINE_ANATOMY > 0.5 ? septalShoulder(septalShift, az) : 0.0);
   float dProf = lvCavitySdf(xs, y, z, n0);
   // regional wall motion, continuous across the segment borders (lvRegionalMotion, as on the CPU): an akinetic wall keeps
   // its end-diastolic radius and thickness
@@ -852,9 +863,12 @@ float rvEndocardium(vec3 p, float az, vec3 rvc, float d) {
   float width = rvc.z - rvc.y;
   if (mz <= 0.24 * LV_LEN || width <= 0.0 || FINE_ANATOMY < 0.5) return d;
   float e = rvRadialState(TVZ, RV_TAPSE, CONTRACTION) * RV_RADIAL_SCALE;
-  float inset = rvTrabecularInset(mz, LV_LEN, az, width, e);
-  float septal = rvSeptomarginalInset(mz / LV_LEN, az, width);
   float r = length(p.xy);
+  float u = (p.y * P(RVPAP_BASE) - p.x * P(RVPAP_BASE + 1)) / (max(0.1, r) * 0.55);
+  float v = (p.z - P(RVPAP_BASE + 2)) / 0.6;
+  float foot = p.x < 0.0 ? max(0.0, 1.0 - u * u - v * v) : 0.0;
+  float inset = rvTrabecularInset(mz, LV_LEN, az, width, e) * (1.0 - 0.24 * foot * foot);
+  float septal = rvSeptomarginalInset(mz / LV_LEN, az, width);
   return d + max(0.0, max(inset - (rvc.x - (r - rvc.z)), septal - (rvc.x - (rvc.y - r))));
 }
 vec3 rvSurfaceNormal(vec3 p, float side, vec3 fallback) {
@@ -878,7 +892,9 @@ vec3 rvSurfaceNormal(vec3 p, float side, vec3 fallback) {
 }
 
 float rightAtrialEpi(float raSleeve, float raBody, float raaEpi, float raColumn) {
-  return min(min(min(raSleeve + mix(RA_WALL_CM, -RA_WALL_CM, LA_FREE_WALL_CURVE), raBody - RA_WALL_CM), raaEpi), raColumn - RA_WALL_CM);
+  float compression = FINE_ANATOMY > 0.5 ? min(1.0, EFFUSION / 2.0) : 0.0;
+  float t = RA_WALL_CM - (RA_WALL_CM - RA_WALL_ANALYTIC_CM) * compression;
+  return min(min(min(raSleeve + mix(t, -t, LA_FREE_WALL_CURVE), raBody - t), raaEpi), raColumn - t);
 }
 float epicardialDistance(vec3 p, vec3 root, float dEllR, float wallT, float crestLoss, float zHinge,
                          float dCavRv, float atria, float dPaEpi, float colDist, out float rawEpi) {
@@ -896,7 +912,7 @@ float epicardialDistance(vec3 p, vec3 root, float dEllR, float wallT, float cres
   float dRvotEpi = sdCapsule(p, rvotA, rvotB, RVOT_RA + fw);
   // decision 387: the atrioventricular groove's blend narrows above the groove
   float outBlend = LA_FREE_WALL_CURVE > 0.5 ? 0.5 : 0.8;
-  rawEpi = smin(smin(smin(dLvSac, dRvEpi, 0.8), atria, avGrooveBlend(zHinge - z)), smin(dRvotEpi, dPaEpi, outBlend), outBlend);
+  rawEpi = smin(smin(smin(dLvSac, dRvEpi, 0.8), atria, avGrooveBlend(zHinge - z) * (FINE_ANATOMY > 0.5 && EFFUSION <= 0.0 ? 0.55 : 1.0)), smin(dRvotEpi, dPaEpi, outBlend), outBlend);
   return smax(rawEpi, PERICARDIUM_CM - colDist, 0.2);
 }
 `;

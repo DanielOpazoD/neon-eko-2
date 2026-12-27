@@ -1013,7 +1013,7 @@ export function mitralInflowSdf(x: number, y: number, z: number, mv: MitralValve
 const fibreProf = new Float64Array(6);
 
 /**
- * Turn each open fibre inward, the least that keeps it inside the ventricle with a gap (`fitOpenRotation`): the open
+ * Turn each open fibre inward at least enough to keep it inside the ventricle with a gap (`fitOpenRotation`): the open
  * profiles are the same angles for every fibre, and without this the posterior leaflet opened through the posterior wall
  * (the wall runs almost parallel to the long axis below the posterior annulus) while its lateral fibres, facing a wall
  * that flares outward, have room to swing. `cavity` is the ventricular cavity's signed distance (negative inside).
@@ -1021,6 +1021,7 @@ const fibreProf = new Float64Array(6);
 export function fitOpenLeaflets(
   mv: MitralValve,
   cavity: (x: number, y: number, z: number) => number,
+  mobile: boolean,
 ): void {
   for (const [L, openness] of [
     [mv.anterior, Math.max(mv.open, mv.samBlend)],
@@ -1030,6 +1031,10 @@ export function fitOpenLeaflets(
       L.openRot.fill(0);
       continue;
     }
+    // Chordae take up slack near full excursion. Leave the longer A2
+    // free to swing across early filling and release it again on closing.
+    // The same fitted fibres drive the sheet, chordal insertions and GPU.
+    const restraint = mobile ? (L === mv.anterior ? 0.23 * mv.open ** 6 : 0.32 * mv.open ** 4) : 0;
     for (let k = 0; k < MV_BINS; k++) {
       const q = -1 + ((k + 0.5) / MV_BINS) * 2;
       const psi = q * L.halfSpan;
@@ -1047,7 +1052,8 @@ export function fitOpenLeaflets(
       const openScale = 0.55 + 0.45 * Math.sqrt(Math.max(0, 1 - q * q));
       const tipFraction = L === mv.posterior ? posteriorTipFraction(q) : 1;
       for (let i = 0; i < 6; i++) fibreProf[i] = openCoordinate(L, i, tipFraction) * openScale;
-      L.openRot[k] = fitOpenRotation(fibreProf, (a, z) => cavity(hx + ix * a, hy + iy * a, hz + z));
+      const clearance = fitOpenRotation(fibreProf, (a, z) => cavity(hx + ix * a, hy + iy * a, hz + z));
+      L.openRot[k] = clearance + restraint * (1 - q * q) * (1 + 0.23 * q);
     }
     // neighbouring fibres of one sheet cannot turn independently: smooth across the fan
     const tmp = Float64Array.from(L.openRot);

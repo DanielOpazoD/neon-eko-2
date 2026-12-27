@@ -43,7 +43,7 @@ export function buildAorticExtension(
   const geometry = buildAorticArch(
     heart,
     hp,
-    DESC_AORTA_R * descAortaScale(heart, hp.state.aorticPressure),
+    (heart.atrialVolumeReference || heart.calibratingChambers ? 1 : DESC_AORTA_R) * descAortaScale(heart, hp.state.aorticPressure),
     anchorsCached(heart),
   );
   return compileAorticExtension(geometry, anchorsCached(heart).avAxis,

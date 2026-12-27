@@ -1,3 +1,4 @@
+import { rootBend } from '@/simulator/anatomy/classify/root';
 import { sampleAorticNetwork } from './aorticNetwork';
 import {
   pulmonaryRegurgitationVelocityMps,
@@ -132,6 +133,7 @@ export interface FlowFieldParams {
   turbulence: Record<string, number>;
   enabled: Record<string, boolean>;
   avAxis: { x: number; y: number; z: number };
+  avBend: { x: number; y: number; z: number };
   avCenter: { x: number; y: number; z: number };
   mvCenter: { x: number; y: number; z: number };
   mvR: number;
@@ -219,6 +221,7 @@ export function buildFlowParams(
     turbulence,
     enabled,
     avAxis: A.avAxis,
+    avBend: A.avBend,
     avCenter: A.avCenter,
     mvCenter: A.mvCenter,
     mvR: A.mvR,
@@ -633,9 +636,10 @@ export function sampleFlow(
 
   // ---- LVOT → aortic valve → proximal ascending aorta ----
   if (aortaEnabled && allowLvotAv && qao > 1) {
-    let qx = dxAv - ax.x * tAv,
-      qy = dyAv - ax.y * tAv,
-      qz = dzAv - ax.z * tAv;
+    const bend = rootBend(tAv);
+    let qx = dxAv - ax.x * tAv - p.avBend.x * bend,
+      qy = dyAv - ax.y * tAv - p.avBend.y * bend,
+      qz = dzAv - ax.z * tAv - p.avBend.z * bend;
     const apexZ = cz - (p.heart.lv.lengthCm - 0.3);
     const entryLength = hasStenoticJet ? 1.9 : 3.8;
     if (!hasStenoticJet && tAv < -1.25 && tAv > LVOT_ENTRANCE_T - entryLength) {

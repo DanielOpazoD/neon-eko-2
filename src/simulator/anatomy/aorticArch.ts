@@ -1,8 +1,8 @@
-import { add, normalize, scale, sub, type Vec3 } from '@/core/vec3';
+import { add, length, normalize, scale, sub, type Vec3 } from '@/core/vec3';
 import type { AnchorsCached } from './anchors';
 import { ROOT_STJ_T, rootRadiusAt } from './aorticValve';
 import { rootBend } from './classify/root';
-import { heartToTorso, torsoToHeart, ROOT_EXCURSION } from './heartFrame';
+import { AV_AXIS, heartDirToTorso, heartToTorso, torsoToHeart, ROOT_EXCURSION } from './heartFrame';
 import type { HeartModel, HeartPose } from './heartModel';
 import {
   COLUMN_REFERENCE_CHEST_WALL_CM,
@@ -262,8 +262,21 @@ function designCourse(
       (heart.posturalColumnShiftCm ?? 0) +
       effusionPosteriorShiftCm(heart.anatomy.pericardium.effusionCm) +
       (heart.laDilationColumnShiftCm ?? 0));
+  // The arch is tethered to the thorax. Locate its shoulders from the
+  // reference axis so a mobile valve cannot swing the ostia or the
+  // descending limb. Fit the ascending curve to the actual STJ and
+  // tangent, testing its curvature in both phases below.
+  const reference = heart.atrialVolumeReference || heart.calibratingChambers;
+  const up: Vec3 = { x: 0, y: 1, z: 0 };
+  const anchorDir = reference ? dir : normalize(heartDirToTorso(heart.frame, AV_AXIS));
+  const posterior = normalize(sub(scale(AV_AXIS, AV_AXIS.y), up));
+  const anchor = reference ? rest : heartToTorso(heart.frame,
+    add(add(A.avCenter, scale(AV_AXIS, JOIN_T)), scale(posterior, length(A.avBend))));
   const r3 = (v: Vec3) => `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
   const key = [
+    reference ? 'reference' : 'analytic',
+    r3(anchor),
+    r3(anchorDir),
     r3(rest),
     r3(systolic),
     r3(dir),
@@ -297,21 +310,20 @@ function designCourse(
   // the apex at the height it had (ascending 2.6 cm along the root and up, then 4.06 cm of arch); where no course fits
   // under it — a dilated ascending aorta, which is also an elongated one — it rises toward the notch, no higher than the
   // CT's 10th percentile of its drop below the notch
-  const apexAt =
-    rest.y + (dir.y * ASCENDING_LENGTH_CM) / 2 + ASCENDING_LENGTH_CM / 2 + ARCH_HEIGHT_CM;
+  const topY = anchor.y + (anchorDir.y * ASCENDING_LENGTH_CM) / 2 + ASCENDING_LENGTH_CM / 2;
+  const apexAt = topY + ARCH_HEIGHT_CM;
   const apexMax = Math.max(apexAt, NOTCH_V_CM - CT_MEDIASTINUM.archApexBelowNotch.p10);
   const apexStep = Math.max(0.05, (apexMax - apexAt) / 4);
   const descZ = DESC_AORTA_Z + heart.columnShiftCm;
-  const up: Vec3 = { x: 0, y: 1, z: 0 };
   const descR = DESC_AORTA_MAX_OUTER_R;
   // the course for an apex height and a gap from the sternum, or null when every onset height and arrival folds
   const tryAt = (apexY: number, gap: number, behindNotch: number, rightwardShare: number): CourseDesign | null => {
     for (const share of ONSET_SHARES) {
-      const onsetY = rest.y + share * (apexY - rest.y);
+      const onsetY = anchor.y + share * (apexY - anchor.y);
       const sternumBackZ =
         neckSkinZ(onsetY) - (STERNUM_DEPTH_FRACTION * chestWall + STERNUM_THICKNESS_CM);
       const onset: Vec3 = {
-        x: rest.x + (dir.x / Math.max(0.3, dir.y)) * (onsetY - rest.y) * rightwardShare,
+        x: anchor.x + (anchorDir.x / Math.max(0.3, anchorDir.y)) * (onsetY - anchor.y) * rightwardShare,
         y: onsetY,
         z: sternumBackZ - gap - ascR,
       };
@@ -323,7 +335,6 @@ function designCourse(
       // the arch comes down into the descending aorta where it did, at the old top of the descending aorta, and only as
       // much lower as its turn needs: lowered further, its posterior limb closed the way of the right pulmonary artery
       // under it
-      const topY = rest.y + (dir.y * ASCENDING_LENGTH_CM) / 2 + ASCENDING_LENGTH_CM / 2;
       const descSpan = Math.hypot(DESC_AORTA_X - apex.x, descZ - apex.z);
       const back = normalize({ x: DESC_AORTA_X - onset.x, y: 0, z: descZ - onset.z });
       let end: Vec3 = { x: DESC_AORTA_X, y: topY, z: descZ };
@@ -412,7 +423,11 @@ function designCourse(
   // the smallest gap that fits: feasibility only grows with the gap, so 0.4 cm strides, then 0.1 cm within the last one
   // A dilated ascending aorta in supine expiration may also need a different arch depth or rightward course.
   // Search the observed CT range while keeping all curvature and pulmonary-trunk clearance tests.
-  for (const rightwardShare of [ASCENDING_RIGHTWARD_SHARE, 0.35, 0.65, 1]) {
+  // Continue the rightward course of the sinuses into the ascending limb.
+  // The same fitted path drives the CPU tube, AO_TUBES and Doppler network.
+  const shares = [ASCENDING_RIGHTWARD_SHARE, 0.35, 0.65, 1];
+  if (!heart.atrialVolumeReference && !heart.calibratingChambers) shares.unshift(0.43);
+  for (const rightwardShare of shares) {
     for (const behindNotch of [APEX_BEHIND_NOTCH.median, APEX_BEHIND_NOTCH.q1, APEX_BEHIND_NOTCH.q3,
       APEX_BEHIND_NOTCH.p10, APEX_BEHIND_NOTCH.p90]) {
       for (let apexY = apexAt; apexY <= apexMax + 1e-9; apexY += apexStep) {
@@ -472,8 +487,13 @@ export function buildAorticArch(
     z: A.avCenter.z + A.avAxis.z * t + A.avBend.z * rootBend(t) + ROOT_EXCURSION * hp.zAnn,
   });
   const start = heartToTorso(heart.frame, rootAt(JOIN_T));
-  const previous = heartToTorso(heart.frame, rootAt(JOIN_T - 0.01));
-  const startDirection = normalize(sub(start, previous));
+  // The sinus displacement has zero derivative at the STJ. A backward
+  // difference still samples the bend and spuriously swings the arch
+  // when the cusp-free transition gets shorter. Preserve the original
+  // straight-root calculation in the registered reference geometry.
+  const startDirection = heart.atrialVolumeReference || heart.calibratingChambers
+    ? normalize(sub(start, heartToTorso(heart.frame, rootAt(JOIN_T - 0.01))))
+    : normalize(heartDirToTorso(heart.frame, A.avAxis));
   // the arch is fixed to the thorax; the systolic descent of the root deforms only the ascending aorta
   const restH = {
     ...rootAt(JOIN_T),
@@ -561,7 +581,7 @@ export function buildAorticArch(
     const apexArc = cumulative[2 * STEPS_PER_CURVE]!;
     const minFirst = archStart + 0.6;
     const maxFirst = Math.max(minFirst, archEnd - span - 1.8);
-    const first = Math.max(minFirst, Math.min(maxFirst, apexArc - bcaToLcca - 0.04));
+    const first = Math.max(minFirst, Math.min(maxFirst, apexArc - bcaToLcca - (heart.calibratingChambers ? 0.04 : 2.05)));
     offsets = [first, first + bcaToLcca, first + span];
     directions = [
       { x: -0.06, y: 1, z: 0.3 },
@@ -589,20 +609,23 @@ export function buildAorticArch(
       { x: 0.08, y: 0.98, z: -0.21 },
     ],
   ] : [
+    // The first centimetres leave the anterior shoulder of the arch toward
+    // the base of the neck. The BCA turns ventrally first, the LSA ascends
+    // more steeply from its deeper origin and the carotid lies between.
     [
-      { x: -0.10, y: 0.96, z: 0.41 },
-      { x: -0.06, y: 0.98, z: 0.29 },
-      { x: -0.01, y: 1, z: 0.17 },
+      { x: -0.22, y: 0.12, z: 1 },
+      { x: -0.20, y: 0.23, z: 1 },
+      { x: -0.17, y: 0.35, z: 0.96 },
     ],
     [
-      { x: -0.025, y: 1, z: 0.12 },
-      { x: 0.015, y: 1, z: 0.05 },
-      { x: 0.06, y: 1, z: -0.05 },
+      { x: -0.12, y: 0.32, z: 1 },
+      { x: -0.10, y: 0.49, z: 1 },
+      { x: 0.23, y: 0.61, z: 0.96 },
     ],
     [
-      { x: 0.15, y: 0.95, z: -0.37 },
-      { x: 0.11, y: 0.97, z: -0.24 },
-      { x: 0.06, y: 0.99, z: -0.13 },
+      { x: -0.07, y: 0.96, z: 0.76 },
+      { x: -0.11, y: 0.90, z: 0.87 },
+      { x: 0.59, y: 0.81, z: 0.98 },
     ],
   ];
   const analyticStepLens = [1.05, 1.45, 1.5] as const;

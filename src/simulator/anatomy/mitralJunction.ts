@@ -57,6 +57,15 @@ export function mitralJunctionRadii(
         radii[i] = distance + (fine && r < mv.R ? step * 0.5 : 0);
         break;
       }
+      // At the anterior commissure the first radial contact can graze
+      // the epicardial side of the AV groove between two wall samples.
+      // Stop at the near surface of the fat. Interpolating from zero here
+      // leaves an unsupported strip of blood between hinge and myocardium.
+      // Only atrial or ventricular blood is eligible for the shared fill.
+      if (fine && r < mv.R && structure === Structure.EpicardialFat) {
+        radii[i] = distance;
+        break;
+      }
       if (structure !== Structure.LvCavity && structure !== Structure.LaCavity) break;
     }
   }

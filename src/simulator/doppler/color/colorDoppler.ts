@@ -164,7 +164,9 @@ export function colorBoxForView(
   viewId: string | null | undefined,
   depthCm = 16,
   sectorRad = (80 * Math.PI) / 180,
+  plaxOffsetDeg = 0,
 ): ColorBoxBounds {
+  const shift = viewId === 'plax' ? plaxOffsetDeg * Math.PI / 180 : 0;
   const base = (viewId ? VIEW_COLOR_BOX_PRESETS[viewId] : undefined) ?? DEFAULT_COLOR;
   const maxR = Math.max(3.2, depthCm - 0.5);
   // Keep depthCm <= 16 presets 100% identical; extend boxRMaxCm smoothly for deeper dilated-heart imaging.
@@ -172,8 +174,8 @@ export function colorBoxForView(
   const boxRMaxCm = Math.max(3.2, Math.min(maxR, base.boxRMaxCm + deepExtension));
   const boxRMinCm = Math.max(1.2, Math.min(boxRMaxCm - 2.0, base.boxRMinCm));
   const half = Math.max(0.18, sectorRad / 2 - 0.04);
-  let boxThetaMinRad = Math.max(-half, Math.min(half - 0.12, base.boxThetaMinRad));
-  let boxThetaMaxRad = Math.min(half, Math.max(-half + 0.12, base.boxThetaMaxRad));
+  let boxThetaMinRad = Math.max(-half, Math.min(half - 0.12, base.boxThetaMinRad - shift));
+  let boxThetaMaxRad = Math.min(half, Math.max(-half + 0.12, base.boxThetaMaxRad - shift));
   if (boxThetaMaxRad - boxThetaMinRad < 0.24) {
     const mid = 0.5 * (boxThetaMinRad + boxThetaMaxRad);
     boxThetaMinRad = Math.max(-half, mid - 0.12);

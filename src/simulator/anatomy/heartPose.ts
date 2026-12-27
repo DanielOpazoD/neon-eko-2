@@ -389,7 +389,6 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   for (let i = 0; i < 2; i++) {
     const paz = papAz[i]!;
     const zb = zAnn + A.papZetaBase * lengthNow;
-    const zt = zAnn + A.papZetaTip * lengthNow;
     if (m.atrialVolumeReference) {
       const rb = lvCavityRadius(sh, prof, paz, zb) + 0.25;
       const tip = i === 0 ? papTip(A.papAzAL) : tetherTipPM;
@@ -408,22 +407,33 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
         i * 8,
       );
     } else {
+      // The smaller posteromedial head rises more obliquely, close to the
+      // inferior wall. Keep the chordal origins on the actual heads. The
+      // tethering reference above is independent of this muscle geometry.
+      const pm = i === 1 && !m.calibratingChambers;
+      const tipAz = pm ? paz + 0.09 : paz;
+      const tipLevel = pm ? A.papZetaTip + 0.05 : A.papZetaTip;
+      const tipZ = zAnn + tipLevel * lengthNow;
       const motionB = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, paz, A.papZetaBase) : 1;
-      const motionT = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, paz, A.papZetaTip) : 1;
+      const motionT = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, tipAz, tipLevel) : 1;
       const regB = regionalCavityOffset(lv, rMax, paz, A.papZetaBase, motionB);
-      const regT = regionalCavityOffset(lv, rMax, paz, A.papZetaTip, motionT);
+      const regT = regionalCavityOffset(lv, rMax, tipAz, tipLevel, motionT);
       const rb = lvCavityRadius(sh, prof, paz, zb) + regB + 0.25;
-      const rt = (lvCavityRadius(sh, prof, paz, zt) + regT) * 0.56;
-      const grow = 0.78 + 0.1 * state.contraction * Math.max(0, motionB);
+      // As the inferior wall thickens, its broad papillary base thickens
+      // with it and the shorter head apposes the wall. Akinetic segments
+      // retain their diastolic profile.
+      const active = state.contraction * Math.max(0, motionB);
+      const rt = (lvCavityRadius(sh, prof, tipAz, tipZ) + regT) * (pm ? 0.74 + 0.17 * active : 0.56);
+      const grow = 0.78 + 0.1 * active;
       paps.set(
         [
           rb * Math.cos(paz),
           rb * Math.sin(paz),
           zb,
-          rt * Math.cos(paz),
-          rt * Math.sin(paz),
-          zt,
-          A.papR * grow,
+          rt * Math.cos(tipAz),
+          rt * Math.sin(tipAz),
+          tipZ,
+          A.papR * (pm ? grow + 0.07 * active : grow),
           A.papR * 0.65 * grow,
         ],
         i * 8,
@@ -497,7 +507,11 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       (rOut - lvCavityRadius(sh, prof, worstAz, zAnn + hMax) + 0.15) / hMax,
     );
     const cavity = { prof, zAnn, lengthNow, septalShiftCm };
-    fitOpenLeaflets(mitral, (px, py, pz) => lvInflowCavitySdf(m, cavity, mitral, px, py, pz));
+    fitOpenLeaflets(
+      mitral,
+      (px, py, pz) => lvInflowCavitySdf(m, cavity, mitral, px, py, pz),
+      !mitral.reference && !m.calibratingChambers && !rheumaticDomingFactor(m.anatomy.mitral.maxOpeningDeg),
+    );
   }
   // Tricuspid valve: three radial leaflets — anterior (largest), septal (hanging along the septum, the +x side
   // of the RV inflow) and posterior (inferior) — whose closed tips converge toward the orifice centre. The annulus
@@ -756,6 +770,11 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       rvRad,
     );
     const rb = rvRad[2]! + 0.15;
+    // Keep the septomarginal insertion fixed. With external compression
+    // the head lies further anteriorly along the free wall, leaving the
+    // lateral tricuspid inflow clear. The chordae use this same tip.
+    const tipAz = A.rvPapAz + (m.atrialVolumeReference || m.calibratingChambers
+      ? 0.1 : -0.05 - 0.10 * tamp);
     rvRadii(
       m,
       A,
@@ -767,18 +786,18 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       state.contraction,
       septalShiftCm,
       rvCollapse,
-      A.rvPapAz + 0.1,
+      tipAz,
       zt,
       rvRad,
     );
-    const rt = rvRad[0]! + 0.5 * (rvRad[2]! - rvRad[0]!);
+    const rt = rvRad[0]! + (m.atrialVolumeReference || m.calibratingChambers ? 0.5 : 0.72) * (rvRad[2]! - rvRad[0]!);
     const grow = 0.9 + 0.3 * state.contraction;
     rvPap.set([
       rb * Math.cos(A.rvPapAz),
       rb * Math.sin(A.rvPapAz),
       zb,
-      rt * Math.cos(A.rvPapAz + 0.1),
-      rt * Math.sin(A.rvPapAz + 0.1),
+      rt * Math.cos(tipAz),
+      rt * Math.sin(tipAz),
       zt,
       0.42 * grow,
       0.28 * grow,

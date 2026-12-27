@@ -10,6 +10,7 @@ import { add, cross, degToRad, dot, normalize, radToDeg, scale, sub, v3 } from '
 import type { HeartModel } from '@/simulator/anatomy/heartModel';
 import { lvProfileG } from '@/simulator/anatomy/lvShape';
 import { AV_COAPTATION_HEIGHT, ROOT_SINUS_T } from '@/simulator/anatomy/aorticValve';
+import { AV_AXIS } from '@/simulator/anatomy/heartFrame';
 import {
   anchorsCached,
   heartDirToTorso,
@@ -554,17 +555,15 @@ function solveSuprasternalPlane(heart: HeartModel, thorax: ThoraxModel) {
   );
   along.push({ ...descending, y: descending.y - 1.5 });
   const ascending = along[1]!;
-  // what the fit keeps in the plane, with its weight: the arch's centre line, the proximal descending aorta (it runs
-  // away from the notch and leaves the slice first) and the origins of the three supra-aortic trunks
-  // weights: the arch 1, the proximal descending aorta 3 and the trunks' origins and first centimetre 3; the distal
-  // ascending aorta, which no plane through the notch reaches together with the trunks while the root axis points back
-  // (docs/LIMITATIONS.md), 0
+  // Keep the ascending limb in the fit. The proximal trunks are narrow
+  // and must be intersected beyond the ostia to remain distinct in a fan.
   const fitted: { p: Vec3; w: number }[] = [
-    ...along.map((p, i) => ({ p, w: i < 3 ? 0 : i >= along.length - 3 ? 3 : 1 })),
+    { p: heartToTorso(heart.frame, path[4]!.p), w: 1 },
+    ...along.map((p, i) => ({ p, w: i >= along.length - 3 ? 3 : 1 })),
     { p: { ...descending, y: descending.y - 3 }, w: 3 },
     ...geometry.branches.flatMap((b) => [
-      { p: heartToTorso(heart.frame, b[0]!.p), w: 3 },
-      { p: heartToTorso(heart.frame, b[Math.min(b.length - 1, 4)]!.p), w: 3 },
+      { p: heartToTorso(heart.frame, b[1]!.p), w: 4 },
+      { p: heartToTorso(heart.frame, b[2]!.p), w: 6 },
     ]),
   ];
   const heartPose = computeHeartPose(heart, extremeState(heart, false));
@@ -603,8 +602,11 @@ function solveSuprasternalPlane(heart: HeartModel, thorax: ThoraxModel) {
       Math.cos(fit.theta),
     );
   };
+  // Seat the probe in the notch. The pressure used while fitting and
+  // when aiming must give the same beam origin.
+  const pressure = 0.95;
   const originAt = (u: number, v: number): Vec3 =>
-    poseFromControl(thorax, { u, v, rotationDeg: 0, tiltDeg: 0, rockDeg: 0, pressure: 0.6 })
+    poseFromControl(thorax, { u, v, rotationDeg: 0, tiltDeg: 0, rockDeg: 0, pressure })
       .position;
   // A bounded search inside the notch, analogous to choosing the accessible intercostal space: each point's own plane,
   // and the lung or bone on the way to the fitted points projected into it (what that plane's image would lose). The
@@ -615,11 +617,11 @@ function solveSuprasternalPlane(heart: HeartModel, thorax: ThoraxModel) {
     for (const v of [10.5, 10, 11]) {
       const origin = originAt(u, v);
       const normal = fitPlane(origin);
-      let blocked = 0,
-        total = 0;
+      let blocked = 0, miss = 0, total = 0;
       for (const { p, w } of fitted) {
-        if (w <= 0) continue;
-        const inPlane = sub(p, scale(normal, dot(sub(p, origin), normal)));
+        const offset = dot(sub(p, origin), normal);
+        miss += w * offset * offset;
+        const inPlane = sub(p, scale(normal, offset));
         const delta = sub(inPlane, origin),
           distance = Math.hypot(delta.x, delta.y, delta.z),
           direction = scale(delta, 1 / distance);
@@ -637,7 +639,14 @@ function solveSuprasternalPlane(heart: HeartModel, thorax: ThoraxModel) {
           }
         }
       }
-      const cost = blocked / total + 0.01 * (Math.abs(u) + Math.abs(v - 10.5));
+      // A clear path to a projection is useful only if the 3D lumen
+      // intersects the plane. Reserve a centimetre beyond the descending
+      // junction in the 16 cm survey. Only penalize missing depth, leaving
+      // the ostia to determine the fit in a shallow chest.
+      const toJunction = sub(descending, origin);
+      const lostDepth = Math.max(0, Math.sqrt(dot(toJunction, toJunction)) - 15);
+      const cost = (blocked + 2 * miss) / total + 3 * lostDepth * lostDepth
+        + 0.01 * (Math.abs(u) + Math.abs(v - 10.5));
       if (cost < best.cost) best = { cost, u, v, normal, origin };
     }
   const skin = { u: best.u, v: best.v },
@@ -652,7 +661,7 @@ function solveSuprasternalPlane(heart: HeartModel, thorax: ThoraxModel) {
   const aim = sub(centre, scale(normal, dot(sub(centre, origin), normal)));
   const across = sub(descending, ascending);
   const right = sub(across, scale(normal, dot(across, normal)));
-  const control = controlAimingAt(thorax, skin.u, skin.v, aim, right, 0.6);
+  const control = controlAimingAt(thorax, skin.u, skin.v, aim, right, pressure);
   const beam = beamFrameFromPose(poseFromControl(thorax, control));
   return { control, target: aim, right: beam.lateral, down: beam.forward, normal: beam.normal };
 }
@@ -736,7 +745,7 @@ function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean): Prob
   // so the far aortic root remains inside the PLAX sector. Turning the shaft then cuts
   // the mid ventricle in short axis without moving the footprint or changing the tilt.
   let control = centrePlax(aimedControl(view, heart, thorax), heart, thorax, 15.5);
-  const edge = sinusEdgeAngle(control, heart, thorax);
+  let edge = sinusEdgeAngle(control, heart, thorax);
   // When the sinus wall extends over one coarse scan line outside the 80° reference sector,
   // try the next higher interspace at the left sternal edge before beginning the manoeuvre
   // (the long axis only: `climb` is off for the papillary short axis turned from it).
@@ -747,7 +756,11 @@ function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean): Prob
     const plane = canonicalPlane(view, heart);
     const upper = centrePlax(controlAimingAt(thorax, u, v, plane.target, plane.right, control.pressure),
       heart, thorax, 16);
-    if (sinusEdgeAngle(upper, heart, thorax) < edge) control = upper;
+    const upperEdge = sinusEdgeAngle(upper, heart, thorax);
+    if (upperEdge < edge) {
+      control = upper;
+      edge = upperEdge;
+    }
   }
   // Centre the physical axis of the probe in the part of the mid LV shared by ED
   // and ES. The phased array steers the long-axis sector back toward the root.
@@ -768,6 +781,7 @@ function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean): Prob
       const hp = computeHeartPose(heart, extremeState(heart, systole));
       return (x, y, z, q) => classifyHeart(heart, hp, x, y, z, q);
     }),
+    36, false, edge > 40,
   );
 }
 
@@ -822,7 +836,25 @@ function aimedControl(
       const high = snapToIntercostal(thorax, Math.max(2.2, up.u), up.v);
       const aim = (q: { u: number; v: number }): ProbeControl =>
         controlAimingAt(thorax, q.u, q.v, plane.target, plane.right, 0.6);
-      if (lungOcclusion(thorax, aim(high), plane.target) <= 0.3) skin = high;
+      const blocked = lungOcclusion(thorax, aim(high), plane.target);
+      if (blocked <= 0.3) {
+        // Clear the anterior RVOT with a short same-space slide. A mobile
+        // root tilts away from the pulmonary annulus. Recover the shared
+        // great-vessel plane, limiting the correction to 5° and
+        // leaving a fixed stenotic root perpendicular to the section.
+        const lateral = snapToIntercostal(thorax, Math.max(2.38, high.u), high.v);
+        const offset = dot(heartDirToTorso(heart.frame, AV_AXIS), plane.right);
+        const limit = Math.sin(degToRad(5));
+        const sine = Math.max(-limit, Math.min(limit, offset));
+        const right = sub(scale(plane.right, Math.sqrt(1 - sine * sine)), scale(plane.normal, sine));
+        // Track that tilt within the interspace (up to 1 mm cranially).
+        const v = lateral.v + 0.1 * Math.abs(sine) / limit;
+        const shifted = controlAimingAt(thorax, lateral.u, v, plane.target, right, 0.6);
+        shifted.rockDeg -= 2;
+        if (lungOcclusion(thorax, shifted, plane.target) <= blocked &&
+            nearFieldBlockedShare(thorax, shifted) <= 0.08) return shifted;
+        skin = high;
+      }
     }
   } else if (view.window === 'subcostal') {
     // slide along the costal margin (never above it) until the plane passes through the window
@@ -846,7 +878,7 @@ export function canonicalBeam(
 }
 
 /**
- * Great-vessel short-axis tilt about the beam axis (degrees). Kept at 0° so the canonical PSAX-AV plane stays
+ * Great-vessel short-axis tilt toward the inflow (degrees). Kept at 0° so the stenotic PSAX-AV plane stays
  * perpendicular to the aortic root axis (`avAxis`) and stenotic aortic valve planimetry matches the true geometric
  * orifice area instead of being inflated by obliquity (a 12° tilt inflated severe AS planimetry from 0.97 to 1.17 cm²).
  */

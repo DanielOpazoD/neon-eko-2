@@ -97,6 +97,7 @@ import {
   PV_LEFT_SUP_T,
   PV_COURSE,
   PV_OSTIUM_AHEAD_CM,
+  PV_OSTIUM_FLARE_CM,
   PV_RADIUS,
   PV_WALL_CM,
   PV_RIGHT_T,
@@ -287,6 +288,7 @@ const float PV_RIGHT_IAS_MIN_OFFSET_CM = ${f(PV_RIGHT_IAS_MIN_OFFSET_CM)};
 const float PV_SUP_Z = ${f(PV_SUP_Z)};
 const float PV_INF_Z = ${f(PV_INF_Z)};
 const float PV_COURSE[12] = float[12](${PV_COURSE.map(f).join(', ')});
+const float PV_OSTIUM_FLARE_CM = ${f(PV_OSTIUM_FLARE_CM)};
 const float PV_RADIUS = ${f(PV_RADIUS)};
 const float PV_WALL_CM = ${f(PV_WALL_CM)};
 const float RV_OUTFLOW_BLEND_CM = ${f(RV_OUTFLOW_BLEND_CM)};

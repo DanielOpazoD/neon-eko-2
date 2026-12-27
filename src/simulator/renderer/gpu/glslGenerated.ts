@@ -140,6 +140,12 @@ float septalShiftAt(float shiftCm, float az, float levelFrac) {
   float flatBlend = min(1.0, max(0.0, (shiftCm - 0.55) / 0.3));
   return shiftCm * c * c * (1.0 + flatBlend * (1.0 - c)) * zw;
 }
+// src/simulator/anatomy/lvWall.ts: septalShoulder
+float septalShoulder(float shift, float az) {
+  if (shift <= 0.55) return 0.0;
+  float c = max(0.0, -cos(az));
+  return 0.045 * smoothstep(0.55, 0.88, shift) * 6.75 * c * c * (1.0 - c);
+}
 // src/simulator/anatomy/lvWall.ts: septalCrestFactor
 float septalCrestFactor(float az, float zRel) {
   float da = abs(az - SEPTAL_CREST_AZ);
@@ -240,7 +246,8 @@ float lvWallKind(float code) {
 }
 // src/simulator/anatomy/classify/root.ts: rootBend
 float rootBend(float t) {
-  return t > 3.0 ? 0.16 * (t - 3.0) * (t - 3.0) : 0.0;
+  float u = max(0.0, min(1.0, (t - 1.4) / 0.6));
+  return u * u * (3.0 - 2.0 * u);
 }
 // src/simulator/anatomy/classify/pericardium.ts: avGrooveBlend
 float avGrooveBlend(float h) {
@@ -262,20 +269,23 @@ float posteriorMediastinumDistance(float x, float y, float z) {
 // src/simulator/anatomy/thoraxModel.ts: superiorMediastinumDistance
 float superiorMediastinumDistance(float x, float y, float z) {
   float u = min(1.0, max(0.0, (y - 4.2) / 1.8));
-  float halfWidth = 1.8 * u * u * (3.0 - 2.0 * u);
+  float neck = smoothstep(7.1, 10.0, y) * smoothstep(-12.1, -11.7, z);
+  float shoulder = smoothstep(5.5, 7.0, y) * (1.0 - smoothstep(-0.6, 1.2, x));
+  float halfWidth = (1.8 + 1.05 * neck + 1.35 * shoulder) * u * u * (3.0 - 2.0 * u);
   float superior = 1.0;
   if (halfWidth > 0.05) {
     float sx = (x - 1.2) / halfWidth;
     float postZ = 10.0 - 0.6 * smoothstep(6.5, 8.0, y);
-    float sz = (z + 5.8) / (z < -5.8 ? postZ : 4.8);
+    float sz = (z + 5.8) / (z < -5.8 ? postZ + neck : 4.8 + 0.45 * shoulder);
     superior = sx * sx + sz * sz - 1.0;
   }
   float v = min(1.0, max(0.0, (y - 2.2) / 1.2));
   float w = min(1.0, max(0.0, (y - 5.4) / 0.4));
-  float radius = 1.15 * v * v * (3.0 - 2.0 * v) * (1.0 - w * w * (3.0 - 2.0 * w));
+  float radius = (1.15 + 0.7 * smoothstep(4.35, 5.2, y)) *
+    v * v * (3.0 - 2.0 * v) * (1.0 - w * w * (3.0 - 2.0 * w));
   float bridge = 1.0;
   if (radius > 0.05) {
-    float bx = DESC_AORTA_X - 1.2;
+    float bx = 0.5 + (DESC_AORTA_X - 1.7) * smoothstep(4.35, 5.2, y);
     float bz = DESC_AORTA_Z + 8.3;
     float t = min(1.0, max(0.0, ((x - 1.2) * bx + (z + 8.3) * bz) / (bx * bx + bz * bz)));
     float dx = (x - 1.2 - t * bx) / radius;
@@ -378,7 +388,7 @@ float iasBowSlope(float fo, float contraction, float biasCm) {
 }
 // src/simulator/anatomy/classify/atriaVessels.ts: hepaticConfluence
 float hepaticConfluence(float ivc, float hv) {
-  return smin(ivc, hv, 0.24);
+  return smin(ivc, hv, 0.28);
 }
 // src/simulator/anatomy/pulmonaryVeins.ts: rightVeinOstiumX
 float rightVeinOstiumX(float laX, float a, float t, float xMin) {
@@ -612,7 +622,8 @@ float pleuralApertureEcho(float rCm, float entryCm, float pathT, float coherence
   float rough = min(1.0, abs(screenIm));
   float extra = max(0.0, rCm - entryCm);
   float shift = 0.085 * walk * (0.6 + rough) * extra * extra / max(0.1, rCm);
-  float overlap = exp(-1.8 * walk - 1.2 * rough);
+  float spread = 0.25 * entryCm * entryCm * oblique * (1.0 - clamp(coherence, 0.0, 1.0));
+  float overlap = exp(-1.8 * walk - 1.2 * rough - spread);
   return pleuralMultiple(rCm + shift, entryCm, pathT * overlap, coherence);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: pleuralCoda
@@ -947,14 +958,14 @@ float rvTrabecularDepth(float mz, float lengthCm, float az) {
   if (f <= 0.36) return 0.0;
   float x = min(1.0, (f - 0.36) / 0.34);
   float w = x * x * (3.0 - 2.0 * x);
-  float a = rvStrandPair(az - 0.196, f, 2.85, 15.0);
-  float b = rvStrandPair(az - 0.13, f, -3.65, 21.0);
-  return w * (0.042 + 0.195 * a + 0.150 * b);
+  float a = rvStrandPair(az - 0.196, f, 4.85, 15.0);
+  float b = rvStrandPair(az - 0.13, f, -6.65, 21.0);
+  return w * (0.014 + 0.26 * a + 0.196 * b);
 }
 // src/simulator/anatomy/rv.ts: rvTrabecularInset
 float rvTrabecularInset(float mz, float lengthCm, float az, float width, float e) {
   if (width <= 0.0) return 0.0;
-  float depth = rvTrabecularDepth(mz, lengthCm, az) * (1.0 + e * (0.24 + 0.42 * e));
+  float depth = rvTrabecularDepth(mz, lengthCm, az) * (1.0 + e * (0.24 + 0.84 * e * e));
   return smin(depth, 0.68 * width, 0.08 * width);
 }
 // src/simulator/anatomy/rv.ts: rvSeptomarginalInset

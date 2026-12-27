@@ -9,6 +9,8 @@ import {
   manipulateProbe,
   nudgedControl,
   ROCK_LIMIT_DEG,
+  framePlaxOutflow,
+  plaxSurveyOffsetDeg,
   steerSectorInPlane,
   stepProbe,
   TILT_LIMIT_DEG,
@@ -80,6 +82,23 @@ function moveProbe(s: SimStore, control: ProbeControl) {
   return placeProbe(s, manipulateProbe(s.probe, clampProbe(control, s.probe)));
 }
 
+/** Keep a live PLAX preset on its reference rays as the sector turns or changes size. */
+function plaxColorPatch(s: SimStore, probe: ProbeControl, settings = s.settings) {
+  if (s.modality !== 'color' || s.colorBoxCustom || s.frozen || s.mode === 'exam' || s.ui.reviewMode) return {};
+  if ((s.targetViewId ?? useHudStore.getState().hud?.view?.bestViewId) !== 'plax') return {};
+  const oldShift = plaxSurveyOffsetDeg(s.presetAnim?.to ?? s.probe);
+  const shift = plaxSurveyOffsetDeg(probe);
+  if (oldShift === shift && settings.depthCm === s.settings.depthCm && settings.sectorDeg === s.settings.sectorDeg) return {};
+  const sector = settings.sectorDeg * Math.PI / 180;
+  const box = colorBoxForView('plax', settings.depthCm, sector, shift);
+  // Preserve any automatic widening for an eccentric jet within the new aperture.
+  const old = colorBoxForView('plax', s.settings.depthCm, s.settings.sectorDeg * Math.PI / 180, oldShift);
+  const half = sector / 2 - 0.04;
+  box.boxThetaMinRad = Math.max(-half, box.boxThetaMinRad + Math.min(0, s.color.boxThetaMinRad - old.boxThetaMinRad));
+  box.boxThetaMaxRad = Math.min(half, box.boxThetaMaxRad + Math.max(0, s.color.boxThetaMaxRad - old.boxThetaMaxRad));
+  return { color: { ...s.color, ...box } };
+}
+
 /** The probe moved by hand, as the hand now holds it (`manipulateProbe`, `stepProbe`). */
 function placeProbe(s: SimStore, probe: ProbeControl) {
   cancelPendingPresets();
@@ -112,7 +131,10 @@ function placeProbe(s: SimStore, probe: ProbeControl) {
         Math.hypot(angle.twist, angle.fan, angle.rock) > 25)
       return { probe, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null, ...patientPatch, ...restorePresetFrequency(s) };
   }
-  return { probe, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null, ...patientPatch };
+  return {
+    probe, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
+    ...patientPatch, ...plaxColorPatch(s, probe),
+  };
 }
 
 /** True when `current` is still on the untouched preset pose `anchor` (no manual slide or angulation). */
@@ -171,9 +193,10 @@ export function pisaLiveBoxPatch(
   viewId: string | null | undefined,
   depthCm: number,
   sectorDeg: number,
+  plaxOffsetDeg = 0,
 ): Partial<ColorBoxBounds> | null {
   if (!viewId || !PISA_VIEWS.has(viewId)) return null;
-  const preset = colorBoxForView(viewId, depthCm, (sectorDeg * Math.PI) / 180);
+  const preset = colorBoxForView(viewId, depthCm, (sectorDeg * Math.PI) / 180, plaxOffsetDeg);
   const patch: Partial<ColorBoxBounds> = {};
   if (color.boxRMinCm > preset.boxRMinCm + 0.25) patch.boxRMinCm = preset.boxRMinCm;
   if (color.boxRMaxCm < preset.boxRMaxCm - 0.25) patch.boxRMaxCm = preset.boxRMaxCm;
@@ -209,7 +232,8 @@ export function preparePisaState(
     };
   }
   const viewId = (!s.presetAnim ? hud?.view?.bestViewId : null) ?? s.targetViewId ?? null;
-  const boxPatch = pisaLiveBoxPatch(s.color, viewId, s.settings.depthCm, s.settings.sectorDeg);
+  const boxPatch = pisaLiveBoxPatch(s.color, viewId, s.settings.depthCm, s.settings.sectorDeg,
+    plaxSurveyOffsetDeg(s.presetAnim?.to ?? s.probe));
   const nextColor = boxPatch ? { ...s.color, ...boxPatch } : s.color;
   const limits = acquisitionLimits({ ...s, color: nextColor });
   const baselineShiftMps = pisaBaselineShiftMps(limits.color.scaleMps, nextColor.invert);
@@ -363,7 +387,8 @@ export function spectralCursorForView(
       const def = loadCaseById(caseId);
       return def.hemodynamics.lvotPeakGradientMmHg >= 30 || def.anatomy.mitral.maxOpeningDeg < 50;
     })();
-    return { cursorThetaRad: clampTheta(mitralFocus ? 0.12 : -0.04), gateDepthCm: clampDepth(8.0) };
+    // The 2D outflow survey can already be steered when switching to M-mode.
+    return { cursorThetaRad: clampTheta((mitralFocus ? 0.12 : -0.04) - steerRad), gateDepthCm: clampDepth(8.0) };
   }
   if (modality === 'm-mode' && viewId === 'subcostal-ivc') {
     // IVC lumen ~1.5 cm proximal to RA ostium (clear of hepatic vein and RA wall).
@@ -529,9 +554,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   setSettings: (st) =>
     set((s) => {
       if (examClosed(s)) return s;
+      const settings = clampSettings({ ...s.settings, ...st });
       return constrainWithAmm({
         ...s,
-        settings: clampSettings({ ...s.settings, ...st }),
+        settings,
+        ...plaxColorPatch(s, s.presetAnim?.to ?? s.probe, settings),
         ...(st.frequencyMHz === undefined ? {} : { presetFrequency: null }),
         ...(st.depthCm === undefined ? {} : { presetDepthCm: null }),
       });
@@ -676,13 +703,14 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       }
       // Frame the Color ROI over the active view's anatomical structures unless the learner positioned it manually
       // (skipped in exam mode so auto-framing never hints the recognised view).
-      if (m === 'color' && s.modality !== 'color' && !s.colorBoxCustom && s.mode !== 'exam') {
+      if (m === 'color' && s.modality !== 'color' && !s.colorBoxCustom && s.mode !== 'exam' && !s.ui.reviewMode) {
         const viewId = s.targetViewId ?? useHudStore.getState().hud?.view?.bestViewId ?? null;
         if (viewId) {
           const box = colorBoxForView(
             viewId,
             s.settings.depthCm,
             (s.settings.sectorDeg * Math.PI) / 180,
+            plaxSurveyOffsetDeg(s.presetAnim?.to ?? s.probe),
           );
           out.color = { ...s.color, ...box };
         }
@@ -921,7 +949,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 resolvedViewId,
                 s.settings.depthCm,
                 (s.settings.sectorDeg * Math.PI) / 180,
-                inPlaneSteerDeg(activeProbeForSteer),
+                resolvedViewId === 'plax' ? plaxSurveyOffsetDeg(activeProbeForSteer) : inPlaneSteerDeg(activeProbeForSteer),
                 s.caseId,
               );
             out.cursorThetaRad = cur.cursorThetaRad;
@@ -1126,6 +1154,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         viewId,
         s.settings.depthCm,
         (s.settings.sectorDeg * Math.PI) / 180,
+        plaxSurveyOffsetDeg(s.presetAnim?.to ?? s.probe),
       );
       return constrainAcquisition({
         ...s,
@@ -1367,6 +1396,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.settings.zoom === 1 &&
           s.anatomy === 'analytic';
         if (overview || a3cClean) to = steerSectorInPlane(canonical, -6);
+        // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
+        const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
+          !s.activeMeasurementId && s.settings.zoom === 1 &&
+          (s.settings.sectorDeg === DEFAULT_ACQUISITION.sectorDeg || s.settings.sectorDeg === 100);
+        if (plaxOverview) to = framePlaxOutflow(canonical, s.settings.sectorDeg);
         const baseTo = to;
         const frameA5cFor2d =
           viewId === 'a5c' &&
@@ -1483,6 +1517,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           viewId,
           settings.depthCm,
           (settings.sectorDeg * Math.PI) / 180,
+          plaxSurveyOffsetDeg(to),
         );
         const sectorRad = (settings.sectorDeg * Math.PI) / 180;
         const halfSector = Math.max(0, sectorRad / 2 - 0.04);
@@ -1525,7 +1560,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                   viewId,
                   settings.depthCm,
                   sectorRad,
-                  inPlaneSteerDeg(to),
+                  viewId === 'plax' ? plaxSurveyOffsetDeg(to) : inPlaneSteerDeg(to),
                   s.caseId,
                 );
         const spectralRefresh =

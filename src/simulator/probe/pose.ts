@@ -1,7 +1,7 @@
 import type { Quat } from '@/core/quat';
 import { qFromAxisAngle, qFromBasis, qMul, qRotate } from '@/core/quat';
 import type { Vec3 } from '@/core/vec3';
-import { add, cross, degToRad, dot, normalize, scale, sub, v3 } from '@/core/vec3';
+import { add, cross, degToRad, dot, normalize, radToDeg, scale, sub, v3 } from '@/core/vec3';
 import { skinNormal, skinZ, type ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 
@@ -27,6 +27,9 @@ export type ProbeDials = Omit<ProbeControl, 'grip'>;
 export type ProbeSteering = {
   at0: number;
   at90: number;
+  /** Direction and magnitude of the extra PLAX steering beyond the measurement beam. */
+  plaxSurveyRotationDeg?: number;
+  plaxSurveyShiftDeg?: number;
   /** Skin point (cm) where this in-plane electronic steering was established. */
   anchor?: { u: number; v: number };
 };
@@ -74,22 +77,53 @@ export function gripAt(c: ProbeControl): ProbeGrip {
 
 /** Shift the sector centre inside the acquired slice. The footprint, shaft and manual
  * tilt/rotation axes stay in place, including when the operator starts their next gesture. */
-export function steerSectorInPlane(probe: ProbeControl, shiftDeg: number): ProbeControl {
+export function steerSectorInPlane(
+  probe: ProbeControl, shiftDeg: number, purpose: 'reference' | 'survey' = 'survey',
+): ProbeControl {
   if (!shiftDeg) return probe;
   const grip = gripAt(probe);
   const rotation = degToRad(probe.rotationDeg);
+  const steering: ProbeSteering = {
+    at0: (grip.steering?.at0 ?? 0) + shiftDeg * Math.cos(rotation),
+    at90: (grip.steering?.at90 ?? 0) + shiftDeg * Math.sin(rotation),
+    anchor: grip.steering?.anchor ?? { u: probe.u, v: probe.v },
+  };
+  // A guided sinus recovery can add another shift after the hand has
+  // turned. Compose the two directions separately from the shaft offset.
+  if (purpose === 'survey' && windowFromSkin(probe.u, probe.v) === 'parasternal') {
+    const previous = grip.steering?.plaxSurveyRotationDeg;
+    const axis = previous ?? probe.rotationDeg;
+    const delta = degToRad(probe.rotationDeg - axis);
+    const along = (previous === undefined ? 0 : grip.steering?.plaxSurveyShiftDeg ?? 20) + shiftDeg * Math.cos(delta);
+    const across = shiftDeg * Math.sin(delta);
+    steering.plaxSurveyRotationDeg = axis + radToDeg(Math.atan2(across, along));
+    steering.plaxSurveyShiftDeg = Math.hypot(along, across);
+  }
   return {
     ...probe,
     grip: {
       ...grip,
       orientation: qMul(grip.orientation, qFromAxisAngle(Y, degToRad(shiftDeg))),
-      steering: {
-        at0: (grip.steering?.at0 ?? 0) + shiftDeg * Math.cos(rotation),
-        at90: (grip.steering?.at90 ?? 0) + shiftDeg * Math.sin(rotation),
-        anchor: grip.steering?.anchor ?? { u: probe.u, v: probe.v },
-      },
+      steering,
     },
   };
+}
+
+/**
+ * The first 3 cm of ascending aorta reach +58° from the PLAX measurement
+ * axis. Leave 2° for the wall, using the available aperture before adding
+ * any steering. The physical shaft and perpendicular PSAX plane stay put.
+ */
+export function framePlaxOutflow(probe: ProbeControl, sectorDeg = 80): ProbeControl {
+  const shift = Math.min(20, Math.max(0, 60 - sectorDeg / 2));
+  return steerSectorInPlane(probe, shift);
+}
+
+/** The Color box and M-mode rays refer to the canonical, already steered, PLAX beam. */
+export function plaxSurveyOffsetDeg(probe: ProbeControl, rotationDeg = probe.rotationDeg): number {
+  const steering = probe.grip?.steering;
+  if (steering?.plaxSurveyRotationDeg === undefined) return 0;
+  return (steering.plaxSurveyShiftDeg ?? 20) * Math.cos(degToRad(rotationDeg - steering.plaxSurveyRotationDeg));
 }
 
 /**

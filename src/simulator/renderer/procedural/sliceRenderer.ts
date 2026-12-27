@@ -99,6 +99,8 @@ import {
   FAT_FASCIA_OFFSET,
   MUSCLE_FASCIA_DB,
   LIVER_FINE_DB,
+  LIVER_LOBULAR_FREQ,
+  LIVER_LOBULAR_DB,
   LIVER_FINE_FREQ,
   LIVER_FINE_OFFSET,
   MYO_FINE_FREQ,
@@ -129,6 +131,7 @@ import {
   GREAT_VESSEL_DIFFUSE_SCALE,
   GREAT_VESSEL_GRAZING_FLOOR,
   GREAT_VESSEL_SPECULAR_SCALE,
+  IVC_SPECULAR_SCALE,
   ARCH_BRANCH_DIFFUSE_SCALE,
   ARCH_BRANCH_SPECULAR_SCALE,
   SUP_MEDIAST_FASCIA_SCALE,
@@ -300,7 +303,7 @@ function ivcBloodFace(
   const offset = Math.sign(pitch) * step;
   if (!classify(x + offset * dx, y + offset * dy, z + offset * dz, other) ||
       other.structure !== Structure.Ivc || other.tissue !== Tissue.VesselWall) return 0;
-  return SPECULAR_GAIN * TISSUE_PROPS[Tissue.VesselWall]!.specular *
+  return IVC_SPECULAR_SCALE * SPECULAR_GAIN * TISSUE_PROPS[Tissue.VesselWall]!.specular *
     (1 + q.sdf / width) * wallInterfaceEcho(0, nd, step, 0);
 }
 
@@ -890,6 +893,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
         } else if (s.structure === Structure.AorticArch || s.structure === Structure.AscendingAorta) {
           sigma *= GREAT_VESSEL_DIFFUSE_SCALE * vesselInc;
           reflection *= GREAT_VESSEL_SPECULAR_SCALE;
+        } else if (s.structure === Structure.Ivc) {
+          sigma *= 0.8 + 0.2 * vesselInc;
+          reflection *= IVC_SPECULAR_SCALE;
         } else if (s.structure === Structure.PulmonaryArtery || s.structure === Structure.Svc) {
           sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
           reflection *= GREAT_VESSEL_SPECULAR_SCALE;
@@ -944,6 +950,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
             latB,
           );
           contrastDb += (fine - 0.5) * LIVER_FINE_DB;
+          const lobule = latticeNoise3(
+            hx * LIVER_LOBULAR_FREQ, hy * LIVER_LOBULAR_FREQ, hz * LIVER_LOBULAR_FREQ, latA,
+          );
+          diffuseExtraDb += (lobule - 0.5) * LIVER_LOBULAR_DB;
         } else if (isLvMyo) {
           const fineDb = lvMyoFineDb(myoIb);
           if (fineDb > 0) {
@@ -982,6 +992,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             s.mz * FASCIA_DEPTH_SCALE * FAT_FASCIA_FREQ + FAT_FZ,
             latA,
           );
+          if (s.structure === Structure.SuperiorMediastinum) diffuseExtraDb += (patch - 0.5) * 5 - 2;
           const fasciaScale = s.structure === Structure.SuperiorMediastinum ? SUP_MEDIAST_FASCIA_SCALE : 1;
           diffuseExtraDb += (fascia - 0.5) * fasciaScale * (tissue === Tissue.Fat ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
         }
@@ -1611,6 +1622,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
         } else if (q.structure === Structure.AorticArch || q.structure === Structure.AscendingAorta) {
           sigma *= GREAT_VESSEL_DIFFUSE_SCALE * vesselInc;
           reflection *= GREAT_VESSEL_SPECULAR_SCALE;
+        } else if (q.structure === Structure.Ivc) {
+          sigma *= 0.8 + 0.2 * vesselInc;
+          reflection *= IVC_SPECULAR_SCALE;
         } else if (q.structure === Structure.PulmonaryArtery || q.structure === Structure.Svc) {
           sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
           reflection *= GREAT_VESSEL_SPECULAR_SCALE;
@@ -1670,6 +1684,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
             latB,
           );
           contrastDb += (fine - 0.5) * LIVER_FINE_DB;
+          const lobule = latticeNoise3(
+            hx * LIVER_LOBULAR_FREQ, hy * LIVER_LOBULAR_FREQ, hz * LIVER_LOBULAR_FREQ, latA,
+          );
+          diffuseExtraDb += (lobule - 0.5) * LIVER_LOBULAR_DB;
         } else if (isLvMyo) {
           const fineDb = lvMyoFineDb(myoIb);
           if (fineDb > 0) {
@@ -1714,6 +1732,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             q.mz * FASCIA_DEPTH_SCALE * FAT_FASCIA_FREQ + FAT_FZ,
             latA,
           );
+          if (q.structure === Structure.SuperiorMediastinum) diffuseExtraDb += (patch - 0.5) * 5 - 2;
           const fasciaScale = q.structure === Structure.SuperiorMediastinum ? SUP_MEDIAST_FASCIA_SCALE : 1;
           diffuseExtraDb += (fascia - 0.5) * fasciaScale * (q.tissue === Tissue.Fat ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
         }
@@ -1818,7 +1837,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
               const scatter = TISSUE_PROPS[Tissue.Valve]!.reflect * LEAFLET_DIFFUSE_FLOOR * envelope * strength;
               sigma = Math.sqrt(sigma * sigma + fill * scatter * scatter);
             } else {
-              const gain = q.structure === Structure.AorticValve ? strength : 1;
+              let gain = q.structure === Structure.AorticValve ? strength : 1;
+              // A nearly en-face leaflet can land several scan lines away
+              // on an elevation tap. Taper a second copy once its parallax
+              // exceeds both the sheet thickness and an in-plane cell.
+              if (mv && !centralPlane && heart.anatomy.mitral.calcification === 0) {
+                const cell = Math.max(h, Math.sqrt(12) * membraneSigma(ne, nb, dr, range * dTheta, 0));
+                gain = 1 - smoothstep(cell, 2 * cell, e * Math.abs(ne));
+              }
               sigma *= gain * Math.sqrt(fill);
               specular *= gain * fill * membraneFaceGain(h * nb, rxK);
             }

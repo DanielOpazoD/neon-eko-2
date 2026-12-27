@@ -24,6 +24,7 @@ import {
 } from './heartFrame';
 import {
   DESC_AORTA_MAX_OUTER_R,
+  DESC_AORTA_R,
   DESC_AORTA_X,
   DESC_AORTA_Z,
   SPINE_Z,
@@ -162,8 +163,17 @@ export interface Anchors {
   papR: number;
 }
 
+/** Keep the reference collar fixed. Effusion limits root motion with the
+ * same compliance factor used by the neighbouring atrial roof. */
+function rootMobility(m: HeartModel): number {
+  if (m.atrialVolumeReference || m.calibratingChambers) return 0;
+  return Math.max(0, 1 - 1.25 * m.anatomy.aorticValve.calcification) /
+    (1 + 2 * m.anatomy.pericardium.effusionCm);
+}
+
 /** Anatomical anchors; LA size is normalized against the actual clipped body and nominal annular excursion. */
 export function anchors(m: HeartModel): Anchors {
+  const mobility = rootMobility(m);
   const a = m.anatomy;
   const L = m.lv.lengthCm;
   // Atria: ellipsoids scaled from the case volume (maximal volume, end-systole) with the proportions of a
@@ -225,7 +235,11 @@ export function anchors(m: HeartModel): Anchors {
   // the torso (−0.01, 0.83, −0.56), with no leftward course, 46° from the root axis (decision 86): the great-vessel short
   // axis cut it obliquely and never the pulmonary valve. The only measured crossing angle found is fetal (78 ± 10°,
   // 59–97°, smaller with gestational age); no adult value was found, so the 79° this direction gives is an assumption.
-  const paDir = normalize(dirH(v3(0.4, 0.5, -0.77)));
+  const paRef = normalize(dirH(v3(0.4, 0.5, -0.77)));
+  // Cross the aorta more transversely, so the distal trunk and the
+  // bifurcation are continuous with the valve in the great-vessel plane.
+  const paDir = m.atrialVolumeReference || m.calibratingChambers
+    ? paRef : normalize(add(paRef, scale(AV_AXIS, -0.12)));
   const paEnd = add(rvotB, scale(paDir, 3.6));
   const tRight = dirH(v3(-1, 0, 0)),
     tLeft = dirH(v3(1, 0, 0)),
@@ -262,7 +276,10 @@ export function anchors(m: HeartModel): Anchors {
     mvCenter: v3(MITRAL_CENTRE_X, MITRAL_CENTRE_Y, 0),
     mvR: a.mitral.annulusDiameterCm / 2,
     avCenter: v3(-0.7, 1.35, -0.25),
-    avAxis: AV_AXIS,
+    // Set the direction at the annulus rather than shearing the cusps.
+    // In the mobile root the outflow runs slightly more septally (~31°
+    // from the ventricular axis). Keep the fixed registration axis intact.
+    avAxis: mobility ? normalize(add(AV_AXIS, scale(v3(-0.086, -0.064, -0.052), mobility))) : AV_AXIS,
     avR: a.aorta.annulusCm / 2,
     sinusR: a.aorta.sinusCm / 2,
     ascR: a.aorta.ascendingCm / 2,
@@ -332,13 +349,18 @@ export function anchors(m: HeartModel): Anchors {
       ? 1.15
       : Math.min(1.38, 1.15 + 0.45 * Math.max(0, a.pulmonaryArtery.trunkDiameterCm / 2 - 1.15)),
     rpaEnd: add(paEnd, scale(normalize(add(tRight, scale(tPost, 0.45))), 4.4)),
-    rpaR: 0.8 * (a.pulmonaryArtery.trunkDiameterCm / 2.3),
+    rpaR: (m.atrialVolumeReference || m.calibratingChambers ? 0.8 : 0.94) * (a.pulmonaryArtery.trunkDiameterCm / 2.3),
     lpaEnd: add(paEnd, scale(normalize(add(add(tLeft, scale(tPost, 0.6)), scale(tSup, 0.2))), 3.0)),
     lpaR: 0.75 * (a.pulmonaryArtery.trunkDiameterCm / 2.3),
     pvR: m.atrialVolumeReference
       ? 1.05
       : Math.min(1.28, 1.05 + 0.45 * Math.max(0, a.pulmonaryArtery.trunkDiameterCm / 2 - 1.15)),
-    rvPapAz: 2.35,
+    // Root the anterior papillary muscle where the oblique septomarginal
+    // trabecula reaches the free wall. Follow the septal rotation as
+    // the crescent rounds in pressure overload, so the head stays clear
+    // of the inflow chord. Preserve the registered CT chart.
+    rvPapAz: m.atrialVolumeReference || m.calibratingChambers
+      ? 2.35 : 3.055 + 0.15 * a.rv.septalFlattening,
     rvPapZetaBase: 0.68,
     rvPapZetaTip: 0.46,
     laReservoir: LA_RESERVOIR_MIN + 0.1 * Math.min(1, Math.max(0, (a.la.volumeMl - 60) / 60)),
@@ -396,7 +418,7 @@ export function restAorticArch(m: HeartModel): AorticArchGeometry {
     geometry = buildAorticArch(
       m,
       computeChamberPose(m, extremeState(m, false)),
-      1,
+      m.atrialVolumeReference ? 1 : DESC_AORTA_R,
       anchorsCached(m),
     );
     restArchCache.set(m, geometry);
@@ -561,7 +583,7 @@ export function heartLandmarks(m: HeartModel): Landmark[] {
           DESC_AORTA_Z + m.columnShiftCm,
         ),
       ),
-      radius: 1.0,
+      radius: DESC_AORTA_R,
     },
     { id: 'pap-pm', label: 'Papilar posteromedial', p: papAt(A.papAzPM), radius: 0.7 },
     { id: 'ias', label: 'Septum interauricular', p: v3(A.iasX, -1.6, -2.2), radius: 1.0 },
@@ -632,8 +654,19 @@ export function anchorsCached(m: HeartModel): AnchorsCached {
     const helper = Math.abs(ax.y) < 0.9 ? v3(0, 1, 0) : v3(1, 0, 0);
     const e1 = normalize(cross(helper, ax));
     const e2 = cross(ax, e1);
-    const bendRaw = v3(-0.866, -0.5, 0.35);
-    const avBend = normalize(sub(bendRaw, scale(ax, dot(bendRaw, ax))));
+    // The sinus axis eases posteriorly into the tubular aorta. A dilated
+    // sinus already occupies more of that space. Keep the registration
+    // and chamber-fitting reference straight, as in the original atlas.
+    const deflection = m.atrialVolumeReference || m.calibratingChambers
+      ? 0 : Math.min(0.62, Math.max(0, 2.13 - base.ascR));
+    // A rigid calcified collar and a distended ascending lumen leave
+    // less room for transverse excursion at the sinotubular junction.
+    const mobility = rootMobility(m);
+    // Register the commissures about the flow axis, independently of the
+    // posterior bend. The valve, sinuses and velocity field use one frame.
+    const azimuth = 0.45 * mobility;
+    const cos = Math.cos(azimuth), sin = Math.sin(azimuth);
+    const avBend = scale(e2, -deflection * mobility);
     const helperP = Math.abs(base.paDir.y) < 0.9 ? v3(0, 1, 0) : v3(1, 0, 0);
     const pvE1 = normalize(cross(helperP, base.paDir));
     const pvE2 = cross(base.paDir, pvE1);
@@ -645,8 +678,8 @@ export function anchorsCached(m: HeartModel): AnchorsCached {
     );
     a = {
       ...base,
-      avE1: e1,
-      avE2: e2,
+      avE1: add(scale(e1, cos), scale(e2, sin)),
+      avE2: add(scale(e2, cos), scale(e1, -sin)),
       avBend,
       pvE1,
       pvE2,

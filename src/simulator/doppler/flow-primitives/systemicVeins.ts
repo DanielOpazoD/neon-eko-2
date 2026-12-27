@@ -10,9 +10,9 @@ import {
   CS_OSTIUM_Y_CM,
   CS_RADIUS_CM,
   CS_WALL_CM,
+  coronarySinusGrooveOffset,
   csRadiusForHeart,
 } from '@/simulator/anatomy/classify/atriaVessels';
-import { LA_WALL_CM } from '@/simulator/anatomy/classify/pericardium';
 import { LA_POSTERIOR_FLOOR_DROP_CM, LA_POSTERIOR_RATIO } from '@/simulator/anatomy/laGeometry';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { sampleTable, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
@@ -444,7 +444,7 @@ export function sampleSvcAndCoronarySinusFlow(
 
     const csR = csRadiusForHeart(p.heart);
     const csOstR = CS_OSTIUM_RADIUS_CM * (csR / CS_RADIUS_CM);
-    const csGrooveOff = LA_WALL_CM + CS_WALL_CM + csR;
+    const csGrooveOff = coronarySinusGrooveOffset(p.heart, lr.x, csR);
 
     // Quick bounding reject for unclassified callers
     if (
@@ -465,7 +465,10 @@ export function sampleSvcAndCoronarySinusFlow(
       const yLa = Math.max(la.y - lr.y * Math.sqrt(q), la.y - LA_POSTERIOR_RATIO * lr.y);
       const n = A.laPostN;
       const yWall = (A.laPostD - csR - CS_WALL_CM - xq * n.x - zs * n.z) / n.y;
-      return Math.max(yLa - LA_POSTERIOR_FLOOR_DROP_CM - csGrooveOff, yWall);
+      const mv = hp.valves.mitral;
+      const annulus = mv.cy - Math.sqrt(Math.max(0, mv.R * mv.R - (xq - mv.cx) ** 2)) - (0.15 + CS_WALL_CM + csR);
+      const groove = yLa - LA_POSTERIOR_FLOOR_DROP_CM - csGrooveOff;
+      return Math.max(xq > x0 ? Math.min(groove, annulus) : groove, yWall);
     };
 
     const yCrux = csGrooveY(x0);
