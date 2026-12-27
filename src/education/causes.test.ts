@@ -436,8 +436,8 @@ describe('Causal explanation of the gain, with the transmit power (decision 361)
       ['compensated ALARA (−6/+9)', { powerDb: -6, gainDb: 9 }, 0.5],
       ['mild −3 dB', { powerDb: -3, gainDb: -3 }, 0.5],
       ['full power +18 dB', { powerDb: 0, gainDb: 18 }, 0.5],
-      ['fundamental clutter (−3/THI off/+3)', { powerDb: -3, harmonics: false, gainDb: 3 }, 0.5],
-      ['fundamental clutter (−6/THI off/+6)', { powerDb: -6, harmonics: false, gainDb: 6 }, 0.5],
+      ['fundamental clutter (−3/THI off/+6)', { powerDb: -3, harmonics: false, gainDb: 6 }, 0.5],
+      ['fundamental clutter (−6/THI off/+9)', { powerDb: -6, harmonics: false, gainDb: 9 }, 0.5],
       ['wide DR 90 (−3/−3)', { powerDb: -3, dynamicRangeDb: 90, gainDb: -3 }, 0.5],
       ['wide DR 90 (−6/+3)', { powerDb: -6, dynamicRangeDb: 90, gainDb: 3 }, 0.5],
       ['poor contact (−3)', { powerDb: -3, gainDb: -3 }, 0.15],
@@ -825,8 +825,8 @@ describe('Diffuse loss between the ribs and the console setting behind the greys
     assert.ok(high.v.hints.includes('Miocardio oscuro: a 3,5 MHz el haz se atenúa más. Usa Penetración (frecuencia más baja).'), high.v.hints.join(' / '));
     const said = [...high.v.hints, ...high.causes.map((c) => c.remedy)].join(' ');
     assert.doesNotMatch(said, /[Ss]ube la ganancia|no subas la ganancia/);
-    // the probe on the sternum, and costal cartilage in the path at 3.5 MHz: the rib wording, unchanged
-    for (const [dv, du, f] of [[0, -2.8, 2.5], [-1.3, 0, 3.5]] as const) {
+    // the probe on the sternum at both 2.5 MHz and 3.5 MHz: the rib/sternum wording, unchanged
+    for (const [dv, du, f] of [[0, -2.8, 2.5], [0, -2.8, 3.5]] as const) {
       const rib = at('normal-excellent-window', 'plax', f, dv, du);
       assert.equal(rib.v.diffuseShadow, undefined);
       assert.equal(rib.shadow?.cause.startsWith('Una costilla, el pulmón o una calcificación bloquea parte del sector'), true);

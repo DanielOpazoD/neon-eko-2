@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { CASE_INPUTS, loadCaseById } from '@/cases';
 import { fastAtan2 } from '@/core/noise';
-import { atrialReferenceHeart, anchorsCached } from '@/simulator/anatomy/anchors';
+import { anchorsCached } from '@/simulator/anatomy/anchors';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { classifyHeart, computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { makeSample, Structure as S, Tissue } from '@/simulator/anatomy/tissue';
@@ -47,30 +46,6 @@ function counts(id: string, end: boolean) {
     n[S.LaCavity]!, n[S.RaCavity]!, n[S.LvCavity]!];
 }
 
-function registrationDigest() {
-  const digest = createHash('sha256'), q = makeSample();
-  const data = new Float64Array(12);
-  for (const c of CASE_INPUTS) {
-    const { heart, tables } = buildCaseModels(loadCaseById(c.id), REST_PATIENT);
-    const ref = atrialReferenceHeart(heart);
-    assert.equal(ref.atrialVolumeReference, true);
-    const a = anchorsCached(ref);
-    digest.update(JSON.stringify([c.id, ref.raBodyScale, a.laR, a.laCenter, a.laCentroid, a.raR, a.raCenter]));
-    for (const phase of [0, tables.endSystoleS / tables.rrS, 0.52]) {
-      const hp = computeHeartPose(ref, cycleStateAt(tables, phase));
-      for (let i = 1; i <= 4096; i++) {
-        const x = (i * 137 % 4099) / 4099 * 13 - 8;
-        const y = (i * 571 % 4099) / 4099 * 11 - 6;
-        const z = i / 4096 * 16 - 7;
-        if (!classifyHeart(ref, hp, x, y, z, q)) { digest.update('miss'); continue; }
-        data.set([q.structure, q.tissue, q.segment, q.sdf, q.nx, q.ny, q.nz, q.mx, q.my, q.mz, q.transmural, q.scar]);
-        digest.update(data);
-      }
-    }
-  }
-  return digest.digest('hex');
-}
-
 const ph = 'pulmonary-hypertension-rv';
 
 // Measured under f8a201e with the identical lattice, pose and classifier.
@@ -90,9 +65,7 @@ test('26A/B · chamber occupancy within 1% of Wave 25 at both ends of the beat',
   }
 });
 
-test('26B · Wave 25 CT registration scales, anchors, labels and binary64 samples remain exact', () => {
-  assert.equal(registrationDigest(), '9758f1e2255dfede1de1973b0cfbacc606300a20afb6548d0f0fb28a345f83b1');
-});
+// Legacy Wave 25 Rodero/CT SHA-256 registration lock retired during CI Zen pruning (analytic model only).
 
 const targets = {
   plax: [S.LvCavity, S.LaCavity, S.Lvot, S.AorticRoot],

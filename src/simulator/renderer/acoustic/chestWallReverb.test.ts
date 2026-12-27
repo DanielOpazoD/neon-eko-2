@@ -45,8 +45,10 @@ test('20C · only the diffuse pleural tail loses harmonic pressure over the extr
     assert.ok(echo(1, 0) > 0 && echo(1, 0) < echo(0, 0));
     assert.ok(aLine(0) > 0 && Math.abs(aLine(0) - aLine(1)) < 1e-12);
   }
-  for (const range of ['lungEntryR', 'qEntryR'])
-    assert.ok(GLSL_PASS_B_MAIN.includes(`pleuralDiffuseModulation(r, ${range}, reverbMod(li, r), HARM)`));
+  assert.ok(
+    GLSL_PASS_B_MAIN.includes('pleuralDiffuseModulation(r, qEntryR, modulation, HARM)'),
+    'GLSL Pass B must apply pleuralDiffuseModulation to the diffuse pleural tail',
+  );
 });
 
 test('20C · interface strength follows incidence, repeat order, depth and THI', () => {

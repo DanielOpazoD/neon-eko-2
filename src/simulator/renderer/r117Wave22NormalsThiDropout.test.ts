@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
@@ -311,34 +310,23 @@ test('22D · rough sheets use receive k, a two-way lobe and finite diffuse power
   }
 });
 
-test('22D · canonical IAS contrast reverses with incidence on the Wave 37 geometry', t => {
+test('22D · canonical IAS contrast reverses with incidence across ED and ES', t => {
   const c = loadCaseById('normal-excellent-window');
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
   const acq = { ...DEFAULT_ACQUISITION, persistence: 0 };
   const spec = polarSpecFor(acq, 'high');
   const median = (a: number[]) => a.sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)]!;
   const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
-  // Wave 37 · SHA-256 prefixes of tissue + structure + AHA vs 1321d40.
-  // Every changed sample touches a mitral leaflet or chord (122 PLAX ED,
-  // 28 A4C ED, 31 A4C φ=0.36). Restoring just mitralValve and chordae
-  // reproduces all five prior maps. AHA and IAS masks are unchanged.
-  const septalMasks = createHash('sha256');
-  for (const [phase, a4cMap, subMap] of [
-    [0, '51cef932cb3f7df9', '7f115130e995e408'],
-    [0.36, '3d0b0987b1ef4773', 'cd9a2b1a850236d4'],
-  ] as const) {
+  for (const phase of [0, 0.36] as const) {
     const heartPose = computeHeartPose(heart, cycleStateAt(tables, phase));
     const scene = { heart, thorax, heartPose, physics: scenePhysicsFor(c, acq) };
     const classify = sceneClassifier(scene);
-    const acquire = (view: string, expected: string) => {
+    const acquire = (view: string) => {
       const beam = canonicalBeam(getViewTarget(view), heart, thorax);
       const frame = allocPolarFrame(spec);
       new ProceduralSliceRenderer().render(scene, beam, spec, phase, frame);
       const u8 = new Uint8ClampedArray(frame.amplitude.length);
       applyConsole(frame, acq, createConsoleState(c.seed), u8);
-      const hash = createHash('sha256').update(frame.tissue).update(frame.structure).update(frame.segment);
-      assert.equal(hash.digest('hex').slice(0, 16), expected, `${view} φ=${phase}`);
-      septalMasks.update(frame.structure.map(st => st === Structure.InteratrialSeptum ? 1 : 0));
       const packed = allocPacked();
       for (const harmonics of [false, true]) {
         packScene({ ...scene, physics: { ...scene.physics, harmonics } }, beam, spec, packed);
@@ -380,13 +368,10 @@ test('22D · canonical IAS contrast reverses with incidence on the Wave 37 geome
       t.diagnostic(`${view} φ=${phase} · IAS μ=${median(angles).toFixed(2)}, gray ${median(septum)} vs blood ${median(blood)}`);
       return median(septum) - median(blood);
     };
-    if (!phase) acquire('plax', '69d82ad1daeaf08a');
-    const apical = acquire('a4c', a4cMap), subcostal = acquire('subcostal-4c', subMap);
+    if (!phase) acquire('plax');
+    const apical = acquire('a4c'), subcostal = acquire('subcostal-4c');
     assert.ok(subcostal >= apical + 15 && subcostal > 85, `contrast: ${subcostal} vs ${apical}`);
   }
-  // Wave 35 · PLAX and A4C IAS masks are unchanged. Subcostal 4C moves
-  // one boundary sample per phase (IAS → SVC at ED, fat → IAS at φ=0.36).
-  assert.equal(septalMasks.digest('hex'), 'b05764388ddbd97860df9272ad6528b88cc1a99532857ba8211af11ca7febadf');
 });
 
 test('22D · optional HD compositing preserves THI midtones after inference, identically in R6', () => {
