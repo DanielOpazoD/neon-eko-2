@@ -54,7 +54,7 @@ import {
 import { meanWallThicknessCm, septalCrestFactor, septalShiftAt, wallThicknessAt } from './lvWall';
 import { lvRegionalMotion, regionalCavityOffset } from './lvGeometry';
 import { rvFloorZ, rvInflowSdf, rvRadialState, rvRadii } from './rv';
-import { anchorsCached } from './anchors';
+import { anchorsCached, type AnchorsCached } from './anchors';
 import type { HeartModel } from './heartModel';
 
 /** Scratch for the RV radii queried by the pose solver (single-threaded). */
@@ -136,6 +136,8 @@ export interface ChamberPose {
   pvZ: number; // outflow tract and pulmonary root displacement along the heart axis (decision 111)
   ivcCollapse: number; // inferior vena cava respiratory collapse this frame (fraction of its diameter; follows free breathing, decision 113)
   ivcWallCollapse: number; // effective IVC lumen diameter collapse combining respiratory collapse + physiological cardiac venous x/y pulsatility
+  /** Scene-time caval and hepatic anchors, absent during breath holds. */
+  respiratoryAnchors?: AnchorsCached;
   laBooster: number; // atrial contraction radial scale (1 = none)
   effusion: number;
   /** Tamponade signs this frame: RV free-wall inward collapse (0..1), RA collapse (0..1) and heart swing (cm, x). */
@@ -471,6 +473,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     state.mrEffectiveAreaCm2,
     Boolean(m.atrialVolumeReference),
     arImpingement,
+    Boolean(m.calibratingChambers),
   );
   {
     // inflow below the annulus: from the outline where it lies farthest outside the cavity profile, straight to just
@@ -629,7 +632,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
         ? [0.46, 0.84, 1]
         : TV_CLOSED_DEPTH;
     for (let i = 0; i < 3; i++) {
-      closedProf[2 + i * 2] = tvRNow * (1 - 0.97 * TV_CLOSED_REACH[i]!);
+      closedProf[2 + i * 2] = tvRNow * (1 - (m.atrialVolumeReference || m.calibratingChambers ? 0.97 : 1) * TV_CLOSED_REACH[i]!);
       closedProf[3 + i * 2] = tvTentCm * tvClosedCurve[i]!;
     }
     const blendProfiles = (open: Float64Array): Float64Array =>
@@ -770,11 +773,11 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       rvRad,
     );
     const rb = rvRad[2]! + 0.15;
-    // Keep the septomarginal insertion fixed. With external compression
-    // the head lies further anteriorly along the free wall, leaving the
-    // lateral tricuspid inflow clear. The chordae use this same tip.
+    // Keep the septomarginal insertion fixed. The head angles forward
+    // along the free wall except as the septum flattens and the papillary
+    // base rotates. The chordae use this same tip.
     const tipAz = A.rvPapAz + (m.atrialVolumeReference || m.calibratingChambers
-      ? 0.1 : -0.05 - 0.10 * tamp);
+      ? 0.1 : -0.18 + 0.175 * m.anatomy.rv.septalFlattening + 0.03 * tamp);
     rvRadii(
       m,
       A,

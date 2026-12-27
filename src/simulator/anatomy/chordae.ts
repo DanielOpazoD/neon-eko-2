@@ -3,6 +3,9 @@ import { skirtTip, type SkirtDesc } from './valveSkirt';
 
 export const CHORD_SEGMENTS = 19;
 export const CHORD_STRIDE = 7; // papillary end xyz, leaflet end xyz, radius (cm)
+/** Search support only. At the mitral apparatus this spans over three
+ * harmonic lens sigmas. The capsule and its Doppler label retain their true radius. */
+export const CHORD_SUPPORT_CM = 0.55;
 
 /** Four mitral fans (both leaflets supplied by each papillary) and one anterior
  * tricuspid fan. Each trunk bifurcates. The anterior mitral fans supply a
@@ -20,12 +23,13 @@ export function buildChordae(
   const bounds = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
   let offset = 0;
   function segment(start: ArrayLike<number>, end: ArrayLike<number>, radius: number) {
+    const support = radius + CHORD_SUPPORT_CM;
     for (let k = 0; k < 3; k++) {
       const a = start[k]!, b = end[k]!;
       segments[offset+k] = a;
       segments[offset+3+k] = b;
-      bounds[k] = Math.min(bounds[k]!, a - radius, b - radius);
-      bounds[k+3] = Math.max(bounds[k+3]!, a + radius, b + radius);
+      bounds[k] = Math.min(bounds[k]!, a - support, b - support);
+      bounds[k+3] = Math.max(bounds[k+3]!, a + support, b + support);
     }
     segments[offset+6] = radius;
     offset += CHORD_STRIDE;

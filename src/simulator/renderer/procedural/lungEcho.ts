@@ -205,10 +205,11 @@ export function drawLungFrame(
           specular += peakScale * scale * w * fraction * echo * pleuraAmplitude(ctx, li, rp, t, coh, steer) * rays.primaryGain[q]!;
         } else {
           const gain = w * steer * t * rays.reverbGain[q]!;
-          // Retain the single-pulse M-mode coda calibration. Its path already
-          // pays harmonic attenuation via fAtten. The extra suppression belongs
-          // to the compounded B-mode field (also sampled directly by AMM).
-          const early = earlyScale * pleuralDiffuseModulation(r, rp, modulation, ctx.harm && !pulse ? 1 : 0);
+          // A single pulse retains diffuse clutter rejected by compounding.
+          // Apply the same half-power ratio to the harmonic rejection in
+          // pressure, leaving the primary and coherent multiples unchanged.
+          const filtered = pleuralDiffuseModulation(r, rp, modulation, ctx.harm ? 1 : 0);
+          const early = pulse ? modulation + Math.SQRT1_2 * (filtered - modulation) : earlyScale * filtered;
           const scale = kernels ? kernels.smooth * kernels.lateralCoherent[si]! : 1;
           // Partition pulse power between phase-locked and rough returns.
           const multiple = gain * pleuralApertureEcho(r, rp, rays.path[q]!, coh * echo, sinT, screenIm);

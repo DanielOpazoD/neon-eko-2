@@ -1,3 +1,4 @@
+import { CHORD_SEGMENTS, CHORD_STRIDE } from '@/simulator/anatomy/chordae';
 import { TRANS_K } from '../transmissionCode';
 import { glslFloat, LV_WALL_CLUTTER_DECAY_CM } from '../acoustic/acoustics';
 import { SPECKLE_CARRIER_GAIN, SPECKLE_MODES, SPECKLE_RESIDUAL_GAIN } from '../acoustic/speckleTime';
@@ -407,7 +408,7 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
       float fill = membraneOccupancy(gap + 0.5 * h, h, width);
       float strength = min(1.0, h / CUSP_REFERENCE_CM);
       if (adjacent) {
-        float envelope = 1.0 - smoothstep(0.0, SHEET_MARGIN_CM, gap);
+        float envelope = 1.0 - smoothstep(0.0, min(SHEET_MARGIN_CM, dr + 0.5 * h), gap);
         float scatter = uTissue[T_VALVE].x * LEAFLET_DIFFUSE_FLOOR * envelope * strength;
         sigma = sqrt(sigma * sigma + fill * scatter * scatter);
       } else {
@@ -416,7 +417,9 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
           float cell = max(h, sqrt(12.0) * membraneSigma(ne, nb, dr, r * SECTOR / LINES, 0.0));
           gain = 1.0 - smoothstep(cell, 2.0 * cell, e * abs(ne));
         }
-        sigma *= gain * sqrt(fill);
+        float projected = leaflet && s.extra == 0.0 ? 0.75 + 0.25 * abs(nb) : 1.0;
+        float diffusePower = s.structure == S_AV ? gain : gain * gain;
+        sigma *= sqrt(diffusePower * fill * projected);
         specular *= gain * fill * membraneFaceGain(h * nb, RX_K_CM);
       }
     }
@@ -438,6 +441,23 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     float wc = cordWeight(dot(s.n, nrm), e);
     sigma *= uElevK == 0.0 ? sqrt(wc) : wc;
     specular *= wc;
+  }
+  if (inHeart && uElevK == 0.0 && (cord || s.structure == S_LV_CAV || s.structure == S_RV_CAV) && s.cordMask != 0) {
+    float power = 0.0;
+    for (int i = 0; i < ${CHORD_SEGMENTS}; i++) {
+      if ((s.cordMask & (1 << i)) == 0) continue;
+      int o = CHORDAE_BASE + i * ${CHORD_STRIDE};
+      vec3 a = vec3(P(o), P(o + 1), P(o + 2));
+      vec3 v = vec3(P(o + 3), P(o + 4), P(o + 5)) - a;
+      vec3 p = pH - vec3(SWING_X, 0.0, 0.0) - a;
+      power = max(power, cordBeamPower(
+        dot(p, dirH), dot(p, perpH), dot(p, nrm),
+        dot(v, dirH), dot(v, perpH), dot(v, nrm),
+        2.0 * P(o + 6), dr, r * SECTOR / LINES, e * LENS_SIGMA_RATIO, RX_K_CM, CONTRACTION));
+    }
+    float scatter = uTissue[T_CHORDAE].x;
+    float partialPower = power * scatter * scatter;
+    sigma = sqrt(cord ? max(sigma * sigma, partialPower) : sigma * sigma + partialPower);
   }
 `;
 

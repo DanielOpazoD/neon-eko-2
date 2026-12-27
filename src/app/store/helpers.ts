@@ -253,6 +253,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral'
     // a new patient, in 2D: the one-click IVC left the last case subcostal-supine in inspiration (the next PLAX opened
     // black behind the lung) and a study ended in CW opened the next case in CW
     patient: { ...DEFAULT_PATIENT },
+    respirationSource: 'default' as const,
     modality: '2d' as const,
     // Keep machine-level Color preferences (palette, asked wallFilterMps, scaleMps) while clearing case/ROI state
     color: {

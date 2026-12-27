@@ -453,6 +453,7 @@ function trackAnnularEdge(
     return Math.min(65, g) * darkWeight;
   };
   const ambiguityCm = 0.22;
+  const offAxisCm = 0.36;
   let discordantEs = false;
   let cineDepth: number[] | undefined;
   if (reference) {
@@ -571,7 +572,7 @@ function trackAnnularEdge(
     if (ph >= ejectionStart && (es < 0 || row < path[es]!)) es = x;
   }
   if (reference && moving < width / 3) return null;
-  if (registered && cineDepth) {
+  if (offsetCm && cineDepth) {
     // The wall, leaflet and fibrous ring can all supply a positive edge.
     // Require the two extrema to be the *same* interface: estimate their
     // common offset from the moving insertion in the acquired B-mode cine.
@@ -612,8 +613,38 @@ function trackAnnularEdge(
       }
       return peaks;
     };
-    const diastole = extrema(colsEd, Math.max(...colsEd.map((x) => cineDepth[x]!)));
-    const systole = extrema(colsEs, Math.min(...colsEs.map((x) => cineDepth[x]!)));
+    // A hinge travelling across the pencil by more than its full acceptance
+    // width presents different parts of the insertion at ED and ES. A single
+    // offset from the B-mode centroid can then truncate the M-mode stroke.
+    // Re-centre each end on the strongest nearby blood-facing steps, with
+    // the same pulse width as the tracker. Require repeat support so one
+    // bright column cannot substitute a leaflet or a wall for the hinge.
+    const offsets = [...colsEd, ...colsEs]
+      .map((x) => offsetCm(time[colAt(x)]!))
+      .filter((d): d is number => d !== undefined);
+    const lateralTravel = offsets.length > 1 ? Math.max(...offsets) - Math.min(...offsets) : 0;
+    const endDepth = (indices: number[], systolic: boolean) => {
+      const depths = indices.map((x) => cineDepth[x]!);
+      const target = systolic ? Math.min(...depths) : Math.max(...depths);
+      if (lateralTravel <= 2 * offAxisCm) return target;
+      const peaks: number[] = [];
+      for (const x of indices) {
+        const row = path[x]!, base = x * height;
+        let peak = row;
+        for (let j = Math.max(0, row - 2 * radius); j <= Math.min(height - 1, row + 2 * radius); j++) {
+          if (edge[base + j]! > edge[base + peak]!) peak = j;
+        }
+        const contrast = edge[base + peak]! - stationary[peak]! / stationaryWeight;
+        if (contrast >= motionFloor && Math.abs(depth(peak) - target) <= ambiguityCm) {
+          peaks.push(depth(peak));
+        }
+      }
+      if (peaks.length < 3) return target;
+      peaks.sort((a, b) => (systolic ? a - b : b - a));
+      return peaks[1]!;
+    };
+    const diastole = extrema(colsEd, endDepth(colsEd, false));
+    const systole = extrema(colsEs, endDepth(colsEs, true));
     let maxScore = -Infinity;
     let edRow = -1, esRow = -1;
     for (const a of diastole) for (const b of systole) {
@@ -673,7 +704,7 @@ function trackAnnularEdge(
   const offAxis = offsetCm && Math.max(
     Math.abs(offsetCm(time[colAt(ed)]!) ?? 0),
     Math.abs(offsetCm(time[colAt(es)]!) ?? 0),
-  ) > 0.36;
+  ) > offAxisCm;
   const ambiguous = offAxis ||
     supportRatio < 0.72 || endpointCollapse || clippedEnd || backstepCm >= 0.2 ||
     (cineExcDiffCm !== undefined && (cineExcDiffCm > ambiguityCm || (cineRmsCm ?? 0) > ambiguityCm));

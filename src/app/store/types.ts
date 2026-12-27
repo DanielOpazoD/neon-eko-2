@@ -134,6 +134,8 @@ export interface PresetAnimationState {
   startMs: number;
   durationMs: number;
   viewId: string;
+  /** Initial lateral TV cursor if M-mode starts during the glide. */
+  tapse?: CursorPosition;
 }
 
 export interface ArtifactLabOverrides {
@@ -155,6 +157,8 @@ export interface CursorPosition {
 export interface AcquisitionSlice {
   probe: ProbeControl;
   patient: PatientState;
+  /** Distinguishes an explicit hold, including expiration, from a fresh case's resting default. */
+  respirationSource: 'default' | 'ivc' | 'manual';
   settings: AcquisitionSettings;
   /** Probe pose at which the subcostal four-chamber preset temporarily lowered the default frequency. */
   presetFrequency: { viewId: 'subcostal-4c'; pose: ProbeControl } | null;

@@ -33,6 +33,8 @@ export interface ThoraxModel {
   abdomenSlope: number;
   /** Extra height of the liver dome / diaphragm (cm): the heart rests on it in the subcostal position. */
   diaphragmRiseCm: number;
+  /** Signed respiratory motion relative to this posture's expiratory liver texture. */
+  diaphragmTravelCm: number;
   /** IVC diameter reduction 0..1 for the respiratory state (the sniff collapses a normal IVC). */
   ivcCollapse: number;
   /** The diaphragm under the right heart (decision 229), fitted to the heart by `buildCaseModels`; none until then. */
@@ -167,6 +169,7 @@ export function createThoraxModel(
   } else if (patient.respiration === 'breath-hold') {
     lungShift += 0.4;
   }
+  const diaphragmTravelCm = diaphragmRise;
   if (patient.position === 'supine') {
     heartOffset.z -= 0.9; // heart falls back, more lung interposition
     lungShift += 0.6;
@@ -215,6 +218,7 @@ export function createThoraxModel(
     heartOffset,
     abdomenSlope,
     diaphragmRiseCm: diaphragmRise,
+    diaphragmTravelCm,
     ivcCollapse,
     diaphragmMap: NO_DIAPHRAGM_MAP,
     descAortaAreaStrain: 0,
@@ -834,6 +838,7 @@ export function classifyThorax(
             }
           }
           if (bestD < PORTAL_TRIAD_CUFF_CM) {
+            out.my = y - t.diaphragmTravelCm;
             out.structure = Structure.Liver;
             out.nx = bestNx;
             out.ny = bestNy;
@@ -880,6 +885,9 @@ export function classifyThorax(
         out.ny = 1;
         out.nz = 0;
       }
+      // The dome, hepatic texture and portal triads share a material
+      // frame. Keep world coordinates until after contactGradient.
+      if (!fundus) out.my = y - t.diaphragmTravelCm;
       return true;
     }
   }

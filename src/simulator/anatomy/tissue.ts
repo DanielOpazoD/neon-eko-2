@@ -168,6 +168,8 @@ export interface TissueSample {
   sheetNx?: number;
   sheetNy?: number;
   sheetNz?: number;
+  /** Bit i marks chordal segment i within the acoustic support of this sample. */
+  cordMask?: number;
   /**
    * LV myocardial segment code of `lvSegments.ts` (decision 152): 1–16 AHA segments, 17–20 the apical cap in the quadrant
    * of 13–16, 0 when the point is not LV compact myocardium (cavity, papillary muscles, valves and every other tissue).
@@ -273,6 +275,7 @@ export function makeSample(): TissueSample {
     sheetNx: 0,
     sheetNy: 0,
     sheetNz: 0,
+    cordMask: 0,
     isLaaWall: false,
     structure: Structure.None,
     transmural: -1,

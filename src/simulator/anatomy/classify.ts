@@ -79,7 +79,7 @@ export function classifyChambers(
   const c = ctx;
   c.m = m;
   c.hp = hp;
-  c.A = anchorsCached(m);
+  c.A = hp.respiratoryAnchors ?? anchorsCached(m);
   c.x = x;
   c.y = y;
   c.z = z;

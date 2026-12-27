@@ -682,7 +682,7 @@ export function focusArCw(
   const axisHeart = arFrame ? arFrame.axis : flow.avAxis;
   const target = heartToTorso(heart.frame, valve);
   const axis = heartDirToTorso(heart.frame, axisHeart);
-  // Keep skin-window evaluation strictly phase-deterministic at `pose` (preserving <= 19° A5C AR alignment).
+  // Evaluate transmission at the early-diastolic jet, independently of the current cine frame.
   const evalScene = { ...scene, heartPose: pose };
   const baseBeam = beamFrameFromPose(poseFromControl(thorax, canonical));
   const centre = add(baseBeam.origin, scale(baseBeam.forward, distance(baseBeam.origin, target)));
@@ -695,6 +695,18 @@ export function focusArCw(
     apex,
   ];
 
+  // Score the ray the cursor will actually follow through the mid-diastolic
+  // orifice against the early jet axis. Annular travel changes this angle.
+  const midDiaPhase = Math.min(0.9, Math.max(phase + 0.14, 0.68));
+  const midDiaPose = computeHeartPose(heart, cycleStateAt(tables, midDiaPhase, flow.flowPeaks));
+  const midArFrame = aorticRegurgitantFrame(flow, midDiaPose);
+  const midTarget = midArFrame
+    ? heartToTorso(heart.frame, {
+        x: midArFrame.centre.x + midDiaPose.swingX,
+        y: midArFrame.centre.y,
+        z: midArFrame.centre.z,
+      })
+    : target;
   let bestCost = Infinity;
   let bestSkin = { u: canonical.u, v: canonical.v };
   for (let i = -12; i <= 12; i++) {
@@ -704,7 +716,7 @@ export function focusArCw(
       const skin = clampToIntercostal(thorax, u, v, 0.15);
       if (windowFromSkin(skin.u, skin.v) !== 'apical' || Math.abs(skin.u) > 14) continue;
       const origin = poseFromControl(thorax, { ...canonical, ...skin }).position;
-      const ray = normalize(sub(target, origin));
+      const ray = normalize(sub(midTarget, origin));
       const ang = radToDeg(Math.acos(Math.min(1, Math.abs(dot(ray, axis)))));
       const plane = radToDeg(Math.asin(Math.min(1, Math.abs(dot(ray, baseBeam.normal)))));
       const normal = normalize(sub(baseBeam.normal, scale(ray, dot(baseBeam.normal, ray))));
@@ -732,19 +744,6 @@ export function focusArCw(
       }
     }
   }
-  // Aim the final imaging plane & CW cursor at the mid-diastolic aortic valve orifice (`along = 0`)
-  // while keeping the <= 19° green intercostal `bestSkin`: stays <= 20° ASE on BOTH A5C and A3C
-  // and tracks the full holodiastolic AR jet core continuously for PHT measurement.
-  const midDiaPhase = Math.min(0.9, Math.max(phase + 0.14, 0.68));
-  const midDiaPose = computeHeartPose(heart, cycleStateAt(tables, midDiaPhase, flow.flowPeaks));
-  const midArFrame = aorticRegurgitantFrame(flow, midDiaPose);
-  const midTarget = midArFrame
-    ? heartToTorso(heart.frame, {
-        x: midArFrame.centre.x + midDiaPose.swingX,
-        y: midArFrame.centre.y,
-        z: midArFrame.centre.z,
-      })
-    : target;
   if (!Number.isFinite(bestCost)) {
     const arOff = sub(midTarget, baseBeam.origin);
     const fwd = dot(arOff, baseBeam.forward);

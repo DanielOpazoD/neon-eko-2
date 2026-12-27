@@ -102,8 +102,12 @@ export function mitralShortAxisControl(
     const yHi = Math.max(yLo + 0.4, sMv.cy + 0.25);
     for (let ix = 0; ix < 10; ix++) {
       const hx = xLo + (ix / 9) * (xHi - xLo);
-      for (let iy = 0; iy < 6; iy++) {
-        const hy = yLo + (iy / 5) * (yHi - yLo);
+      // Resolve the posterior shoulder between the LA floor and the
+      // annulus. A coarse guard can miss it and favour a more basal cut
+      // when the curved leaflet tips improve diastolic coverage.
+      const posteriorIntervals = 7;
+      for (let iy = 0; iy <= posteriorIntervals; iy++) {
+        const hy = yLo + (iy / posteriorIntervals) * (yHi - yLo);
         // Find the most-apical z (largest hz) inside LaCavity at (hx, hy)
         let zIn = -99;
         for (let iz = 0; iz < 10; iz++) {

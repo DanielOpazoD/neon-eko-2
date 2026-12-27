@@ -124,10 +124,14 @@ function rvEndocardium(c: ClassifyCtx): number {
   // superimposing its full height where the muscle already fills the
   // footprint. Use the same taper along the entire radial line.
   const p = hp.rvPap;
-  const u = (y * p[0]! - x * p[1]!) / (Math.max(0.1, r) * 0.55);
-  const v = (c.z - p[2]!) / 0.6;
+  // The septomarginal insertion fans out with the annulus (u=1 in
+  // dBand below). Share that footprint with the trabecular relief,
+  // otherwise a second ridge crosses the band during contraction.
+  const spread = 1.6 * Math.max(0, A.tvR - 1.7);
+  const u = ((y * p[0]! - x * p[1]!) / Math.max(0.1, r) + spread) / (0.65 + spread);
+  const v = (c.z - p[2]!) / 0.85;
   const foot = x < 0 ? Math.max(0, 1 - u * u - v * v) : 0;
-  const inset = rvTrabecularInset(mz, m.lv.lengthCm, az, width, e) * (1 - 0.24 * foot * foot);
+  const inset = rvTrabecularInset(mz, m.lv.lengthCm, az, width, e) * (1 - 0.48 * foot * foot);
   const septal = rvSeptomarginalInset(mz / m.lv.lengthCm, az, width);
   return d + Math.max(0, inset - (c.rvBody - (r - rvSdf[2]!)), septal - (c.rvBody - (rvSdf[1]! - r)));
 }

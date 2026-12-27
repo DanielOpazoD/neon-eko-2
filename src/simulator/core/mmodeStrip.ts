@@ -45,6 +45,8 @@ export function mmodePulsesPerColumn(columnsPerSecond: number): number {
 export interface MmodeLine {
   /** Linear pre-console envelope on the line samples. */
   amp: Float32Array;
+  /** First sample of the reverberant coda behind the pleural surface. */
+  codaStart?: number;
   /** Axial blood flow velocity on the frame samples (m/s, + toward the probe, NaN without flow or behind a shadow); colour M-mode only. */
   velocity: Float32Array | null;
   /** Absolute Doppler spectral velocity width σ_v (m/s) combining turbulence and transverse aperture broadening; colour M-mode only. */
@@ -62,6 +64,9 @@ export interface MmodeLine {
 /** A physical acquisition instant from the clock and the corresponding unquantized scene. */
 export interface MmodeInstant {
   timeS: number;
+  /** Shortest period of any fast motion active at this acquisition time. */
+  vibrationPeriodS?: number;
+  flutterCycles?: number;
   phase: number;
   rrS?: number;
   respiration: PatientState['respiration'];
@@ -127,6 +132,10 @@ function thoraxShift(a: MmodeInstant, b: MmodeInstant): number {
 
 function sameInterval(a: MmodeInstant, b: MmodeInstant, maxBracketS = MMODE_MAX_BRACKET_S): boolean {
   const dt = b.timeS - a.timeS;
+  // A flutter reversal can have identical endpoints. Keep at least four
+  // independent acoustic pulses per oscillation, even after a slow tick.
+  const period = Math.min(a.vibrationPeriodS ?? Infinity, b.vibrationPeriodS ?? Infinity);
+  if (dt > 0.25 * period) return false;
   if (!(dt > 0 && dt <= maxBracketS)) return false;
   if (
     a.beatIndex !== b.beatIndex ||
@@ -180,6 +189,9 @@ export class MmodePulseCache {
   filled = 0;
   private last?: { instant: MmodeInstant; line: MmodeLine };
   private beatEntries: StationaryPulse[] = [];
+  // Two sinus beats at the same phase can carry different numbers of
+  // flutter cycles. Never interpolate their diastolic acoustic returns.
+  private readonly flutterEntries = new Map<number, StationaryPulse[]>();
   private beatRefBeat = -1;
   private beatWrapped = false;
   private beatRrS = 0;
@@ -198,6 +210,7 @@ export class MmodePulseCache {
 
   private clearStationary(): void {
     this.beatEntries = [];
+    this.flutterEntries.clear();
     this.beatRefBeat = -1;
     this.beatWrapped = false;
     this.beatRrS = 0;
@@ -233,7 +246,15 @@ export class MmodePulseCache {
     } else if (instant.beatIndex > this.beatRefBeat && this.beatEntries.length >= 16) {
       this.beatWrapped = true;
     }
-    const entries = this.beatEntries;
+    let entries = this.beatEntries;
+    const cycles = instant.flutterCycles;
+    if (cycles) {
+      if (!this.flutterEntries.has(cycles)) {
+        if (this.flutterEntries.size >= 3) this.flutterEntries.delete(this.flutterEntries.keys().next().value!);
+        this.flutterEntries.set(cycles, []);
+      }
+      entries = this.flutterEntries.get(cycles)!;
+    }
     if (entries.length >= 384) return;
     const phase = ((instant.phase % 1) + 1) % 1;
     let lo = 0, hi = entries.length;
@@ -253,7 +274,8 @@ export class MmodePulseCache {
     if (!this.beatWrapped || !this.stationaryMatches(instant)) {
       return null;
     }
-    const entries = this.beatEntries;
+    const entries = instant.flutterCycles ? this.flutterEntries.get(instant.flutterCycles) : this.beatEntries;
+    if (!entries) return null;
     const n = entries.length;
     if (n < 16) return null;
     const phase = ((instant.phase % 1) + 1) % 1;
@@ -274,6 +296,7 @@ export class MmodePulseCache {
     const rrS = instant.rrS!;
     if (relPhase <= 1e-4) return { lo: a.line, hi: a.line, t: 0, span: 1 };
     if (dPhase - relPhase <= 1e-4) return { lo: b.line, hi: b.line, t: 0, span: 1 };
+    if (instant.vibrationPeriodS && dPhase * rrS > 0.25 * instant.vibrationPeriodS) return null;
     const t = dPhase > 1e-9 ? Math.max(0, Math.min(1, relPhase / dPhase)) : 0;
     if (!relaxed) {
       if (dPhase * rrS > MMODE_MAX_BRACKET_S) return null;

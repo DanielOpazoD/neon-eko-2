@@ -30,7 +30,13 @@ export function fitRightAtrialBody(heart: HeartModel, endSystole: CycleState): n
   // course of the great vessels before posing the same end-systolic instant.
   const trial = { ...heart, _anchors: undefined, calibratingChambers: true };
   const a = heartAnchors(trial);
-  const pose = computeHeartPose(trial, { ...endSystole, registration: undefined });
+  // Quantification uses live annular displacement but the leaflet positions
+  // used to register this census, including late end-systole in MR.
+  const pose = computeHeartPose(trial, {
+    ...endSystole,
+    tvOpen: endSystole.registration?.tvOpen ?? endSystole.tvOpen,
+    registration: undefined,
+  });
   function volume(scale: number) {
     trial.raBodyScale = scale;
     const centre = a.raCenter,

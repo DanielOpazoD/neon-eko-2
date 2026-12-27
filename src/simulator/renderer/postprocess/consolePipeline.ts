@@ -345,15 +345,29 @@ export function bmodeToe(y: number, borderFraction: number, rangeLeftCm: number)
 const LOG10E_20 = 20 / Math.LN10;
 /** 4096-entry LUTs for clinical & high-contrast gray curves (< 0.0001 max error vs exact expm1/pow). */
 export const GRAY_LUT_SIZE = 4096;
-function clinicalGrayLut(bmode: boolean): Uint8Array {
+function clinicalGrayLut(pulses = 0): Uint8Array {
+  // Averaging n detected pulses retains the noise pedestal while
+  // removing 1 - 1/n of its variance. Raise the low-level reject
+  // progressively as the pedestal becomes distinguishable from speckle.
+  const floor = pulses ? 0.28 * Math.sqrt(1 - 1 / pulses) : 0;
   return Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
     const y = i / GRAY_LUT_SIZE;
     const g = Math.expm1(y * CLINICAL_GREY_LOG) / CLINICAL_GREY_CURVE;
-    return Math.round((bmode ? clinicalToe(y) * g : g) * 255);
+    const toe = pulses ? 0.14 + 0.86 * smoothstep(floor, floor + 0.23, y) : clinicalToe(y);
+    return Math.round(toe * g * 255);
   });
 }
-const CLINICAL_GRAY_LUT = clinicalGrayLut(true);
-const MMODE_CLINICAL_GRAY_LUT = clinicalGrayLut(false);
+const CLINICAL_GRAY_LUT = clinicalGrayLut();
+// Beyond 32 pulses the remaining variance falls below 3.2%.
+const MMODE_CLINICAL_GRAY_LUT = Array.from({ length: 32 }, (_, i) => clinicalGrayLut(i + 1));
+// A single M-mode pulse still uses a different toe from a 2D acquisition.
+function clinicalPulseCount(mmodePulses?: number): number {
+  return mmodePulses ? Math.min(MMODE_CLINICAL_GRAY_LUT.length, Math.max(1, Math.round(mmodePulses))) : 0;
+}
+function clinicalLutFor(mmodePulses?: number): Uint8Array {
+  const pulses = clinicalPulseCount(mmodePulses);
+  return pulses ? MMODE_CLINICAL_GRAY_LUT[pulses - 1]! : CLINICAL_GRAY_LUT;
+}
 const HIGH_CONTRAST_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
   const y = i / GRAY_LUT_SIZE;
   return Math.round(Math.pow(y, HIGH_CONTRAST_GAMMA) * 255);
@@ -379,13 +393,13 @@ const VIVID_GRAY_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => 
   return Math.round(vividGrayCurve(i / GRAY_LUT_SIZE) * 255);
 });
 /** Grey byte of one compressed level y (0..1) under a grey map, exactly as step 7 of `applyConsole` writes it. */
-export function grayMapByte(y: number, grayMap: AcquisitionSettings['grayMap']): number {
+export function grayMapByte(y: number, grayMap: AcquisitionSettings['grayMap'], mmodePulses?: number): number {
   const c = y <= 0 ? 0 : y >= 1 ? 1 : y;
   const lut =
     grayMap === 'vivid'
       ? VIVID_GRAY_LUT
       : grayMap === 'clinical'
-        ? CLINICAL_GRAY_LUT
+        ? clinicalLutFor(mmodePulses)
         : grayMap === 's-curve'
           ? S_CURVE_LUT
           : grayMap === 'high-contrast'
@@ -623,15 +637,17 @@ export function tgcAtDepth(
  * The pre-knee compressed level each grey byte of a map stands for: the middle of the levels the map writes as that
  * byte, with the soft knee undone. Bytes the map never writes take their neighbours' level.
  */
-const greyByteLevelCache = new Map<AcquisitionSettings['grayMap'], Float32Array>();
-function greyByteLevels(grayMap: AcquisitionSettings['grayMap']): Float32Array {
-  const cached = greyByteLevelCache.get(grayMap);
+const greyByteLevelCache = new Map<string, Float32Array>();
+function greyByteLevels(grayMap: AcquisitionSettings['grayMap'], mmodePulses?: number): Float32Array {
+  const pulses = grayMap === 'clinical' ? clinicalPulseCount(mmodePulses) : 0;
+  const key = `${grayMap}:${pulses}`;
+  const cached = greyByteLevelCache.get(key);
   if (cached) return cached;
   const lo = new Float32Array(256).fill(NaN);
   const hi = new Float32Array(256);
   for (let i = 0; i <= GRAY_LUT_SIZE; i++) {
     const y = i / GRAY_LUT_SIZE;
-    const b = grayMapByte(y, grayMap);
+    const b = grayMapByte(y, grayMap, pulses);
     if (Number.isNaN(lo[b]!)) lo[b] = y;
     hi[b] = y;
   }
@@ -660,7 +676,7 @@ function greyByteLevels(grayMap: AcquisitionSettings['grayMap']): Float32Array {
     while (r < 256 && Number.isNaN(levels[r]!)) r++;
     levels[b] = l < 0 ? levels[r]! : r > 255 ? levels[l]! : (levels[l]! + levels[r]!) / 2;
   }
-  greyByteLevelCache.set(grayMap, levels);
+  greyByteLevelCache.set(key, levels);
   return levels;
 }
 
@@ -711,6 +727,7 @@ export function frozenGreyRemap(
   spec: PolarFrameSpec,
   depthsCm?: ArrayLike<number>,
   depthsKey?: string,
+  mmodePulses?: number,
 ): Uint8Array | null {
   const unchanged =
     now.gainDb === acq.gainDb &&
@@ -722,7 +739,7 @@ export function frozenGreyRemap(
   const key = [
     acq.gainDb, acq.dynamicRangeDb, acq.grayMap, acq.tgcDb.join(','), acq.depthCm, acq.frequencyMHz,
     acq.harmonics ? 1 : 0, acq.depthCompensationDbPerCmMHz, now.gainDb, now.dynamicRangeDb, now.grayMap, now.tgcDb.join(','),
-    spec.samples, spec.depthCm, spec.focusCm,
+    spec.samples, spec.depthCm, spec.focusCm, clinicalPulseCount(mmodePulses),
     ...(depthsCm ? [depthsKey ?? 'custom-depths'] : []),
   ].join('|');
   if (lastGreyRemap?.key === key) return lastGreyRemap.lut;
@@ -742,14 +759,14 @@ export function frozenGreyRemap(
     shiftDb[si] = 20 * Math.log10(shifted[si]! / acquired[si]!);
     if (Math.abs(shiftDb[si]! - shiftDb[0]!) > 1e-6) uniform = false;
   }
-  const levels = greyByteLevels(acq.grayMap);
+  const levels = greyByteLevels(acq.grayMap, mmodePulses);
   const rows = uniform ? 1 : samples;
   const lut = new Uint8Array(rows * 256);
   for (let r = 0; r < rows; r++) {
     const shift = shiftDb[r]!;
     for (let b = 0; b < 256; b++) {
       const y = 0.5 + ((levels[b]! - 0.5) * acq.dynamicRangeDb + shift) / now.dynamicRangeDb;
-      lut[r * 256 + b] = grayMapByte(softKneeCompress(y), now.grayMap);
+      lut[r * 256 + b] = grayMapByte(softKneeCompress(y), now.grayMap, mmodePulses);
     }
   }
   lastGreyRemap = { key, lut };
@@ -1061,7 +1078,7 @@ export function applyConsole(
   if (gm === 'vivid') {
     for (let i = 0; i < n; i++) outU8[i] = VIVID_GRAY_LUT[(cur[i]! * GRAY_LUT_SIZE + 0.5) | 0]!;
   } else if (gm === 'clinical') {
-    const lut = line ? MMODE_CLINICAL_GRAY_LUT : CLINICAL_GRAY_LUT;
+    const lut = clinicalLutFor(line ? pulses : undefined);
     for (let i = 0; i < n; i++) outU8[i] = lut[(cur[i]! * GRAY_LUT_SIZE + 0.5) | 0]!;
   } else if (gm === 's-curve') {
     for (let i = 0; i < n; i++) outU8[i] = S_CURVE_LUT[(cur[i]! * GRAY_LUT_SIZE + 0.5) | 0]!;

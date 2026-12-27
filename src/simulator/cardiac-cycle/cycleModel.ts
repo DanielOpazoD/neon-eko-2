@@ -433,6 +433,7 @@ export function buildBeatTables(
     endLongitudinal: annular.longitudinal[n - 1] ?? 0,
     endRvLongitudinal: annular.rvLongitudinal[n - 1] ?? 0,
     aorticFlowMlps: aorticFlow,
+    aorticStenosis: stenosis,
     pulmonaryFlowMlps: pulmonaryFlow,
     pulmonaryAccelerationS,
     mitralFlowMlps: mitralFlow,

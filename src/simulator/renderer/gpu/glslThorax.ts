@@ -231,6 +231,7 @@ bool classifyThorax(vec3 p, vec3 pH, out Sample s, float heartDist, float recess
             }
           }
           if (bestD < PORTAL_TRIAD_CUFF_CM) {
+            s.m.y = y - TH_DIAPH_DY;
             s.structure = S_LIVER;
             s.n = bestN;
             if (bestD < 0.0) {
@@ -267,6 +268,7 @@ bool classifyThorax(vec3 p, vec3 pH, out Sample s, float heartDist, float recess
       } else {
         s.n = vec3(0.0, 1.0, 0.0);
       }
+      if (!fundus) s.m.y = y - TH_DIAPH_DY;
       return true;
     }
   }
