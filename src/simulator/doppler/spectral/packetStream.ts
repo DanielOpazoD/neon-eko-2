@@ -1,4 +1,6 @@
 import { hash3 } from '@/core/random';
+import { SPEED_OF_SOUND_MPS } from '@/core/units';
+import { APERTURE_MM } from '@/simulator/probe/transducer';
 import {
   activeSamplesFor, blackmanWindowFor, complexFft, continuousWavePacketTiming, displayPacketSamplesFor, hannWindowFor, pulsedPacketTiming,
 } from './pulsedIq';
@@ -8,6 +10,11 @@ const N = SPECTRAL_BINS;
 const HOP = N / 2;
 const fade = Float64Array.from({ length: N }, (_, i) => Math.sin(Math.PI * i / N));
 const cosine = Float64Array.from({ length: N }, (_, i) => Math.cos(2 * Math.PI * i / N));
+
+function cwPhaseSpan(frequencyMHz: number, thetaRad: number): number {
+  // CW receives on one half of the array.
+  return Math.PI * APERTURE_MM * frequencyMHz * 1000 * Math.sin(thetaRad) / SPEED_OF_SOUND_MPS;
+}
 
 /**
  * A bank of independent complex Gaussian scatterers on the Doppler frequency
@@ -28,6 +35,8 @@ export class SpectralPacketStream {
   private readonly re = new Float64Array(N);
   private readonly im = new Float64Array(N);
   private readonly measured = new Float32Array(N);
+  readonly cwExchange = new Float32Array(N);
+  private readonly cwDensity = new Float32Array(N);
   // Distinct blood or tissue velocities come from different parts of the gate.
   // Retain their baseband I/Q as well as the common short-window return.
   private readonly layers = new Map<number, { i: Float64Array; q: Float64Array; end: number }>();
@@ -39,6 +48,28 @@ export class SpectralPacketStream {
     this.layers.clear();
   }
 
+  /** Fresh and phase-cached rays both measure the current pair of overlapping looks. */
+  acquireCw(mean: Float32Array, s: SpectralSettings, frequencyMHz: number, timeS: number,
+    seed: number, thetaRad: number, exchange: Float32Array) {
+    const density = this.cwDensity;
+    if (!Number.isFinite(timeS)) {
+      return {
+        mode: 'cw' as const, looks: 2 as const, density: density.fill(0), measured: this.measured.fill(0),
+      };
+    }
+    // Large eddies exchange power with the coherent core over several
+    // packets. Advance in acquisition time even when the ray repeats
+    // a cached cardiac phase. Neither the mean nor the trace is mutated.
+    const t = timeS / 0.035, j = Math.floor(t), u = t - j;
+    const w = u * u * (3 - 2 * u);
+    const eddy = 2 * ((1 - w) * hash3(j, 0, 75, seed) + w * hash3(j + 1, 0, 75, seed)) - 1;
+    for (let b = 0; b < N; b++) density[b] = mean[b]! + eddy * exchange[b]!;
+    return {
+      mode: 'cw' as const, looks: 2 as const, density,
+      measured: this.measure(density, 'cw', s, frequencyMHz, timeS, seed, 2, thetaRad),
+    };
+  }
+
   /** Borrowed linear power. The caller keeps the expected column for traces and audio. */
   measure(
     expected: Float32Array,
@@ -48,17 +79,17 @@ export class SpectralPacketStream {
     timeS: number,
     seed: number,
     looks: 1 | 2 = 1,
+    thetaRad = 0,
   ): Float32Array {
     // PW and TDI settings already contain the depth-limited Nyquist span. CW is a
     // band-selected complex receiver, not subject to the pulse travel time.
     const fs = mode !== 'cw' ? pulsedPacketTiming(s.scaleMps, frequencyMHz).prfHz
       : continuousWavePacketTiming(s.scaleMps, frequencyMHz, N).fsHz;
-    // CW already resolves the short window at the receiver sample rate.
-    const welch = looks === 2 && mode !== 'cw';
+    const welch = looks === 2;
     const length = welch ? displayPacketSamplesFor(fs, mode) : activeSamplesFor(fs, mode);
     const hop = welch ? length / 2 : 0;
     const { win, power } = mode === 'tdi' ? blackmanWindowFor(length) : hannWindowFor(length);
-    const key = [mode, seed, fs, length, hop, s.baselineShiftMps, s.invert, s.wallFilterMps].join('|');
+    const key = [mode, seed, fs, length, hop, s.baselineShiftMps, s.invert, s.wallFilterMps, thetaRad].join('|');
     const { re, im, i, q, measured } = this;
     if (!Number.isFinite(timeS)) {
       measured.fill(0);
@@ -75,10 +106,15 @@ export class SpectralPacketStream {
       // Window unit-power complex innovations, then colour by the instantaneous
       // ensemble PSD. Colouring *before* a second, short convolution would
       // broaden rigid translation twice and drag the ridge through reversals.
+      // The same scatterer has a different phase across a steered receiving
+      // aperture. Preserve coherence for nearby angles without re-seeding a
+      // whole view or replaying identical speckle on two distinct pencils.
+      const steering = mode === 'cw' ? cwPhaseSpan(frequencyMHz, thetaRad) : 0;
       for (let n = start; n < end; n++) {
         const k = n & (N - 1);
         const r = Math.sqrt(-Math.log(Math.max(1e-12, hash3(n, 0, 71, seed))));
-        const phase = 2 * Math.PI * hash3(n, 0, 72, seed);
+        const phase = 2 * Math.PI * hash3(n, 0, 72, seed) +
+          (steering ? steering * (hash3(n, 0, 73, seed) - 0.5) : 0);
         i[k] = r * Math.cos(phase);
         q[k] = r * Math.sin(phase);
       }
@@ -118,7 +154,9 @@ export class SpectralPacketStream {
       re.fill(0, length);
       im.fill(0, length);
       complexFft(re, im);
-      if (welch) this.addVelocityLayers(first + look * hop, win, expected, seed);
+      // The CW receiver already samples most of an FFT per look. Only
+      // short pulsed gates need additional velocity resolution channels.
+      if (welch && mode !== 'cw') this.addVelocityLayers(first + look * hop, win, expected, seed);
       for (let b = 0; b < N; b++) {
         const k = (-b) & (N - 1);
         const local = locallyStationary ? expected[b]! : 1;

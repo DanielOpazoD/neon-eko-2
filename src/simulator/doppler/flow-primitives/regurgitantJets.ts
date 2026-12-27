@@ -475,6 +475,9 @@ export function inMitralPocket(hp: HeartPose, dx: number, dy: number, dz: number
   return (ap + posterior) ** 2 + lateral ** 2 < 0.49 ** 2;
 }
 
+/** Posterior clearance at the annular plane, in vena contracta radii. */
+const P2_CLEARANCE = 0.70;
+
 /** Occlusion at the ventricular entrance to the coaptation pocket. The posterior
  * scallop of a prolapsing valve shields the back of the sink. Project the finite
  * orifice onto the mitral AP axis and reopen the cone beyond the annulus. During
@@ -487,7 +490,7 @@ export function mitralInletWeight(hp: HeartPose, o: Vec3, dx: number, dy: number
   const radius = Math.sqrt((hp.state.mrEffectiveAreaCm2 ?? 0) / Math.PI);
   if (radius === 0) return 0;
   const depth = hp.zAnn - o.z;
-  const opening = 0.28 + 0.42 * smoothstep(0.55 * depth, depth, dz);
+  const opening = 0.28 + (P2_CLEARANCE - 0.28) * smoothstep(0.55 * depth, depth, dz);
   const clearance = ap + radius * opening + 0.32 * Math.max(0, dz - depth);
   return smoothstep(0, 0.09 * radius, clearance);
 }
@@ -587,11 +590,21 @@ function sampleInlet(
   upstream: number, rho: number,
   q: number, vj: number, rVc: number,
   rMax: number, aperture: number, neckScale: number,
+  posteriorHood = false,
 ): void {
   const d = Math.hypot(rho, upstream);
   if (d <= 1e-6 || d >= rMax || aperture <= 0) return;
   const radial = 1 - fadeOut(upstream, 0, rVc) * fadeOut(d, rVc, Math.SQRT2 * rVc);
-  const hemi = Math.min(vj, q / (200 * Math.PI * d * d)) *
+  // A prolapsing P2 shields part of the convergence hemisphere. Approximate
+  // the hood by its annular edge at clearance b. The exposed spherical zone
+  // has area πd(d+b) for b < d. Redistribute the blocked flux there, returning
+  // to the full hemisphere one diameter upstream of the orifice.
+  let areaFraction = 1;
+  if (posteriorHood && d < 2 * rVc) {
+    const b = P2_CLEARANCE * rVc;
+    areaFraction -= 0.5 * Math.max(0, 1 - b / d) * fadeOut(d, Math.SQRT2 * rVc, 2 * rVc);
+  }
+  const hemi = Math.min(vj, q / (200 * Math.PI * d * d * areaFraction)) *
     convergenceWeight(rho, upstream, 1.1 * rVc, 0.12, 0.38);
   const neck = radial < 1 ? vj * jetProfile(rho, neckScale * rVc, 0, FAST_JET_SHEAR) : 0;
   const v = (radial * hemi + (1 - radial) * neck) * fadeOut(d, rMax * 0.78, rMax) * aperture;
@@ -809,7 +822,7 @@ export function sampleRegurgitantJets(
           // Convergence normal to the coaptation plane can only carry the normal
           // component of a tilted jet, particularly under anterior leaflet drag.
           sampleInlet(out, dx, dy, dz, 0, 0, 1, dz, Math.hypot(dx, dy), q, -dir.z * vj, rVc, rMax,
-            mitralInletWeight(hp, origin, dx, dy, dz), 0.84);
+            mitralInletWeight(hp, origin, dx, dy, dz), 0.84, !!p.mrProlapseGapCm && oz < hp.zAnn);
         }
       }
     }

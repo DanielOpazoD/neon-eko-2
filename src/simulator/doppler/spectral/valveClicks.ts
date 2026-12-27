@@ -5,7 +5,7 @@ import {
   type HeartPose,
 } from '@/simulator/anatomy/heartModel';
 import { valveEventTimes, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
-import { CLICK_SIGMA_S } from './spectrum';
+import { CLICK_SIGMA_S, DISPLAY_CLICK_MAX_SPREAD_MPS } from './spectrum';
 
 /** Distance (cm) at which a valve's click has fallen to 1/e: its leaflets must lie in or next to the sample volume. */
 const CLICK_REACH_CM = 0.5;
@@ -55,6 +55,8 @@ export interface ValveClickSignal {
   weight: number;
   /** Exact instantaneous Gaussian click weight at `timeInBeatS` (keeps measurement envelope un-broadened). */
   instantWeight: number;
+  /** Velocity bandwidth of the leaflet portion intersecting a pulsed gate. */
+  pwSpreadMps: number;
   /**
    * Signed directional projection (-1..+1) of leaflet motion onto the Doppler toward-probe axis (-rayHeartDir):
    * positive when leaflets snap toward the transducer (e.g. mitral opening in A4C), negative when moving away (MVC).
@@ -91,6 +93,7 @@ export function valveClickSignal(
     sweepCm?: number;
     times: [number, number];
     calcBoost: number;
+    pwClosureSpreadMps?: number;
   }[] = [
     {
       c: [A.mvCenter.x + sx, A.mvCenter.y, hp.zAnn],
@@ -123,11 +126,15 @@ export function valveClickSignal(
       times: events.pulmonary,
       // Thin native pulmonary cusps generate softer clicks than the thicker fibrous/calcified mitral & aortic valves.
       calcBoost: 0.55,
+      // Model the small closing recoil seen from the RVOT as a narrow
+      // transient, mostly below a normal blood-flow wall filter.
+      pwClosureSpreadMps: 0.026,
     },
   ];
   let weight = 0;
   let instantWeight = 0;
   let dirAccum = 0;
+  let pwSpread = 0;
   for (const v of valves) {
     const openW = clickTime(timeInBeatS, v.times[0], rr, colDtS, extraSlackS);
     const closeW = clickTime(timeInBeatS, v.times[1], rr, colDtS, extraSlackS);
@@ -160,6 +167,8 @@ export function valveClickSignal(
     if (near < 0.02) continue;
     const contrib = near * inTime * v.calcBoost;
     weight += contrib;
+    pwSpread += contrib * (closeW > openW && v.pwClosureSpreadMps !== undefined
+      ? v.pwClosureSpreadMps : DISPLAY_CLICK_MAX_SPREAD_MPS);
     const instInTime =
       colDtS === 0 && extraSlackS === 0
         ? inTime
@@ -173,7 +182,7 @@ export function valveClickSignal(
     }
   }
   const direction = weight > 1e-6 ? Math.max(-1, Math.min(1, dirAccum / weight)) : 0;
-  return { weight, instantWeight, direction };
+  return { weight, instantWeight, direction, pwSpreadMps: weight > 0 ? pwSpread / weight : 0 };
 }
 
 /**

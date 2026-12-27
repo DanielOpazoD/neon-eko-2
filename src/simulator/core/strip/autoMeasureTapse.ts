@@ -648,7 +648,11 @@ function trackAnnularEdge(
     let maxScore = -Infinity;
     let edRow = -1, esRow = -1;
     for (const a of diastole) for (const b of systole) {
-      const score = a.merit + b.merit - 240 * Math.abs(a.delta - b.delta);
+      // An adjacent reflector can be brighter off axis. Only refine the
+      // tracked path if both offsets agree within one axial edge window.
+      const mismatch = Math.abs(a.delta - b.delta);
+      if (mismatch > 2 * radius * spacing) continue;
+      const score = a.merit + b.merit - 240 * mismatch;
       if (score > maxScore) {
         maxScore = score;
         ed = a.x;

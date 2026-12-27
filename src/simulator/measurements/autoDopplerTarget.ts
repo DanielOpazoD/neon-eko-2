@@ -1,4 +1,5 @@
 import { Structure } from '@/simulator/anatomy/tissue';
+import { TR_CW_SETUP } from '@/simulator/doppler/spectral/spectrum';
 import type { ImagingModality, PolarFrameSpec } from '@/simulator/renderer/types';
 import { findLvotGateFromPolar, type AutoLvotGateSuccess } from './autoLvotGate';
 
@@ -868,7 +869,7 @@ export function findDopplerTargetFromPolar(
       modality: 'cw',
       rCm: p.rCm,
       thetaRad: p.thetaRad,
-      recommendedBaselineShiftMps: -0.5,
+      recommendedBaselineShiftMps: TR_CW_SETUP.baselineShiftMps,
       summary: `Cursor CW alineado a través de la válvula tricúspide (${Math.round((p.thetaRad * 180) / Math.PI)}°) para Vmax IT.`,
     };
   }

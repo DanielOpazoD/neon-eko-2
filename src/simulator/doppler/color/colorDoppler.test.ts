@@ -1351,21 +1351,22 @@ test('sampleFlow anatomical chamber containment blocks cross-septal and cross-wa
   const mrCase = loadCaseById('mvp-primary-mr');
   const mrModels = buildCaseModels(mrCase, REST_PATIENT);
   const mrFlow = buildFlowParams(mrCase, mrModels.heart, mrModels.tables, mrModels.thorax);
-  const mrHp = computeHeartPose(mrModels.heart, cycleStateAt(mrModels.tables, 0.2, mrFlow.flowPeaks));
+  const prolapsePhase = 0.30; // Active eccentric jet after early coaptation.
+  const mrHp = computeHeartPose(mrModels.heart, cycleStateAt(mrModels.tables, prolapsePhase, mrFlow.flowPeaks));
   // Point along the 3D anteromedial MR jet trajectory 1.5 cm into the atrial level
   const mrOrigin = mitralRegurgitantOrigin(mrFlow,mrHp);
   const mrDir = mrJetInitialDirection(mrFlow.mrJetDirRad);
   const jx = mrOrigin.x + mrDir.x * 1.5;
   const jy = mrOrigin.y + mrDir.y * 1.5;
   const jz = mrOrigin.z + mrDir.z * 1.5;
-  sampleFlow(mrFlow, mrModels.tables, mrHp, 0.2, jx, jy, jz, fs, Structure.LaCavity);
+  sampleFlow(mrFlow, mrModels.tables, mrHp, prolapsePhase, jx, jy, jz, fs, Structure.LaCavity);
   const laSpeed = Math.hypot(fs.vx, fs.vy, fs.vz);
   assert.ok(laSpeed > 1.5, `Expected strong MR jet in LaCavity, got ${laSpeed.toFixed(2)} m/s`);
 
-  sampleFlow(mrFlow, mrModels.tables, mrHp, 0.2, jx, jy, jz, fs, Structure.Svc);
+  sampleFlow(mrFlow, mrModels.tables, mrHp, prolapsePhase, jx, jy, jz, fs, Structure.Svc);
   assert.equal(fs.present, 0, 'MR jet must never bleed into SVC');
 
-  sampleFlow(mrFlow, mrModels.tables, mrHp, 0.2, jx, jy, jz, fs, Structure.PulmonaryVein);
+  sampleFlow(mrFlow, mrModels.tables, mrHp, prolapsePhase, jx, jy, jz, fs, Structure.PulmonaryVein);
   assert.ok(
     fs.dispersion < 0.15,
     `MR jet must never bleed turbulent flow into PulmonaryVein, got disp=${fs.dispersion.toFixed(2)}`,
@@ -1794,7 +1795,8 @@ test('eccentric MR steers in 3D (anteromedial prolapse, posterolateral SAM) with
   const mvpCase = loadCaseById('mvp-primary-mr');
   const mvpModels = buildCaseModels(mvpCase, REST_PATIENT);
   const mvpFlow = buildFlowParams(mvpCase, mvpModels.heart, mvpModels.tables, mvpModels.thorax);
-  const mvpHp = computeHeartPose(mvpModels.heart, cycleStateAt(mvpModels.tables, 0.2, mvpFlow.flowPeaks));
+  const prolapsePhase = 0.30; // Active eccentric jet after early coaptation.
+  const mvpHp = computeHeartPose(mvpModels.heart, cycleStateAt(mvpModels.tables, prolapsePhase, mvpFlow.flowPeaks));
   const mvpOrigin = mitralRegurgitantOrigin(mvpFlow,mvpHp);
   const mvpDir = mrJetInitialDirection(mvpFlow.mrJetDirRad);
   assert.ok(mvpDir.x < -0.3 && mvpDir.y > 0.3 && mvpDir.z < -0.75, 'MVP MR should steer anteromedially (+y, -x, -z)');
@@ -1803,7 +1805,7 @@ test('eccentric MR steers in 3D (anteromedial prolapse, posterolateral SAM) with
   const pX = mvpOrigin.x + mvpDir.x * 1.4;
   const pY = mvpOrigin.y + mvpDir.y * 1.4;
   const pZ = mvpOrigin.z + mvpDir.z * 1.4;
-  sampleFlow(mvpFlow, mvpModels.tables, mvpHp, 0.2, pX, pY, pZ, fs, Structure.LaCavity);
+  sampleFlow(mvpFlow, mvpModels.tables, mvpHp, prolapsePhase, pX, pY, pZ, fs, Structure.LaCavity);
   assert.ok(
     fs.present === 1 && fs.vy > 0.8 && fs.vx < -0.8 && fs.dispersion > 0.35,
     `Expected strong anteromedial turbulent MVP MR jet in anterior LA, got (${fs.vx.toFixed(2)}, ${fs.vy.toFixed(2)}, ${fs.vz.toFixed(2)})`,
@@ -1813,7 +1815,7 @@ test('eccentric MR steers in 3D (anteromedial prolapse, posterolateral SAM) with
   // impact still fast and turbulent, its velocity tangent to the wall where its initial direction ran into it
   const wallPt = mrWallJetCentre(mvpFlow, mvpHp, 1.0);
   assert.ok(wallPt && wallPt.hitAlong > 1.5 && wallPt.hitAlong < 5, `MVP jet should meet the LA wall, got ${JSON.stringify(wallPt)}`);
-  sampleFlow(mvpFlow, mvpModels.tables, mvpHp, 0.2, wallPt.x, wallPt.y, wallPt.z, fs, Structure.LaCavity);
+  sampleFlow(mvpFlow, mvpModels.tables, mvpHp, prolapsePhase, wallPt.x, wallPt.y, wallPt.z, fs, Structure.LaCavity);
   const speed = Math.hypot(fs.vx, fs.vy, fs.vz);
   const vDotN = Math.abs(fs.vx * wallPt.nx + fs.vy * wallPt.ny + fs.vz * wallPt.nz) / Math.max(1e-6, speed);
   const dDotN = Math.abs(mvpDir.x * wallPt.nx + mvpDir.y * wallPt.ny + mvpDir.z * wallPt.nz);
@@ -1826,7 +1828,7 @@ test('eccentric MR steers in 3D (anteromedial prolapse, posterolateral SAM) with
     mvpFlow,
     mvpModels.tables,
     mvpHp,
-    0.2,
+    prolapsePhase,
     mvpOrigin.x + mvpDir.x * (wallPt.hitAlong + 0.8),
     mvpOrigin.y + mvpDir.y * (wallPt.hitAlong + 0.8),
     mvpOrigin.z + mvpDir.z * (wallPt.hitAlong + 0.8),

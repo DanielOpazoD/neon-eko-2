@@ -45,7 +45,10 @@ export function focusAvCw(
     y: flow.avCenter.y,
     z: flow.avCenter.z + pose.zAnn * ROOT_EXCURSION,
   };
-  const target = heartToTorso(heart.frame, valve);
+  // A stenotic stream is still accelerating at the annular plane. Aim
+  // just inside the contracted core (0.2–0.95 cm in sampleFlow).
+  const target = heartToTorso(heart.frame,
+    flow.avAreaCm2 < 2 ? add(valve, scale(flow.avAxis, 0.25)) : valve);
   const axis = heartDirToTorso(heart.frame, flow.avAxis);
   const baseBeam = beamFrameFromPose(poseFromControl(thorax, canonical));
   const centre = add(baseBeam.origin, scale(baseBeam.forward, distance(baseBeam.origin, target)));
@@ -163,8 +166,9 @@ export function focusRvotPw(
   const candidates: { ctrl: ProbeControl; ang: number; echo: number; fastCost: number }[] = [];
   const seen = new Set<string>();
   for (const dv of [0, -0.6, -1.0, -1.4, -1.8, -2.2, -2.6, -3.0, -3.4]) {
-    // Stay at or slightly lateral to the canonical left sternal border (never slide medially onto sternum).
-    for (const du of [0, 0.35, 0.7, 1.05]) {
+    // Reserve a short medial slide for refinement, with the same echo
+    // checks through both the aortic plane and the pulmonary root.
+    for (const du of [0, 0.35, 0.7, 1.05, -0.3]) {
       const skin = clampToIntercostal(thorax, canonical.u + du, canonical.v + dv, 0.15);
       const key = `${Math.round(skin.u * 10)}:${Math.round(skin.v * 10)}`;
       if (seen.has(key)) continue;
@@ -193,7 +197,7 @@ export function focusRvotPw(
   candidates.sort((a, b) => a.fastCost - b.fastCost);
   let bestControl = canonical;
   let bestCost = Infinity;
-  const shortlist = scoreView ? candidates.slice(0, 10) : candidates.slice(0, 1);
+  const shortlist = candidates.filter(c => c.ctrl.u >= canonical.u).slice(0, scoreView ? 10 : 1);
   for (const cand of shortlist) {
     const vs = scoreView ? scoreView(cand.ctrl) : 70;
     if (scoreView && vs < 56) continue;
@@ -358,6 +362,19 @@ export function focusRvotPw(
       if (trial.coverage === best.coverage && trial.gateAngle < best.gateAngle) best = trial;
     }
   }
+  if (best.coverage === sysPoses.length && best.gateAngle > 20) {
+    // The proximal stream and the main trunk diverge as the pulmonary
+    // valve descends. Refine on the moving root's measured velocity, with
+    // a small fan back toward the STJ and all three blood samples intact.
+    for (const cand of candidates) {
+      if (cand.ctrl.u >= canonical.u || cand.ang > 18 || cand.echo < 0.6) continue;
+      const ctrl = nudgedControl(cand.ctrl, toward * 2, 0);
+      const trial = locate(ctrl);
+      if (trial.coverage !== sysPoses.length || trial.gateAngle > 20) continue;
+      if (scoreView && scoreView(ctrl) < 60) continue;
+      return trial.gate;
+    }
+  }
   return best.gate;
 }
 
@@ -479,11 +496,13 @@ export function focusRvTdiCursor(
           qSample.tissue === Tissue.Myocardium &&
           (qSample.structure === Structure.RvWall || qSample.structure === Structure.RaWall);
       }));
-      // Balance full-beat continuity, exact center-hit reliability (for HUD/technique), basal
-      // systolic axial velocity (avoiding apical mid-wall tapering), and <=20° ASE alignment.
+      // The sample volume follows the wall over the stroke even when
+      // the exact centre leaves it during descent. Once the centre has
+      // half a beat of support, favour axial alignment over additional
+      // centre hits in diastole. Keep the full-beat volume checks above.
       const score =
         Math.min(b16, 15) * 3.0 + (spansStroke ? 16 : 0) +
-        Math.min(c16, 9) + supported / (1 + offsets.length) +
+        Math.min(c16, poses16.length / 2) + supported / (1 + offsets.length) +
         ax * 220.0 -
         Math.max(0, ang - 19.5) * 2.0 -
         0.12 * ang +
@@ -637,16 +656,27 @@ export function focusA4cMitralCw(
   const es = tables.timings.ejectionStartS;
   const ee = tables.timings.ejectionEndS;
   const dur = Math.max(0.05, ee - es);
-  const phs = [
-    (es + 0.35 * dur) / tables.rrS,
-    (es + 0.55 * dur) / tables.rrS,
-    (es + 0.75 * dur) / tables.rrS,
-  ];
+  const prolapse = !!flow.mrProlapseGapCm;
+  const fractions = prolapse ? [0.42, 0.68, 0.9] : [0.35, 0.55, 0.75];
+  const phs = fractions.map(u => (es + u * dur) / tables.rrS);
   const poses = phs.map((ph) => computeHeartPose(heart, cycleStateAt(tables, ph, flow.flowPeaks)));
   const candidates: ProbeControl[] = [
     canonical,
     focusMitralRegurgitation(canonical, heart, thorax, tables, flow),
   ];
+  if (prolapse) {
+    // The eccentric P2 jet turns toward the septal wall as it develops.
+    // Compare short lateral slides through the same central A4C landmark.
+    const base = beamFrameFromPose(poseFromControl(thorax, canonical));
+    const centre = add(base.origin, scale(base.forward, distance(base.origin, heartToTorso(hf, flow.mvCenter))));
+    for (const du of [0.5, 0.75, 1]) {
+      const skin = clampToIntercostal(thorax, canonical.u + du, canonical.v, 0.15);
+      if (skin.u > 14 || windowFromSkin(skin.u, skin.v) !== 'apical') continue;
+      const origin = poseFromControl(thorax, { ...canonical, ...skin }).position;
+      const right = normalize(cross(base.normal, sub(centre, origin)));
+      candidates.push(controlAimingAt(thorax, skin.u, skin.v, centre, right, canonical.pressure));
+    }
+  }
   const s = makeSample();
   const f = { vx: 0, vy: 0, vz: 0, present: 0, dispersion: 0 };
   let bestScore = -Infinity;
@@ -670,6 +700,7 @@ export function focusA4cMitralCw(
       );
       let sumV = 0;
       let peakV = 0;
+      let peakSpeed = 0;
       let bestR = 10.5;
       for (let pi = 0; pi < phs.length; pi++) {
         const hp = poses[pi]!;
@@ -683,6 +714,7 @@ export function focusA4cMitralCw(
           if (!f.present) continue;
           const away = f.vx * dhx + f.vy * dhy + f.vz * dhz;
           if (away > mx) {
+            if (away > peakV) peakSpeed = Math.hypot(f.vx, f.vy, f.vz);
             mx = away;
             mrR = r;
           }
@@ -694,7 +726,9 @@ export function focusA4cMitralCw(
         }
       }
       // Small preference (+0.15 m/s) for canonical A4C when velocities are tied (e.g. eccentric MVP)
-      const score = sumV / phs.length + 0.35 * peakV + (ci === 0 ? 0.15 : 0);
+      const angle = peakSpeed > 0 ? radToDeg(Math.acos(Math.min(1, peakV / peakSpeed))) : 90;
+      const score = sumV / phs.length + 0.35 * peakV + (ci === 0 ? 0.15 : 0) -
+        (prolapse ? 0.15 * Math.max(0, angle - 19) : 0);
       if (peakV >= 2.0 && score > bestScore) {
         bestScore = score;
         best = { control: ctrl, cursorThetaRad: th, gateDepthCm: Math.min(13.5, Math.max(8.0, bestR)) };
@@ -767,7 +801,9 @@ export function focusArCw(
       const cost =
         3.2 * Math.max(0, ang - 19.0) +
         0.18 * ang +
-        0.3 * plane +
+        // Prefer an in-plane slide. Otherwise the two apical windows
+        // collapse to the very same skin point and receive path.
+        0.6 * plane +
         1.45 * dist +
         0.95 * foreshortening;
       if (cost >= bestCost) continue;

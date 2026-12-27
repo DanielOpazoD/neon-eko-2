@@ -2,6 +2,7 @@ import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CaseDefinition } from '@/cases/schema';
 import { smoothstep } from '@/core/vec3';
+import { ROOT_EXCURSION } from '@/simulator/anatomy/heartFrame';
 
 /**
  * Shared jet profile, convergence sink, and inflow-wave propagation math used across
@@ -296,7 +297,7 @@ export function inflowJet(
 ): void {
   const rho = Math.hypot(dx, dy);
   const re = Math.sqrt(areaCm2 / Math.PI);
-  const mitral = table === tables.mitralFlowMlps;
+  const mitral = table === tables.mitralFlowMlps || table === tables.mitralSpectralMlps;
   const isStenoticAv = mitral && areaCm2 < 2.2;
   if (zr < 0) {
     // Smooth atrial convergence funnel meeting the wide mitral/tricuspid annulus continuously at 0.76x tip speed
@@ -422,7 +423,7 @@ export function inflowJet(
   // Subtle transmitral/tricuspid vortex-ring roll-up during E deceleration stays well inside the laminar
   // regime so healthy leaflets never trigger false green variance turbulence.
   let decelShear = 0;
-  if (table === tables.mitralFlowMlps || table === tables.tricuspidFlowMlps) {
+  if (mitral || table === tables.tricuspidFlowMlps) {
     const tm = tables.timings;
     const tBeat = (((phase % 1) + 1) % 1) * tables.rrS;
     const ePeakT = tm.mitralOpenS + tm.eAccelS;
@@ -513,6 +514,7 @@ export function sampleLvDiastolicVortex(
   out: FlowSample,
   mvAreaCm2 = 4,
   aPeakMps = 0,
+  lvotAreaCm2 = Math.PI,
 ): void {
   const zr = z - zAnn;
   if (zr < 0.1 || zr > lengthNow - 0.25) return;
@@ -604,6 +606,24 @@ export function sampleLvDiastolicVortex(
   }
 
   if (added) {
+    // The returning limb slows against the closed valve. Follow the moving
+    // annulus across the LVOT/LV cavity boundary and retain only a small
+    // washout in the subaortic corridor. The ring deeper in the ventricle
+    // and the central transmitral inflow keep their original velocities.
+    const ax = x - avCenter.x, ay = y - avCenter.y, az = z - avCenter.z - zAnn * ROOT_EXCURSION;
+    const station = ax * avAxis.x + ay * avAxis.y + az * avAxis.z;
+    const radialSq = ax * ax + ay * ay + az * az - station * station;
+    const radiusSq = lvotAreaCm2 / Math.PI;
+    const subaortic = smoothstep(-2.5, -1.6, station) * smoothstep(0.9, 1.45, sOut) *
+      fadeOut(radialSq, radiusSq, 1.5 ** 2 * radiusSq);
+    if (subaortic > 0) {
+      const speedSq = out.vx ** 2 + out.vy ** 2 + out.vz ** 2;
+      const washout = 1 / Math.sqrt(1 + speedSq / 0.06 ** 2);
+      const scale = 1 - subaortic * (1 - washout);
+      out.vx *= scale;
+      out.vy *= scale;
+      out.vz *= scale;
+    }
     out.dispersion = Math.max(out.dispersion, 0.06);
     out.present = 1;
   }

@@ -349,7 +349,9 @@ function integrateMrElevationSlice(
   const w2Bound = (isLa && !nearPocketPisa ? laW2 : lvW2) * zScale;
   const pisaRMaxSq = mrPisaRMax * mrPisaRMax;
   const pisaK = mrQ / (200 * Math.PI);
-  const nearDiskSq = 4 * pisaK / mrV;
+  // The full hemisphere bounds the speed beyond √2 radii, or one
+  // diameter when the P2 hood constrains proximal convergence.
+  const nearDiskSq = (flow.mrProlapseGapCm ? 8 : 4) * pisaK / mrV;
   const tmp = MR_ELEV_TMP;
 
   for (let k = 0; k < 2; k++) {

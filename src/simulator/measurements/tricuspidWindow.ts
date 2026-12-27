@@ -7,6 +7,7 @@ import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CineFrame } from '@/simulator/core/cineBuffer';
 import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
+import { TR_CW_SETUP } from '@/simulator/doppler/spectral/spectrum';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import { sampleFlow, trRegurgitantOrigin } from '@/simulator/doppler/flow-primitives/flowField';
 import {
@@ -106,7 +107,7 @@ export function trCursorInPlane(frame: CineFrame): AutoDopplerTargetResult {
     modality: 'cw',
     rCm,
     thetaRad,
-    recommendedBaselineShiftMps: -0.5,
+    recommendedBaselineShiftMps: TR_CW_SETUP.baselineShiftMps,
     summary: 'Cursor CW sobre el chorro sistólico de IT identificado con color.',
   };
 }

@@ -68,6 +68,11 @@ export type SpectralVelocitySetup = Pick<
   'scaleMps' | 'baselineShiftMps' | 'wallFilterMps' | 'gainDb'
 >;
 
+/** Both apical routes, including automatic re-aiming, leave 4.8 m/s for TR. */
+export const TR_CW_SETUP: Readonly<SpectralVelocitySetup> = {
+  scaleMps: 3.5, baselineShiftMps: -1.3, wallFilterMps: 0.16, gainDb: 0,
+};
+
 /**
  * What each spectral mode opens with (decision 230). One set of settings used to serve the three modes: continuous wave
  * opened on the ±1 m/s of pulsed wave and cut a 4.7 m/s stenotic jet at 1.00 m/s, and tissue Doppler opened on the same
@@ -166,6 +171,8 @@ export function spectralRange(s: SpectralSettings): { vMin: number; vMax: number
 export interface VelocitySample {
   /** Relative sensitivity of the imaging aperture to this CW population. */
   cwPowerFactor?: number;
+  /** RMS speed of the unresolved shear layer from the sampled 3D jet. */
+  mixingWidthMps?: number;
   v: number; // axial velocity m/s (positive = toward the transducer)
   weight: number;
   dispersion: number;
@@ -180,6 +187,8 @@ export interface VelocitySample {
   frequencyMHz?: number;
   /** Optional axial blood acceleration (m/s², positive toward transducer) for intra-packet chirp broadening. */
   accelMps2?: number;
+  /** The measured PW velocities bracketing the estimate show no reversal. */
+  unidirectional?: boolean;
   /** Fraction of PW sample power scattered by slower peripheral blood within the volume (0–1). */
   peripheralPowerFraction?: number;
 }
@@ -330,12 +339,7 @@ export const CLICK_SPREAD = 0.7;
 /** Logarithmic display calibration for valve clicks: crisp specular ticks near baseline rather than full-scale bars. */
 const DISPLAY_CLICK_LEVEL = 0.4;
 const DISPLAY_CLICK_SPREAD = 0.12;
-/**
- * Physical upper bound (m/s) on the primary-polarity valve-click velocity spread in `displaySpectrum`:
- * leaflet opening/closing clicks carry a finite physical bandwidth (~0.15–0.35 m/s) regardless of how
- * wide the CW velocity scale is set, keeping standard PW/TDI (scale <= 2.33 m/s) bit-identical while
- * preventing 6 m/s CW strips from stretching valve clicks into ±2.2 m/s lightning-rod poles.
- */
+/** Upper bound (m/s) for a gated leaflet transient. CW includes the faster tip. */
 export const DISPLAY_CLICK_MAX_SPREAD_MPS = 0.28;
 
 /** Noise floor of a spectral column before gain: each bin adds up to this much, uniformly distributed. */
@@ -593,6 +597,8 @@ function calibratedDisplayPower(raw: number): number {
 
 interface AcquiredSpectrum {
   mode: SpectralModality;
+  /** Motion bandwidth of a leaflet intersecting the pulsed sample volume. */
+  pwClickSpreadMps?: number;
   /** Full-drive periodogram, independent of receiver noise and of the envelope. */
   measured: Float32Array;
   /** Full-drive CW image power before speckle, allowed to share the output buffer. */
@@ -643,16 +649,22 @@ export function displaySpectrum(
   estimateSpeckleColumn(tCells, seed, 29, speckleNoise, 1);
   for (let b = 0; b < SPECTRAL_BINS; b++) {
     const v = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
-    const wfResp = acquisition ? wallFilterPower(v, s.wallFilterMps) : clutterFilterPowerResponse(v, s.wallFilterMps);
+    const wfResp = acquisition?.mode === 'tdi' ? 1 :
+      acquisition ? wallFilterPower(v, s.wallFilterMps) : clutterFilterPowerResponse(v, s.wallFilterMps);
     let clickLevel = 0;
     if (click > 0 && wfResp > 0) {
       const align = dir === 0 ? 0 : Math.sign(v) * dir;
       const opp = align < 0 ? -align : 0;
-      // A CW pencil intercepts the whole leaflet and its faster tip.
-      // Use a physical bandwidth, constrained by the visible velocity span.
-      const ampScale = 1 - (liveCw ? 0.58 : 0.86) * opp;
+      // A PW gate isolates a local leaflet segment. Its reverse return
+      // falls by >20 dB for a well projected click, whereas CW integrates
+      // the whole leaflet. Leave the physical audio/envelope impulse intact.
+      const livePw = acquisition?.mode === 'pw';
+      const ampScale = livePw ? Math.exp(-8 * opp) : 1 - (liveCw ? 0.58 : 0.86) * opp;
       const spread = liveCw ? 0.19 : DISPLAY_CLICK_SPREAD;
-      const limit = liveCw ? 0.46 : DISPLAY_CLICK_MAX_SPREAD_MPS;
+      // Keep each taper inside its own side of a shifted PW display.
+      const limit = livePw
+        ? Math.min(acquisition.pwClickSpreadMps ?? DISPLAY_CLICK_MAX_SPREAD_MPS, 0.23 * (v > 0 ? vMax : -vMin))
+        : liveCw ? 0.46 : DISPLAY_CLICK_MAX_SPREAD_MPS;
       const physSpreadMps = Math.min(spread * s.scaleMps, limit) * (1 - 0.055 * opp / spread);
       const normV = Math.abs(v) / Math.max(1e-4, physSpreadMps);
       // Super-Gaussian velocity taper keeps valve clicks crisp near the baseline and fading
@@ -677,7 +689,9 @@ export function displaySpectrum(
     // Compress tissue dynamic range at the weak end (partial wall
     // coverage) without injecting a DC pedestal or filling spectral nulls.
     const tissue = acquisition?.mode === 'tdi' && acquisition.looks === 2;
-    const sensitivity = tissue && signalPower > 0 ? 1 + 1.2 / (0.022 + observed / signalPower) : 1;
+    const sensitivity = tissue && signalPower > 0
+      ? (1 + 0.48 / (0.045 + observed / signalPower)) / (1 + 0.3 * observed * displayScale / signalPower)
+      : 1;
     const flow = calibratedDisplayPower(observed * displayScale * sensitivity);
     let mirrorPower = 0;
     if (max > 0 && wfResp > 0 && span > 0) {
