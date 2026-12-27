@@ -92,6 +92,7 @@ const PR_FLAGSHIP_TESTS = [
   'src/simulator/renderer/r119Wave24ValvesSubvalvular.test.ts',
   'src/simulator/anatomy/aorticOpening.test.ts',
   'src/simulator/anatomy/pericardium.test.ts',
+  'src/simulator/core/r135Wave40BmodeAcousticPhysics.test.ts',
   'src/simulator/hemodynamics/clinicalInvariants.test.ts',
   'src/simulator/renderer/acoustic/acousticsPsf.test.ts',
   'src/simulator/anatomy/lvWall.test.ts',

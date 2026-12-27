@@ -318,7 +318,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
   }
   {
     vec3 ringNormal;
-    float dR = mvAnnulusDistance(p, MITRAL_ANNULUS_RADIUS_CM, ringNormal);
+    float macShellCm;
+    float dR = mvAnnulusDistance(p, MITRAL_ANNULUS_RADIUS_CM, ringNormal, macShellCm);
     if (dR < 0.0) {
       vec2 hinge = vec2(MV_CX, MV_CY) + (p.xy - vec2(MVL_CX, MVL_CY)) * (MV_R / MVL_R);
       vec2 dm = p.xy - vec2(MVL_CX, MVL_CY);
@@ -331,7 +332,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
         : mitralAnnulusCalcium(MV_CALC, MV_CALC_BASAL, mural, uM / rhoM);
       setSample(s, T_FIBROUS, dR, ringNormal, vec3(hinge, ringNormal.z), annCalc, S_MV_ANN);
       if (MVL_REF <= 0.5) {
-        s.mineralFraction = mitralAnnulusMineralFraction(MV_CALC, MV_CALC_BASAL, mural, uM / rhoM);
+        s.mineralFraction = mitralAnnulusMineralFraction(mural, macShellCm);
       }
       return true;
     }

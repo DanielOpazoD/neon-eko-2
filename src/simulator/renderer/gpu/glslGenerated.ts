@@ -6,6 +6,25 @@
 
 /** Pure scalar functions shared by the CPU tracer and the WebGL2 shaders. */
 export const GLSL_GENERATED = /* glsl */ `
+// src/core/acousticTrig.ts: acousticTrig
+float acousticTrig(float x, float shift) {
+  float halfTurns = floor(x * 0.3183098861837907 + 0.5 + shift);
+  float n = halfTurns - shift;
+  float t = (x - n * 3.140625) - n * 0.00096765358979323846;
+  float u = t * t;
+  float p = 1.0 / 6227020800.0;
+  p = p * u - 1.0 / 39916800.0;
+  p = p * u + 1.0 / 362880.0;
+  p = p * u - 1.0 / 5040.0;
+  p = p * u + 1.0 / 120.0;
+  p = p * u - 1.0 / 6.0;
+  float s = t + t * u * p;
+  return halfTurns - 2.0 * floor(0.5 * halfTurns) > 0.5 ? -s : s;
+}
+// src/core/acousticTrig.ts: acousticSin
+float acousticSin(float x) { return acousticTrig(x, 0.0); }
+// src/core/acousticTrig.ts: acousticCos
+float acousticCos(float x) { return acousticTrig(x, 0.5); }
 // src/core/noise.ts: fastAtan2
 float fastAtan2(float y, float x) {
   float ax = abs(x), ay = abs(y);
@@ -541,6 +560,19 @@ float lvProjectionGain(float incidence, float longAxisCos, float septal, float u
   return 1.0 - grazing * (0.14 + longitudinal * (0.26 - 0.40 * septal)) +
     (0.26 + 0.14 * septal) * longitudinal * compact;
 }
+// src/simulator/renderer/acoustic/acoustics.ts: lvLocalTransmission
+float lvLocalTransmission(float incidence, float longAxisCos, float u, float lateral, float fromApex,
+                          float patchValue, float relativeThickness) {
+  float grazing = 1.0 - smoothstep(0.04, 0.61, incidence);
+  float axial = smoothstep(0.65, 0.94, abs(longAxisCos));
+  float compact = smoothstep(0.24, 0.33, relativeThickness);
+  float spread = 0.18 - (0.415 + 0.105 * compact) * smoothstep(0.23, 0.46, fromApex);
+  float inner = 1.0 - smoothstep(0.04, 0.42, u);
+  float endo = inner * (1.0 - smoothstep(0.25, 0.59, patchValue));
+  float trab = inner * (1.0 - compact * smoothstep(0.4, 0.6, fromApex));
+  return (1.0 + spread * lateral * axial * grazing) * (1.0 - 0.22 * grazing * endo) *
+    (1.0 + 0.42 * trab * axial * grazing);
+}
 // src/simulator/renderer/acoustic/acoustics.ts: endocardialFacetGain
 float endocardialFacetGain(float grain) {
   return 0.08 + 0.84 * smoothstep(0.5, 0.85, grain);
@@ -636,6 +668,17 @@ float pleuralApertureEcho(float rCm, float entryCm, float pathT, float coherence
   float spread = 0.25 * entryCm * entryCm * oblique * (1.0 - clamp(coherence, 0.0, 1.0));
   float overlap = exp(-1.8 * walk - 1.2 * rough - spread);
   return pleuralMultiple(rCm + shift, entryCm, pathT * overlap, coherence);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: pleuralHaze
+float pleuralHaze(float rCm, float entryCm, float t, float coherence, float modulation, float longAxisCos) {
+  float delay = rCm - entryCm;
+  float axis = abs(longAxisCos);
+  float oblique = smoothstep(0.5, 0.75, axis) * (1.0 - smoothstep(0.87, 0.97, axis));
+  float build = smoothstep(0.3 + 0.5 * oblique, 1.6 + 1.4 * oblique, delay) * (1.0 - smoothstep(11.0, 16.0, rCm));
+  float rough = (1.0 - coherence) * smoothstep(0.2, 1.25, modulation);
+  float weak = 1.0 - smoothstep(0.006, 0.016, t);
+  float basal = 0.25 + 0.75 * smoothstep(0.0, 0.4, -longAxisCos);
+  return 0.24 * weak * basal * build * rough / (1.0 + 120.0 * max(0.0, t));
 }
 // src/simulator/renderer/acoustic/acoustics.ts: pleuralCoda
 float pleuralCoda(float rCm, float entryCm, float early, float modulation, float attenFrequencyMHz) {
@@ -1137,11 +1180,11 @@ float laminarDiffuseGain(float incidence, float residual, float aligned) {
   float sheet = aligned * clamp(incidence, 0.0, 1.0);
   return sqrt(residual * residual + sheet * sheet);
 }
-// src/simulator/renderer/acoustic/acoustics.ts: fossaDiffuseGain
-float fossaDiffuseGain(float dy, float dz, float incidence) {
+// src/simulator/renderer/acoustic/acoustics.ts: fossaEchoGain
+float fossaEchoGain(float dy, float dz, float incidence) {
   float y = dy / 0.6, z = dz / 0.7;
   float membrane = 1.0 - smoothstep(IAS_FOSSA_EDGE_FROM, IAS_FOSSA_EDGE_TO, sqrt(y * y + z * z));
-  return 1.0 - 0.43 * membrane * (1.0 - smoothstep(0.04, 0.21, incidence));
+  return 1.0 - 0.775 * membrane * (1.0 - smoothstep(0.04, 0.15, incidence));
 }
 // src/simulator/renderer/acoustic/acoustics.ts: pericardialProjectionGain
 float pericardialProjectionGain(float incidence) {
@@ -1199,8 +1242,14 @@ float myoCvibAniso(float longAxisCos) {
   float c = a > 0.0 ? (a < 1.0 ? a : 1.0) : 0.0;
   return 1.0 - (1.0 - MYO_CVIB_APICAL_RETAIN) * c * c;
 }
+// src/simulator/renderer/acoustic/acoustics.ts: retroAtrialGain
+float retroAtrialGain(float t, float soft, float longAxisCos, float rCm, float coherentShare) {
+  if (!(t > soft && soft > 0.0)) return 1.0;
+  float axial = smoothstep(0.97, 0.99, abs(longAxisCos));
+  return 1.0 + (sqrt(soft / t) - 1.0) * coherentShare * axial * smoothstep(11.5, 13.5, rCm);
+}
 // src/simulator/renderer/acoustic/acoustics.ts: atrialMyoShadowGain
-float atrialMyoShadowGain(float transmission, float softTransmission, float longAxisCos, float lungShare) {
+float atrialMyoShadowGain(float transmission, float softTransmission, float longAxisCos, float lungShare, float membraneGain) {
   if (!(transmission > ATRIAL_SHADOW_TR_MIN) || !(softTransmission > transmission) || !(lungShare < ATRIAL_SHADOW_LUNG_MAX)) {
     return 1.0;
   }
@@ -1214,7 +1263,7 @@ float atrialMyoShadowGain(float transmission, float softTransmission, float long
   float lungGate = 1.0 - max(0.0, lungShare) / ATRIAL_SHADOW_LUNG_MAX;
   float power = ATRIAL_SHADOW_EXP + (1.0 - ATRIAL_SHADOW_EXP) * endOn;
   float raw = min(ATRIAL_SHADOW_MAX_GAIN, pow(softTransmission / transmission, power));
-  return 1.0 + (raw - 1.0) * apical * smoothGate * lungGate;
+  return 1.0 + (raw - 1.0) * apical * smoothGate * lungGate * membraneGain;
 }
 // src/simulator/renderer/acoustic/acoustics.ts: lvLongitudinalGain
 float lvLongitudinalGain(float transmission, float softRef, float longAxisCos) {
@@ -1318,6 +1367,14 @@ float lvWallDisarrayIb(float myoIb, float ivsdCm, float lvpwdCm, float isSeptum)
   if (isSeptum > 0.5) return myoIb * (1.0 + 0.2 * s);
   return 1.0 + (myoIb - 1.0) * (1.0 - 0.42 * s);
 }
+// src/simulator/renderer/acoustic/acoustics.ts: septalDisarrayDb
+float septalDisarrayDb(float myoIb, float wallIb, float u, float domain) {
+  if (myoIb <= MYO_DISARRAY_IB_MIN || wallIb <= myoIb) return 0.0;
+  float asymmetry = smoothstep(0.0, 0.2, wallIb / myoIb - 1.0);
+  float disorder = smoothstep(MYO_DISARRAY_IB_MIN, MYO_DISARRAY_IB_FULL, myoIb);
+  float layer = smoothstep(0.1, 0.38, u) * (1.0 - smoothstep(0.62, 0.9, u));
+  return asymmetry * disorder * layer * 23.0 * (domain - 0.52);
+}
 // src/simulator/renderer/acoustic/acoustics.ts: lvMyoHeteroDb
 float lvMyoHeteroDb(float myoIb) {
   if (myoIb <= MYO_DISARRAY_IB_MIN) return HETERO_DB_LV_MYO;
@@ -1397,8 +1454,9 @@ float windowClutterMod(float angNoise) {
   return 1.0 + CLUTTER_WIN_DEPTH * (2.0 * clamp(angNoise, 0.0, 1.0) - 1.0);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: harmonicMineralFill
-float harmonicMineralFill(float fraction) {
-  return fraction * (1.0 + 0.22 * (1.0 - fraction));
+float harmonicMineralFill(float fraction, float incidence) {
+  float grazing = max(0.0, 1.0 - incidence * incidence);
+  return fraction * (1.0 + (0.22 + 0.62 * grazing) * (1.0 - fraction));
 }
 // src/simulator/renderer/acoustic/acoustics.ts: calciumNodule
 float calciumNodule(float noise) {

@@ -224,7 +224,7 @@ bool classifyThorax(vec3 p, vec3 pH, out Sample s, float heartDist, float recess
       bool fibrous = dSurf < DIAPHRAGM_THICKNESS_CM;
       vec3 gastric = (vec3(x, y - TH_DIAPH, z) - GASTRIC_FUNDUS_CENTER_CM) / GASTRIC_FUNDUS_RADII_CM;
       bool fundus = !fibrous && dot(gastric, gastric) < 1.0;
-      if (!fibrous && !fundus && x >= -3.6 && x <= 3.7 && z >= -7.6 && z <= -3.1) {
+      if (!fibrous && !fundus && x >= -3.6 && x <= 3.7 && z >= -7.6 && z <= -2.9) {
         float yl = y - TH_DIAPH;
         if (yl >= -11.7 && yl <= -6.3) {
           float bestD = PORTAL_TRIAD_CUFF_CM;

@@ -109,12 +109,14 @@ float wallLook(MyoFrame wall, vec3 m, vec3 beam, float u, bool lv, float scar) {
 }
 
 // incoherent backscatter σ and coherent interface echo of a classified sample, before attenuation
-void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 sn, vec3 m, MyoFrame wall, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float sc, bool isCoapt, bool isLaaWall, out float sigma, out float specular, out float bundle) {
+void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, float nd, float ndP, float ndM, vec3 sn, vec3 m, MyoFrame wall, vec3 dirH, vec3 dirHP, vec3 dirHM, float transmural, float scar, float sc, bool isCoapt, bool isLaaWall, out float sigma, out float specular, out float bundle, out float iasGain) {
   bundle = 1.0;
+  iasGain = 1.0;
   vec4 props = uTissue[tissue];
   sigma = props.x;
   bool applyMyoIb = false;
   if (tissue == T_BLOOD && HARM > 0.5) sigma *= BLOOD_HARMONIC_SIGMA;
+  if (tissue == T_FIBROUS && structure == S_LIVER) sigma *= PORTAL_CUFF_DIFFUSE;
   if (tissue == T_MYO) {
     if ((structure >= S_LV_SEPT && structure <= S_LV_APEX) || structure == S_RV_WALL) {
       bool isLvCompact = structure >= S_LV_SEPT && structure <= S_LV_APEX;
@@ -187,8 +189,11 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   if (inHeart && tissue == T_MYO && (structure == S_RA_WALL || structure == S_LA_WALL || structure == S_IAS)) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
     sigma *= atrialDiffuseGain(isLaaWall ? S_LAA : structure, incidence);
-    if (structure == S_IAS)
-      sigma *= fossaDiffuseGain(m.y - FOSSA_Y, m.z - FOSSA_Z - IAS_FOSSA_DESCENT_SHARE * ZANN, incidence);
+    if (structure == S_IAS) {
+      iasGain = fossaEchoGain(m.y - FOSSA_Y, m.z - FOSSA_Z - IAS_FOSSA_DESCENT_SHARE * ZANN, incidence);
+      sigma *= iasGain;
+      props.y *= iasGain;
+    }
   }
   if (inHeart && ((tissue == T_MYO && structure == S_PVEIN) || (vascular && structure == S_SVC))) {
     float sleeve = venousSleeveGain(m.z);
@@ -254,10 +259,16 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     float contrastDb = (patchValue - 0.5) * het + (connective ? FIBROUS_CENTRE_DB : 0.0);
     float diffuseExtraDb = 0.0;
     if (tissue == T_LIVER) {
+      bundle = LIVER_GRAIN_SCALE;
       float fineValue = lat(hm * LIVER_FINE_FREQ + LIVER_FINE_OFFSET, 1);
       contrastDb += (fineValue - 0.5) * LIVER_FINE_DB;
       diffuseExtraDb += (lat(hm * LIVER_LOBULAR_FREQ, 0) - 0.5) * LIVER_LOBULAR_DB;
     } else if (isLvMyo) {
+      if (wallIb > MYO_IB) {
+        float db = septalDisarrayDb(MYO_IB, wallIb, transmural, lat(hm * SEPTAL_DISARRAY_FREQ, 0));
+        diffuseExtraDb += db;
+        bundle += SEPTAL_GLINT_PER_DB * max(0.0, db);
+      }
       float fineDb = lvMyoFineDb(MYO_IB);
       if (fineDb > 0.0) {
         float fineValue = lat(hm * MYO_FINE_FREQ + MYO_FINE_OFFSET, 1);
@@ -267,6 +278,11 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       if (macroDb > 0.0) {
         float macroValue = lat(hm * MYO_MACRO_FREQ + MYO_MACRO_OFFSET, 0);
         diffuseExtraDb += (macroValue - 0.5) * macroDb;
+        float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
+        float local = lvLocalTransmission(incidence, dirH.z, transmural,
+          structure == S_LV_LAT ? 1.0 : 0.0, -m.z / LV_LEN, macroValue, LV_LVPWD / LV_RMAX_ED);
+        sigma *= local;
+        props.y *= local;
       }
       float trabDb = lvEndoTrabecularDb(transmural, MYO_IB);
       if (trabDb > 0.0) {
@@ -391,10 +407,10 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     ndM = abs(inHeart ? dot(s.n, dirHM) : dot(s.n, dirTM));
     if (s.tissue == T_CHORDAE) { ndP = cordAlignment(ndP); ndM = cordAlignment(ndM); }
   }
-  float sigma, specular, bundle;
+  float sigma, specular, bundle, iasGain;
   bool mv = s.structure == S_MV_ANT || s.structure == S_MV_POST;
   float echoGap = mv && s.thinCm > 0.0 ? s.sheetGap : s.sdf;
-  acoustic(s.tissue, s.structure, inHeart, echoGap, s.extra, nd, ndP, ndM, s.n, s.m, s.myo, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, sc, s.membraneCm > 0.0, s.isLaaWall, sigma, specular, bundle);
+  acoustic(s.tissue, s.structure, inHeart, echoGap, s.extra, nd, ndP, ndM, s.n, s.m, s.myo, dirH, dirHP, dirHM, s.transmural, s.segment > 0 ? s.scar : 0.0, sc, s.membraneCm > 0.0, s.isLaaWall, sigma, specular, bundle, iasGain);
   if (mv && echoGap > s.sdf) specular *= 0.5;
   // the plane's normal in the sample's frame: the slice thickness runs along it (decision 99)
   vec3 nrm = inHeart ? vec3(dot(bN, ex), dot(bN, ey), dot(bN, ez)) : bN;
@@ -555,7 +571,7 @@ uniform sampler2D uMineralRight;
 layout(location = 0) out vec4 outA; // echo, soft Np, +1 lung or negative mineral fraction, region
 layout(location = 1) out vec4 outB; // structure/255, tissue/255, extra, LV segment code/255 (decision 152)
 layout(location = 2) out vec4 outC; // specular echo, scatterer phasor re, im, grain coefficient (0–1)
-layout(location = 3) out vec4 outD; // second look re/im, LV wall travel (cm) or valve cell flag, superficial pressure
+layout(location = 3) out vec4 outD; // second look re/im, LV travel / valve cell / IAS gain, superficial pressure
 
 // acoustic/speckleTime.ts. Mode generation is shared by both backends in packScene.
 vec4 speckleResidual(vec3 material) {
@@ -590,6 +606,7 @@ ${GLSL_PASS_A_CLASSIFY}
   vec4 props = uTissue[s.tissue];
 ${GLSL_PASS_A_ECHO}
   vec3 matSc = s.myo.u >= 0.0 ? s.myo.m : s.m;
+  bool parenchyma = s.tissue == T_MYO || s.tissue == T_MUSCLE || (s.tissue == T_LIVER && s.structure == S_LIVER);
   if (s.structure == S_AV && AV_CALC > 0.0 && s.membraneCm > 0.0) matSc += s.sdf * s.n;
   // complex scatterer phasor anchored in tissue coordinates (moves with the tissue); across the plane its lattice cell is
   // the slice thickness (decision 99), as in the CPU renderer
@@ -603,8 +620,6 @@ ${GLSL_PASS_A_ECHO}
     vec3 la = inHeart ? vec3(dot(bL, ex), dot(bL, ey), dot(bL, ez)) : bL;
     vec3 sm = matSc;
     if (s.tissue == T_BLOOD) sm.x += BLOOD_SHIFT / SCATTER_FREQ;
-    // parenchyma holds strong scatterers too (decision 356); liver uses double-scale heterogeneity without bright spikes
-    bool parenchyma = s.tissue == T_MYO || s.tissue == T_MUSCLE;
     vec2 z = scatterPhasor(vec3(dot(sm, fa), dot(sm, la), dot(sm, nrm)), ct, sn, r, dr, r * (SECTOR / LINES), e * uScatElev, parenchyma ? uScatStrong : 0.0, bundle);
     zr = z.x;
     zi = z.y;
@@ -637,9 +652,8 @@ ${GLSL_PASS_A_ECHO}
   // across the plane its cell is the slice thickness where that is coarser, as for the scatterer phasor
   float gcoef = 0.0;
 #ifndef SCATTER_FIELD
-  // point scatterers draw parenchyma's bright grains with their strong scatterers instead (decision 356);
-  // liver relies on double-scale parenchymal heterogeneity instead of coherent polka-dot spikes
-  if (s.tissue == T_MYO || s.tissue == T_MUSCLE) {
+  // Point scatterers use their own strong population instead of the grain lattice (decision 356).
+  if (parenchyma) {
     float gf = props.w;
     vec3 gMat = matSc;
     if (s.myo.u < 0.0 && s.tissue == T_MYO && s.structure >= S_LV_SEPT && s.structure <= S_LV_APEX) {
@@ -672,7 +686,11 @@ ${GLSL_PASS_A_ECHO}
     if (left > 0.0 && left <= 0.25) mineralFill += wSide * (4.0 * left);
     if (right > 0.0 && right <= 0.25) mineralFill += wSide * (4.0 * right);
   }
-  if (HARM > 0.5) mineralFill = harmonicMineralFill(mineralFill);
+  if (HARM > 0.5 && mineralFill > 0.0) {
+    float incidence = s.mineralFraction > 0.0 && (s.structure == S_AV || s.structure == S_MV_ANN)
+      ? dot(s.n, dirH) : 1.0;
+    mineralFill = harmonicMineralFill(mineralFill, incidence);
+  }
   // Pack the fundamental mineral fill into the unused half-unit below each region.
   // The body [0.5,1] and cardiac [1.5,2] tests in L/P/B remain disjoint.
   float region = (inHeart ? 2.0 : 1.0) - 0.5 * txFill;
@@ -689,8 +707,9 @@ ${GLSL_PASS_A_ECHO}
   float wallSource = chestWallSource(s.structure, specular);
   if (wallSource > 0.0) wallSource *= focusingGain(r, FOCUS);
   outD = vec4(zr1, zi1, wallMotion, wallSource);
-  // Pass L only indexes .z for LV walls. Valve samples use it to mark the full-cell coaptationWeight.
+  // Pass L only indexes .z for LV walls. IAS samples carry membrane pressure for recovery in B.
   if (s.tissue == T_VALVE) outD.z = s.membraneCm > 0.0 ? 1.0 : 0.0;
+  if (s.structure == S_IAS) outD.z = iasGain;
 }
 `;
 
@@ -824,22 +843,30 @@ uniform sampler2D uSideA;   // pass A side (sigma, specular, lungFlag, inBody) o
 uniform sampler2D uSideB;   // pass A side (sigma, specular, lungFlag, inBody) on elevation plane +e
 uniform sampler2D uMineral; // pass P: B-mode mineral ratio and complete T11
 uniform sampler2D uDead;    // pass L: (dead, pencil, lungEntryK or negative LV wall index, bodyCountBeforeSi)
-uniform sampler2D uPassD;   // second look, LV travel or valve cell flag, chest-wall interface pressure
+uniform sampler2D uPassD;   // second look, LV travel / valve cell / IAS gain, chest-wall interface pressure
 uniform sampler2D uPsf;     // centre of row 1 + si: .b diffuse scale, .a coherent axial peak scale
 layout(location = 0) out vec4 outSig;   // first look re, transmission, im, Doppler transmission
 layout(location = 1) out vec4 outIds;   // structure, tissue, fundamental transmission code, LV segment (all /255)
 layout(location = 2) out vec4 outSig2;  // complex signal of the second look re, im, 0, 1
 ${GLSL_BEAM_WINDOW_FN}
 
+// src/simulator/renderer/acoustic/acoustics.ts: secVentricularGain
+float secVentricularGain(float lvApex) {
+  float filling = 0.2 + 0.8 * clamp(lvApex / 0.75, 0.0, 1.0);
+  return filling * (1.0 - 0.45 * smoothstep(0.48, 0.87, lvApex));
+}
+
 // src/simulator/renderer/acoustic/acoustics.ts: secFilaments
-float secFilaments(float x, float y, float z, float bend) {
-  float eddy = sin(y + 0.71 * z + 0.65 * sin(x - 0.48 * z));
-  float stream = x + 1.28 * eddy + 0.43 * cos(y - 0.87 * z) + 2.1 * bend;
-  float shear = cos(y - x + 1.16 * z);
-  float coarse = sin(2.0 * stream + 0.55 * shear);
-  float middle = cos(3.0 * stream + 2.0 * y - 1.42 * z - 1.25 * shear);
-  float fine = sin(7.0 * stream - 3.0 * y + 1.57 * z + 2.1 * shear);
-  float density = clamp(0.5 + 0.16 * coarse + 0.115 * middle + 0.075 * fine + 0.55 * bend, 0.0, 1.0);
+float secFilaments(float x, float y, float z, float bend, int chamber) {
+  bool lv = chamber == S_LV_CAV;
+  float roll = x + 0.65 * acousticCos(y - 0.33 * z) + 2.1 * bend;
+  float eddy = (lv ? 0.72 : 0.68) * z - 1.1 * acousticSin(roll) + 0.45 * acousticCos(y - 0.46 * z) + 6.1 * bend;
+  float stream = roll + (lv ? 1.25 : 1.45) * acousticSin(eddy) + 1.5 * bend;
+  float shear = acousticCos(y - x + 1.16 * z);
+  float coarse = lv ? 0.43 - 0.27 * acousticCos(stream) : 0.53 + 0.37 * acousticSin(stream);
+  float middle = acousticCos(3.0 * stream + 2.0 * y - 1.42 * z - 1.25 * shear);
+  float fine = acousticSin(7.0 * stream - 3.0 * y + 1.57 * z + 2.1 * shear);
+  float density = clamp(coarse + 0.075 * middle + 0.055 * fine + 0.22 * bend, 0.0, 1.0);
   return SEC_BASE_FLOOR + (1.0 - SEC_BASE_FLOOR) * density * density;
 }
 
@@ -945,6 +972,7 @@ vec4 lungSignal(int li, int si, float r, float dr, float steerG, bool dead) {
   float weight = 0.0, specReturn = 0.0, diffuse = 0.0;
   vec4 centre = texelFetch(uPleuralRay, ivec2(0, li), 0);
   float lungEntryR = centre.x;
+  float longAxisCos = lineDhzAt(li);
   float sinT = P(LINE_TRIG_BASE + 2 * li + 1);
   float screenIm = P(LINE_SCREEN_BASE + 2 * li + 1);
   float modulation = reverbMod(li, r);
@@ -965,6 +993,7 @@ vec4 lungSignal(int li, int si, float r, float dr, float steerG, bool dead) {
     if (path.z > 0.0) {
       float dhz = lineDhzAt(q);
       qPlGain = pleuralBloodEnhanceGain(qEntryT, qSoftRef, dhz, qEntryR, FOCUS);
+      qPlGain *= retroAtrialGain(qEntryT, qSoftRef, dhz, qEntryR, 0.85);
       qRevGain = sqrt(periBloodEnhanceGain(qEntryT, qSoftRef, dhz));
     } else if (path.z < 0.0) {
       qPlGain = effusionEnhanceCap(qEntryT, qSoftRef);
@@ -982,7 +1011,8 @@ vec4 lungSignal(int li, int si, float r, float dr, float steerG, bool dead) {
       float scatter = 4.2 * (1.0 - ray.y) * abs(sinT);
       float feedback = 0.5 + 0.25 * ray.y * max(0.0, path.w);
       float delayed = min(3.0, (late * feedback + rough * scatter) / (1.0 + 0.8 * abs(screenIm)));
-      diffuse += 0.6 * multiple + gain * pleuralCoda(r, qEntryR, sqrt(0.5) * early, delayed, F_ATTEN);
+      diffuse += 0.6 * multiple + gain * (pleuralCoda(r, qEntryR, sqrt(0.5) * early, delayed, F_ATTEN)
+        + pleuralHaze(r, qEntryR, qEntryT / P(LINE_DROP_BASE + q), ray.y, late, longAxisCos));
     }
   }
   specReturn /= weight;
@@ -1117,18 +1147,17 @@ void main() {
       sec = min(1.0, SEC_LA * SEC_LAA_BOOST);
     } else if (sid == S_LV_CAV && SEC_LV > 0.0) {
       float lvApex = (pH.z - ZANN) / max(1.0, LENGTH_NOW);
-      float lvFrac = 0.2 + 0.8 * clamp(lvApex / 0.75, 0.0, 1.0);
-      sec = SEC_LV * lvFrac;
+      sec = SEC_LV * secVentricularGain(lvApex);
     }
     if (sec > 0.0) {
       // fresh blood the mitral inflow brings has not aggregated: cleared about the orifice (atrium) or the inflow axis
       vec2 dm = pH.xy - vec2(MVL_CX + SWING_X, MVL_CY);
       float dmz = sid == S_LV_CAV ? 0.0 : pH.z - ZANN;
       float keep = 1.0 - SEC_ORIFICE_CLEAR * SEC_SHEAR * exp(-(dot(dm, dm) + dmz * dmz) / (2.0 * SEC_ORIFICE_SIGMA_CM * SEC_ORIFICE_SIGMA_CM));
-      float sx = pH.x * SEC_FREQ + (sid == S_LV_CAV ? SEC_SHIFT * SEC_DRIFT_X : SEC_SHIFT * SEC_DRIFT_Y);
+      float sx = (sid == S_LV_CAV ? -pH.x : pH.x) * SEC_FREQ + (sid == S_LV_CAV ? SEC_SHIFT * SEC_DRIFT_X : SEC_SHIFT * SEC_DRIFT_Y);
       float sy = pH.y * SEC_FREQ - SEC_SHIFT * SEC_DRIFT_Y;
-      float bend = lat(pH * 1.45 + 0.65 * vec3(cos(sy), sin(sx), 0.0), 2) - 0.5;
-      sigma += sec * keep * SEC_GAIN * secFilaments(sx, sy, pH.z * SEC_FREQ, bend);
+      float bend = lat(pH * 0.45 + 0.25 * vec3(acousticCos(sy), acousticSin(sx), 0.0), 2) - 0.5;
+      sigma += sec * keep * SEC_GAIN * secFilaments(sx, sy, pH.z * SEC_FREQ, bend, sid);
     }
   }
   // Sub-frame valve motion softening during rapid opening/closing snaps (mirrors sliceRenderer.ts)
@@ -1228,10 +1257,11 @@ void main() {
     float ctA = P(LINE_TRIG_BASE + 2 * li), snA = P(LINE_TRIG_BASE + 2 * li + 1);
     vec3 dirTA = vec3(B_FX, B_FY, B_FZ) * ctA + vec3(B_LX, B_LY, B_LZ) * snA;
     float dhzA = dot(dirTA, vec3(HF_EZX, HF_EZY, HF_EZZ));
-    echoGain = atrialMyoShadowGain(transmission, softTransmission, dhzA, max(0.0, -a.z));
+    echoGain = atrialMyoShadowGain(transmission, softTransmission, dhzA, max(0.0, -a.z), stIdG == S_IAS ? d.z : 1.0);
     if (stIdG == S_LA_WALL && clutterWall > 0.0 && !seenFluid) {
       float softRef = max(TRANSMISSION_FLOOR, softTransmission * clutterWall);
       echoGain *= lvBloodEnhanceGain(transmission, softRef, dhzA);
+      echoGain *= retroAtrialGain(transmission, softRef, dhzA, r, 0.55);
     }
   } else if (isLvMyoG) {
     float ctA = P(LINE_TRIG_BASE + 2 * li), snA = P(LINE_TRIG_BASE + 2 * li + 1);
@@ -1242,6 +1272,8 @@ void main() {
   } else if (clutterWall > 0.0 && !seenFluid && (tid == T_PERI || stIdG == S_PERI_FAT || stIdG == S_POST_MEDIAST || stIdG == S_DIAPH || stIdG == S_DESC_AO)) {
     float softRef = max(TRANSMISSION_FLOOR, softTransmission * clutterWall);
     echoGain = periBloodEnhanceGain(transmission, softRef, lineDhzAt(li));
+    if (tid == T_PERI || stIdG == S_PERI_FAT)
+      echoGain *= retroAtrialGain(transmission, softRef, lineDhzAt(li), r, 0.55);
   }
   if (seenFluid && tid != T_FLUID && tid != T_BLOOD) {
     float effSoftRef = max(TRANSMISSION_FLOOR, clutterWall > 0.0 ? softTransmission * clutterWall : softTransmission);
