@@ -3,6 +3,7 @@ import { MYO_HELIX_ENDO_DEG, MYO_HELIX_EPI_DEG } from '@/simulator/anatomy/myoFr
 import { IAS_FOSSA_EDGE_FROM, IAS_FOSSA_EDGE_TO } from '@/simulator/anatomy/laGeometry';
 import { Structure, Tissue, TISSUE_IMPEDANCE_MRAYL, TISSUE_PROPS } from '@/simulator/anatomy/tissue';
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
+import { acousticCos, acousticSin } from '@/core/acousticTrig';
 import { valueNoise3 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
 import type { BeamFrame } from '@/simulator/probe/pose';
@@ -123,7 +124,11 @@ export const LIVER_FINE_FREQ = 4.5;
 export const LIVER_FINE_DB = 6;
 // Independent short-scale lobular scatter, anchored to hepatic material during breathing.
 export const LIVER_LOBULAR_FREQ = 7.2;
-export const LIVER_LOBULAR_DB = 8;
+export const LIVER_LOBULAR_DB = 11;
+// Lobular grains are finer and weaker than muscle bundles. The periportal
+// connective sheath scatters strongly even where its curved faces graze the beam.
+export const LIVER_GRAIN_SCALE = 0.78;
+export const PORTAL_CUFF_DIFFUSE = 2.4;
 export const LIVER_FINE_OFFSET: readonly [number, number, number] = [19.3, 7.1, 13.7];
 /**
  * Fine-scale laminar second octave for compact LV myocardium (zero-mean, sheet-warped coordinates, cycles/cm & dB):
@@ -172,6 +177,9 @@ export const MYO_FIBRE_OUTER = 0.48;
 export const MYO_SHEET_SIDE = 0.38;
 export const MYO_KERNEL_NORM = 0.39;
 export const MYO_DISORDER_FREQ = 9;
+// Disorganised bundles cluster in ~3 mm domains, above the fine grain scale.
+export const SEPTAL_DISARRAY_FREQ = 3.4;
+export const SEPTAL_GLINT_PER_DB = 0.18;
 
 /** Blend laminae with independent short-range scatter in the trabecular
  * zone and in disarray. Normalise variance before the existing IB calibration. */
@@ -209,6 +217,29 @@ export function lvProjectionGain(incidence: number, longAxisCos: number, septal:
   const compact = smoothstep(0, 0.32, u) * (1 - smoothstep(0.68, 1, u));
   return 1 - grazing * (0.14 + longitudinal * (0.26 - 0.40 * septal)) +
     (0.26 + 0.14 * septal) * longitudinal * compact;
+}
+
+/** Additional loss across grazing sheets. The lateral path grows from apex
+ * to base (material z is zero at the apex). Unresolved facets locally lose
+ * both diffuse and specular pressure, with the same fascicle patch in every
+ * look. A normal beam sees the full interface, even inside a low patch. */
+export function lvLocalTransmission(
+  incidence: number, longAxisCos: number, u: number, lateral: number, fromApex: number, patch: number,
+  relativeThickness: number,
+): number {
+  const grazing = 1 - smoothstep(0.04, 0.61, incidence);
+  const axial = smoothstep(0.65, 0.94, Math.abs(longAxisCos));
+  // A thicker compact wall lengthens the grazing path away from the apex.
+  // Use the diastolic wall/radius ratio so this weight stays fixed over a beat.
+  const compact = smoothstep(0.24, 0.33, relativeThickness);
+  const spread = 0.18 - (0.415 + 0.105 * compact) * smoothstep(0.23, 0.46, fromApex);
+  const inner = 1 - smoothstep(0.04, 0.42, u);
+  const endo = inner * (1 - smoothstep(0.25, 0.59, patch));
+  // Trabecular facets retain a return at grazing incidence near the apex
+  // and occupy a larger share of the inner layer in a thin, dilated LV.
+  const trab = inner * (1 - compact * smoothstep(0.4, 0.6, fromApex));
+  return (1 + spread * lateral * axial * grazing) * (1 - 0.22 * grazing * endo) *
+    (1 + 0.42 * trab * axial * grazing);
 }
 
 /** Weak, discontinuous microfacets in the first endocardial layer. Use the
@@ -270,6 +301,16 @@ export function lvWallDisarrayIb(
   const s = asym * asym * (3 - 2 * asym);
   if (isSeptum > 0.5) return myoIb * (1 + 0.2 * s);
   return 1 + (myoIb - 1) * (1 - 0.42 * s);
+}
+/** The regional IB exceeds baseline only in asymmetric septal hypertrophy.
+ * Modulate the mid-wall independently of the normal sheet texture. Bright
+ * domains also carry stronger coherent grains, without changing either face. */
+export function septalDisarrayDb(myoIb: number, wallIb: number, u: number, domain: number): number {
+  if (myoIb <= MYO_DISARRAY_IB_MIN || wallIb <= myoIb) return 0;
+  const asymmetry = smoothstep(0, 0.2, wallIb / myoIb - 1);
+  const disorder = smoothstep(MYO_DISARRAY_IB_MIN, MYO_DISARRAY_IB_FULL, myoIb);
+  const layer = smoothstep(0.1, 0.38, u) * (1 - smoothstep(0.62, 0.9, u));
+  return asymmetry * disorder * layer * 23 * (domain - 0.52);
 }
 /**
  * LV compact myocardial heterogeneity (dB): full laminar fiber-sheet grain (`HETERO_DB_LV_MYO = 8.4 dB`) on normal
@@ -350,13 +391,13 @@ export const IAS_DIFFUSE_FLOOR = 0.44;
 export const IAS_LAMINAR_GAIN = 3.65;
 export const IAS_LOBE_WIDTH = 0.3;
 
-/** Only the thin fossa loses its muscular scatterers at grazing incidence.
- * Follow the same elliptical taper and annular descent as classifyAtria;
- * dy and dz are offsets from the current centre in heart coordinates. */
-export function fossaDiffuseGain(dy: number, dz: number, incidence: number): number {
+/** Grazing pressure transfer of the thin interatrial membrane. Use the same
+ * moving elliptical taper as classifyAtria. Incidence is mean |n·b|², so
+ * a parallel beam (|n·b| ≤ 0.25) loses both diffuse and coherent return. */
+export function fossaEchoGain(dy: number, dz: number, incidence: number): number {
   const y = dy / 0.6, z = dz / 0.7;
   const membrane = 1 - smoothstep(IAS_FOSSA_EDGE_FROM, IAS_FOSSA_EDGE_TO, Math.sqrt(y * y + z * z));
-  return 1 - 0.43 * membrane * (1 - smoothstep(0.04, 0.21, incidence));
+  return 1 - 0.775 * membrane * (1 - smoothstep(0.04, 0.15, incidence));
 }
 
 /** The coherent reflection of the sac already has a narrow two-way lobe.
@@ -410,7 +451,7 @@ export const PERI_DIFFUSE_FLOOR = 0.3;
 // leaving shadowed lateral/inferior LA walls at `mz >= -2.4` intact).
 // Smoothly restores to 1.0 whenever a pericardial effusion is present (`effusionCm > 0.15`). Mirrored in GLSL.
 export const PERI_APEX_GAIN = 0.28;
-export const PERI_ATRIAL_GAIN = 0.36;
+export const PERI_ATRIAL_GAIN = 0.31;
 export function pericardiumRegionalGain(
   mz: number,
   lengthNowCm: number,
@@ -456,7 +497,7 @@ export const SUP_MEDIAST_FASCIA_SCALE = 0.45;
 // The thin sternocostal junction partly fills the elevational slice.
 // Use the mixed path loss across cartilage and the surrounding muscle.
 export const STERNOCOSTAL_ATTEN_DB = 1.2;
-export const CRURAL_DIFFUSE_DB = 10;
+export const CRURAL_DIFFUSE_DB = 11.5;
 
 /** One-way loss in dB/cm/MHz before mineral shadowing. Mirrored by GPU passes A and L. */
 export function pathAttenuationDb(tissue: Tissue, structure: Structure, inHeart: boolean, windowAttenuation: number): number {
@@ -662,7 +703,7 @@ export const PLEURA_Z = 1;
  */
 export const PLEURA_FAR_START_CM = 13.4;
 export const PLEURA_FAR_SPAN_CM = 2.0;
-export const PLEURA_FAR_FLOOR = 0.56;
+export const PLEURA_FAR_FLOOR = 0.5;
 export function pleuraFarAberration(rCm: number): number {
   if (!(rCm > PLEURA_FAR_START_CM)) return 1;
   const u = Math.min(1, (rCm - PLEURA_FAR_START_CM) / PLEURA_FAR_SPAN_CM);
@@ -697,21 +738,31 @@ export function secShiftCells(timeS: number): number {
 export const SEC_BASE_FLOOR = 0.06;
 export const SEC_LAA_BOOST = 1.15;
 
+/** Stasis increases away from the inflow. The column of slow blood
+ * occupying the resolution cell narrows again at the ventricular tip. */
+export function secVentricularGain(lvApex: number): number {
+  const filling = 0.2 + 0.8 * Math.max(0, Math.min(1, lvApex / 0.75));
+  return filling * (1 - 0.45 * smoothstep(0.48, 0.87, lvApex));
+}
+
 /**
- * Advect three bands along a common, bent sheet of aggregates. The slow
- * cross-flow stretches the filaments, while the shorter, dephased ripples
- * break them up. Only integer multiples of the two drifting phases occur
- * outside a sine/cosine, so the 128-cell wrap is continuous in all bands.
+ * Two transverse shears curl the sheet of aggregates back on itself. At
+ * SEC_FREQ the main band spans 2π / 2.6 = 2.42 cm between adjacent crests,
+ * with a half-turn along z in 1.68 cm (LV) or 1.78 cm (LA). The faster
+ * ventricular stream has a shallower curl and less dense crests. Finer
+ * strands share the stream. Integer harmonics of both drift axes keep
+ * the 128-cell time wrap continuous in all bands.
  */
-export function secFilaments(x: number, y: number, z: number, bend: number): number {
-  const eddy = Math.sin(y + 0.71 * z + 0.65 * Math.sin(x - 0.48 * z));
-  const stream = x + 1.28 * eddy + 0.43 * Math.cos(y - 0.87 * z) + 2.1 * bend;
-  const shear = Math.cos(y - x + 1.16 * z);
-  const coarse = Math.sin(2 * stream + 0.55 * shear);
-  const middle = Math.cos(3 * stream + 2 * y - 1.42 * z - 1.25 * shear);
-  const fine = Math.sin(7 * stream - 3 * y + 1.57 * z + 2.1 * shear);
-  const density = Math.max(0, Math.min(1,
-    0.5 + 0.16 * coarse + 0.115 * middle + 0.075 * fine + 0.55 * bend));
+export function secFilaments(x: number, y: number, z: number, bend: number, chamber?: Structure): number {
+  const lv = chamber === Structure.LvCavity;
+  const roll = x + 0.65 * acousticCos(y - 0.33 * z) + 2.1 * bend;
+  const eddy = (lv ? 0.72 : 0.68) * z - 1.1 * acousticSin(roll) + 0.45 * acousticCos(y - 0.46 * z) + 6.1 * bend;
+  const stream = roll + (lv ? 1.25 : 1.45) * acousticSin(eddy) + 1.5 * bend;
+  const shear = acousticCos(y - x + 1.16 * z);
+  const coarse = lv ? 0.43 - 0.27 * acousticCos(stream) : 0.53 + 0.37 * acousticSin(stream);
+  const middle = acousticCos(3 * stream + 2 * y - 1.42 * z - 1.25 * shear);
+  const fine = acousticSin(7 * stream - 3 * y + 1.57 * z + 2.1 * shear);
+  const density = Math.max(0, Math.min(1, coarse + 0.075 * middle + 0.055 * fine + 0.22 * bend));
   return SEC_BASE_FLOOR + (1 - SEC_BASE_FLOOR) * density * density;
 }
 /**
@@ -778,11 +829,13 @@ export const CALCIUM_OFFSET: readonly [number, number, number] = [3.3, 1.1, 9.2]
 /**
  * THI sees additional loss of coherence at unresolved mineral/stroma
  * interfaces. Model the interface density with the two-phase variance
- * f(1−f). A solid slab still pays exactly its tabulated bulk loss. This
- * effective thickness is only for B-mode, never the fundamental packet.
+ * f(1−f). A grazing ray crosses more lateral microfacets in a mixed cell.
+ * A solid slab still pays exactly its tabulated bulk loss. This effective
+ * thickness is only for B-mode, never the fundamental packet.
  */
-export function harmonicMineralFill(fraction: number): number {
-  return fraction * (1 + 0.22 * (1 - fraction));
+export function harmonicMineralFill(fraction: number, incidence: number): number {
+  const grazing = Math.max(0, 1 - incidence * incidence);
+  return fraction * (1 + (0.22 + 0.62 * grazing) * (1 - fraction));
 }
 
 export function calciumNodule(noise: number): number {
@@ -1592,12 +1645,22 @@ export const PERI_BLOOD_ENHANCE_MIN_GAIN = 0.2;
 export const EFFUSION_ENHANCE_KNEE = 4.2;
 export const EFFUSION_ENHANCE_SLOPE = 0.28;
 
+/** At long range only part of the blood-column enhancement remains coherent.
+ * Retain half the excess dB on the coherent portion of an axial, dry ray.
+ * The pleural line is coherent, the wall and fat also scatter diffusely. */
+export function retroAtrialGain(t: number, soft: number, longAxisCos: number, rCm: number, coherentShare: number): number {
+  if (!(t > soft && soft > 0)) return 1;
+  const axial = smoothstep(0.97, 0.99, Math.abs(longAxisCos));
+  return 1 + (Math.sqrt(soft / t) - 1) * coherentShare * axial * smoothstep(11.5, 13.5, rCm);
+}
+
 /** Apical myocardial-shadow echo recovery gain for atrial walls/IAS (>= 1.0; exact 1.0 outside apical myo shadow). */
 export function atrialMyoShadowGain(
   transmission: number,
   softTransmission: number,
   longAxisCos: number,
   lungShare: number,
+  membraneGain: number,
 ): number {
   if (
     !(transmission > ATRIAL_SHADOW_TR_MIN) ||
@@ -1619,7 +1682,9 @@ export function atrialMyoShadowGain(
   const lungGate = 1 - Math.max(0, lungShare) / ATRIAL_SHADOW_LUNG_MAX;
   const power = ATRIAL_SHADOW_EXP + (1 - ATRIAL_SHADOW_EXP) * endOn;
   const raw = Math.min(ATRIAL_SHADOW_MAX_GAIN, Math.pow(softTransmission / transmission, power));
-  return 1 + (raw - 1) * apical * smoothGate * lungGate;
+  // A neighbouring blood path cannot recover the full muscular pressure
+  // from the poorly insonated membrane. Keep the through-path unchanged.
+  return 1 + (raw - 1) * apical * smoothGate * lungGate * membraneGain;
 }
 
 /** Transverse blood-pool enhancement damping for compact LV myocardium (<= 1.0; exact 1.0 outside transverse enhancement). */
@@ -1864,6 +1929,25 @@ export function pleuralApertureEcho(
   return pleuralMultiple(rCm + shift, entryCm, pathT * overlap, coherence);
 }
 
+/** Weak, diffuse off-axis reverberation behind oblique pleura. Use the
+ * correlated streamer field on weak paths along the lateral pleural
+ * recess. Basal rays run along the recess and collect a longer tail.
+ * Use entrance pressure before coupling. Mineral attenuation remains in t. */
+export function pleuralHaze(
+  rCm: number, entryCm: number, t: number, coherence: number, modulation: number, longAxisCos: number,
+): number {
+  const delay = rCm - entryCm;
+  // Diffuse paths build up later along the oblique pleural recess.
+  // Preserve the short-axis and directly basal codas.
+  const axis = Math.abs(longAxisCos);
+  const oblique = smoothstep(0.5, 0.75, axis) * (1 - smoothstep(0.87, 0.97, axis));
+  const build = smoothstep(0.3 + 0.5 * oblique, 1.6 + 1.4 * oblique, delay) * (1 - smoothstep(11, 16, rCm));
+  const rough = (1 - coherence) * smoothstep(0.2, 1.25, modulation);
+  const weak = 1 - smoothstep(0.006, 0.016, t);
+  const basal = 0.25 + 0.75 * smoothstep(0, 0.4, -longAxisCos);
+  return 0.24 * weak * basal * build * rough / (1 + 120 * Math.max(0, t));
+}
+
 /** Late returns spend half their delay in bulk tissue. Limit their pressure
  * after that loss, and taper both diffuse returns over one decay length
  * in the far field. The primary and coherent multiples are separate. */
@@ -1956,6 +2040,10 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   LIVER_FINE_DB,
   LIVER_LOBULAR_FREQ,
   LIVER_LOBULAR_DB,
+  LIVER_GRAIN_SCALE,
+  PORTAL_CUFF_DIFFUSE,
+  SEPTAL_DISARRAY_FREQ,
+  SEPTAL_GLINT_PER_DB,
   LIVER_FINE_OFFSET,
   MYO_FINE_FREQ,
   MYO_FINE_DB,

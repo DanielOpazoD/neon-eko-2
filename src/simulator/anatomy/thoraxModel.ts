@@ -592,7 +592,8 @@ export const GASTRIC_FUNDUS_RADII_CM = v3(3.2, 3.5, 2.7);
  * (`PORTAL_TRIAD_CUFF_CM`), maintaining >= 0.75 cm 3D clearance from the IVC and hepatic vein across
  * all cases, postures, and respiratory phases.
  */
-export const PORTAL_TRIAD_CUFF_CM = 0.068;
+// Resolve the sheath across two axial samples at the default subcostal depth.
+export const PORTAL_TRIAD_CUFF_CM = 0.112;
 export const PORTAL_TRIADS_CM: readonly (readonly [
   number,
   number,
@@ -604,7 +605,8 @@ export const PORTAL_TRIADS_CM: readonly (readonly [
 ])[] = [
   [-2.8, -7.2, -4.3, -1.25, -7.5, -4.6, 0.2],
   [-2.8, -9.4, -4.9, -1.25, -9.1, -5.3, 0.22],
-  [-3.2, -8.5, -5.7, -1.25, -8.2, -6.0, 0.18],
+  // Keep the medial tip below the hepatic vein through the respiratory cycle.
+  [-3.2, -8.5, -5.7, -1.25, -8.5, -5.94, 0.18],
   [-2.9, -7.7, -3.5, -1.25, -7.9, -3.8, 0.18],
   [-2.6, -10.8, -6.8, -1.1, -10.4, -7.2, 0.19],
   [-2.7, -11.3, -5.2, -1.0, -10.9, -5.6, 0.17],
@@ -810,7 +812,7 @@ export function classifyThorax(
       const gy = (y - t.diaphragmRiseCm - GASTRIC_FUNDUS_CENTER_CM.y) / GASTRIC_FUNDUS_RADII_CM.y;
       const gz = (z - GASTRIC_FUNDUS_CENTER_CM.z) / GASTRIC_FUNDUS_RADII_CM.z;
       const fundus = !fibrous && gx * gx + gy * gy + gz * gz < 1;
-      if (!fibrous && !fundus && x >= -3.6 && x <= 3.7 && z >= -7.6 && z <= -3.1) {
+      if (!fibrous && !fundus && x >= -3.6 && x <= 3.7 && z >= -7.6 && z <= -2.9) {
         const yl = y - t.diaphragmRiseCm;
         if (yl >= -11.7 && yl <= -6.3) {
           let bestD = PORTAL_TRIAD_CUFF_CM;

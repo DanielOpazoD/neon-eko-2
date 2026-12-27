@@ -23,6 +23,7 @@
 
 import { lerp, smoothstep } from '@/core/vec3';
 import { fitOpenRotation, OPEN_WALL_GAP_CM, openProfile } from './openLeafletFit';
+import { calcificRelief } from './valveMineral';
 
 export interface MitralParams {
   anteriorLeafletLengthCm: number;
@@ -1085,7 +1086,7 @@ export function insideMitralOutline(x: number, y: number, mv: MitralValve, margi
 }
 
 /**
- * Posterior mitral annular calcification (MAC) nodular thickening (cm) along the C-shaped posterior
+ * Posterior mitral annular calcification (MAC) at the hinge (cm) along the C-shaped posterior
  * mural annulus (`mural = max(0, -qv / R)`) for degenerative-basal cases (`basal >= 0.5`).
  * Zero on anterior curtain, rheumatic/non-calcified valves, and Rodero CT reference hearts.
  * Mirrored in GLSL (`glslGenerated.ts`).
@@ -1102,6 +1103,19 @@ export function mitralAnnulusMacThickCm(
   const macScale = Math.min(1, calc / 0.3);
   const nod = 0.72 + 0.28 * Math.cos(3.2 * uNorm + 1.25);
   return 0.13 * macScale * arc * nod;
+}
+
+/**
+ * MAC spreads over the annular tube beyond its footprint at the leaflet hinge.
+ * Use the direction around the cross-section so the boundary has a single
+ * radius at each bearing, even at a sharp ridge. Preserve the hinge mechanics.
+ */
+export function mitralMacShellCm(hinge: number, uNorm: number, radial: number, axial: number): number {
+  if (hinge <= 0) return 0;
+  const k = 0.18 / Math.max(1e-6, Math.sqrt(radial * radial + axial * axial));
+  // Limit radial spread of bulky deposits as the posterior groove fills.
+  const shell = Math.min(1.95 * hinge, 0.08 + 0.8 * hinge);
+  return shell * calcificRelief(1.45 * uNorm, radial * k, axial * k);
 }
 
 /**
@@ -1125,8 +1139,7 @@ export function mitralAnnulusCalcium(
 
 /** Homogenize the thin MAC shell over the local annular tube, preserving its mineral cross-section.
  * The shell is confined to the posterior mural arc, away from both fibrous trigones. */
-export function mitralAnnulusMineralFraction(calc: number, basal: number, mural: number, uNorm: number): number {
-  const shell = mitralAnnulusMacThickCm(calc, basal, mural, uNorm);
+export function mitralAnnulusMineralFraction(mural: number, shell: number): number {
   if (shell <= 0) return 0;
   const radius = MITRAL_ANNULUS_RADIUS_CM * (1 - 0.30 * mural * mural);
   const core = radius / (radius + shell);
@@ -1140,7 +1153,7 @@ export function mitralAnnulusDistance(
   z: number,
   mv: MitralValve,
   tube: number,
-  normal?: { x: number; y: number; z: number },
+  normal?: { x: number; y: number; z: number; macShellCm?: number },
   macCalc = 0,
   macBasal = 0,
 ): number {
@@ -1176,7 +1189,9 @@ export function mitralAnnulusDistance(
   // The posterior mural attachment has a narrower fibrous cross-section than
   // the aortomitral curtain. The hinge, saddle height and ring diameter stay fixed.
   const mural = Math.max(0, -qv / R);
-  const macAdd = mv.reference ? 0 : mitralAnnulusMacThickCm(macCalc, macBasal, mural, qu / R);
+  const hinge = mv.reference ? 0 : mitralAnnulusMacThickCm(macCalc, macBasal, mural, qu / R);
+  const macAdd = mitralMacShellCm(hinge, qu / R, rho - R, dzz);
+  if (normal) normal.macShellCm = macAdd;
   return (
     Math.sqrt(dPlane * dPlane + dzz * dzz) -
     (tube * (1 - 0.30 * mural * mural) + 0.048 * trig * trig + macAdd)

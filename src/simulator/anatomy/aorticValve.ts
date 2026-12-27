@@ -16,6 +16,8 @@
  * floor made normal cusps 1.2-1.4 mm thick, as bright as the root wall in the long axis.
  */
 import type { AnatomyConfig } from '@/cases/schema';
+import { acousticCos, acousticSin } from '@/core/acousticTrig';
+import { calcificRelief } from './valveMineral';
 
 /** Aortic root levels along its axis from the annulus (cm): widest sinus, sinotubular waist, start of the tubular ascending aorta. */
 export const ROOT_SINUS_T = 0.95;
@@ -338,11 +340,12 @@ export function aorticCoaptNodule(rFrac: number, phi: number, cuspCount: number)
   const rf = Math.max(0, Math.min(1, rFrac));
   const s = cuspCount / 3;
   const hub = Math.max(0, 1 - rf / 0.4);
-  const hubMass = hub * hub * (0.72 + 0.28 * Math.cos(phi * s - 1.1));
-  const b1 = Math.max(0, 1 - Math.abs(rf - 0.54) / 0.32) * (0.58 + 0.42 * Math.cos(phi * s - 0.4));
-  const b2 = Math.max(0, 1 - Math.abs(rf - 0.78) / 0.26) * (0.52 + 0.48 * Math.sin(2 * s * phi + 0.9));
-  const crag = 0.76 + 0.24 * Math.sin(7.5 * rf + 2 * s * phi - 0.7);
-  return Math.min(1, Math.max(hubMass, Math.max(b1, 0.88 * b2)) * crag);
+  const hubMass = hub * hub * (0.72 + 0.28 * acousticCos(phi * s - 1.1));
+  const b1 = Math.max(0, 1 - Math.abs(rf - 0.54) / 0.32) * (0.58 + 0.42 * acousticCos(phi * s - 0.4));
+  const b2 = Math.max(0, 1 - Math.abs(rf - 0.78) / 0.26) * (0.52 + 0.48 * acousticSin(2 * s * phi + 0.9));
+  const crag = 0.76 + 0.24 * acousticSin(7.5 * rf + 2 * s * phi - 0.7);
+  const relief = calcificRelief(rf * acousticCos(phi), rf * acousticSin(phi), rf);
+  return Math.min(1, Math.max(hubMass, Math.max(b1, 0.88 * b2)) * crag * relief);
 }
 
 /**
@@ -366,15 +369,15 @@ export function aorticOutwardNodule(
   const s = cuspCount / 3;
   // Three asymmetric, localized calcific plaques on the cusp bodies (leaving clear dark sinus-of-Valsalva
   // blood crescents behind the mid-bellies instead of filling the entire aortic root into a white disk)
-  const d1 = Math.max(0, Math.cos(phi * s - 2.95) - 0.30) / 0.70;
+  const d1 = Math.max(0, acousticCos(phi * s - 2.95) - 0.30) / 0.70;
   const f1 = Math.max(0, 1 - Math.abs(frac - 0.84) / 0.50);
   const m1 = d1 * d1 * f1 * 1.18;
 
-  const d2 = Math.max(0, Math.cos(phi * s - 4.82) - 0.34) / 0.66;
+  const d2 = Math.max(0, acousticCos(phi * s - 4.82) - 0.34) / 0.66;
   const f2 = Math.max(0, 1 - Math.abs(frac - 0.86) / 0.48);
   const m2 = d2 * d2 * f2 * 1.12;
 
-  const d3 = Math.max(0, Math.cos(phi * s - 0.55) - 0.38) / 0.62;
+  const d3 = Math.max(0, acousticCos(phi * s - 0.55) - 0.38) / 0.62;
   const f3 = Math.max(0, 1 - Math.abs(frac - 0.78) / 0.48);
   const m3 = d3 * d3 * f3 * 1.04;
 
@@ -382,14 +385,15 @@ export function aorticOutwardNodule(
   // (strongest at the fused 5 o'clock & 9:30 commissures, moderate at 1:30 so all 3 cusps anchor cleanly)
   const uComm = Math.min(1, Math.max(0, (aq - 0.38) / 0.42));
   const commEnv = uComm * uComm * (3 - 2 * uComm);
-  const cA = Math.max(0, Math.cos(phi * s - 3.65) - 0.16) / 0.84;
-  const cB = Math.max(0, Math.cos(phi * s - 5.75) - 0.20) / 0.80;
-  const cC = Math.max(0, Math.cos(phi * s - 1.55) - 0.24) / 0.76;
+  const cA = Math.max(0, acousticCos(phi * s - 3.65) - 0.16) / 0.84;
+  const cB = Math.max(0, acousticCos(phi * s - 5.75) - 0.20) / 0.80;
+  const cC = Math.max(0, acousticCos(phi * s - 1.55) - 0.24) / 0.76;
   const commBoss = commEnv * Math.max(1.18 * cA * cA, Math.max(1.08 * cB * cB, 0.94 * cC * cC));
 
   // Craggy surface modulation so plaques read as irregular nodular calcium rather than smooth cushions
-  const crag = 0.78 + 0.22 * Math.sin(5 * s * phi + 6.5 * frac - 1.1) * Math.cos(2 * s * phi - 3.2 * frac);
-  return Math.min(1, env * Math.max(Math.max(m1, m2), Math.max(m3, commBoss)) * crag);
+  const crag = 0.78 + 0.22 * acousticSin(5 * s * phi + 6.5 * frac - 1.1) * acousticCos(2 * s * phi - 3.2 * frac);
+  const relief = calcificRelief(acousticCos(phi), acousticSin(phi), 1.6 * frac);
+  return Math.min(1, env * Math.max(Math.max(m1, m2), Math.max(m3, commBoss)) * crag * relief);
 }
 
 /**
@@ -512,7 +516,8 @@ export function cuspCalciumPatch(frac: number, phi: number, cuspCount: number): 
  * Mineral content of the rigid cusp matrix and its focal deposits. The footprint follows the
  * material profile (frac, phi), including the outer nodule on the sinus face. Use signed distance
  * from that profile in cm: the outer fibrous support of a large boss is only sparsely mineralized
- * (half the loading at 1.2 mm). Neither optical thickness nor brightness determines this fraction.
+ * (half the loading at 1.2 mm in stroma, up to 2 mm through a plaque ridge).
+ * Neither optical thickness nor brightness determines this fraction.
  */
 export function aorticMineralFraction(
   calcium: number,
@@ -522,8 +527,8 @@ export function aorticMineralFraction(
   signedOut: number,
 ): number {
   const face = Math.max(0, Math.min(1, 0.4 + signedOut / 0.2));
-  const depth = Math.max(0, signedOut) / 0.12;
   const plaque = Math.max(deposit, nodule * face);
+  const depth = Math.max(0, signedOut) / (0.12 + 0.08 * Math.max(deposit, nodule));
   return calcium * stiff * (0.11 + 0.56 * plaque) / (1 + depth * depth);
 }
 

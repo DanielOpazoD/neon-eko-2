@@ -19,6 +19,7 @@ import {
   pleuralDiffuseModulation,
   pleuralApertureEcho,
   pleuralCoda,
+  pleuralHaze,
   contactCoupling,
   lungClutterDecay,
   REVERB_MOD_DEPTH_FREQ,
@@ -176,6 +177,7 @@ export function drawLungFrame(
     const theta = -spec.sectorRad / 2 + (spec.sectorRad * (li + 0.5)) / lines;
     const sinT = Math.fround(Math.sin(theta));
     const cosT = Math.fround(Math.cos(theta));
+    const longAxisCos = ctx.fwdH.z * cosT + ctx.latH.z * sinT;
     const edge = Math.min(li, lines - 1 - li);
     const steer = pulse?.steer ?? steeringGain(sinT, ctx.steerKTx, ctx.steerKRx);
     const [, screenIm] = chestWallScreen(ctx.beam, theta, ctx.scene.thorax.chestWall, ctx.scene.physics);
@@ -220,7 +222,8 @@ export function drawLungFrame(
           const scatter = 4.2 * (1 - coh) * Math.abs(sinT);
           const feedback = 0.5 + 0.25 * coh * Math.max(0, rays.wall[q]!);
           const delayed = Math.min(3, (late * feedback + rough * scatter) / (1 + 0.8 * Math.abs(screenIm)));
-          diffuse += gain * pleuralCoda(r, rp, early, delayed, ctx.fAtten);
+          // Probe contact scales the return once, independently of the tissue path.
+          diffuse += gain * (pleuralCoda(r, rp, early, delayed, ctx.fAtten) + pleuralHaze(r, rp, t / drop, coh, late, longAxisCos));
         }
       }
       specular /= weight;

@@ -38,6 +38,7 @@ import {
   mineralAttenNp,
   mineralRayWeight,
   periBloodEnhanceGain,
+  retroAtrialGain,
   pleuralBloodEnhanceGain,
   refractionEdgeLossNp,
   REFRACT_COMP_SUPPRESS,
@@ -231,7 +232,7 @@ export function beamMarch(
   } | null = null,
   spatialCompound = 0,
   lungShare: Float32Array | null = null,
-  atrialShadow: { st: Uint8Array; lineDhz: Float32Array } | null = null,
+  atrialShadow: { st: Uint8Array; lineDhz: Float32Array; iasGain?: Float32Array } | null = null,
   lungPlGainOut: Float32Array | null = null,
   lungRevGainOut: Float32Array | null = null,
   mineral?: {
@@ -471,6 +472,7 @@ export function beamMarch(
             const softRef = Math.max(TRANSMISSION_FLOOR, soft * wall);
             const dhz = atrialShadow ? atrialShadow.lineDhz[li]! : 0;
             lungPlGain = pleuralBloodEnhanceGain(lungScale, softRef, dhz, lungEntryR, spec.focusCm);
+            lungPlGain *= retroAtrialGain(lungScale, softRef, dhz, lungEntryR, 0.85);
             lungRevGain = Math.sqrt(periBloodEnhanceGain(lungScale, softRef, dhz));
           } else if (clutter && seenFluid) {
             const softRef = Math.max(TRANSMISSION_FLOOR, wall > 0 ? soft * wall : soft);
@@ -522,10 +524,12 @@ export function beamMarch(
             softAt,
             atrialShadow.lineDhz[li]!,
             lungShare ? lungShare[i]! : 0,
+            stId === Structure.InteratrialSeptum ? atrialShadow.iasGain?.[i] ?? 1 : 1,
           );
           if (stId === Structure.LaWall && wall > 0 && !seenFluid) {
             const softRef = Math.max(TRANSMISSION_FLOOR, softAt * wall);
             echoGain *= lvBloodEnhanceGain(transmission, softRef, atrialShadow.lineDhz[li]!);
+            echoGain *= retroAtrialGain(transmission, softRef, atrialShadow.lineDhz[li]!, (si + 0.5) * dr, 0.55);
           }
         } else if (
           t === Tissue.Myocardium &&
@@ -546,6 +550,8 @@ export function beamMarch(
         ) {
           const softRef = Math.max(TRANSMISSION_FLOOR, softAt * wall);
           echoGain = periBloodEnhanceGain(transmission, softRef, atrialShadow.lineDhz[li]!);
+          if (t === Tissue.Pericardium || stId === Structure.PericardialFat)
+            echoGain *= retroAtrialGain(transmission, softRef, atrialShadow.lineDhz[li]!, (si + 0.5) * dr, 0.55);
         }
       }
       if (seenFluid && clutter && t !== Tissue.Fluid && t !== Tissue.Blood) {

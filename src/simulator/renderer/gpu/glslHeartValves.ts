@@ -105,10 +105,25 @@ void nearSheet(inout Sample s, float gap, float halfWidth, vec3 normal) {
   s.sheetN = len > 0.0 ? normal / len : normal;
 }
 
+// src/simulator/anatomy/valveMineral.ts: calcificRelief
+float calcificRelief(float x, float y, float z) {
+  float a = 1.4 * x + 1.8 * y - 1.1 * z + 0.37;
+  float b = 3.7 * x - 2.1 * y + 2.6 * z + 0.12;
+  float c = 2.6 * x + 6.3 * y + 5.2 * z + 0.71;
+  return 1.0 + 0.28 * (4.0 * abs(fract(a) - 0.5) - 1.0)
+    + 0.17 * (4.0 * abs(fract(b) - 0.5) - 1.0)
+    + 0.09 * (4.0 * abs(fract(c) - 0.5) - 1.0);
+}
 // ---- mitral apparatus (mitralValve.ts) ----
+// src/simulator/anatomy/mitralValve.ts: mitralMacShellCm
+float mitralMacShellCm(float hinge, float uNorm, float radial, float axial) {
+  if (hinge <= 0.0) return 0.0;
+  float k = 0.18 / max(1e-6, sqrt(radial * radial + axial * axial));
+  float shell = min(1.95 * hinge, 0.08 + 0.8 * hinge);
+  return shell * calcificRelief(1.45 * uNorm, radial * k, axial * k);
+}
 // src/simulator/anatomy/mitralValve.ts: mitralAnnulusMineralFraction
-float mitralAnnulusMineralFraction(float calc, float basal, float mural, float uNorm) {
-  float shell = mitralAnnulusMacThickCm(calc, basal, mural, uNorm);
+float mitralAnnulusMineralFraction(float mural, float shell) {
   if (shell <= 0.0) return 0.0;
   float radius = MITRAL_ANNULUS_RADIUS_CM * (1.0 - 0.30 * mural * mural);
   float core = radius / (radius + shell);
@@ -148,7 +163,7 @@ float mvInflowTaper(float h) {
     ? (h < -0.25 ? 2.0 * (-h - 0.25) : 0.0)
     : MVL_INFLOW_SLOPE * h + (beyond > 0.0 ? 3.0 * beyond * beyond : 0.0);
 }
-float mvAnnulusDistance(vec3 p, float tube, out vec3 normal) {
+float mvAnnulusDistance(vec3 p, float tube, out vec3 normal, out float macShellCm) {
   vec2 d = p.xy - vec2(MVL_CX, MVL_CY);
   float v = dot(d, vec2(MVL_UX, MVL_UY));
   float u = -d.x * MVL_UY + d.y * MVL_UX;
@@ -169,8 +184,9 @@ float mvAnnulusDistance(vec3 p, float tube, out vec3 normal) {
   float dvT = qv - MVL_D;
   float trig = max(0.0, 1.0 - (duT * duT + dvT * dvT) / 0.25);
   float mural = max(0.0, -qv / MVL_R);
-  float macAdd = MVL_REF > 0.5 ? 0.0 : mitralAnnulusMacThickCm(MV_CALC, MV_CALC_BASAL, mural, qu / MVL_R);
-  return sqrt(dPlane * dPlane + dzz * dzz) - (tube * (1.0 - 0.30 * mural * mural) + 0.048 * trig * trig + macAdd);
+  float hinge = MVL_REF > 0.5 ? 0.0 : mitralAnnulusMacThickCm(MV_CALC, MV_CALC_BASAL, mural, qu / MVL_R);
+  macShellCm = mitralMacShellCm(hinge, qu / MVL_R, rho - MVL_R, dzz);
+  return sqrt(dPlane * dPlane + dzz * dzz) - (tube * (1.0 - 0.30 * mural * mural) + 0.048 * trig * trig + macShellCm);
 }
 // src/simulator/anatomy/mitralValve.ts: posteriorTipFraction
 float posteriorTipFraction(float q) {
@@ -397,11 +413,12 @@ float aorticCoaptNodule(float rFrac, float phi, float cuspCount) {
   float rf = clamp(rFrac, 0.0, 1.0);
   float s = cuspCount / 3.0;
   float hub = max(0.0, 1.0 - rf / 0.4);
-  float hubMass = hub * hub * (0.72 + 0.28 * cos(phi * s - 1.1));
-  float b1 = max(0.0, 1.0 - abs(rf - 0.54) / 0.32) * (0.58 + 0.42 * cos(phi * s - 0.4));
-  float b2 = max(0.0, 1.0 - abs(rf - 0.78) / 0.26) * (0.52 + 0.48 * sin(2.0 * s * phi + 0.9));
-  float crag = 0.76 + 0.24 * sin(7.5 * rf + 2.0 * s * phi - 0.7);
-  return min(1.0, max(hubMass, max(b1, 0.88 * b2)) * crag);
+  float hubMass = hub * hub * (0.72 + 0.28 * acousticCos(phi * s - 1.1));
+  float b1 = max(0.0, 1.0 - abs(rf - 0.54) / 0.32) * (0.58 + 0.42 * acousticCos(phi * s - 0.4));
+  float b2 = max(0.0, 1.0 - abs(rf - 0.78) / 0.26) * (0.52 + 0.48 * acousticSin(2.0 * s * phi + 0.9));
+  float crag = 0.76 + 0.24 * acousticSin(7.5 * rf + 2.0 * s * phi - 0.7);
+  float relief = calcificRelief(rf * acousticCos(phi), rf * acousticSin(phi), rf);
+  return min(1.0, max(hubMass, max(b1, 0.88 * b2)) * crag * relief);
 }
 
 // src/simulator/anatomy/aorticValve.ts: aorticOutwardNodule
@@ -410,27 +427,28 @@ float aorticOutwardNodule(float frac, float phi, float cuspCount, float aq) {
   float uLo = clamp((frac - 0.22) / 0.16, 0.0, 1.0);
   float env = uLo * uLo * (3.0 - 2.0 * uLo);
   float s = cuspCount / 3.0;
-  float d1 = max(0.0, cos(phi * s - 2.95) - 0.30) / 0.70;
+  float d1 = max(0.0, acousticCos(phi * s - 2.95) - 0.30) / 0.70;
   float f1 = max(0.0, 1.0 - abs(frac - 0.84) / 0.50);
   float m1 = d1 * d1 * f1 * 1.18;
 
-  float d2 = max(0.0, cos(phi * s - 4.82) - 0.34) / 0.66;
+  float d2 = max(0.0, acousticCos(phi * s - 4.82) - 0.34) / 0.66;
   float f2 = max(0.0, 1.0 - abs(frac - 0.86) / 0.48);
   float m2 = d2 * d2 * f2 * 1.12;
 
-  float d3 = max(0.0, cos(phi * s - 0.55) - 0.38) / 0.62;
+  float d3 = max(0.0, acousticCos(phi * s - 0.55) - 0.38) / 0.62;
   float f3 = max(0.0, 1.0 - abs(frac - 0.78) / 0.48);
   float m3 = d3 * d3 * f3 * 1.04;
 
   float uComm = clamp((aq - 0.38) / 0.42, 0.0, 1.0);
   float commEnv = uComm * uComm * (3.0 - 2.0 * uComm);
-  float cA = max(0.0, cos(phi * s - 3.65) - 0.16) / 0.84;
-  float cB = max(0.0, cos(phi * s - 5.75) - 0.20) / 0.80;
-  float cC = max(0.0, cos(phi * s - 1.55) - 0.24) / 0.76;
+  float cA = max(0.0, acousticCos(phi * s - 3.65) - 0.16) / 0.84;
+  float cB = max(0.0, acousticCos(phi * s - 5.75) - 0.20) / 0.80;
+  float cC = max(0.0, acousticCos(phi * s - 1.55) - 0.24) / 0.76;
   float commBoss = commEnv * max(1.18 * cA * cA, max(1.08 * cB * cB, 0.94 * cC * cC));
 
-  float crag = 0.78 + 0.22 * sin(5.0 * s * phi + 6.5 * frac - 1.1) * cos(2.0 * s * phi - 3.2 * frac);
-  return min(1.0, env * max(max(m1, m2), max(m3, commBoss)) * crag);
+  float crag = 0.78 + 0.22 * acousticSin(5.0 * s * phi + 6.5 * frac - 1.1) * acousticCos(2.0 * s * phi - 3.2 * frac);
+  float relief = calcificRelief(acousticCos(phi), acousticSin(phi), 1.6 * frac);
+  return min(1.0, env * max(max(m1, m2), max(m3, commBoss)) * crag * relief);
 }
 
 // src/simulator/anatomy/aorticValve.ts: aorticOpenCuspRadius
@@ -464,8 +482,8 @@ float aorticPlaqueMottle(float rr, float phi, float frac) {
 // src/simulator/anatomy/aorticValve.ts: aorticMineralFraction
 float aorticMineralFraction(float calcium, float stiff, float deposit, float nodule, float signedOut) {
   float face = clamp(0.4 + signedOut / 0.2, 0.0, 1.0);
-  float depth = max(0.0, signedOut) / 0.12;
   float plaque = max(deposit, nodule * face);
+  float depth = max(0.0, signedOut) / (0.12 + 0.08 * max(deposit, nodule));
   return calcium * stiff * (0.11 + 0.56 * plaque) / (1.0 + depth * depth);
 }
 

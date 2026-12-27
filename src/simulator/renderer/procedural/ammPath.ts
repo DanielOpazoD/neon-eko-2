@@ -1,6 +1,8 @@
 import type { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
-import { ATTEN_NP_PER_DB, pathAttenuationDb, TX_APERTURE_SPREAD } from '../acoustic/acoustics';
+import {
+  ATTEN_NP_PER_DB, elevSideWeightAt, harmonicMineralFill, pathAttenuationDb, sliceHalfWidthCm, TX_APERTURE_SPREAD,
+} from '../acoustic/acoustics';
 import type { PolarFrameSpec } from '../types';
 import { beamMarch, beamWindowHalfLines, type LineContext } from './beamMarch';
 
@@ -17,6 +19,7 @@ const NO_ECHO = new Float32Array(0);
 export class AmmPath {
   private extent = new Int32Array(0);
   private sample = makeSample();
+  private side = makeSample();
   private attenuation = new Float32Array(0);
   private mineral = new Float32Array(0);
   private doppler = new Float32Array(0);
@@ -70,7 +73,11 @@ export class AmmPath {
       last = Math.max(last, hi);
       for (let l = lo; l <= hi; l++) extent[l] = Math.max(extent[l]!, end);
     }
-    const { origin, lateral, forward } = ctx.beam;
+    const { origin, lateral, forward, normal } = ctx.beam;
+    const { fwdH, latH, harm } = ctx;
+    const { aorticValve, mitral } = ctx.scene.heart.anatomy;
+    const calcified = aorticValve.calcification > 0 || mitral.calcification > 0;
+    const sampleSides = spec.elevationSamples > 1 && (calcified || !!ctx.scene.testHeartClassifier);
     let hasMineral = false;
     const start = first * samples, stop = (last + 1) * samples;
     tissue.fill(Tissue.None, start, stop);
@@ -82,10 +89,14 @@ export class AmmPath {
       const dx = forward.x * c + lateral.x * s;
       const dy = forward.y * c + lateral.y * s;
       const dz = forward.z * c + lateral.z * s;
+      const dhx = fwdH.x * c + latH.x * s;
+      const dhy = fwdH.y * c + latH.y * s;
+      const dhz = fwdH.z * c + latH.z * s;
       const base = li * samples;
       for (let si = 0; si < end; si++) {
         const r = (si + 0.5) * dr;
-        const kind = classify(origin.x + r * dx, origin.y + r * dy, origin.z + r * dz, sample);
+        const px = origin.x + r * dx, py = origin.y + r * dy, pz = origin.z + r * dz;
+        const kind = classify(px, py, pz, sample);
         const j = base + si;
         tissue[j] = kind ? sample.tissue : Tissue.None;
         structure[j] = kind ? sample.structure : Structure.None;
@@ -99,8 +110,26 @@ export class AmmPath {
         }
         const loss = pathAttenuationDb(sample.tissue, sample.structure, kind === 2, ctx.windowAttenuation);
         attenuation[j] = ATTEN_NP_PER_DB * loss * ctx.fAtten * dr;
-        mineral[j] = sample.mineralFraction;
-        if (sample.mineralFraction > 0) hasMineral = true;
+        // Match the frame's elevation average before applying THI at the
+        // radial pencil's incidence. A side-only hit has no central normal.
+        let fill = sample.mineralFraction;
+        if (sampleSides && (calcified || (sample.tissue !== Tissue.Valve && sample.tissue !== Tissue.Chordae))) {
+          const e = sliceHalfWidthCm(r);
+          const w = elevSideWeightAt(harm ? 1 : 0, r);
+          fill *= 1 - 2 * w;
+          for (let k = -1; k <= 1; k += 2) {
+            if (classify(px + normal.x * k * e, py + normal.y * k * e, pz + normal.z * k * e, this.side)
+              && this.side.tissue !== Tissue.Lung) fill += w * this.side.mineralFraction;
+          }
+        }
+        if (harm && fill > 0) {
+          const incidence = sample.mineralFraction > 0 &&
+            (sample.structure === Structure.AorticValve || sample.structure === Structure.MitralAnnulus)
+            ? sample.nx * dhx + sample.ny * dhy + sample.nz * dhz : 1;
+          fill = harmonicMineralFill(fill, incidence);
+        }
+        mineral[j] = fill;
+        if (fill > 0) hasMineral = true;
       }
     }
     // Zero looks computes only the B-mode path including aperture shadow,

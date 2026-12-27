@@ -33,7 +33,7 @@ import { TWO_PI, skirtDistance, skirtHit, skirtOffset, skirtWarpScale } from '..
 import { setSample, type ClassifyCtx } from './context';
 
 const chainHit: ChainHit = { d: 0, frac: 0 };
-const ringNormal = { x: 0, y: 0, z: 0 };
+const ringNormal = { x: 0, y: 0, z: 0, macShellCm: 0 };
 
 // Distance to the same non-circular, saddle-shaped tube used for classification.
 function tricuspidRingDistance(V: HeartPose['valves'], x: number, y: number, z: number): number {
@@ -387,7 +387,7 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
         Structure.MitralAnnulus,
       );
       if (!V.mitral.reference) {
-        out.mineralFraction = mitralAnnulusMineralFraction(mvCalc, mvBasal, mural, uM / rhoM);
+        out.mineralFraction = mitralAnnulusMineralFraction(mural, ringNormal.macShellCm);
       }
       return true;
     }
