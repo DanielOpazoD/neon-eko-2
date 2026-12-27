@@ -17,6 +17,8 @@ export interface BeatTables extends ReturnType<typeof lvMaterialStroke> {
   esvMl: number;
   strokeVolumeMl: number;
   lvVolumeMl: Float32Array; // V(φ)
+  /** Restriction of cusp mobility from the calibrated effective area. */
+  aorticStenosis?: number;
   aorticFlowMlps: Float32Array; // Q_ao(φ) ≥ 0 during ejection
   /** Q_pv(φ) ≥ 0: right ventricular ejection, with the case's pulmonary acceleration time (decision 105). */
   pulmonaryFlowMlps: Float32Array;
@@ -187,7 +189,8 @@ export interface CycleState {
   longitudinal: number;
   /** Motion of the myocardial scatterers relative to the valve plane. */
   material?: ReturnType<typeof annularKinematics>;
-  registration?: { longitudinal: number; rvLongitudinal: number };
+  registration?: { longitudinal: number; rvLongitudinal: number } &
+    Partial<Pick<CycleState, 'avOpen' | 'tvOpen' | 'mvOpen' | 'rvRelaxationWindow'>>;
   /** Tricuspid annular displacement fraction of TAPSE (decision 106). */
   rvLongitudinal: number;
   /** Inferior vena cava collapse this frame while breathing freely (decision 113); the patient state's when absent. */
@@ -228,7 +231,8 @@ const ARTERIAL_DECAY_TAU_S = 1.5;
  * et al., Sci Rep 2018; 8:6187), and the anterior leaflet takes 144 ± 19 ms from the E point to that nadir (Park et al.,
  * Diagnostics 2023; 13:2412). An opening that followed the inflow alone closed the valve for 95 ms at 65 bpm (decision 100).
  */
-export const DIASTASIS_OPENING = 0.5;
+// Angular excursion is smaller than the residual area fraction at F.
+export const DIASTASIS_OPENING = 0.38;
 
 /** Time (s) the leaflets take to close from diastasis at the onset of systole when no atrial contraction closes them first. */
 export const SYSTOLIC_CLOSURE_S = 0.03;
@@ -274,7 +278,7 @@ export function aorticPressureFraction(tables: BeatTables, t: number): number {
  * (`edv >= 190 mL`, `EF < 35 %`, `DT <= 165 ms`, sinus rhythm). Zero on all non-restrictive
  * or preserved-EF hearts and zero at C-point closure (`u >= 0.94`).
  */
-export function lvedpBBump(tables: BeatTables, u: number): number {
+export function lvedpBBump(tables: BeatTables, u: number, registration = false): number {
   const tm = tables.timings;
   if (!tm.hasAWave || !(u > 0.62) || !(u < 0.94)) return 0;
   const ef = (tables.edvMl - tables.esvMl) / Math.max(1, tables.edvMl);
@@ -282,7 +286,7 @@ export function lvedpBBump(tables: BeatTables, u: number): number {
   // Asymmetric telediastolic A-C closing shelf (gentle plateau blending out of A descent, crisp drop to C closure)
   const t = (u - 0.62) / 0.32;
   const s = Math.sin(Math.PI * Math.pow(t, 0.78));
-  return 0.18 * s * s;
+  return (registration ? 0.18 : 0.22) * s * s;
 }
 
 function inflowOpening(
@@ -291,9 +295,11 @@ function inflowOpening(
   qMax: number,
   table: Float32Array = tables.mitralFlowMlps,
   side: 'mitral' | 'tricuspid' = 'mitral',
+  registration = false,
 ): number {
+  const resting = registration ? 0.5 : DIASTASIS_OPENING;
   const x = ((p % 1) + 1) % 1;
-  const flow = Math.min(1, Math.pow(Math.max(0, sampleTable(table, x)) / qMax, 0.6));
+  let flow = Math.min(1, Math.pow(Math.max(0, sampleTable(table, x)) / qMax, 0.6));
   const tm = tables.timings;
   const t = x * tables.rrS;
   // the tricuspid valve opens at its own time and closes TRICUSPID_LAG_S after the mitral one (T1 after M1, decision 162)
@@ -305,18 +311,46 @@ function inflowOpening(
   if (tm.hasAWave) {
     const tw = ((tc % tables.rrS) + tables.rrS) % tables.rrS;
     const u = (tw - tm.aStartS) / (tm.aEndS - tm.aStartS);
-    if (afterE && u < 0.5) floor = DIASTASIS_OPENING;
-    else if (u >= 0.5 && u < 1) {
-      floor = DIASTASIS_OPENING * aWaveShape(u) + (side === 'mitral' ? lvedpBBump(tables, u) : 0);
+    // The short late filling impulse does not have time to deploy the
+    // leaflet as far as the longer E wave. Flow itself is unchanged.
+    if (side === 'mitral' && !registration && u > 0 && u < 1) {
+      flow *= 1 - 0.12 * aWaveShape(u);
     }
-  } else if (afterE || tc < 0) floor = DIASTASIS_OPENING;
-  else if (tc < SYSTOLIC_CLOSURE_S) floor = DIASTASIS_OPENING * (1 - tc / SYSTOLIC_CLOSURE_S);
+    if (afterE && u < 0.5) floor = resting;
+    else if (u >= 0.5 && u < 1) {
+      floor = resting * aWaveShape(u) + (side === 'mitral' ? lvedpBBump(tables, u, registration) : 0);
+    }
+  } else if (afterE || tc < 0) floor = resting;
+  else if (tc < SYSTOLIC_CLOSURE_S) floor = resting * (1 - tc / SYSTOLIC_CLOSURE_S);
+  // Apposition begins on the descending A limb. The final tensioning of
+  // the tricuspid apparatus (T1) still lags M1 in the pressure/flow model.
+  // Keep AF on its own early-systolic closure clock.
+  if (!registration && side === 'tricuspid' && tm.hasAWave) {
+    if (t < openS) return 0;
+    const approach = 1 - smoothstep(tm.aEndS - 0.036, tm.aEndS, t);
+    flow *= approach;
+    floor *= approach;
+  }
   // C0/C1 smooth-max rounds the E-F slope -> diastasis transition with zero step near 0
   if (flow <= 0) return floor;
   if (floor <= 0) return flow;
   const kSmooth = Math.min(0.045, 2 * Math.min(flow, floor));
   const h = Math.max(0, kSmooth - Math.abs(flow - floor)) / kSmooth;
   return Math.min(1, Math.max(flow, floor) + 0.25 * kSmooth * h * h);
+}
+
+/** Rapid pressure-driven deployment, followed by small elastic recoil as
+ * forward flow falls. Ejection times and peak EOA come from the same beat,
+ * but the cusp displacement is not the square root of the instantaneous jet. */
+function cuspOpening(tables: BeatTables, t: number, relativeFlow: number): number {
+  const tm = tables.timings;
+  const edge = Math.min(t - tm.ejectionStartS, tm.ejectionEndS - t);
+  if (relativeFlow <= 0) return 0;
+  const q = Math.min(1, relativeFlow);
+  const mobile = smoothstep(0, 0.018, edge) * (0.94 + 0.06 * q);
+  // Rigid cusps deploy gradually against the rising transvalvular gradient.
+  const restriction = tables.aorticStenosis ?? 0;
+  return mobile * (1 - restriction) + restriction * Math.sqrt(q);
 }
 
 /**
@@ -361,7 +395,7 @@ export function cycleStateAt(
     atrial = Math.sin((Math.PI * (t - tm.aStartS)) / (tm.aEndS - tm.aStartS));
   const atrialHold = tm.hasAWave && (t >= tm.aEndS || t < tm.ejectionStartS) ? 1 : 0;
   const mvOpen = inflowOpening(tables, p, qmvMax);
-  const avOpen = Math.min(1, Math.pow(qao / qaoMax, 0.5));
+  const avOpen = cuspOpening(tables, t, qao / qaoMax);
   const tvOpen = inflowOpening(tables, p, qtvMax, tables.tricuspidFlowMlps, 'tricuspid');
   const pvOpen = Math.min(1, Math.pow(sampleTable(tables.pulmonaryFlowMlps, p) / qpvMax, 0.5));
   // Central finite difference over ±4 ms (half a ~120 Hz acoustic dwell), normalized against 14 s⁻¹ full-stroke snap speed
@@ -372,8 +406,8 @@ export function cycleStateAt(
   const normSnap = (a: number, b: number): number => Math.min(1, Math.abs(a - b) / (2 * snapDt * 14));
   const mvSnap = normSnap(inflowOpening(tables, pPlus, qmvMax), inflowOpening(tables, pMinus, qmvMax));
   const avSnap = normSnap(
-    Math.min(1, Math.pow(Math.max(0, sampleTable(tables.aorticFlowMlps, pPlus)) / qaoMax, 0.5)),
-    Math.min(1, Math.pow(Math.max(0, sampleTable(tables.aorticFlowMlps, pMinus)) / qaoMax, 0.5)),
+    cuspOpening(tables, pPlus * tables.rrS, sampleTable(tables.aorticFlowMlps, pPlus) / qaoMax),
+    cuspOpening(tables, pMinus * tables.rrS, sampleTable(tables.aorticFlowMlps, pMinus) / qaoMax),
   );
   const tvSnap = normSnap(
     inflowOpening(tables, pPlus, qtvMax, tables.tricuspidFlowMlps, 'tricuspid'),
@@ -395,11 +429,13 @@ export function cycleStateAt(
     ejectionProgress: (t - tm.ejectionStartS) / Math.max(1e-3, tm.ejectionEndS - tm.ejectionStartS),
     tvOpen,
     rvRelaxationWindow:
-      smoothstep(tm.ejectionEndS, tm.ejectionEndS + 0.018, t) *
+      // External pressure buckles the relaxing free wall just before
+      // tricuspid inflow. Filling restores it by early mitral opening.
+      smoothstep(tm.ejectionEndS + 0.008, tm.ejectionEndS + 0.023, t) *
       (1 -
         smoothstep(
-          tm.ejectionEndS + 0.45 * (tm.tricuspidOpenS - tm.ejectionEndS),
-          tm.tricuspidOpenS + 0.022,
+          tm.tricuspidOpenS - 0.014,
+          tm.mitralOpenS + 0.006,
           t,
         )),
     pvOpen,
@@ -412,6 +448,12 @@ export function cycleStateAt(
     material,
     // Keep the original linear reconstruction for the registered CT atlas.
     registration: {
+      // The registered CT census is tied to the original valve trajectories.
+      mvOpen: inflowOpening(tables, p, qmvMax, tables.mitralFlowMlps, 'mitral', true),
+      tvOpen: inflowOpening(tables, p, qtvMax, tables.tricuspidFlowMlps, 'tricuspid', true),
+      avOpen: Math.min(1, Math.pow(qao / qaoMax, 0.5)),
+      rvRelaxationWindow: smoothstep(tm.ejectionEndS, tm.ejectionEndS + 0.018, t) *
+        (1 - smoothstep(tm.ejectionEndS + 0.45 * (tm.tricuspidOpenS - tm.ejectionEndS), tm.tricuspidOpenS + 0.022, t)),
       longitudinal: sampleTable(tables.mitralPlane, p),
       rvLongitudinal: sampleTable(tables.rvLongitudinal, p),
     },

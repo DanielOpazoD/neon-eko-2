@@ -232,7 +232,10 @@ export function hocmAorticNotch(
   const rise = Math.min(1, (ejectionProgress - 0.43) / 0.14);
   const fall = 1 - Math.min(1, Math.max(0, (ejectionProgress - 0.65) / 0.21));
   const env = rise * rise * (3 - 2 * rise) * fall * fall * (3 - 2 * fall);
-  return 0.52 * samScale * env;
+  // Fine cusp vibration rides only on the obstructed portion of ejection.
+  // Its envelope and first derivative vanish at both notch boundaries.
+  const flutter = 0.043 * Math.sin(2 * Math.PI * 11 * (ejectionProgress - 0.60));
+  return (0.52 + flutter) * samScale * env;
 }
 
 /** Coaptation band on the line to a commissure at normalized radius rn = r / wall radius: [bottom, top] heights. */
@@ -527,6 +530,7 @@ export function aorticCuspDistance(
   t: number,
   rr: number,
   phi: number,
+  registration = false,
 ): number {
   aorticHit.d = 1e3;
   aorticHit.signedOut = 0;
@@ -574,7 +578,7 @@ export function aorticCuspDistance(
   const aq = Math.abs(q);
   aorticHit.aq = aq;
   aorticHit.w = cuspEdgeWeight(aq);
-  return cuspHalfThickness(av.thickness, aorticHit.frac, aorticHit.w, aq);
+  return cuspHalfThickness(av.thickness, aorticHit.frac, aorticHit.w, aq, registration);
 }
 
 /** Weight of a cusp's thickness at |q| of its sector: 1 over its body, fading to 0 at the commissures. */
@@ -593,6 +597,7 @@ export function cuspHalfThickness(
   frac: number,
   w: number,
   aq: number,
+  registration?: boolean,
 ): number {
   const f = Math.max(0, Math.min(1, frac));
   const a = Math.abs(aq);
@@ -601,7 +606,12 @@ export function cuspHalfThickness(
   const arantius = 0.022 * uTip * uTip * (3 - 2 * uTip) * uCen * uCen;
   const stiff = aorticStiffness(thickness);
   const commFloor = 0.4 + 0.4 * stiff;
-  return (thickness * (0.64 + 0.28 * f) * 0.5 + 0.011 + arantius) * (commFloor + (1 - commFloor) * w);
+  // Keep the attachment narrow against the sinus wall, then recover
+  // support in the belly without changing the free margin or stiff cusps.
+  const base = Math.min(1, f / 0.15);
+  const reduction = 0.008 - 0.004 * base * base * (3 - 2 * base);
+  const support = registration ? 0.011 : 0.011 - reduction * (1 - stiff) * (1 - uTip);
+  return (thickness * (0.64 + 0.28 * f) * 0.5 + support + arantius) * (commFloor + (1 - commFloor) * w);
 }
 
 /** Azimuths per half sector in the orifice integral: within 0.01 % of the converged area above 0.05 cm² on the 12 cases' roots. */

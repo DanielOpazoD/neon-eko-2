@@ -94,7 +94,7 @@ float skirtDistance(vec3 p, vec3 c, float R, int zonesBase, int profBase, int nz
     ry = rho > 1e-6 ? d.y / rho : bestSa;
   }
   nOut = vec3(-bestEz * rx, -bestEz * ry, bestEx);
-  return (thickness * (SKIRT_THICK_BASE + SKIRT_THICK_EDGE * bestFrac) * 0.5 + SKIRT_THICK_FLOOR_CM) * (SKIRT_THICK_COMMISSURE + SKIRT_THICK_BODY * bestW);
+  return (thickness * (SKIRT_THICK_BASE + SKIRT_THICK_EDGE * bestFrac) * 0.5 + (MVL_REF > 0.5 ? 0.035 : SKIRT_THICK_FLOOR_CM)) * (SKIRT_THICK_COMMISSURE + SKIRT_THICK_BODY * bestW);
 }
 
 void nearSheet(inout Sample s, float gap, float halfWidth, vec3 normal) {
@@ -178,43 +178,78 @@ float posteriorTipFraction(float q) {
   float shoulder = max(0.0, 1.0 - offset * offset);
   return 1.0 - 0.54 * shoulder * shoulder;
 }
-// Heart-frame offset of the same material point on a neighbouring mitral fibre.
-vec3 mvPointAtFan(float q, float along, bool anterior) {
-  int tab = anterior ? MVL_A_TAB_BASE : MVL_P_TAB_BASE;
-  int prof = anterior ? MVL_A_PROF_BASE : MVL_P_PROF_BASE;
-  float psi = q * (anterior ? MVL_A_HALF : MVL_P_HALF);
-  float f = (q + 1.0) * 0.5 * float(MV_BINS);
-  float sam = anterior ? MVL_SAM : 0.0;
+// Control polygon in the meridian plane; CPU analogue: meridianHandles.
+void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, out vec2 p2, out vec2 p3) {
+  float sam = !anterior ? 0.0 : (MVL_REF > 0.5 ? MVL_SAM : min(1.0, MVL_SAM));
   float tipOp = mitralSegOpenness(MVL_OPEN, sam, q, 2.0);
   float rot = tipOp > 0.0 ? mvBin(tab, 4, f) : 0.0;
+  float drag = MVL_REF > 0.5 ? 0.0 : sam * (1.0 - q * q);
+  if (drag > 0.0) {
+    float shoulder = q * q / (q * q + 0.0025);
+    rot += drag * (0.8 * (1.0 - sam) * (1.0 - sam) + 0.16 * shoulder);
+  }
   float cr = cos(rot), sr = sin(rot);
   float openScale = 0.55 + 0.45 * sqrt(max(0.0, 1.0 - q * q));
   float reach = mvBin(tab, 1, f);
   float tent = mvBin(tab, 2, f);
   float tipFraction = anterior ? 1.0 : posteriorTipFraction(q);
-  float pos = clamp(along, 0.0, 1.0) * 3.0;
-  int seg = min(2, int(floor(pos)));
-  vec2 pa = vec2(0.0);
-  vec2 point = vec2(0.0);
-  for (int i = 0; i <= 2; i++) {
-    if (i > seg) break;
+  for (int i = 0; i < 3; i++) {
     float segOpen = mitralSegOpenness(MVL_OPEN, sam, q, float(i));
     float sArc = clamp(segOpen, 0.0, 1.0);
     float uArc = clamp((sArc - 0.3) / 0.7, 0.0, 1.0);
     float arcBump = uArc * uArc * (1.0 - uArc) * (1.0 - uArc);
     float zOpen = MVL_REF > 0.5
       ? segOpen
-      : (anterior ? segOpen + 1.6 * arcBump : segOpen + 5.8 * arcBump);
+      : (anterior ? segOpen + 1.6 * (1.0 - drag) * arcBump + 0.16 * MVL_AXIAL_ARC : segOpen + 5.8 * arcBump + 0.26 * MVL_AXIAL_ARC);
     vec2 vtx = vec2(P(prof + i * 2), P(prof + i * 2 + 1));
-    if (!anterior && i == 2) vtx = mix(vec2(P(prof + 2), P(prof + 3)), vtx, tipFraction);
+    if (!anterior && i == 2) {
+      vec2 base = vec2(P(prof + 2), P(prof + 3));
+      vtx = base + tipFraction * (vtx - base);
+    }
     vec2 ov = vtx * openScale;
     float czClosed = tent * MV_CLOSED_DEPTH[i] + (MVL_REF > 0.5 ? 0.0 : mitralClosedArchCm(tent, float(i)));
     vec2 na = vec2(
       reach * MV_CLOSED_REACH[i] * (1.0 - segOpen) + (ov.x * cr + ov.y * sr) * segOpen,
-      czClosed * (1.0 - zOpen) + (ov.y * cr - ov.x * sr) * zOpen
+      czClosed * (1.0 - zOpen) + (ov.y * cr - ov.x * sr) * zOpen + MVL_PRELOAD * MV_CLOSED_DEPTH[i]
     );
-    if (i == seg) point = mix(pa, na, pos - float(seg));
-    pa = na;
+    if (i == 0) p1 = na;
+    else if (i == 1) p2 = na;
+    else p3 = na;
+  }
+  if (drag > 0.0) {
+    float tension = 0.8 * drag;
+    p2 += tension * ((2.0 / 3.0) * p3 - p2);
+    p1 += tension * (0.5 * p2 - p1);
+  }
+}
+// Integral of smoothly blended fibre directions. xy = position, zw = derivative.
+vec4 mvMeridian(vec2 p1, vec2 p2, vec2 p3, float s) {
+  vec2 da = p2 - 2.0 * p1, db = p3 - 2.0 * p2 + p1;
+  float a = min(1.0, s * 0.5), b = max(0.0, (s - 1.0) * 0.5);
+  float h1 = a * a * a * (2.0 - a) + max(0.0, s - 2.0);
+  float h2 = b * b * b * (2.0 - b);
+  float d1 = a * a * (3.0 - 2.0 * a);
+  float d2 = b * b * (3.0 - 2.0 * b);
+  vec2 pos = s == 3.0 ? p3 : s * p1 + h1 * da + h2 * db;
+  return vec4(pos, p1 + d1 * da + d2 * db);
+}
+// Heart-frame offset of the same material point on a neighbouring mitral fibre.
+vec3 mvPointAtFan(float q, float along, bool anterior) {
+  int tab = anterior ? MVL_A_TAB_BASE : MVL_P_TAB_BASE;
+  int prof = anterior ? MVL_A_PROF_BASE : MVL_P_PROF_BASE;
+  float psi = q * (anterior ? MVL_A_HALF : MVL_P_HALF);
+  float f = (q + 1.0) * 0.5 * float(MV_BINS);
+  vec2 p1, p2, p3;
+  mvHandles(tab, prof, anterior, f, q, p1, p2, p3);
+  float s = clamp(along, 0.0, 1.0) * 3.0;
+  vec2 point;
+  if (MVL_REF > 0.5) {
+    float i = min(2.0, floor(s));
+    vec2 a = i == 0.0 ? vec2(0.0) : (i == 1.0 ? p1 : p2);
+    vec2 b = i == 0.0 ? p1 : (i == 1.0 ? p2 : p3);
+    point = a + (b - a) * (s - i);
+  } else {
+    point = mvMeridian(p1, p2, p3, s).xy;
   }
   float radius = mvBin(tab, 0, f) - point.x;
   float v = (anterior ? MVL_A_FOCUS : MVL_P_FOCUS) + radius * cos(psi) * (anterior ? MVL_A_AXIS : MVL_P_AXIS);
@@ -222,61 +257,56 @@ vec3 mvPointAtFan(float q, float along, bool anterior) {
   return vec3(v*MVL_UX-u*MVL_UY, v*MVL_UY+u*MVL_UX, mvBin(tab, 3, f) + point.y);
 }
 // one leaflet (fan of fibres from its focus): updates the nearest hit
-void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, float axisSign, float halfSpan, int leaflet, float opening, float samBlend,
+void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, float axisSign, float halfSpan, int leaflet,
                inout float best, inout float bestFrac, inout int bestLeaflet, inout float bestW, inout float bestQ, inout vec3 bestN, inout vec2 inset) {
   float dv = v - focusV;
   float rho = length(vec2(dv, u));
   if (rho < 1e-6) return;
   float q = atan(u, dv * axisSign) / halfSpan;
   if (q <= -1.0 || q >= 1.0) return;
-  float tipOpenness = mitralSegOpenness(opening, samBlend, q, 2.0);
   float f = (q + 1.0) * 0.5 * float(MV_BINS);
   float hingeS = mvBin(tab, 0, f);
-  float reach = mvBin(tab, 1, f);
-  float tent = mvBin(tab, 2, f);
   float zr = zr0 - mvBin(tab, 3, f);
   float aq = abs(q);
   float tq = (aq - 0.9) / 0.1;
   float w = aq < 0.9 ? 1.0 : 1.0 - tq * tq * (3.0 - 2.0 * tq);
-  float openScale = 0.55 + 0.45 * sqrt(max(0.0, 1.0 - q * q));
-  float tipFraction = leaflet == 1 ? posteriorTipFraction(q) : 1.0;
-  float rot = tipOpenness > 0.0 ? mvBin(tab, 4, f) : 0.0;
-  float cr = cos(rot), sr = sin(rot);
-  float inw = hingeS - rho;
-  float ix = -(dv * MVL_UX - u * MVL_UY) / rho, iy = -(dv * MVL_UY + u * MVL_UX) / rho;
-  float ax = 0.0, az = 0.0;
+  vec2 p1, p2, p3;
+  mvHandles(tab, prof, leaflet == 0, f, q, p1, p2, p3);
+  vec2 target = vec2(hingeS - rho, zr);
+  vec2 inward = vec2(-(dv * MVL_UX - u * MVL_UY), -(dv * MVL_UY + u * MVL_UX)) / rho;
+  vec4 p;
+  float minD2 = 1e9, pos = 0.0;
+  vec2 a = vec2(0.0);
   for (int i = 0; i < 3; i++) {
-    float segOpen = mitralSegOpenness(opening, samBlend, q, float(i));
-    float c = 1.0 - segOpen;
-    float sArc = clamp(segOpen, 0.0, 1.0);
-    float uArc = clamp((sArc - 0.3) / 0.7, 0.0, 1.0);
-    float arcBump = uArc * uArc * (1.0 - uArc) * (1.0 - uArc);
-    float zOpen = MVL_REF > 0.5
-      ? segOpen
-      : (leaflet == 0 ? segOpen + 1.6 * arcBump : segOpen + 5.8 * arcBump);
-    vec2 vertex = vec2(P(prof + i * 2), P(prof + i * 2 + 1));
-    if (i == 2 && leaflet == 1) vertex = mix(vec2(P(prof + 2), P(prof + 3)), vertex, tipFraction);
-    float oa = vertex.x * openScale, oz = vertex.y * openScale;
-    float czClosed = tent * MV_CLOSED_DEPTH[i] + (MVL_REF > 0.5 ? 0.0 : mitralClosedArchCm(tent, float(i)));
-    float bx = reach * MV_CLOSED_REACH[i] * c + (oa * cr + oz * sr) * segOpen;
-    float bz = czClosed * (1.0 - zOpen) + (oz * cr - oa * sr) * zOpen;
-    float ex = bx - ax, ez = bz - az;
-    float l2 = ex * ex + ez * ez;
-    float sg = l2 > 0.0 ? clamp(((inw - ax) * ex + (zr - az) * ez) / l2, 0.0, 1.0) : 0.0;
-    float qx = ax + ex * sg - inw, qz = az + ez * sg - zr;
-    float dd = sqrt(qx * qx + qz * qz);
-    if (dd < best) {
-      best = dd;
-      bestFrac = (float(i) + sg) / 3.0;
-      bestLeaflet = leaflet;
-      bestW = w;
-      bestQ = q;
-      bestN = vec3(-ez * ix, -ez * iy, ex);
-      inset = vec2(ix, iy) * (ax + sg * ex);
+    vec2 b = i == 0 ? p1 : (i == 1 ? p2 : p3);
+    vec2 e = b - a;
+    float t = clamp(dot(target - a, e) / max(1e-10, dot(e, e)), 0.0, 1.0);
+    vec2 err = a + e * t - target;
+    float d2 = dot(err, err);
+    if (d2 < minD2) {
+      minD2 = d2;
+      pos = float(i) + t;
+      if (MVL_REF > 0.5) p = vec4(a + e * t, e);
     }
-    ax = bx;
-    az = bz;
+    a = b;
   }
+  for (int j = 0; j <= 3 && MVL_REF <= 0.5; j++) {
+    p = mvMeridian(p1, p2, p3, pos);
+    if (j == 3) break;
+    float delta = dot(target - p.xy, p.zw) / max(1e-10, dot(p.zw, p.zw));
+    float nextPos = clamp(pos + delta, 0.0, 3.0);
+    if (abs(nextPos - pos) < 1e-7) break;
+    pos = nextPos;
+  }
+  float d = length(p.xy - target);
+  if (d >= best) return;
+  best = d;
+  bestFrac = pos / 3.0;
+  bestLeaflet = leaflet;
+  bestW = w;
+  bestQ = q;
+  bestN = vec3(-p.w * inward, p.z);
+  inset = inward * p.x;
 }
 // distance to the mitral leaflets; returns the local half thickness
 float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletOut, out float qOut, out vec3 nOut, out vec2 inset, out float padding) {
@@ -295,8 +325,8 @@ float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletO
   float best = 1e9, bestFrac = 0.0, bestW = 1.0, bestQ = 0.0;
   int bestLeaflet = 0;
   vec3 bestN = vec3(0.0, 0.0, 1.0);
-  mvLeaflet(v, u, zr0, MVL_A_TAB_BASE, MVL_A_PROF_BASE, MVL_A_FOCUS, MVL_A_AXIS, MVL_A_HALF, 0, MVL_OPEN, MVL_SAM, best, bestFrac, bestLeaflet, bestW, bestQ, bestN, inset);
-  mvLeaflet(v, u, zr0, MVL_P_TAB_BASE, MVL_P_PROF_BASE, MVL_P_FOCUS, MVL_P_AXIS, MVL_P_HALF, 1, MVL_OPEN, 0.0, best, bestFrac, bestLeaflet, bestW, bestQ, bestN, inset);
+  mvLeaflet(v, u, zr0, MVL_A_TAB_BASE, MVL_A_PROF_BASE, MVL_A_FOCUS, MVL_A_AXIS, MVL_A_HALF, 0, best, bestFrac, bestLeaflet, bestW, bestQ, bestN, inset);
+  mvLeaflet(v, u, zr0, MVL_P_TAB_BASE, MVL_P_PROF_BASE, MVL_P_FOCUS, MVL_P_AXIS, MVL_P_HALF, 1, best, bestFrac, bestLeaflet, bestW, bestQ, bestN, inset);
   if (best >= 1e8) return 0.0;
   dOut = best;
   fracOut = bestFrac;
@@ -565,7 +595,7 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
   aqOut = aq;
   float tw = (aq - 0.85) / 0.15;
   float w = aq < 0.85 ? 1.0 : 1.0 - tw * tw * (3.0 - 2.0 * tw);
-  return cuspHalfThickness(CUSP_T, bestFrac, w, aq);
+  return cuspHalfThickness(CUSP_T, bestFrac, w, aq, MVL_REF > 0.5);
 }
 
 // distance to a 2-segment cusp chain with tapered width

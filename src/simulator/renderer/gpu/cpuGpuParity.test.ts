@@ -874,7 +874,10 @@ test('the GLSL classifier before the sac runs as classify.ts and its blocks do: 
     // The valve classifier also leaves a candidate on a miss. The B-mode
     // pressure kernel reads it only if the subsequent classifier returns blood.
     if (name === 'classifyValves') {
-      const gpu = run.values.s as { thinCm: number; sheetGap: number; sheetN: number[] };
+      const gpu = run.values.s as { thinCm: number; sheetGap: number; sheetN: number[]; cordMask: number };
+      if (cpuSample.cordMask !== gpu.cordMask) {
+        problems.push(`${at}: chordal support CPU ${cpuSample.cordMask}, GLSL ${gpu.cordMask}`);
+      }
       const cpu = [cpuSample.thinCm!], shader = [gpu.thinCm];
       if (cpuHit && (cpuSample.structure === Structure.MitralAnterior || cpuSample.structure === Structure.MitralPosterior)) {
         cpu.push(cpuSample.sheetGap!);

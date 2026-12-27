@@ -62,6 +62,7 @@ import { useHudStore } from './uiSlice';
 import type {
   AcquisitionSlice,
   CursorModality,
+  CursorPosition,
   SimSliceCreator,
   SimStore,
 } from './types';
@@ -105,7 +106,7 @@ function placeProbe(s: SimStore, probe: ProbeControl) {
   probe = clearResidualSteering(probe, s.probe);
   const prevWin = windowFromSkin(s.probe.u, s.probe.v);
   const nextWin = windowFromSkin(probe.u, probe.v);
-  let patientPatch: { patient: SimStore['patient'] } | undefined;
+  let patientPatch: { patient: SimStore['patient']; respirationSource?: SimStore['respirationSource'] } | undefined;
   if (prevWin !== nextWin) {
     if (nextWin === 'subcostal' && s.patient.position !== 'subcostal-supine') {
       patientPatch = { patient: { ...s.patient, position: 'subcostal-supine' } };
@@ -117,8 +118,11 @@ function placeProbe(s: SimStore, probe: ProbeControl) {
         patient: {
           ...s.patient,
           position: s.patient.position === 'subcostal-supine' ? 'left-lateral' : s.patient.position,
-          respiration: s.patient.respiration === 'inspiration' ? 'expiration' : s.patient.respiration,
+          respiration: s.patient.respiration === 'inspiration' || s.respirationSource === 'ivc'
+            ? 'expiration' : s.patient.respiration,
         },
+        respirationSource: s.patient.respiration === 'inspiration' || s.respirationSource === 'ivc'
+          ? 'default' : s.respirationSource,
       };
     }
   }
@@ -481,6 +485,7 @@ export function pwCursorForView(
 export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, get) => ({
   probe: { ...START_PROBE },
   patient: { ...DEFAULT_PATIENT },
+  respirationSource: 'default',
   settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
   presetFrequency: null,
   presetDepthCm: null,
@@ -546,6 +551,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       if (examClosed(s)) return s;
       return {
         patient: { ...s.patient, ...p },
+        ...(p.respiration !== undefined ? { respirationSource: 'manual' as const } : {}),
         ...(p.position !== undefined && p.position !== s.patient.position
           ? { ...restorePresetFrequency(s), a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null }
           : {}),
@@ -944,6 +950,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
               a5cCwCursorOverride ??
               trCwCursorOverride ??
               rvTdiCursorOverride ??
+              (m === 'm-mode' ? s.presetAnim?.tapse : undefined) ??
               spectralCursorForView(
                 m,
                 resolvedViewId,
@@ -1071,7 +1078,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     if (isSpectralModality(s.modality)) memory[s.modality as SpectralModality] = spectralVelocitySetup(s.spectral);
     memory.pw = spectralVelocitySetup(a.spectral);
     set(constrainWithAmm({ ...s, modality: 'pw', pisaPrepared: false, anatomy: 'analytic',
-      probe: a.probe, patient: a.patient, settings: a.settings, presetFrequency: null, presetDepthCm: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
+      probe: a.probe, patient: a.patient, respirationSource: 'manual', settings: a.settings, presetFrequency: null, presetDepthCm: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
       color: a.color, spectral: a.spectral,
       spectralByMode: memory,
       cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm, cursorCustom: true,
@@ -1338,13 +1345,14 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           ? 'left-lateral'
           : curPos;
       postureChanged = nextPos !== curPos;
-      // Leaving the IVC sniff view (either leaving subcostal or switching to subcostal-4c) ends the cava's sniff:
-      // parasternal, apical, and subcostal 4C views are recorded at end-expiration (ASE 2019); free breathing and
-      // inspiration chosen on a transthoracic window stay.
+      // Start a breath only for an untouched resting case. A learner's own
+      // respiration setting survives changing windows, except a subcostal sniff.
+      const breathe = viewId === 'subcostal-ivc' && get().respirationSource === 'default' &&
+        get().patient.respiration === 'expiration';
       const endSniff =
-        curPos === 'subcostal-supine' &&
         viewId !== 'subcostal-ivc' &&
-        get().patient.respiration === 'inspiration';
+        (get().respirationSource === 'ivc' ||
+          (curPos === 'subcostal-supine' && get().patient.respiration === 'inspiration'));
       set((s) => ({
         targetViewId: viewId,
         pisaPrepared: false,
@@ -1353,8 +1361,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         pwAlignPreset: null,
         ...(viewId !== prevViewId ? { spectralByMode: {} } : {}),
         ...(viewId === s.presetFrequency?.viewId ? {} : restorePresetFrequency(s)),
-        ...(postureChanged || endSniff
-          ? { patient: { ...s.patient, position: nextPos, ...(endSniff ? { respiration: 'expiration' as const } : {}) } }
+        ...(postureChanged || endSniff || breathe
+          ? {
+              patient: { ...s.patient, position: nextPos,
+                respiration: breathe ? 'free-breathing' : endSniff ? 'expiration' : s.patient.respiration },
+              respirationSource: breathe ? 'ivc' : endSniff ? 'default' : s.respirationSource,
+            }
           : {}),
       }));
     }
@@ -1377,6 +1389,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       cwOutflow?: CwOutflowTarget,
       trCw?: TrCwTarget,
       pwAligned?: PwAlignTarget,
+      lateralHinge?: CursorPosition,
     ) =>
       set((s) => {
         // the pose arrives asynchronously: a session started or a preset cancelled meanwhile does not get it, even if it
@@ -1521,8 +1534,15 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         );
         const sectorRad = (settings.sectorDeg * Math.PI) / 180;
         const halfSector = Math.max(0, sectorRad / 2 - 0.04);
+        const tapse = lateralHinge && viewId === 'rv-focused' && s.anatomy === 'analytic'
+          ? {
+              cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, lateralHinge.cursorThetaRad)),
+              gateDepthCm: Math.max(2, Math.min(settings.depthCm - 1, lateralHinge.gateDepthCm)),
+            }
+          : undefined;
         const pwCur =
-          usePwAligned && pwAligned && pwAligned.cursorThetaRad !== undefined && pwAligned.gateDepthCm !== undefined
+          s.modality === 'm-mode' && tapse ? tapse
+          : usePwAligned && pwAligned && pwAligned.cursorThetaRad !== undefined && pwAligned.gateDepthCm !== undefined
             ? {
                 cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, pwAligned.cursorThetaRad)),
                 gateDepthCm: Math.max(2, Math.min(Math.max(2, settings.depthCm - 1), pwAligned.gateDepthCm)),
@@ -1606,6 +1626,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             startMs: performance.now(),
             durationMs: presetGlideMs(from, to, opts?.byLearner === true),
             viewId,
+            ...(tapse ? { tapse } : {}),
           },
           targetViewId: viewId,
           a5cFramedPreset,
@@ -1702,7 +1723,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             ? { control: clampProbe(pw.control), cursorThetaRad: pw.cursorThetaRad, gateDepthCm: pw.gateDepthCm }
             : undefined;
         if (res && res.kind === 'canonicalControl') {
-          begin(clampProbe(res.control), cwTarget, trCwTarget, pwTarget);
+          const tapse = res.cursorThetaRad !== undefined && res.gateDepthCm !== undefined
+            ? { cursorThetaRad: res.cursorThetaRad, gateDepthCm: res.gateDepthCm } : undefined;
+          begin(clampProbe(res.control), cwTarget, trCwTarget, pwTarget, tapse);
           // Handle race: learner switched into PW while a 2D A5C / PSAX-AV preset request was still in flight.
           const afterBegin = get();
           const curPw = afterBegin.pwAlignPreset;
@@ -1775,8 +1798,10 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           const { heart, thorax, tables } = cm.getCaseModels(get().caseId, get().patient);
           let control = vt.canonicalControl(vt.getViewTarget(viewId), heart, thorax);
           if (viewId === 'rv-focused' && get().anatomy === 'analytic') {
-            const { focusAnalyticRightVentricle } = await import('@/simulator/windows/rightAtrialFocus');
+            const { focusAnalyticRightVentricle, rvTapsePresetCursor } = await import('@/simulator/windows/rightAtrialFocus');
             control = focusAnalyticRightVentricle(control, heart, thorax, tables);
+            const tapse = rvTapsePresetCursor(control, heart, thorax, tables);
+            return begin(clampProbe(control), cwTarget, trCwTarget, pwTarget, tapse);
           }
           begin(clampProbe(control), cwTarget, trCwTarget);
         });

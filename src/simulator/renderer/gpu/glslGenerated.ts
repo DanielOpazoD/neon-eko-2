@@ -322,7 +322,7 @@ float mitralSegOpenness(float open, float sam, float q, float seg) {
 // src/simulator/anatomy/mitralValve.ts: mitralClosedArchCm
 float mitralClosedArchCm(float tent, float seg) {
   if (seg >= 1.5) return 0.0;
-  if (tent < 0.0) return tent * (seg < 0.5 ? 0.58 : 0.74);
+  if (tent < 0.0) return tent * (seg < 0.5 ? 0.61 : 0.93);
   if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.3 : 0.62);
   return 0.0;
 }
@@ -842,6 +842,28 @@ float cordAngularGain(float nb, float diameter, float k) {
   float phase = min(1.5707963267948966, 0.5 * abs(k * diameter)) * along;
   return (1.0 - along * along) * exp(-2.0 * phase * phase);
 }
+// src/simulator/renderer/acoustic/acoustics.ts: cordBeamPower
+float cordBeamPower(float px, float py, float pz, float dx, float dy, float dz,
+                    float diameter, float dr, float dl, float lens, float k, float contraction) {
+  float span = dx * dx + dy * dy;
+  if (span < 1e-10 || diameter <= 0.0) return 0.0;
+  float t = min(1.0, max(0.0, (px * dx + py * dy) / span));
+  float rx = px - t * dx, ry = py - t * dy;
+  float gap = sqrt(rx * rx + ry * ry);
+  float pitch = sqrt((dx * dx * dl * dl + dy * dy * dr * dr) / span);
+  float width = 0.886226925452758 * diameter;
+  float overlap = min(min(width, pitch), 0.5 * (width + pitch) - gap);
+  if (overlap <= 0.0) return 0.0;
+  float fill = (overlap / pitch) * membraneOccupancy(pz - t * dz, width, lens);
+  float inv = 1.0 / sqrt(span + dz * dz);
+  float broadside = cordAngularGain(dx * inv, diameter, k);
+  float slope = dz * inv * lens / diameter;
+  float tension = smoothstep(0.0, 0.4, contraction);
+  float grazing = 0.04 + 0.48 * tension;
+  float peak = 0.10 + 0.74 * tension;
+  float gain = (grazing + (peak - grazing) * broadside) * exp(-32.0 * slope * slope * slope * slope);
+  return fill * gain * gain;
+}
 // src/simulator/renderer/acoustic/acoustics.ts: coaptationWeight
 float coaptationWeight(float thickness, float elevation, float normalElevation, float normalBeam, float axialPitch, float lateralPitch) {
   float lateral = sqrt(max(0.0, 1.0 - normalElevation * normalElevation - normalBeam * normalBeam));
@@ -1006,10 +1028,10 @@ float mitralCalciumPatch(float frac, float q, float leaflet) {
   float qc = clamp(q, -1.0, 1.0);
   float aq = abs(qc);
   float isPost = leaflet > 0.5 ? 1.0 : 0.0;
-  float commSpan = (aq - 0.78) / 0.21;
+  float commSpan = (aq - 0.80) / 0.19;
   float commQ = max(0.0, 1.0 - commSpan * commSpan);
   float commFrac = 0.7 + 0.3 * clamp((f - 0.06) / 0.45, 0.0, 1.0);
-  float commAsym = 0.88 + 0.12 * sin(2.4 * qc + 0.9 + 1.3 * isPost);
+  float commAsym = 0.82 + 0.18 * sin(1.9 * qc + 0.7 * isPost);
   float commissure = commQ * commQ * commFrac * commAsym;
   float ph = isPost * 1.85;
   float tipEnv = clamp((f - 0.72) / 0.24, 0.0, 1.0);
@@ -1032,7 +1054,7 @@ float mitralCalciumPatch(float frac, float q, float leaflet) {
 }
 // src/simulator/anatomy/mitralValve.ts: mitralLeafletCalcium
 float mitralLeafletCalcium(float amount, float fraction, float leaflet, float basal, float q) {
-  if (basal <= 0.5) return amount * (0.24 + 0.76 * mitralCalciumPatch(fraction, q, leaflet));
+  if (basal <= 0.5) return amount * (0.17 + 0.83 * mitralCalciumPatch(fraction, q, leaflet));
   float fade = clamp((fraction - 0.10) / 0.67, 0.0, 1.0);
   float basalWeight = 1.0 - fade * fade * (3.0 - 2.0 * fade);
   float posteriorWeight = 0.55 + 0.45 * leaflet;
@@ -1057,14 +1079,14 @@ float mitralTipFeatherScale(float thickness, float frac) {
 float mitralCommissuralFusionCm(float thickness, float q, float open) {
   if (thickness < 0.2 || open <= 0.1) return 0.0;
   float aq = abs(q);
-  float s = (aq - 0.83) / 0.15;
+  float s = (aq - 0.81) / 0.21;
   float lobe = max(0.0, 1.0 - s * s);
   float tOpen = min(1.0, (open - 0.1) / 0.3);
   float tThick = min(1.0, (thickness - 0.2) / 0.04);
-  return 0.062 * tThick * tOpen * lobe * lobe;
+  return (0.104 + 0.033 * q) * tThick * tOpen * lobe * lobe;
 }
 // src/simulator/anatomy/aorticValve.ts: cuspHalfThickness
-float cuspHalfThickness(float thickness, float frac, float w, float aq) {
+float cuspHalfThickness(float thickness, float frac, float w, float aq, bool registration) {
   float f = clamp(frac, 0.0, 1.0);
   float a = abs(aq);
   float uTip = clamp((f - 0.7) / 0.3, 0.0, 1.0);
@@ -1072,7 +1094,10 @@ float cuspHalfThickness(float thickness, float frac, float w, float aq) {
   float arantius = 0.022 * uTip * uTip * (3.0 - 2.0 * uTip) * uCen * uCen;
   float stiff = aorticStiffness(thickness);
   float commFloor = 0.4 + 0.4 * stiff;
-  return (thickness * (0.64 + 0.28 * f) * 0.5 + 0.011 + arantius) * (commFloor + (1.0 - commFloor) * w);
+  float base = min(1.0, f / 0.15);
+  float reduction = 0.008 - 0.004 * base * base * (3.0 - 2.0 * base);
+  float support = registration ? 0.011 : 0.011 - reduction * (1.0 - stiff) * (1.0 - uTip);
+  return (thickness * (0.64 + 0.28 * f) * 0.5 + support + arantius) * (commFloor + (1.0 - commFloor) * w);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: interfaceEcho
 float interfaceEcho(float absSdf, float nd, float dr) {

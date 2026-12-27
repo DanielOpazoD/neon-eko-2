@@ -1420,6 +1420,41 @@ export function cordAngularGain(nb: number, diameter: number, k: number): number
   return (1 - along * along) * Math.exp(-2 * phase * phase);
 }
 
+/** Unresolved collagen power. P is the sample relative to the papillary
+ * endpoint, D is the finite segment, both in beam (axial, lateral, elevation)
+ * coordinates. Project before finding the closest point: a 3-D SDF alone
+ * cannot distinguish a missed scan line from a cord just outside the plane.
+ * Integrate an equal-area square approximation of the circular section over
+ * the lens and over the unsampled pitch transverse to the projected fibre.
+ * The axial/lateral PSF acts later. Steep crossings have little coherent length. */
+export function cordBeamPower(
+  px: number, py: number, pz: number, dx: number, dy: number, dz: number,
+  diameter: number, dr: number, dl: number, lens: number, k: number, contraction: number,
+): number {
+  const span = dx * dx + dy * dy;
+  if (span < 1e-10 || diameter <= 0) return 0;
+  const t = Math.min(1, Math.max(0, (px * dx + py * dy) / span));
+  const rx = px - t * dx, ry = py - t * dy;
+  const gap = Math.sqrt(rx * rx + ry * ry);
+  // Match the projected cell variance with a uniform interval. Only its
+  // intersection with the fibre contributes here; the PSF spreads it later.
+  const pitch = Math.sqrt((dx * dx * dl * dl + dy * dy * dr * dr) / span);
+  const width = 0.886226925452758 * diameter;
+  const overlap = Math.min(Math.min(width, pitch), 0.5 * (width + pitch) - gap);
+  if (overlap <= 0) return 0;
+  const fill = (overlap / pitch) * membraneOccupancy(pz - t * dz, width, lens);
+  const inv = 1 / Math.sqrt(span + dz * dz);
+  const broadside = cordAngularGain(dx * inv, diameter, k);
+  const slope = dz * inv * lens / diameter;
+  // Slack fibres also lose broadside coherence. Tension restores the
+  // unresolved return at both angles; direct cylinder hits keep their echo.
+  const tension = smoothstep(0, 0.4, contraction);
+  const grazing = 0.04 + 0.48 * tension;
+  const peak = 0.10 + 0.74 * tension;
+  const gain = (grazing + (peak - grazing) * broadside) * Math.exp(-32 * slope * slope * slope * slope);
+  return fill * gain * gain;
+}
+
 /** A thin apposed leaflet occupies only part of the acquired cell. Project the elevational
  * beam width and both in-plane sampling pitches onto its physical surface normal. */
 export function coaptationWeight(thickness: number, elevation: number, normalElevation: number,

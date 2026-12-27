@@ -181,6 +181,11 @@ export function synthesizeMmodeLine(
   const chestPhase = a1 + 2 * Math.PI * (liveTime ?? 0) * MMODE_PRF_HZ / DRIFT_BINS;
   const driftY = driftYAt(a1), driftZ = driftZAt(a1);
   const chestY = driftYAt(chestPhase), chestZ = driftZAt(chestPhase);
+  // Unresolved shear within a resolution cell is faster than gross
+  // respiratory displacement. Stagger the two transverse components in
+  // time and rotate them with depth, leaving axial material motion intact.
+  const shearY = liveTime === undefined ? 0 : Math.sin(liveTime * 2 * Math.PI * 5.3);
+  const shearZ = liveTime === undefined ? 0 : Math.sin(liveTime * 2 * Math.PI * 7.1);
   let deepExtraY = 0;
   let deepExtraZ = 0;
   if (a1 !== 0) {
@@ -200,6 +205,7 @@ export function synthesizeMmodeLine(
       tiRun === Tissue.Blood ||
       tiRun === Tissue.Valve ||
       tiRun === Tissue.Pericardium ||
+      stRun === Structure.Ivc ||
       stRun === Structure.TricuspidAnnulus ||
       stRun === Structure.MitralAnnulus;
     const isLvWall =
@@ -267,6 +273,13 @@ export function synthesizeMmodeLine(
         lateral = (x * axes[3]! + y * axes[4]! + z * axes[5]!) * lateralPitch;
         through = (x * axes[6]! + y * axes[7]! + z * axes[8]!) * pitch;
         speckleResidual(clock, x, y, z, 0, residual);
+      }
+      if (liveTime !== undefined && !isProtectedEdge) {
+        const angle = 3.8 * axial + offset;
+        const shear = material ? 0.32 : tiRun === Tissue.Lung ? 0.90 : 0.72;
+        const c = shear * Math.cos(angle), s = shear * Math.sin(angle);
+        dy += c * shearY - s * shearZ;
+        dz += s * shearY + c * shearZ;
       }
       const phaseOffset = material ? 0 : offset;
       const gs = grainScale[i]!;

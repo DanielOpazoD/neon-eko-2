@@ -1,5 +1,5 @@
 import { BASAL_ANNULAR_CUFF_CM, LV_CUFF_CM, LV_LONG_TETHER_SHARE } from '@/simulator/anatomy/basalMotion';
-import { CHORD_SEGMENTS, CHORD_STRIDE } from '@/simulator/anatomy/chordae';
+import { CHORD_SEGMENTS, CHORD_STRIDE, CHORD_SUPPORT_CM } from '@/simulator/anatomy/chordae';
 /**
  * GLSL port of `classifyHeart` (heartModel.ts). Mirrors the CPU classifier block by block; the
  * equivalence test (e2e/gpu-equivalence.spec.ts) compares both on the canonical views.
@@ -156,6 +156,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
   {
   s.thinCm = 0.0;
   s.sheetGap = SHEET_MARGIN_CM;
+  s.cordMask = 0;
   {
     float dM, fr, qM, padding;
     int lf;
@@ -166,8 +167,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
     if (dM < t) {
       s.thinCm = 2.0 * (t - padding);
       s.sheetGap = dM - (t - padding);
-      int profile = lf == 0 ? MVL_A_PROF_BASE : MVL_P_PROF_BASE;
-      float fibreLength = 3.0 * length(vec2(P(profile), P(profile + 1)));
+      // Speckle follows the unloaded material even as SAM stretches the open profile.
+      float fibreLength = lf == 0 ? MVL_A_REST_CM : MVL_P_REST_CM;
       vec2 hinge = vec2(MV_CX, MV_CY) + (p.xy - vec2(MVL_CX, MVL_CY) - inset) * (MV_R / MVL_R);
       float calcium = mitralLeafletCalcium(MV_CALC, fr, float(lf), MV_CALC_BASAL, qM);
       setSample(s, T_VALVE, dM - t, nM, vec3(hinge, fibreLength * fr), calcium, lf == 0 ? S_MV_ANT : S_MV_POST);
@@ -265,7 +266,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       vec3 w = vec3(P(PV_W_BASE + i * 3), P(PV_W_BASE + i * 3 + 1), P(PV_W_BASE + i * 3 + 2));
       float fr;
       float dd = sdCuspChain(p, PV_SEGS_BASE + i * 12, PV_SEGLEN, w, PV_HALF, 0.75, fr);
-      float t = PV_T * (1.0 - 0.3 * fr) * 0.5 + 0.03;
+      float t = PV_T * (1.0 - 0.3 * fr) * 0.5 + (MVL_REF > 0.5 ? 0.03 : 0.025);
       if (dd < t + SHEET_MARGIN_CM) {
         int o = PV_SEGS_BASE + i * 12 + min(1, int(floor(fr * 2.0))) * 6;
         vec3 d = vec3(P(o + 3), P(o + 4), P(o + 5));
@@ -339,7 +340,9 @@ bool classifyHeart(vec3 p0, out Sample s) {
       int o = CHORDAE_BASE + i * ${CHORD_STRIDE};
       vec3 ca = vec3(P(o), P(o + 1), P(o + 2)), cb = vec3(P(o + 3), P(o + 4), P(o + 5));
       float d = sdCapsule(p, ca, cb, P(o + 6));
+      if (d < ${CHORD_SUPPORT_CM}) s.cordMask |= 1 << i;
       if (d < 0.0) {
+        s.cordMask = 1 << i;
         s.thinCm = 2.0 * P(o + 6);
         setSample(s, T_CHORDAE, d, cb - ca, p, 0.0, S_CHORDAE);
         return true;

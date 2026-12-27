@@ -1056,7 +1056,9 @@ export function extractPlaxLaAp(
         : 0;
   const aoT = tLo <= tHi ? Math.max(tLo, Math.min(tHi, rawAoT)) : (tMin + tMax) / 2;
   const stepCm = 0.025;
-  let best: { seg: CmSegment; score: number } | null = null;
+  const lengthWeight = 0.45;
+  const candidates: { seg: CmSegment; score: number; distance: number }[] = [];
+  let peak = -Infinity;
 
   for (let t = tMin + 0.25; t <= tMax - 0.25; t += 0.08) {
     const ox = la.cx + uLv.ux * t;
@@ -1088,10 +1090,18 @@ export function extractPlaxLaAp(
     const behindAo =
       e0 === Structure.AorticRoot || e0 === Structure.AscendingAorta || e0 === Structure.LaWall;
 
-    const score = len * 0.45 + (behindAo ? 1.5 : 0) - Math.abs(t - aoT) * 0.6;
-    if (!best || score > best.score) {
-      best = { seg: segFromRay(ox, oy, pLv.px, pLv.py, run.s0, run.s1), score };
-    }
+    const distance = Math.abs(t - aoT);
+    const score = len * lengthWeight + (behindAo ? 1.5 : 0) - distance * 0.6;
+    peak = Math.max(peak, score);
+    candidates.push({ seg: segFromRay(ox, oy, pLv.px, pLv.py, run.s0, run.s1), score, distance });
+  }
+  // rayRuns quantizes the two edges to stepCm. Within one length step of the peak,
+  // prefer the station nearest the root so a single sample cannot move the caliper
+  // to a distant, wider chord of the atrium. Keep both acquired edges unchanged.
+  let best: (typeof candidates)[number] | undefined;
+  for (const c of candidates) {
+    if (peak - c.score > stepCm * lengthWeight) continue;
+    if (!best || c.distance < best.distance) best = c;
   }
   return best?.seg ?? null;
 }

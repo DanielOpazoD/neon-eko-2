@@ -1,4 +1,6 @@
 import type { CaseDefinition } from '@/cases/schema';
+import { add, scale, v3 } from '@/core/vec3';
+import { anchorsCached } from '@/simulator/anatomy/anchors';
 import { diaphragmAtRvScale } from '@/simulator/anatomy/diaphragm';
 import { computeHeartPose, type HeartModel, type HeartPose } from '@/simulator/anatomy/heartModel';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
@@ -31,10 +33,12 @@ export function thoraxAtTime(
 ): ThoraxModel {
   if (respiration !== 'free-breathing') return base;
   const d = respiratoryDepth(timeS);
+  const diaphragmTravelCm = -0.5 * d;
   return {
     ...base,
     lungShiftCm: base.lungShiftCm + FREE_BREATHING_LUNG_SHIFT_CM * d,
-    diaphragmRiseCm: base.diaphragmRiseCm - 0.5 * d,
+    diaphragmRiseCm: base.diaphragmRiseCm + diaphragmTravelCm,
+    diaphragmTravelCm,
   };
 }
 
@@ -55,10 +59,26 @@ export function buildCoreScene(
   const movedDiaphragm = diaphragmAtRvScale(thorax.diaphragmMap, heartPose.rvScale);
   const activeThorax =
     movedDiaphragm === thorax.diaphragmMap ? thorax : { ...thorax, diaphragmMap: movedDiaphragm };
+  const breathing = thoraxAtTime(activeThorax, input.patient.respiration, timeS);
+  const dy = breathing.diaphragmRiseCm - activeThorax.diaphragmRiseCm;
+  if (dy && !heart.atrialVolumeReference) {
+    // Translate the intrahepatic cava and its tributary together in the
+    // heart frame. The atrial ostium is tethered, the distal vessel moves
+    // with the liver. Keep the junction at 2.4 / 5 of the segment.
+    const a = anchorsCached(heart), f = heart.frame;
+    const excursion = v3(dy * f.ex.y, dy * f.ey.y, dy * f.ez.y);
+    const respiratoryAnchors = {
+      ...a,
+      ivcB: add(a.ivcB, excursion),
+      hvA: add(a.hvA, scale(excursion, 2.4 / 5)),
+      hvB: add(a.hvB, excursion),
+    };
+    heartPose = { ...heartPose, respiratoryAnchors };
+  }
   return {
     heart,
     heartPose,
-    thorax: thoraxAtTime(activeThorax, input.patient.respiration, timeS),
+    thorax: breathing,
     physics,
     ...(cole ? { imageFormation: cole.COLE_FORMATION, scatterGpu: cole.COLE_GPU } : {}),
   };

@@ -290,10 +290,14 @@ const SCALARS = [
   'MVL_LIFT',
   'MVL_T',
   'MVL_OPEN',
+  'MVL_AXIAL_ARC',
+  'MVL_PRELOAD',
   'MVL_SAM',
   'MVL_REF',
   'MVL_INFLOW_SLOPE',
   'MVL_INFLOW_DEPTH',
+  'MVL_A_REST_CM',
+  'MVL_P_REST_CM',
   'MVL_A_FOCUS',
   'MVL_A_AXIS',
   'MVL_A_HALF',
@@ -325,6 +329,7 @@ const SCALARS = [
   'TH_LUNGSHIFT',
   'TH_ABD',
   'TH_DIAPH',
+  'TH_DIAPH_DY',
   'TH_DA_SCALE',
   'TH_DA_TOP',
   'TH_COL_SHIFT',
@@ -539,7 +544,7 @@ export function packScene(
   set('BASAL_SEPTAL_SHARE', hp.basal?.septal ?? 1);
   set('BASAL_LATERAL_SHARE', hp.basal?.lateral ?? 1);
   set('SEPTAL_SHIFT', hp.septalShiftCm);
-  const A = heartAnchors(heart);
+  const A = hp.respiratoryAnchors ?? heartAnchors(heart);
   // the sac is tabulated around the bounding sphere's centre, packed above as BOUND_C*
   if (A.parietal) d.set(A.parietal.r, PARAM_OFFSET['SAC_R']);
   set('MV_CX', A.mvCenter.x);
@@ -695,10 +700,14 @@ export function packScene(
   set('MVL_T', mv.thickness);
   // The Hermite law, fitted leaflets and papillary branches are evaluated once per pose.
   set('MVL_OPEN', mv.open);
+  set('MVL_AXIAL_ARC', mv.axialArc);
+  set('MVL_PRELOAD', mv.preloadCm);
   set('MVL_SAM', mv.samBlend);
   set('MVL_REF', mv.reference ? 1 : 0);
   set('MVL_INFLOW_SLOPE', mv.inflowSlope);
   set('MVL_INFLOW_DEPTH', mv.inflowDepth);
+  set('MVL_A_REST_CM', heart.anatomy.mitral.anteriorLeafletLengthCm);
+  set('MVL_P_REST_CM', heart.anatomy.mitral.posteriorLeafletLengthCm);
   for (const [prefix, L] of [
     ['MVL_A', mv.anterior],
     ['MVL_P', mv.posterior],
@@ -767,6 +776,7 @@ export function packScene(
   set('TH_LUNGSHIFT', thorax.lungShiftCm);
   set('TH_ABD', thorax.abdomenSlope);
   set('TH_DIAPH', thorax.diaphragmRiseCm);
+  set('TH_DIAPH_DY', thorax.diaphragmTravelCm);
   // the descending aorta's pulse (decision 272)
   set('TH_DA_SCALE', descAortaScale(thorax, hp.state.aorticPressure));
   set('TH_COL_SHIFT', thorax.columnShiftCm);

@@ -19,7 +19,7 @@ export const SKIRT_LOBE_PERIOD = 0.8;
 /** Leaflet thickness profile: base and free-edge share of the nominal thickness, floor (cm), and the share kept at the commissures vs the body. */
 export const SKIRT_THICK_BASE = 0.6;
 export const SKIRT_THICK_EDGE = 0.4;
-export const SKIRT_THICK_FLOOR_CM = 0.035;
+export const SKIRT_THICK_FLOOR_CM = 0.017;
 export const SKIRT_THICK_COMMISSURE = 0.4;
 export const SKIRT_THICK_BODY = 0.6;
 
@@ -179,6 +179,7 @@ export function skirtDistance(
   z: number,
   k: SkirtDesc,
   warpedMetric = false,
+  registeredThickness = warpedMetric,
 ): number {
   const dxRaw = x - k.cx,
     dyRaw = y - k.cy;
@@ -282,7 +283,7 @@ export function skirtDistance(
   skirtHit.nz = bestNz;
   // leaflets are thickest at the free edge (rough zone) and thin out toward the commissures
   return (
-    (k.thickness * (SKIRT_THICK_BASE + SKIRT_THICK_EDGE * bestFrac) * 0.5 + SKIRT_THICK_FLOOR_CM) *
+    (k.thickness * (SKIRT_THICK_BASE + SKIRT_THICK_EDGE * bestFrac) * 0.5 + (registeredThickness ? 0.035 : SKIRT_THICK_FLOOR_CM)) *
     (SKIRT_THICK_COMMISSURE + SKIRT_THICK_BODY * bestW)
   );
 }

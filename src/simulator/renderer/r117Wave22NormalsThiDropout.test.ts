@@ -311,21 +311,22 @@ test('22D · rough sheets use receive k, a two-way lobe and finite diffuse power
   }
 });
 
-test('22D · canonical IAS contrast reverses with incidence on the Wave 32 geometry', t => {
+test('22D · canonical IAS contrast reverses with incidence on the Wave 33 geometry', t => {
   const c = loadCaseById('normal-excellent-window');
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
   const acq = { ...DEFAULT_ACQUISITION, persistence: 0 };
   const spec = polarSpecFor(acq, 'high');
   const median = (a: number[]) => a.sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)]!;
   const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
-  // SHA-256 prefixes of tissue + structure + AHA on the Wave 32 geometry
-  // (rounded atrial roofs, thin free walls, trabeculae and papillary bases,
-  // moderator band, curved root and caval mouth).
+  // SHA-256 prefixes of tissue + structure + AHA on the Wave 33 geometry.
+  // Against Wave 32 every changed sample in these five frames touches a mitral,
+  // aortic or tricuspid leaflet or chord. The IAS masks match exactly.
   // r121 guards the chamber volumes (<1%), wall thickness, normals and frozen CT
   // reference. Incidence and gray-level thresholds below are unchanged.
+  const septalMasks = createHash('sha256');
   for (const [phase, a4cMap, subMap] of [
-    [0, 'c0544aa903bf2201', 'df9e323780956759'],
-    [0.36, 'd674ad28ccff02d5', 'b0fb94bf9b0b26f2'],
+    [0, '79e91759d97b0df8', '151bd4b0d3a8583c'],
+    [0.36, 'e67d0a7d583f2674', 'd38b663615e5edce'],
   ] as const) {
     const heartPose = computeHeartPose(heart, cycleStateAt(tables, phase));
     const scene = { heart, thorax, heartPose, physics: scenePhysicsFor(c, acq) };
@@ -338,6 +339,7 @@ test('22D · canonical IAS contrast reverses with incidence on the Wave 32 geome
       applyConsole(frame, acq, createConsoleState(c.seed), u8);
       const hash = createHash('sha256').update(frame.tissue).update(frame.structure).update(frame.segment);
       assert.equal(hash.digest('hex').slice(0, 16), expected, `${view} φ=${phase}`);
+      septalMasks.update(frame.structure.map(st => st === Structure.InteratrialSeptum ? 1 : 0));
       const packed = allocPacked();
       for (const harmonics of [false, true]) {
         packScene({ ...scene, physics: { ...scene.physics, harmonics } }, beam, spec, packed);
@@ -379,10 +381,13 @@ test('22D · canonical IAS contrast reverses with incidence on the Wave 32 geome
       t.diagnostic(`${view} φ=${phase} · IAS μ=${median(angles).toFixed(2)}, gray ${median(septum)} vs blood ${median(blood)}`);
       return median(septum) - median(blood);
     };
-    if (!phase) acquire('plax', 'eb620ed260097c58');
+    // The restored cusp belly reclassifies three PLAX root samples as valve.
+    if (!phase) acquire('plax', '7c291bda6586dc5b');
     const apical = acquire('a4c', a4cMap), subcostal = acquire('subcostal-4c', subMap);
     assert.ok(subcostal >= apical + 15 && subcostal > 85, `contrast: ${subcostal} vs ${apical}`);
   }
+  // Pin the five IAS masks independently to the unmodified Wave 32 sectors.
+  assert.equal(septalMasks.digest('hex'), 'ff2fe11f21df407d0f47926b28195d875987534f202ee6f2c3fa2d841f58d4fc');
 });
 
 test('22D · optional HD compositing preserves THI midtones after inference, identically in R6', () => {

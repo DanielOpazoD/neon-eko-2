@@ -8,6 +8,7 @@ import {
   type HeartModel,
 } from '@/simulator/anatomy/heartModel';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { skirtOffset, skirtWarpScale } from '@/simulator/anatomy/valveSkirt';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleState';
 import {
   classifyThorax,
@@ -37,6 +38,45 @@ const caches = {
 
 /** Maximum apical foreshortening (deg) accepted when focusing right-heart views (below viewQuality's 15° warning). */
 export const MAX_FOCUS_FORESHORTENING_DEG = 14;
+
+/**
+ * Initial fixed cursor for a focused RV preset before a cine is available.
+ * Intersect the lateral half of the tricuspid saddle with the actual plane,
+ * then aim through the midpoint of the observed excursion. This only positions
+ * the initial pencil. Live targeting and measurement still use the image.
+ */
+export function rvTapsePresetCursor(
+  control: ProbeControl, heart: HeartModel, thorax: ThoraxModel, tables: BeatTables,
+) {
+  const beam = beamFrameFromPose(poseFromControl(thorax, control));
+  const hinge = (phase: number) => {
+    const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
+    const { tv, tvRing: [x, y, z, radius] } = hp.valves;
+    const point = (az: number) => {
+      const dx = Math.cos(az), dy = Math.sin(az);
+      const r = radius / skirtWarpScale(tv, dx, dy);
+      const p = v3(x + hp.swingX + r * dx, y + r * dy, z + skirtOffset(tv, az));
+      return sub(heartToTorso(heart.frame, p), beam.origin);
+    };
+    let lo = Math.PI / 2, hi = 3 * Math.PI / 2;
+    const side = dot(point(lo), beam.normal);
+    if (side * dot(point(hi), beam.normal) > 0) return;
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) / 2;
+      if (side * dot(point(mid), beam.normal) > 0) lo = mid;
+      else hi = mid;
+    }
+    const p = point((lo + hi) / 2);
+    const u = dot(p, beam.lateral), v = dot(p, beam.forward);
+    if (v > 0) return { u, v };
+  };
+  const ed = hinge(0), es = hinge(tables.timings.ejectionEndS / tables.rrS);
+  if (ed && es) {
+    const cursorThetaRad = Math.atan2(ed.u + es.u, ed.v + es.v);
+    const gateDepthCm = ed.u * Math.sin(cursorThetaRad) + ed.v * Math.cos(cursorThetaRad);
+    return { cursorThetaRad, gateDepthCm };
+  }
+}
 
 /**
  * Apical foreshortening angle (deg) matching `viewQuality.ts`:

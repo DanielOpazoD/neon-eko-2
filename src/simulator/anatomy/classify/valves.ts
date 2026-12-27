@@ -1,5 +1,5 @@
 import type { HeartPose } from '../heartPose';
-import { CHORD_STRIDE } from '../chordae';
+import { CHORD_STRIDE, CHORD_SUPPORT_CM } from '../chordae';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdSegmentChain, sdTorusZ, type ChainHit } from '../sdf';
 import {
@@ -64,8 +64,8 @@ function nearSheet(out: ClassifyCtx['out'], gap: number, half: number, nx: numbe
   out.sheetNz = nz / length;
 }
 
-/** Valves, annuli and chordae (thin, highest priority). True when the point is one of them. */
-export function classifyValves(c: ClassifyCtx): boolean {
+/** Membranes and annuli. Off-axis M-mode quadrature only needs this subset. */
+export function classifyValveSheets(c: ClassifyCtx): boolean {
   const { m, hp, A, x, y, z, out, rootT, rootRr, rootCuspR, rootQx, rootQy, rootQz, rootPhi } = c;
   const V = hp.valves;
   const hit = chainHit;
@@ -116,7 +116,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
   }
   // aortic cusps: pockets hung from the crown-shaped attachment on the sinus wall
   if (rootT > -0.5 && rootRr < rootCuspR + 0.02) {
-    const baseHalf = aorticCuspDistance(V.aortic, V.root, rootT, rootRr, rootPhi);
+    const baseHalf = aorticCuspDistance(V.aortic, V.root, rootT, rootRr, rootPhi, m.atrialVolumeReference);
     const calcium = m.anatomy.aorticValve.calcification;
     const deposit = calcium > 0 && baseHalf > 0 ? cuspCalciumPatch(aorticHit.frac, rootPhi, V.cuspCount) : 0;
     const stiff = aorticStiffness(V.aortic.thickness);
@@ -276,7 +276,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
         wy = V.pvWidths[i * 3 + 1]!,
         wz = V.pvWidths[i * 3 + 2]!;
       sdSegmentChain(x, y, z, V.pvSegs, i * 12, 2, V.pvSegLen, wx, wy, wz, V.pvHalf, hit, 0.75);
-      const t = V.pvThickness * (1 - 0.3 * hit.frac) * 0.5 + 0.03;
+      const t = V.pvThickness * (1 - 0.3 * hit.frac) * 0.5 + (m.atrialVolumeReference ? 0.03 : 0.025);
       if (hit.d < t + SHEET_MARGIN_CM) {
         const o = i * 12 + Math.min(1, Math.floor(hit.frac * 2)) * 6;
         const dx = V.pvSegs[o + 3]!,
@@ -332,7 +332,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
   }
   // tricuspid leaflets (anterior, septal, posterior)
   {
-    const t = skirtDistance(x, y, z, V.tv, Boolean(m.atrialVolumeReference));
+    const t = skirtDistance(x, y, z, V.tv, Boolean(m.atrialVolumeReference), Boolean(m.atrialVolumeReference || m.calibratingChambers));
     if (skirtHit.d < t) {
       const scale = A.tvR / V.tv.R;
       out.thinCm = 2 * t;
@@ -388,8 +388,15 @@ export function classifyValves(c: ClassifyCtx): boolean {
       return true;
     }
   }
-  // chordae tendineae (thin, only visible when in plane); a cord's sample carries its axis, which the acoustics read for
-  // its interface echo and its share of the slice (decision 227)
+  return false;
+}
+
+export function classifyValves(c: ClassifyCtx): boolean {
+  const { hp: { valves: V }, x, y, z, out } = c;
+  out.cordMask = 0;
+  if (classifyValveSheets(c)) return true;
+  // Retain all nearby cords even in blood. Only true capsule hits get
+  // a structural label. The renderer integrates its finite slice independently.
   const box = V.chordaeBounds;
   if (x < box[0]! || y < box[1]! || z < box[2]! || x > box[3]! || y > box[4]! || z > box[5]!) return false;
   const ch = V.chordae;
@@ -406,7 +413,9 @@ export function classifyValves(c: ClassifyCtx): boolean {
       ch[o + 5]!,
       ch[o + 6]!,
     );
+    if (d < CHORD_SUPPORT_CM) out.cordMask |= 1 << (o / CHORD_STRIDE);
     if (d < 0) {
+      out.cordMask = 1 << (o / CHORD_STRIDE);
       out.thinCm = 2 * ch[o + 6]!;
       setSample(
         out,

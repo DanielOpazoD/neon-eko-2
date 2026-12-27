@@ -2,8 +2,9 @@ import type { AnnularDepthAt } from '@/simulator/measurements/tapseCine';
 import type { CaseDefinition } from '@/cases/schema';
 import { aseSweepDurationS } from '@/clinical/formulas';
 import { latticeNoise3, sceneLattice } from '@/core/noise';
+import { arFlutterCycles } from '@/simulator/anatomy/mitralValve';
 import type { HeartModel } from '@/simulator/anatomy/heartModel';
-import { makeSample } from '@/simulator/anatomy/tissue';
+import { makeSample, Tissue } from '@/simulator/anatomy/tissue';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
 import type { FlowFieldParams, FlowSample } from '@/simulator/doppler/flow-primitives/flowField';
@@ -193,7 +194,8 @@ const NO_GREY_REMAP = { key: 'none', lut: null } as const;
  * phase-staggered continuous-time lattice octaves (half-cell offset on `tFast` / `tSlow` to cancel
  * smoothstep variance ripple), sampled along the monotonic strip coordinate `sCm` (~1.5 mm axial scale)
  * so horizontal Anatomical M-Mode never forms mirror-symmetric slabs, gated smoothly above `NOISE_FLOOR`
- * so dark blood cavities stay untouched, tapered down beyond 6.5 cm (in physical transducer radius) so
+ * so dark blood cavities stay untouched. Keep a residual at depth in addition to the material shear
+ * in mmodeScatter. Taper in physical transducer radius so
  * deep moving landmarks (TAPSE annulus, valves) retain crisp high-SNR leading edges, and disabled on CMM
  * so tissue-write-priority crossings stay at baseline.
  */
@@ -205,6 +207,7 @@ export function applyMmodeColumnDecorrelation(
   seed: number,
   depthsCm?: ArrayLike<number>,
   strength = 1,
+  codaStart = samples,
 ): void {
   if (!(strength > 0)) return;
   const dr = depthCm / Math.max(1, samples);
@@ -220,9 +223,12 @@ export function applyMmodeColumnDecorrelation(
     if (!(sig > 0)) continue;
     const sCm = (s + 0.5) * dr;
     const r = depthsCm ? depthsCm[s]! : sCm;
-    const uFar = Math.max(0, Math.min(1, (r - 6.5) / 2.8));
+    const uFar = Math.max(0, Math.min(1, (r - 6.5) / 3.0));
     const farBlend = uFar * uFar * (3 - 2 * uFar);
-    const sigmaLn = (0.19 * (1 - farBlend) + 0.05 * farBlend) * strength;
+    // Beyond the pleura successive multipath returns lose coherence
+    // even when deep tissue echoes would remain phase locked.
+    const coda = Math.min(1, Math.max(0, (s - codaStart) * dr / 0.3));
+    const sigmaLn = (0.17 * (1 - farBlend) + (0.055 + 0.25 * coda) * farBlend) * strength;
     const s2 = sig * sig;
     const effSig = sigmaLn * (s2 / (s2 + knee2));
     if (effSig > 1e-4) {
@@ -338,6 +344,7 @@ export class StripEngine {
    * so older columns may have another; the newest is the one the user last set and looked at.
    */
   private mmodeGreyAcq: AcquisitionSettings | null = null;
+  private mmodeGreyPulses = 0;
   private mmodeGreyLut: { cacheKey: string; key: string; lut: Uint8Array | null } | null = null;
   /** The strip as displayed (RGBA, strip rows × columns), repainted one column at a time; its layout key. */
   private stripRgba: Uint8ClampedArray | null = null;
@@ -399,6 +406,7 @@ export class StripEngine {
     this.lastClickWeight = undefined;
     this.acquired = null;
     this.mmodeGreyAcq = null;
+    this.mmodeGreyPulses = 0;
     this.mmodeGreyAmm = null;
     this.mmodeGreyLut = null;
     this.spectralRgba = null;
@@ -867,8 +875,17 @@ export class StripEngine {
     const breathing = inp.patient.respiration === 'free-breathing';
     const due = times.map(timeS => {
       const m = ctx.moment(timeS);
+      const tm = m.tables.timings;
+      const t = m.phase * m.tables.rrS;
+      const et = tm.ejectionEndS - tm.ejectionStartS;
+      const flutterCycles = (ctx.heart.aorticClosureOpening ?? 0) > 0.15 && t >= tm.mitralOpenS
+        ? arFlutterCycles(m.tables.rrS) : 0;
+      const notch = ctx.heart.anatomy.mitral.samSeverity >= 0.4 &&
+        t > tm.ejectionStartS + 0.43 * et && t < tm.ejectionStartS + 0.86 * et;
       return {
         timeS,
+        flutterCycles,
+        vibrationPeriodS: flutterCycles ? m.tables.rrS / flutterCycles : notch ? et / 11 : undefined,
         respiration: inp.patient.respiration,
         phase: m.phase,
         rrS: m.rrS,
@@ -884,7 +901,10 @@ export class StripEngine {
     const pulses = mmodePulsesPerColumn(cps);
     // CMM flow pulses and Infinity-budget calibration/verification trace every column directly;
     // live grey M-mode, AMM, free-breathing and tamponade use motion- and budget-bounded bracketing.
-    const dense = cmm || traceBudgetMs === Infinity;
+    // At slow sweeps adjacent display cells are already a full coherence
+    // interval apart. Direct sampling also avoids load-dependent reuse of
+    // a previous beat on opposite sides of a narrow excursion peak.
+    const dense = cmm || traceBudgetMs === Infinity || cps * MMODE_MAX_BRACKET_S <= 1;
     this.mmode.acquire(due, dense, m => {
       const frame = polar && acquired && polar.amplitudeAvailable !== false &&
         polar.timeS === acquired.timeS && acquired.scene.physics.timeS === acquired.timeS &&
@@ -981,8 +1001,10 @@ export class StripEngine {
         )
       : null;
     // the colour M-mode line keeps its power headroom: the console's power is applied per column (writeCmmColumn)
+    const pleura = amm || cmm ? -1 : this.lineTi.indexOf(Tissue.Lung);
     const line: CmmLine = {
       amp: this.lineAmp.slice(),
+      codaStart: pleura < 0 ? S : pleura,
       velocity: cmmData ? cmmData.velocity : null,
       sigmaV: cmmData ? cmmData.sigmaV : null,
       relTrans: cmmData ? cmmData.relTrans : null,
@@ -1060,6 +1082,8 @@ export class StripEngine {
         this.currentMmodeTimeS,
         ctx.caseDef.seed,
         ammDepths,
+        1,
+        Math.max(src.lo.codaStart ?? S, src.hi.codaStart ?? S),
       );
     }
     const st = this.mmodeConsole;
@@ -1076,6 +1100,7 @@ export class StripEngine {
     const grey = this.mmodeGrey;
     for (let s = 0; s < S; s++) strip[s * cols + col] = grey[s]!;
     this.mmodeGreyAcq = inp.settings;
+    this.mmodeGreyPulses = pulses;
     this.mmodeGreyAmm = amm;
     const effColor = this.acquired ? effectiveColorSettings(this.acquired) : inp.color;
     // the colour from the nearer of the two traced lines, through the full 8-pulse Kasai estimator
@@ -1170,10 +1195,8 @@ export class StripEngine {
   /**
    * The LUT re-displaying the frozen M-mode strip at the grey settings `now` (`frozenGreyRemap` on the line's samples), and
    * its key for the strip layout; 'none' and null live or when nothing changed. Kept here: the remap's own one-entry
-   * cache would be evicted by the sector's at each frozen composite. Against the strip acquired live at the new setting
-   * (PLAX, high tier, same noise) the remapped one reads within a mean 0.34 grey at +12 dB (43.6 unremapped), 0.29 at
-   * −12 dB (35.0), 0.50 at DR 50 (12.4) and 0.24 with a TGC curve (15.3), ≤ 1.3 % of the cells more than 3 grey off;
-   * on screen (PLAX, medium, 480×400) the strip mean at +12 dB reads 121.1 against 121.2 live (78.8 unremapped).
+   * cache would be evicted by the sector's at each frozen composite. The clinical map depends on how many
+   * pulses were averaged when acquiring the column, even if the display has since been resized.
    */
   private mmodeGreyRemap(now: AcquisitionSettings | undefined): { key: string; lut: Uint8Array | null } {
     const acq = this.mmodeGreyAcq;
@@ -1181,7 +1204,7 @@ export class StripEngine {
     if (!now || !acq || !frame) return NO_GREY_REMAP;
     const sig = (s: AcquisitionSettings) => `${s.gainDb}|${s.dynamicRangeDb}|${s.grayMap}|${s.tgcDb.join(',')}`;
     const { samples, depthCm, focusCm } = frame.spec;
-    const acqKey = `${sig(acq)}|${acq.frequencyMHz}|${acq.depthCompensationDbPerCmMHz}`;
+    const acqKey = `${sig(acq)}|${acq.frequencyMHz}|${acq.depthCompensationDbPerCmMHz}|${this.mmodeGreyPulses}`;
     const amm = this.mmodeGreyAmm ?? this.mmodeAnatomical;
     const ammKey = amm
       ? `|amm:${amm.p0.xCm.toFixed(3)},${amm.p0.yCm.toFixed(3)},${amm.p1.xCm.toFixed(3)},${amm.p1.yCm.toFixed(3)}`
@@ -1189,7 +1212,7 @@ export class StripEngine {
     const cacheKey = `${acqKey}>${sig(now)}|${samples}|${depthCm}|${focusCm}${ammKey}`;
     if (this.mmodeGreyLut?.cacheKey !== cacheKey) {
       const depths = amm ? this.fillAmmSampleDepths(amm, samples) : undefined;
-      const lut = frozenGreyRemap(acq, now, frame.spec, depths, ammKey || undefined);
+      const lut = frozenGreyRemap(acq, now, frame.spec, depths, ammKey || undefined, this.mmodeGreyPulses);
       this.mmodeGreyLut = { cacheKey, key: lut ? cacheKey : 'none', lut };
     }
     return this.mmodeGreyLut;

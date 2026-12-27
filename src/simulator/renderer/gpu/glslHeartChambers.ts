@@ -864,10 +864,11 @@ float rvEndocardium(vec3 p, float az, vec3 rvc, float d) {
   if (mz <= 0.24 * LV_LEN || width <= 0.0 || FINE_ANATOMY < 0.5) return d;
   float e = rvRadialState(TVZ, RV_TAPSE, CONTRACTION) * RV_RADIAL_SCALE;
   float r = length(p.xy);
-  float u = (p.y * P(RVPAP_BASE) - p.x * P(RVPAP_BASE + 1)) / (max(0.1, r) * 0.55);
-  float v = (p.z - P(RVPAP_BASE + 2)) / 0.6;
+  float spread = 1.6 * max(0.0, TV_R - 1.7);
+  float u = ((p.y * P(RVPAP_BASE) - p.x * P(RVPAP_BASE + 1)) / max(0.1, r) + spread) / (0.65 + spread);
+  float v = (p.z - P(RVPAP_BASE + 2)) / 0.85;
   float foot = p.x < 0.0 ? max(0.0, 1.0 - u * u - v * v) : 0.0;
-  float inset = rvTrabecularInset(mz, LV_LEN, az, width, e) * (1.0 - 0.24 * foot * foot);
+  float inset = rvTrabecularInset(mz, LV_LEN, az, width, e) * (1.0 - 0.48 * foot * foot);
   float septal = rvSeptomarginalInset(mz / LV_LEN, az, width);
   return d + max(0.0, max(inset - (rvc.x - (r - rvc.z)), septal - (rvc.x - (rvc.y - r))));
 }

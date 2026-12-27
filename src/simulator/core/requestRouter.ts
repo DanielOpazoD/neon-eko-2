@@ -15,7 +15,7 @@ import type { ProbeControl } from '@/simulator/probe/pose';
 import { dot } from '@/core/vec3';
 import { focusMitralRegurgitation } from '@/simulator/windows/mitralRegurgitationFocus';
 import type { FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
-import { focusAnalyticRightVentricle, focusRightAtrium } from '@/simulator/windows/rightAtrialFocus';
+import { focusAnalyticRightVentricle, focusRightAtrium, rvTapsePresetCursor } from '@/simulator/windows/rightAtrialFocus';
 import { focusLeftAtrium } from '@/simulator/windows/leftAtrialFocus';
 import { beamFrameFromPose, contactQuality, poseFromControl, type BeamFrame } from '@/simulator/probe/pose';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
@@ -180,10 +180,13 @@ function medianTapseCursorFromCine(
   if (systole.length < 2) return null;
   const es = medianOf(sysThetas);
   const esDepth = medianOf(systole.map((r) => r.rCm));
-  // For a sector beam, balance the angular misses at ED and ES. The
-  // shallower systolic hinge is interrogated with a narrower lateral PSF.
+  // Bisect the physical hinge excursion in the sector plane. This
+  // balances lateral misses in cm at the two different imaging depths.
   if (Math.abs(es - ed.thetaRad) > 4 * Math.PI / 180 || esDepth >= ed.rCm) return null;
-  const thetaRad = (ed.thetaRad + es) / 2;
+  const thetaRad = Math.atan2(
+    ed.rCm * Math.sin(ed.thetaRad) + esDepth * Math.sin(es),
+    ed.rCm * Math.cos(ed.thetaRad) + esDepth * Math.cos(es),
+  );
   const rCm = ed.rCm * Math.cos(ed.thetaRad - thetaRad);
   return {
     ...cands[0]!,
@@ -402,6 +405,8 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     }
     if (!req.focus && (view.id === 'a4c' || view.id === 'rv-focused')) {
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
+      const tapse = view.id === 'rv-focused'
+        ? rvTapsePresetCursor(control, ctx.heart, ctx.thorax, ctx.tables) : undefined;
       if (frame) {
         const focused = focusTrCw(frame, control);
         const rvTdi =
@@ -418,6 +423,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         return {
           kind: 'canonicalControl',
           control,
+          ...tapse,
           trCw: {
             control: focused.control,
             cursorThetaRad: focused.cursorThetaRad,
@@ -428,6 +434,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
           ...(a4cTdi ? { a4cTdi } : {}),
         };
       }
+      if (tapse) return { kind: 'canonicalControl', control, ...tapse };
     }
     if (view.id === 'rv-focused' && req.focus === 'ra') {
       control = focusRightAtrium(

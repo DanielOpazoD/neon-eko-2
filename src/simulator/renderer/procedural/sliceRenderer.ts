@@ -1,3 +1,4 @@
+import { CHORD_STRIDE } from '@/simulator/anatomy/chordae';
 import { SHEET_MARGIN_CM } from '@/simulator/anatomy/mitralValve';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import { allocPolarFrame, type ImageFormation, type PolarFrame, type PolarFrameSpec, type RendererBackend, type Scene } from '../types';
@@ -187,6 +188,7 @@ import {
   membraneOccupancy,
   membraneFaceGain,
   cordAngularGain,
+  cordBeamPower,
   cordOccupancy,
   HARMONIC_ELEVATION_WIDTH_SCALE,
   CUSP_REFERENCE_CM,
@@ -1762,7 +1764,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
         // across a boss. Resolve their facets along the local normal as well.
         const gap = q.thinCm && (q.structure === Structure.MitralAnterior || q.structure === Structure.MitralPosterior)
           ? q.sheetGap! : q.sdf;
-        const facets = line ? 1 : calciumFacetGain(latticeNoise3(
+        const facets = line && q.structure !== Structure.AorticValve ? 1 : calciumFacetGain(latticeNoise3(
           (q.mx + gap * q.nx) * CALCIUM_FACET_FREQ,
           (q.my + gap * q.ny) * CALCIUM_FACET_FREQ,
           (q.mz + gap * q.nz) * CALCIUM_FACET_FREQ,
@@ -1833,7 +1835,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
             if (adjacent) {
               // Partial volume beyond the last occupied tap. Retain the blood
               // label and its motion, and never extend calcium into the lumen.
-              const envelope = 1 - smoothstep(0, SHEET_MARGIN_CM, gap);
+              // The search margin is conservative. Outside a thin sheet,
+              // fade the unresolved return within a single axial cell
+              // plus the true half-thickness, not the whole margin.
+              const envelope = 1 - smoothstep(0, Math.min(SHEET_MARGIN_CM, dr + 0.5 * h), gap);
               const scatter = TISSUE_PROPS[Tissue.Valve]!.reflect * LEAFLET_DIFFUSE_FLOOR * envelope * strength;
               sigma = Math.sqrt(sigma * sigma + fill * scatter * scatter);
             } else {
@@ -1845,10 +1850,42 @@ export class ProceduralSliceRenderer implements RendererBackend {
                 const cell = Math.max(h, Math.sqrt(12) * membraneSigma(ne, nb, dr, range * dTheta, 0));
                 gain = 1 - smoothstep(cell, 2 * cell, e * Math.abs(ne));
               }
-              sigma *= gain * Math.sqrt(fill);
+              // Collagen below one resolution cell scatters less
+              // diffusely at grazing incidence. Preserve the specular
+              // interfaces and the response of mineralized deposits.
+              const projected = leaflet && !q.extraReflect ? 0.75 + 0.25 * Math.abs(nb) : 1;
+              // Independent scatterers add in power with cusp thickness.
+              // The coherent interface and the parallax taper act on pressure.
+              const diffusePower = q.structure === Structure.AorticValve ? gain : gain * gain;
+              sigma *= Math.sqrt(diffusePower * fill * projected);
               specular *= gain * fill * membraneFaceGain(h * nb, rxK);
             }
           }
+        }
+        // A chord replaces the elevation sum on direct hits. In adjacent
+        // blood keep the blood motion and add the unresolved fibre power.
+        let mask = q.cordMask ?? 0;
+        if (centralPlane && mask && (cord || q.structure === Structure.LvCavity || q.structure === Structure.RvCavity)) {
+          const hp = ctx.scene.heartPose;
+          const ch = hp.valves.chordae;
+          // Use the dominant projected fibre. Nearest in 3-D can be the
+          // wrong branch at a fork. Summing both counts the junction twice.
+          let power = 0;
+          for (; mask; mask &= mask - 1) {
+            const o = (31 - Math.clz32(mask & -mask)) * CHORD_STRIDE;
+            const x = emitter.x + range * dhx - hp.swingX - ch[o]!;
+            const y = emitter.y + range * dhy - ch[o + 1]!;
+            const z = emitter.z + range * dhz - ch[o + 2]!;
+            const vx = ch[o + 3]! - ch[o]!, vy = ch[o + 4]! - ch[o + 1]!, vz = ch[o + 5]! - ch[o + 2]!;
+            power = Math.max(power, cordBeamPower(
+              x * dhx + y * dhy + z * dhz, x * pxH + y * pyH + z * pzH, x * nrmH.x + y * nrmH.y + z * nrmH.z,
+              vx * dhx + vy * dhy + vz * dhz, vx * pxH + vy * pyH + vz * pzH, vx * nrmH.x + vy * nrmH.y + vz * nrmH.z,
+              2 * ch[o + 6]!, dr, range * dTheta, sliceHalfWidthCm(range) * lensSigmaRatio, rxK, hp.state.contraction,
+            ));
+          }
+          const scatter = TISSUE_PROPS[Tissue.Chordae]!.reflect;
+          const partial = power * scatter * scatter;
+          sigma = Math.sqrt(cord ? Math.max(sigma * sigma, partial) : sigma * sigma + partial);
         }
       }
       a.sigma = sigma;
@@ -2075,7 +2112,16 @@ export class ProceduralSliceRenderer implements RendererBackend {
         const diffuseFill = mitral ? w + mitralInsertionShare(s.mz) * (Math.sqrt(w) - w) : w;
         sigma *= diffuseFill;
         specular *= w;
-      } else if (tissue === Tissue.Chordae && (line || !s.thinCm)) {
+      } else if (line && tissue === Tissue.Chordae && s.thinCm) {
+        // A longitudinal chord crossing the pencil returns little energy.
+        // Use the physical section and the same angular law as the 2D beam.
+        const ne = s.nx * nrmH.x + s.ny * nrmH.y + s.nz * nrmH.z;
+        const nb = s.nx * dhx + s.ny * dhy + s.nz * dhz;
+        const fill = cordOccupancy(s.sdf, s.thinCm, ne, sliceHalfWidthCm(r) * lensSigmaRatio);
+        const gain = cordAngularGain(nb, s.thinCm, rxK);
+        sigma *= Math.sqrt(fill) * gain;
+        specular *= fill * gain;
+      } else if (tissue === Tissue.Chordae && !s.thinCm) {
         // a cord thinner than the slice reads by the fraction of the slice it fills, and takes no elevation average
         // either (decision 227); center elevation plane scales incoherent scatter by sqrt(w)
         const w = cordWeight(s.nx * nrmH.x + s.ny * nrmH.y + s.nz * nrmH.z, sliceHalfWidthCm(r));
@@ -2474,7 +2520,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
         // read 40 grey against 48-74 in CAMUS Good. A frame's line leaves it unscaled for the beam march, which applies
         // that loss with the beam's transmission (`clutterLoss`); an M-mode line applies it here with its own.
         if (line) {
-          cm *= clutterLoss(transmission, softTransmission, clutterWall) / transmission;
+          cm *= delayedWallSurvival(r, harm ? 1 : 0, fraction) *
+            clutterLoss(transmission, softTransmission, clutterWall) / transmission;
         } else {
           cm *= delayedWallSurvival(r, harm ? 1 : 0, fraction);
           wallReturn = chestWallReverbAt(ctx, li, si, r) * steer;
@@ -2572,7 +2619,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
           ? CHEST_WALL_ATTEN_DB * ctx.windowAttenuation
           : 0;
       const attenNp = ATTEN_NP_PER_DB * (props.attenuation + wallExtraDb) * fAtten * dr
-        + (line ? mineralAttenNp(mineralFill * dr, fAtten) : 0);
+        + (line ? mineralAttenNp((harm ? harmonicMineralFill(mineralFill) : mineralFill) * dr, fAtten) : 0);
       if (atten) atten[idx] = attenNp;
       if (cmmTr) {
         // CMM shares the classifier, not the M-mode line's harmonic quadrature or loss.

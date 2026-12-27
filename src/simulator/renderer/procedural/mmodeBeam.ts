@@ -1,7 +1,7 @@
 import { anchorsCached } from '@/simulator/anatomy/anchors';
 import { ctx as classifierScratch } from '@/simulator/anatomy/classify/context';
 import { rootCoordinates } from '@/simulator/anatomy/classify/root';
-import { classifyValves } from '@/simulator/anatomy/classify/valves';
+import { classifyValveSheets } from '@/simulator/anatomy/classify/valves';
 import { torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { makeSample, Structure, Tissue, TISSUE_PROPS, type TissueSample } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
@@ -28,7 +28,12 @@ function quadrature(radius: number, extent: number) {
 function aperture(lateral: number, elevation: number) {
   const l = quadrature(lateral, 2.5), e = quadrature(elevation, 1.5);
   return {
-    taps: l.flatMap(a => e.map(b => ({ u: a.x, v: b.x, w: a.weight * b.weight }))),
+    taps: l.flatMap(a => e.map(b => ({
+      u: a.x, v: b.x, w: a.weight * b.weight,
+      // A second apodization for the coherent return of a smooth sheet.
+      // The unresolved, diffusely scattering hinge retains the full aperture.
+      receive: Math.exp(-0.65 * (a.x * a.x + b.x * b.x)),
+    }))),
     dl: 2.5 / lateral, de: 1.5 / elevation,
   };
 }
@@ -53,7 +58,7 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
   const o = torsoToHeart(heart.frame, ctx.beam.origin);
   const ox = o.x - hp.swingX;
   const q = makeSample();
-  // rootCoordinates / classifyValves are precisely the thin-structure stage
+  // rootCoordinates / classifyValveSheets are precisely the thin-structure stage
   // of classifyChambers. Use separate scratch so no central answer is lost.
   const c = { ...classifierScratch, m: heart, A: anchorsCached(heart), hp, out: q };
   const k = wavenumberRadPerCm(f, harm);
@@ -90,14 +95,14 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
         const centre = (block + 0.5) * pitch * dr;
         const bx = ox + centre * axis[0]!, by = o.y + centre * axis[1]!, bz = o.z + centre * axis[2]!;
         occupiedBlock = false;
-        for (let i = -2; i <= 2 && !occupiedBlock; i++) {
+        for (let i = -2; i <= 2 && !occupiedBlock; i += 2) {
           for (let j = -1; j <= 1; j++) {
             const u = sigmaL * i, v = 1.4 * sigmaE * j;
             c.x = bx + u * axis[3]! + v * axis[6]!;
             c.y = by + u * axis[4]! + v * axis[7]!;
             c.z = bz + u * axis[5]! + v * axis[8]!;
             rootCoordinates(c);
-            const target = classifyValves(c);
+            const target = classifyValveSheets(c);
             if ((target && isThinTarget(q)) || q.thinCm) {
               occupiedBlock = true;
               break;
@@ -129,7 +134,7 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
         c.y = y + u * axis[4]! + v * axis[7]! + sag * axis[1]!;
         c.z = z + u * axis[5]! + v * axis[8]! + sag * axis[2]!;
         rootCoordinates(c);
-        if (!classifyValves(c) || !isThinTarget(q)) continue;
+        if (!classifyValveSheets(c) || !isThinTarget(q)) continue;
         hit = q;
       }
       const nb = hit.nx * axis[0]! + hit.ny * axis[1]! + hit.nz * axis[2]!;
@@ -140,10 +145,14 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
       const gap = mitral ? hit.sheetGap! : hit.sdf;
       const width = membraneSigma(ne, nb, dr, dl, de / Math.sqrt(12));
       const occupied = ring || !h ? 1 : membraneOccupancy(gap + h / 2, h, width);
-      const w = tap.w * occupied;
+      // A grazing TV sheet has little projected area in an apical beam.
+      // Suppress its off-axis pressure before coherent summation, keeping
+      // the actual occupied volume for the central residual and RMS gain.
+      const area = tap.w * occupied;
+      const w = hit.structure === Structure.TricuspidValve ? area * tap.receive * nb * nb : area;
       if (w <= 0) continue;
-      fill += w;
-      mineral += tap.w * hit.mineralFraction;
+      fill += area;
+      mineral += area * hit.mineralFraction;
       calcium += w * hit.extraReflect;
       // The mitral classifier carries an explicit sheet margin. Evaluate
       // its two-sided interface and the B-mode grazing law on that core.
@@ -156,11 +165,27 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
       // The two faces have opposite polarity. Their band-averaged
       // interference is already in faces. Co-phase the resolved return
       // at focus. Unresolved collagen has a material-locked random phase.
-      const laminar = mitral ? 0 : reflection * incidence * incidence * faces;
+      const aortic = hit.structure === Structure.AorticValve;
+      // A calcified cusp can be many pulse lengths thick. Reflect at its
+      // exposed boundary and at the collagen sheet inside the deposit,
+      // attenuating through the entire mineral column between them.
+      const plaque = aortic && hit.mineralFraction > 0;
+      const depth = plaque ? Math.min(-gap, Math.abs(gap + h / 2)) : 0;
+      const skin = plaque ? Math.exp(-0.5 * (depth / (0.034 * 2.5 / f)) ** 2) : 1;
+      // Microfacets broaden the angular response of a calcific surface.
+      // Their specular strength follows local mineral load rather than the
+      // bulk thickness (which would fill the whole volume with white).
+      const reflectance = aortic ? reflection * (1 + 12 * hit.extraReflect) : reflection;
+      const projected = aortic ? 0.24 + 0.76 * incidence * incidence : incidence * incidence;
+      const laminar = mitral ? 0 : reflectance * projected * faces * skin;
       const phase = (latticeNoise3(hit.mx * 3, hit.my * 3, hit.mz * 3, ctx.latB) - 0.5) * 2 * Math.PI;
       const projection = ring ? 1 : hit.structure === Structure.TricuspidValve ? incidence * incidence : Math.sqrt(incidence);
-      const diffuse = ac.sigma * projection;
-      coherent += w * (laminar + ac.spec * faces);
+      // Two uncorrelated cusp faces contribute power. Normalize the
+      // diffuse pressure by the occupied fraction relative to a uniform
+      // cell of this grid, limiting the contribution of vanishing tails.
+      const cuspRms = aortic && !plaque ? Math.sqrt(2 / Math.max(0.125, area * grid.taps.length)) : 1;
+      const diffuse = ac.sigma * projection * (0.13 + 0.87 * skin) * cuspRms;
+      coherent += w * (laminar + ac.spec * faces * skin);
       if (mitral) {
         mitralRe += w * diffuse * Math.cos(phase);
         mitralIm += w * diffuse * Math.sin(phase);

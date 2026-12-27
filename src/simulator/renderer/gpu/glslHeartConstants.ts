@@ -335,6 +335,7 @@ struct Sample {
   float thinCm;
   float sheetGap;
   vec3 sheetN;
+  int cordMask;
   bool isLaaWall;
   float transmural; // depth across the LV wall, 0 endocardium → 1 epicardium; −1 elsewhere (decision 144)
   MyoFrame myo;

@@ -83,6 +83,7 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
     set({
       probe: { ...i.probe },
       patient: { ...i.patient },
+      respirationSource: 'manual',
       settings: { ...settings, tgcDb: [...settings.tgcDb] },
       presetFrequency: null,
       presetDepthCm: null,
