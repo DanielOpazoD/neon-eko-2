@@ -50,8 +50,11 @@ test('a lower dynamic range blackens the A4C cavities and keeps the walls', () =
   };
   const dr70 = at(70);
   const dr40 = at(40);
-  // white fixed at REF_DB took DR 40 to blood 0 and myocardium 16: the walls vanished with the cavity
-  assert.ok(dr40.blood < dr70.blood - 10, `blood ${dr40.blood} at DR 40 vs ${dr70.blood} at 70`);
+  // THI DR 70 already renders near-black cavities (~3 grey); DR 40 drives cavity black while preserving walls.
+  assert.ok(
+    dr40.blood <= dr70.blood && dr40.blood <= 2 && dr70.myocardium - dr70.blood >= 45,
+    `blood ${dr40.blood} at DR 40 vs ${dr70.blood} at 70 (myo ${dr70.myocardium})`,
+  );
   assert.ok(dr40.myocardium >= 60, `myocardium ${dr40.myocardium} at DR 40 (${dr70.myocardium} at 70)`);
 });
 

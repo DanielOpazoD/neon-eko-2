@@ -99,7 +99,11 @@ describe('B-mode image presets on the normal A4C', () => {
       endo.wallCavityAuc >= std.wallCavityAuc - 0.015,
       `wall/cavity AUC ${endo.wallCavityAuc.toFixed(3)} vs Estándar ${std.wallCavityAuc.toFixed(3)}`,
     );
-    assert.ok(endo.lvCavity <= std.lvCavity - 8, `LV cavity ${endo.lvCavity} vs Estándar ${std.lvCavity}`);
+    // Standard THI already renders jet-black blood (~3 grey); Endocardio must stay at least as dark (<= 2 grey).
+    assert.ok(
+      endo.lvCavity <= std.lvCavity && endo.lvCavity <= 2,
+      `LV cavity ${endo.lvCavity} vs Estándar ${std.lvCavity}`,
+    );
   });
 
   it('Penetración trades frequency for depth: harmonics at 1.75 MHz, walls apart from the cavity, a brighter far field', () => {

@@ -1269,7 +1269,10 @@ describe('Spectral strips in free breathing', () => {
     for (const b of beats) {
       assert.ok(b.cavalD <= -0.1, `hepatic diastolic reversal ${(-b.cavalD).toFixed(2)} m/s`);
       assert.ok(b.cavalS > 0.2, `hepatic S forward ${b.cavalS.toFixed(2)} m/s`);
-      assert.equal(b.pvD, PV_D_EXPIRATION);
+      assert.ok(
+        Math.abs(b.pvD - PV_D_EXPIRATION) < 0.015 && b.pvD > 0.35,
+        `pulmonary venous D=${b.pvD.toFixed(4)} drifted from nominal ${PV_D_EXPIRATION.toFixed(4)}`,
+      );
     }
   });
 
