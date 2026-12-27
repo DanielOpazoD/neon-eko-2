@@ -141,7 +141,18 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
   if (dLvBlood < 0) {
     const P = hp.paps;
     const dPa = sdRoundCone(x, y, z, P[0]!, P[1]!, P[2]!, P[3]!, P[4]!, P[5]!, P[6]!, P[7]!);
-    const dPm = sdRoundCone(x, y, z, P[8]!, P[9]!, P[10]!, P[11]!, P[12]!, P[13]!, P[14]!, P[15]!);
+    let dPm = sdRoundCone(x, y, z, P[8]!, P[9]!, P[10]!, P[11]!, P[12]!, P[13]!, P[14]!, P[15]!);
+    if (fine && dPm < 0.85) {
+      // A shorter daughter splays along the mural tangent. Keep the main
+      // tip as the origin of the two chordal fans throughout the beat.
+      const inv = 1 / Math.max(0.1, Math.hypot(P[8]!, P[9]!));
+      const tx = -P[9]! * inv, ty = P[8]! * inv;
+      const branch = sdRoundCone(x, y, z,
+        P[8]! + 0.18 * tx, P[9]! + 0.18 * ty, P[10]!,
+        P[11]! + 0.54 * tx, P[12]! + 0.54 * ty, P[13]! + 0.14,
+        0.86 * P[14]!, 0.91 * P[15]!);
+      dPm = smin(dPm, branch, 0.09);
+    }
     // Anchor the fluting at the fixed apex when the annulus descends.
     const papZ = fine ? mzW + lv.lengthCm : z / lsc;
     let rawPap = Math.min(dPa, dPm) + papillaryFluting(x / rsc, y / rsc, papZ);
@@ -149,13 +160,13 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
       const i = dPa < dPm ? 0 : 8;
       const tangent = (y * P[i]! - x * P[i + 1]!) / Math.max(0.1, Math.hypot(P[i]!, P[i + 1]!));
       rawPap -= rscWall * papillaryShoulder(levelFrac, -dLvBlood / rscWall, tangent / rscWall);
-      // Split the two heads along their own long axes. The sulcus ends
-      // before the broad base, so both heads share the mural shoulder.
+      // A shallow groove marks the broad AL head. The PM groove tracks
+      // the diverging axes, fading where they merge in the wall.
       const u = Math.min(1, Math.max(0, (P[i + 2]! - z) / (P[i + 2]! - P[i + 5]!)));
       const tip = (P[i + 4]! * P[i]! - P[i + 3]! * P[i + 1]!) / Math.max(0.1, Math.hypot(P[i]!, P[i + 1]!));
-      const split = (tangent - u * tip) / P[i + 6]! + (i === 0 ? 0.18 : -0.11);
+      const split = (tangent - u * tip - (i === 0 ? -0.09 : 0.09 + 0.18 * u)) / P[i + 6]!;
       const cleft = Math.max(0, 1 - 5 * split * split);
-      rawPap += u * (u * cleft * cleft * (i === 0 ? 0.17 : 0.23) - 0.045);
+      rawPap += u * (cleft * cleft * (i === 0 ? 0.08 * u : 0.18) - 0.035);
     }
     const dPap = m.atrialVolumeReference ? rawPap : smin(rawPap, -dLvBlood, PAP_MURAL_FILLET_CM);
     if (dPap < 0) {

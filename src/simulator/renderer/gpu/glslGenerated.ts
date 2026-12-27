@@ -144,7 +144,7 @@ float septalShiftAt(float shiftCm, float az, float levelFrac) {
 float septalShoulder(float shift, float az) {
   if (shift <= 0.55) return 0.0;
   float c = max(0.0, -cos(az));
-  return 0.045 * smoothstep(0.55, 0.88, shift) * 6.75 * c * c * (1.0 - c);
+  return smoothstep(0.55, 0.94, shift) * c * c * (0.47 * (1.0 - c) - 0.036);
 }
 // src/simulator/anatomy/lvWall.ts: septalCrestFactor
 float septalCrestFactor(float az, float zRel) {
@@ -246,7 +246,7 @@ float lvWallKind(float code) {
 }
 // src/simulator/anatomy/classify/root.ts: rootBend
 float rootBend(float t) {
-  float u = max(0.0, min(1.0, (t - 1.4) / 0.6));
+  float u = max(0.0, min(1.0, (t - 1.33) / 0.67));
   return u * u * (3.0 - 2.0 * u);
 }
 // src/simulator/anatomy/classify/pericardium.ts: avGrooveBlend
@@ -429,6 +429,12 @@ float atrialShoulderOffset(float w, float h) {
   float u = clamp((h - 0.16) / 0.6, 0.0, 1.0);
   return 0.3 * t * e * e * u * u * (3.0 - 2.0 * u);
 }
+// src/simulator/anatomy/laGeometry.ts: laReservoirSpan
+float laReservoirSpan(float uy, float dilation) {
+  float u = (uy - 0.39 + 0.5 * dilation) / 0.65;
+  float span = max(0.0, 1.0 - u * u);
+  return (1.0 - dilation) * (span * span - 0.30 + 0.61 * dilation);
+}
 // src/simulator/anatomy/laGeometry.ts: laRoofShoulder
 float laRoofShoulder(float ux, float uy) {
   float r2 = ux * ux + 0.7 * uy * uy;
@@ -509,6 +515,11 @@ float rvOutflowScale(float contraction) {
 // src/simulator/anatomy/classify/rightVentricle.ts: rvotContractionScale
 float rvotContractionScale(float sEff, float factor) {
   return 1.0 - factor * max(0.0, min(1.2, sEff));
+}
+// src/simulator/renderer/acoustic/acoustics.ts: arterialWallGain
+float arterialWallGain(float incidence, float pulmonary) {
+  float t = smoothstep(0.0, 0.7, incidence);
+  return pulmonary > 0.5 ? 0.49 + 0.37 * t : 0.32 + 0.68 * t;
 }
 // src/simulator/renderer/acoustic/acoustics.ts: myoFibreGain
 float myoFibreGain(float beamDotFibre) {
@@ -889,21 +900,33 @@ float lvCrest(float angle, float axial, float invWidth) {
   float skirt = max(0.0, 1.0 - 0.16 * x * x);
   return v * v * (core * core - 0.4 * skirt * skirt);
 }
+// src/simulator/anatomy/lvShape.ts: apicalBundleWeight
+float apicalBundleWeight(float az) {
+  return smoothstep(-0.99, -0.93, cos(az));
+}
 // src/simulator/anatomy/lvWall.ts: lvTrabecularRelief
 float lvTrabecularRelief(
   float az, float mz, float levelFrac, float coarseCentered
 ) {
   if (levelFrac <= 0.45 || levelFrac >= 0.98) return 0.0;
+  float apical = smoothstep(2.0 / 3.0, 0.76, levelFrac) * apicalBundleWeight(az);
   float w = smoothstep(0.54, 0.70, levelFrac) * (1.0 - smoothstep(0.85, 0.98, levelFrac));
   float ridges =
-    0.23 * lvCrest(az + 0.09 - 0.14 * (mz + 3.4), (mz + 2.94) / 1.69, 3.9) +
+    0.23 * lvCrest(az + 0.09 - 0.14 * (mz + 3.4), (mz + 2.94) / 1.69, 3.2) +
     0.19 * lvCrest(az + 2.75 + 0.23 * (mz + 3.4), (mz + 3.19) / 1.37, 4.6) +
     0.36 * lvCrest(az - 0.11 + 0.25 * (mz + 1.2), (mz + 1.24) / 1.34, 3.3) +
     0.27 * lvCrest(az + 1.14 - 0.12 * (mz + 1.6), (mz + 1.63) / 1.57, 4.1) +
     0.22 * lvCrest(az - 1.20 - 0.29 * (mz + 1.9), (mz + 1.91) / 1.58, 3.65) -
     0.36 * lvCrest(az + 2.17 - 0.055 * (mz + 1.9), (mz + 1.9) / 1.3, 3.4) +
     0.13 * lvCrest(az - 2.52 + 0.18 * (mz + 1.7), (mz + 1.73) / 1.88, 3.15);
-  return w * (ridges + 0.105 * coarseCentered);
+  float forks =
+    0.25 * lvCrest(az - 0.30 - 0.30 * (mz + 3.4), (mz + 2.79) / 1.44, 5.1) +
+    0.24 * lvCrest(az + 1.76 - 0.24 * (mz + 3.3), (mz + 2.85) / 1.28, 4.9) +
+    0.29 * lvCrest(az + 1.76 + 0.31 * (mz + 3.3), (mz + 2.68) / 1.4, 5.3) +
+    0.23 * lvCrest(az + 0.20 + 0.55 * (mz + 1.4), (mz + 1.49) / 1.08, 5.8) +
+    0.27 * lvCrest(az - 1.07 - 0.51 * (mz + 1.0), (mz + 1.10) / 1.02, 4.8) +
+    0.24 * lvCrest(az - 3.07 - 0.43 * (mz + 1.8), (mz + 1.82) / 1.26, 5.2);
+  return w * ((1.0 + 0.12 * apical) * ridges + apical * forks + 0.105 * coarseCentered);
 }
 // src/simulator/anatomy/lvWall.ts: papillaryShoulder
 float papillaryShoulder(float level, float depth, float tangent) {
@@ -982,7 +1005,9 @@ float rvTrabecularDepth(float mz, float lengthCm, float az) {
   float w = x * x * (3.0 - 2.0 * x);
   float a = rvStrandPair(az - 0.196, f, 4.85, 15.0);
   float b = rvStrandPair(az - 0.13, f, -6.65, 21.0);
-  return w * (0.014 + 0.26 * a + 0.196 * b);
+  float fan = rvStrandPair(az + 0.91, f, -2.8, 11.0);
+  float apical = smoothstep(0.57, 0.69, f) * apicalBundleWeight(az);
+  return w * (0.014 + 0.26 * a + 0.196 * b + apical * (0.12 * a * b + 0.10 * fan - 0.08 * a - 0.06 * b));
 }
 // src/simulator/anatomy/rv.ts: rvTrabecularInset
 float rvTrabecularInset(float mz, float lengthCm, float az, float width, float e) {
@@ -1121,6 +1146,10 @@ float fossaDiffuseGain(float dy, float dz, float incidence) {
 // src/simulator/renderer/acoustic/acoustics.ts: pericardialProjectionGain
 float pericardialProjectionGain(float incidence) {
   return 0.62 + 0.38 * smoothstep(0.15, 0.94, incidence);
+}
+// src/simulator/renderer/acoustic/acoustics.ts: venousSleeveGain
+float venousSleeveGain(float mz) {
+  return 1.0 - 0.82 * smoothstep(2.65, 4.2, -mz);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: atrialDiffuseGain
 float atrialDiffuseGain(int structure, float incidence) {

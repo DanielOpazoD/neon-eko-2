@@ -227,9 +227,9 @@ export function buildViewTargets(): ViewTarget[] {
       window: 'parasternal',
       // The medial interspace retains the apical RV crescent while
       // the lateral edge of the plane reaches farther toward the LV apex.
-      planeRight: R(v3(0.866, 0.5, 0.28)),
+      planeRight: R(v3(0.866, 0.5, 0.31)),
       planeDown: R(v3(0.5, -0.866, 0)),
-      target: v3(0, 0, 7.8),
+      target: v3(0, 0, 7.82),
       // a fixed height left the dilated HFrEF ventricle cut 1.2 cm above its apical cavity landmark
       scalesWithLvLength: true,
       skin: { u: 2.2, v: -2.5 },
@@ -423,7 +423,7 @@ export function buildViewTargets(): ViewTarget[] {
       planeRight: R(v3(-0.09, 0.97, 0.21)), // screen right ⊥ beam, along the cava toward the RA (patient's head)
       planeDown: R(v3(0.43, 0.23, -0.87)), // screen down = the beam from the subxiphoid window to the cavo-atrial junction
       target: v3(-3.8, -1.7, 0.7), // cavo-atrial junction
-      skin: { u: 0.0, v: -9.5 },
+      skin: { u: -1.6, v: -9.7 },
       requiredLandmarks: [
         { landmarkId: 'ivc', weight: 1.5, required: true },
         { landmarkId: 'ra', weight: 1.0, required: true },

@@ -190,7 +190,12 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     if (structure == S_IAS)
       sigma *= fossaDiffuseGain(m.y - FOSSA_Y, m.z - FOSSA_Z - IAS_FOSSA_DESCENT_SHARE * ZANN, incidence);
   }
-  if (inHeart && vascular) {
+  if (inHeart && ((tissue == T_MYO && structure == S_PVEIN) || (vascular && structure == S_SVC))) {
+    float sleeve = venousSleeveGain(m.z);
+    sigma *= sleeve;
+    props.y *= sleeve;
+  }
+  if (vascular && (inHeart || structure == S_DESC_AO)) {
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
     float vesselInc = GREAT_VESSEL_GRAZING_FLOOR + (1.0 - GREAT_VESSEL_GRAZING_FLOOR) * incidence;
     if (structure == S_BCA || structure == S_LCCA || structure == S_LSA) {
@@ -202,7 +207,12 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     } else if (structure == S_IVC) {
       sigma *= 0.8 + 0.2 * vesselInc;
       props.y *= IVC_SPECULAR_SCALE;
-    } else if (structure == S_PA || structure == S_SVC) {
+    } else if (structure == S_DESC_AO) {
+      sigma *= arterialWallGain(incidence, 0.0);
+    } else if (structure == S_PA) {
+      sigma *= GREAT_VESSEL_DIFFUSE_SCALE * arterialWallGain(incidence, 1.0);
+      props.y *= GREAT_VESSEL_SPECULAR_SCALE;
+    } else if (structure == S_SVC) {
       sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
       props.y *= GREAT_VESSEL_SPECULAR_SCALE;
     }
@@ -269,6 +279,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       vec3 fm = vec3(m.x * FASCIA_LAT_SCALE, m.y * FASCIA_LAT_SCALE, m.z * FASCIA_DEPTH_SCALE);
       float fascia = lat(fm * FAT_FASCIA_FREQ + FAT_FASCIA_OFFSET, 0);
       if (structure == S_SUP_MEDIAST) diffuseExtraDb += (patchValue - 0.5) * 5.0 - 2.0;
+      if (structure == S_NONE && tissue == T_FAT) diffuseExtraDb += CRURAL_DIFFUSE_DB;
       float fasciaScale = structure == S_SUP_MEDIAST ? SUP_MEDIAST_FASCIA_SCALE : 1.0;
       diffuseExtraDb += (fascia - 0.5) * fasciaScale * (tissue == T_FAT ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
     }
@@ -465,6 +476,15 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
 
 const GLSL_BOUNDARY_WEIGHT = /* glsl */ `
 // Matches lungBoundaryEchoWeight on the CPU. Only the coherent echo uses it.
+// src/simulator/renderer/acoustic/pleuralBoundary.ts: retrocardiacEchoWeight
+float retrocardiacEchoWeight(float x, float y, float z) {
+  float posterior = smoothstep(8.0, 10.0, -z) * (1.0 - smoothstep(2.5, 4.2, y));
+  float veins = smoothstep(-2.0, -0.5, y) * (1.0 - smoothstep(1.25, 1.65, abs(x + 2.35)));
+  float flank = smoothstep(0.85, 1.15, abs(x - DESC_AORTA_X)) *
+    (1.0 - smoothstep(1.36, 1.68, abs(x - DESC_AORTA_X)));
+  float pad = smoothstep(-3.2, -1.9, y) * flank * (1.0 - smoothstep(0.04, 0.48, abs(z - DESC_AORTA_Z)));
+  return 1.0 - 0.90 * posterior * max(veins, pad);
+}
 float aorticCuffEchoWeight(vec3 p) {
   float height = p.y - TH_DA_TOP;
   float rear = DESC_AORTA_Z + TH_COL_SHIFT - p.z;
@@ -507,6 +527,7 @@ float anteriorCorridorEchoWeight(vec3 p) {
 }
 float lungBoundaryEchoWeight(vec3 p, float recess) {
   float cuffEcho = min(min(aorticCuffEchoWeight(p), superiorMediastinumEchoWeight(p)), anteriorCorridorEchoWeight(p));
+  cuffEcho = min(cuffEcho, retrocardiacEchoWeight(p.x, p.y, p.z - TH_COL_SHIFT));
   float rightGap = rightLungBorderX() - p.x;
   float notchClearance = min(leftLungBorderX(p.y) - p.x, -rightGap);
   float behindWall = rightGap > 0.0 && rightGap < ${RIGHT_PLEURAL_SUPPORT.lateralEndCm[1]} ?
@@ -634,7 +655,8 @@ ${GLSL_PASS_A_ECHO}
   float lungFlag = s.tissue == T_LUNG ? 1.0 : 0.0;
   // two-way amplitude loss integrated over the sample's length for every tissue, bone and habitus chest-wall excess included
   float wallExtraDb = (!inHeart && (s.tissue == T_FAT || s.tissue == T_MUSCLE)) ? CHEST_WALL_ATTEN_DB * WINDOW_ATTEN : 0.0;
-  float attenNp = ATTEN_NP_PER_DB * (props.z + wallExtraDb) * F_ATTEN * dr;
+  float loss = s.structure == S_STERNUM && s.tissue == T_CART ? STERNOCOSTAL_ATTEN_DB : props.z + wallExtraDb;
+  float attenNp = ATTEN_NP_PER_DB * loss * F_ATTEN * dr;
   float mineralFill = s.mineralFraction;
   float txFill = s.mineralFraction;
   if (ELEV_N > 1.0 && (AV_CALC > 0.0 || MV_CALC > 0.0)) {
@@ -1363,7 +1385,8 @@ void main() {
     // A.y is the B-mode loss in half precision. Integrate the fundamental directly
     // from the classifier, so THI cannot affect T11 through rounding or the floor.
     float extraDb = a.w <= 1.0 && (tCur == T_FAT || tCur == T_MUSCLE) ? CHEST_WALL_ATTEN_DB * WINDOW_ATTEN : 0.0;
-    float txNp = ATTEN_NP_PER_DB * (uTissue[tCur].z + extraDb) * F_DOPPLER * dr;
+    float txLoss = structure == S_STERNUM && tCur == T_CART ? STERNOCOSTAL_ATTEN_DB : uTissue[tCur].z + extraDb;
+    float txNp = ATTEN_NP_PER_DB * txLoss * F_DOPPLER * dr;
     txPencil = max(TRANSMISSION_FLOOR, txPencil * exp(-(txNp + refStep)));
     txMineralCm += 2.0 * (ceil(a.w) - a.w) * dr;
     pencil *= exp(-(a.y + refStep));

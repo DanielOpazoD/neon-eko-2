@@ -21,6 +21,7 @@
  * and the open leaflets swung out of the four-chamber plane.
  */
 
+import { lerp, smoothstep } from '@/core/vec3';
 import { fitOpenRotation, OPEN_WALL_GAP_CM, openProfile } from './openLeafletFit';
 
 export interface MitralParams {
@@ -28,6 +29,8 @@ export interface MitralParams {
   posteriorLeafletLengthCm: number;
   maxOpeningDeg: number;
   thickeningCm: number;
+  calcification?: number;
+  calcificationPattern?: 'distal' | 'degenerative-basal';
   samSeverity: number;
   prolapse: number;
 }
@@ -72,6 +75,8 @@ export interface MitralValve {
   lift: number;
   thickness: number;
   open: number;
+  /** Fraction of slack taken up between the commissures during filling. */
+  fanTension: number;
   /** Extra axial travel of a mobile leaflet swinging through partial opening. */
   axialArc: number;
   /** Apical tether (cm) as a mobile apparatus follows the filling ventricle. */
@@ -503,6 +508,11 @@ export function buildMitralValve(
   // At coaptation the jet must not suppress systolic chordal traction.
   const preload = Math.min(1, Math.max(0, contraction / 0.42));
   const mobility = Math.min(1, Math.max(0, (p.maxOpeningDeg - 55) / 15));
+  // As the posterior annular deposit reaches the leaflet midplane,
+  // the hinge loses the extra lateral spread of a mobile fan.
+  const shell = p.calcificationPattern === 'degenerative-basal'
+    ? mitralAnnulusMacThickCm(p.calcification ?? 0, 1, 1, 0) : 0;
+  const fixed = shell > 0 ? smoothstep(0, 0.5 * p.thickeningCm, shell) : 0;
   const tension = 0.218 * (1 - preload * preload * (3 - 2 * preload));
   const exposed = 1 - (1 - excursion) ** 2;
   const mobileShare = 1 - Math.min(1, 2 * p.prolapse + Math.min(1, 2 * ar) * exposed);
@@ -570,6 +580,9 @@ export function buildMitralValve(
     lift,
     thickness: p.thickeningCm,
     open: excursion,
+    // A tethered apparatus can reach its own peak excursion without
+    // unfolding the lateral scallops as far as a freely mobile valve.
+    fanTension: registeredProfile ? 0 : (1 - fixed) * mobility * smoothstep(0.55, 0.88, excursion),
     axialArc,
     preloadCm,
     overhang,
@@ -673,6 +686,18 @@ function openCoordinate(L: MitralLeaflet, i: number, tipFraction: number): numbe
   return base + tipFraction * (L.openProf[i]! - base);
 }
 
+/** P1 and P3 unfold with P2 under load. Retain the two indentations at
+ * the free margin, but don't cut through the entire posterior sheet.
+ * These same lengths constrain the wall fit, chordal attachments and GLSL. */
+function openFibreScale(q: number, tension: number): number {
+  const slack = 0.55 + 0.45 * Math.sqrt(Math.max(0, 1 - q * q));
+  return lerp(slack, 1.02, tension * smoothstep(0.2, 0.48, Math.abs(q)));
+}
+
+function openPosteriorTip(q: number, tension: number): number {
+  return lerp(posteriorTipFraction(q), 1, tension * 0.82);
+}
+
 /** Current control polygon in the fibre plane, shared by ray queries, normals and chordal insertions. */
 function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: number, f: number): void {
   const sam = leaflet !== 0 ? 0 : mv.registeredProfile ? mv.samBlend : Math.min(1, mv.samBlend);
@@ -680,8 +705,8 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
   const reach = sampleBins(L.reach, f);
   const tent = sampleBins(L.tent, f);
   const tipOpenness = mitralSegOpenness(open, sam, q, 2);
-  const openScale = 0.55 + 0.45 * Math.sqrt(Math.max(0, 1 - q * q));
-  const tipFraction = leaflet === 1 ? posteriorTipFraction(q) : 1;
+  const openScale = openFibreScale(q, leaflet === 1 ? mv.fanTension : 0);
+  const tipFraction = leaflet === 1 ? openPosteriorTip(q, mv.fanTension) : 1;
   let rot = tipOpenness > 0 ? sampleBins(L.openRot, f) : 0;
   // Swing through the ventricle as drag builds. At full extension A2
   // follows the fitted septum, while chordal restraint holds its shoulders
@@ -842,7 +867,9 @@ function leafletDistance(
   mitralHit.d = d;
   mitralHit.frac = pos / 3;
   mitralHit.leaflet = leaflet;
-  mitralHit.w = w;
+  // Once taut, the two shoulders form one sheet. Applying free-edge
+  // feathering on both sides would cut a notch at their shared seam.
+  mitralHit.w = lerp(w, 1, mv.fanTension);
   mitralHit.q = q;
   mitralHit.nx = -p.dz * ix;
   mitralHit.ny = -p.dz * iy;
@@ -1176,6 +1203,43 @@ export function mitralInflowSdf(x: number, y: number, z: number, mv: MitralValve
 /** Open profile of the fibre being fitted, scaled to its length. */
 const fibreProf = new Float64Array(6);
 
+/** The taut fan follows an elliptical envelope in annular coordinates (u,v).
+ * Intersect each ray from its focus with the far side of the ellipse. The
+ * radial travel to that point at mid-belly depth gives the rotation about
+ * the hinge. A2 retains its longitudinal swing and the outer fibres turn
+ * back toward the shared commissural insertion. The resulting angles go
+ * directly to the GPU in the two MVL_*_TAB openRot columns. */
+function tetheredRotation(
+  mv: MitralValve, L: MitralLeaflet, q: number, du: number, dv: number,
+  hinge: number, free: number, clearance: number, mobile: boolean,
+): number {
+  if (mv.registeredProfile || (mobile && !mv.fanTension)) return free;
+  const anterior = L === mv.anterior;
+  const fan = Math.abs(q);
+  if (!mobile) {
+    // A fused valve never reaches the unloaded, fully open profile used
+    // by the wall scan. Couple the shoulders to the restricted opening
+    // so the AML cannot fold through P3 as the annulus returns.
+    // Preserve the central A2/P2 trajectories. Only the flanks of P2
+    // and the outer anterior arc are coupled to their fused shoulders.
+    // Take up the commissural slack after the centre begins to open.
+    const load = smoothstep(0.35, 0.65, mv.open);
+    if (anterior) return lerp(free, 0.04 + 0.34 * q * q, load * smoothstep(0.55, 0.80, fan));
+    const flank = free + 0.08 * load * smoothstep(0.10, 0.30, fan);
+    return lerp(flank, Math.min(free, 0.9), load * smoothstep(0.25, 0.57, fan));
+  }
+  const width = 1.25 * mv.R, height = 0.75 * mv.R;
+  const offset = L.focusV - 0.295 * mv.R;
+  const a = (du / width) ** 2 + (dv / height) ** 2;
+  const b = offset * dv / (height * height);
+  const c = (offset / height) ** 2 - 1;
+  const radius = (Math.sqrt(Math.max(0, b * b - a * c)) - b) / a;
+  const angle = (anterior ? 0.70 : 0.79) + Math.atan2(hinge - radius, anterior ? 1.32 : 0.91);
+  const belly = lerp(free, angle, smoothstep(0.10, 0.60, fan));
+  const target = lerp(belly, anterior ? 0.74 : 0.88, smoothstep(0.84, 0.99, fan));
+  return lerp(free, Math.max(clearance, target), mv.fanTension);
+}
+
 /**
  * Turn each open fibre inward at least enough to keep it inside the ventricle with a gap (`fitOpenRotation`): the open
  * profiles are the same angles for every fibre, and without this the posterior leaflet opened through the posterior wall
@@ -1218,12 +1282,16 @@ export function fitOpenLeaflets(
       // inward (toward the focus) in the heart frame
       const ix = -(mv.ux * dv - mv.uy * du),
         iy = -(mv.uy * dv + mv.ux * du);
-      const openScale = 0.55 + 0.45 * Math.sqrt(Math.max(0, 1 - q * q));
-      const tipFraction = L === mv.posterior ? posteriorTipFraction(q) : 1;
+      const openScale = openFibreScale(q, L === mv.posterior ? mv.fanTension : 0);
+      const tipFraction = L === mv.posterior ? openPosteriorTip(q, mv.fanTension) : 1;
       for (let i = 0; i < 6; i++) fibreProf[i] = openCoordinate(L, i, tipFraction) * openScale;
-      const contact = release * samShare(q);
+      // Allow the commissures to spread toward the wall, retaining at
+      // least 1.3 mm of blood at full opening. SAM has its own contact law.
+      const spread = 0.12 * mv.fanTension * smoothstep(0.2, 0.60, Math.abs(q));
+      const contact = release * samShare(q) + spread;
       const clearance = fitOpenRotation(fibreProf, (a, z) => cavity(hx + ix * a, hy + iy * a, hz + z) - contact);
-      L.openRot[k] = clearance + restraint * (1 - q * q) * (1 + 0.23 * q);
+      const free = clearance + restraint * (1 - q * q) * (1 + 0.23 * q);
+      L.openRot[k] = tetheredRotation(mv, L, q, du, dv, hs, free, clearance, mobile);
     }
     // neighbouring fibres of one sheet cannot turn independently: smooth across the fan
     const tmp = Float64Array.from(L.openRot);

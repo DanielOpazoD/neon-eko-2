@@ -17,6 +17,7 @@ import {
   laBaseSdf,
   atrialShoulderOffset,
   laRoofShoulder,
+  laReservoirSpan,
   laLateralWallSdf,
   LA_LATERAL_WALL_HOLD,
   LA_LATERAL_WALL_HALF_AP_CM,
@@ -245,7 +246,11 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // The reservoir expands radially. Limit simultaneous cranial expansion
   // while the lateral attachment is still taut and beside a large sinus.
   const roofTether = 1.2 * dilation * (1 - dilation) + 0.4 * Math.max(0, A.sinusR - 1.7);
+  const span = laReservoirSpan((y - la.y) / lr.y, dilation);
+  // A dilated reservoir accommodates filling by widening. Limit the
+  // additional longitudinal pull on the body around the mitral inflow.
   const lift = shape * (
+    0.20 * (1 - dilation) * span +
     0.06 * empty + overload * (0.33 - 0.10 * empty) - 0.15 * dilation - roofTether * hp.state.contraction
   );
   const zTop = la.z - lr.z - lift;
@@ -281,7 +286,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     fo,
     m.atrialVolumeReference ? IAS_FOSSA_REF_CM : IAS_FOSSA_CM,
     m.atrialVolumeReference ? IAS_MUSCULAR_CM : IAS_MUSCULAR_ANALYTIC_CM,
-  ) + 0.10 * recoil * roll * roll * (3 - 2 * roll);
+  ) + (0.04 + 0.06 * dilation) * recoil * roll * roll * (3 - 2 * roll);
   const xFace = xIas + IAS_LEFT_FACE_CM;
   // LA: ellipsoid flattened against the septum (medial clip), against the oesophagus / descending aorta
   // (posterior clip) and under the pulmonary bifurcation (roof clip)
@@ -301,7 +306,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // Let the compressed roof round into its shoulders, giving back height near the centre.
   // The body and its posterior extension must share this roof to avoid a second edge at their join.
   const roofTop = zTop + 0.10 * rzL * compression * (arch - 0.17);
-  const roofBlend = 0.38 * (0.12 + 0.88 * domeFreedom);
+  const roofBlend = (0.38 + 0.055 * (1.0 - dilation) * shape) * (0.12 + 0.88 * domeFreedom);
   const rootOuter = c.rootRr - c.rootR - AORTIC_ROOT_WALL_CM;
   const boL = bo + (1 - bo) * laRootHold(c.rootT, rootOuter, x - (A.iasX + IAS_LEFT_FACE_CM));
   const dFreeLa = leftAtrialFreeSdf(x, y, z, la.x, la.y, czL, lr.x * boL, lr.y * boL, rzL, roofTop);
@@ -519,7 +524,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
       mvA.cx + mvA.R + LA_LATERAL_HINGE_CM * shelfRise +
         shoulderShare * domeFreedom * atrialShoulderOffset(wLatLa, hLatLa),
       mvA.cy + LA_LATERAL_WALL_AHEAD_CM,
-      LA_LATERAL_WALL_HOLD,
+      LA_LATERAL_WALL_HOLD + 0.09 * shape * span,
       LA_LATERAL_WALL_TOP,
       LA_LATERAL_WALL_FRONT_CM +
         (m.atrialVolumeReference ? 0 : LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom),
@@ -540,7 +545,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   if (antNeed > 0.05) {
     const antBo = Math.min(1.06, Math.max(0.45, bo));
     const antCx = mvA.cx + mvA.R + 0.34;
-    const antRx = (Math.min(0.46, Math.max(0.42, 0.23 * lr.x)) + 0.34 * antNeed * shape) * antBo;
+    const antRx = (Math.min(0.46, Math.max(0.42, 0.23 * lr.x)) + 0.38 * antNeed * shape) * antBo;
     const antBackY = Math.min(
       la.y + lr.y * Math.min(1, bo) + 0.12,
       Math.min(la.y + lr.y - 0.05, A.avCenter.y - 0.65),
@@ -549,7 +554,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     const antRy = Math.min(0.54, 0.5 * antSpanY) * antBo;
     const antCy = antBackY + antRy;
     const antCz = czL + 0.12 * rzL;
-    const antRz = Math.min(0.84, 0.45 * rzL) + 0.45 * antNeed * shape;
+    const antRz = Math.min(0.84, 0.45 * rzL) + 0.48 * antNeed * shape;
     dAntLa = smax(
       sdEllipsoid(x, y, z, antCx, antCy, antCz, antRx, antRy, antRz),
       Math.max(z - (c.zHinge - 0.45), czL - (0.26 + 0.30 * antNeed * shape) * rzL - z),
@@ -584,7 +589,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dBodyCorner = cornerK > 0 ? smin(dBodyPost, dCorner, cornerK) : Math.min(dBodyPost, dCorner);
   const dLaPreRoof = Math.min(dBodyCorner, dFossaLa, dFlat);
   const dLaRoof = smax(dLaPreRoof, dome, roofBlend);
-  const postClipK = m.atrialVolumeReference || effAnalytic ? 0 : 0.06;
+  const postClipK = m.atrialVolumeReference || effAnalytic ? 0 : 0.11 - 0.05 * dilation;
   const dLaClip = postClipK > 0 ? smax(dLaRoof, tPost, postClipK) : Math.max(dLaRoof, tPost);
   const dLaBodyBase = Math.max(dLaClip, frontClear, faceKeep);
   const dAntLaClear = antNeed > 0.05 ? Math.max(dAntLa, frontClear, faceKeep) : 1e3;
@@ -1232,7 +1237,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
         iny = slope * ((y - A.fossaY) / 0.36);
         inz = slope * ((z - A.fossaZ - IAS_FOSSA_DESCENT_SHARE * zAnn) / 0.49);
       }
-      if (side < 0 && recoil > 0) inz += recoil * roll * (1 - roll);
+      if (side < 0 && recoil > 0) inz += (0.4 + 0.6 * dilation) * recoil * roll * (1 - roll);
       setSample(
         out,
         Tissue.Myocardium,

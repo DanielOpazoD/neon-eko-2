@@ -3,6 +3,7 @@ import {
   STERNUM_DEPTH_FRACTION,
   STERNUM_HALF_WIDTH_CM,
   STERNUM_THICKNESS_CM,
+  STERNOCOSTAL_RIM_CM,
   ANTERIOR_CORRIDOR_CM,
   ANTERIOR_CORRIDOR_BLEND_CM,
   ANTERIOR_CORRIDOR_FAT_BOOST_CM,
@@ -110,6 +111,13 @@ float leftPosteriorPleuralRecess(vec3 pH) {
     * smoothstep(0.0, ${f(PLEURAL_RECESS_VENTRICULAR_FRACTION)}, axial)
     * (1.0 - smoothstep(${f(PLEURAL_RECESS_APEX_START)}, ${f(PLEURAL_RECESS_APEX_END)}, axial));
 }
+// src/simulator/anatomy/thoraxModel.ts: cruralSupport
+float cruralSupport(float x, float y, float z) {
+  float u = (x + 3.3) / 3.2;
+  float v = (y + 7.5) / 5.2;
+  float w = (z + 14.3) / 5.6;
+  return 1.0 - u*u - v*v - w*w;
+}
 bool isUnderHeart(float x, float y, float z, float recess, float medialMargin, float insideDepth) {
   if (recess >= ${f(PLEURAL_RECESS_DIAPHRAGM_CUTOFF)}) return false;
   float dome = liverDomeY(x, z);
@@ -173,7 +181,12 @@ bool classifyThorax(vec3 p, vec3 pH, out Sample s, float heartDist, float recess
   if (depth < 0.0) { s.tissue = T_NONE; s.structure = S_NONE; s.sdf = -depth; return false; }
   if (depth < SKIN_CM) { s.tissue = T_SKIN; s.structure = S_CHEST; s.sdf = -min(depth, SKIN_CM - depth); return true; }
   float T = TH_CHESTWALL;
-  if (abs(x) < ${f(STERNUM_HALF_WIDTH_CM)} && y > -5.0 && y < 9.5 && depth > T * ${f(STERNUM_DEPTH_FRACTION)} && depth < T * ${f(STERNUM_DEPTH_FRACTION)} + ${f(STERNUM_THICKNESS_CM)}) { s.tissue = T_BONE; s.structure = S_STERNUM; s.sdf = -0.3; return true; }
+  float sternalDepth = (depth - T * ${f(STERNUM_DEPTH_FRACTION)}) / ${f(STERNUM_THICKNESS_CM)};
+  if (abs(x) < ${f(STERNUM_HALF_WIDTH_CM)} &&
+      y > -5.0 && y < 9.5 && sternalDepth > 0.0 && sternalDepth < 1.0) {
+    s.tissue = abs(x) > ${f(STERNUM_HALF_WIDTH_CM - STERNOCOSTAL_RIM_CM)} ? T_CART : T_BONE;
+    s.structure = S_STERNUM; s.sdf = -0.3; return true;
+  }
   if (abs(x) >= 1.6 && abs(x) < TH_AW * 0.95) {
     float kf = (TH_RIB2Y + TH_RIBSLOPE * abs(x) - y) / ribSpacingAt(x) + 2.0;
     float k = floor(kf + 0.5);
@@ -294,14 +307,18 @@ bool classifyThorax(vec3 p, vec3 pH, out Sample s, float heartDist, float recess
     float ex = (x - ESOPHAGUS_X) / ESOPHAGUS_RX, ez = (z - ESOPHAGUS_Z - TH_COL_SHIFT) / ESOPHAGUS_RZ;
     float e = sqrt(ex * ex + ez * ez);
     if (e < 1.0) {
-      bool mucosa = e < ESOPHAGUS_MUCOSA;
-      s.tissue = mucosa ? T_FIBROUS : T_MUSCLE; s.structure = S_ESOPH;
-      s.sdf = (mucosa ? max(e - ESOPHAGUS_MUCOSA, -e) : max(e - 1.0, ESOPHAGUS_MUCOSA - e)) * ESOPHAGUS_RZ;
+      s.tissue = T_MUSCLE; s.structure = S_ESOPH;
+      s.sdf = (e - 1.0) * ESOPHAGUS_RZ;
       vec2 gr = vec2(ex / ESOPHAGUS_RX, ez / ESOPHAGUS_RZ);
       float gl = length(gr);
       s.n = gl > 0.0 ? vec3(gr.x / gl, 0.0, gr.y / gl) : vec3(0.0, 0.0, 1.0);
       return true;
     }
+  }
+  if (x < 0.0 && y < -2.0 && z - TH_COL_SHIFT < -8.0 &&
+      cruralSupport(x, y - TH_DIAPH_DY, z - TH_COL_SHIFT) > 0.0) {
+    s.tissue = T_FAT; s.structure = S_NONE; s.sdf = -1.0; s.m.y = y - TH_DIAPH_DY;
+    return true;
   }
   float medialMargin = min(leftLungBorderX(y) - x, x - rightLungBorderX() + rightPleuralTurn(y, depth - T));
   float anteriorCorridor = x < 0.5 && y > 3.8 && heartDist > 1.0 ? 0.4 : ANTERIOR_CORRIDOR_CM;

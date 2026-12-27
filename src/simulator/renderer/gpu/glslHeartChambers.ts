@@ -10,7 +10,7 @@ import {
 } from '@/simulator/anatomy/aorticExtension';
 import { VASCULAR_JOIN_EPS_CM } from '@/simulator/anatomy/vascularTube';
 import { ROOT_TUBE_END_T } from '@/simulator/anatomy/classify/root';
-import { PA_WALL_CM } from '@/simulator/anatomy/greatVessels';
+import { PA_BIFURCATION_BLEND_CM, PA_WALL_CM, RPA_DISTAL_SCALE } from '@/simulator/anatomy/greatVessels';
 import { SCAR_WALL_THIN_FRAC, WALL_MODULATION_GAIN } from '@/simulator/anatomy/lvWall';
 import { WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '@/simulator/anatomy/lvGeometry';
 import { MYO_COS_SERIES, MYO_SINC_SERIES } from '@/simulator/anatomy/myoFrame';
@@ -141,7 +141,9 @@ float lvReferenceSlope(float zeta) {
 float lvApicalTaper(float az, float level, float radialScale) {
   float u = (level - 0.76) / 0.23;
   float w = max(0.0, 1.0 - u * u);
-  return radialScale * w * w * (0.20 * u - 0.038 * cos(az + 0.57));
+  float apical = apicalBundleWeight(az);
+  float lateral = cos(az - 0.42);
+  return radialScale * w * w * ((0.20 + 0.22 * apical * lateral * lateral) * u - 0.038 * cos(az + 0.57));
 }
 // src/simulator/anatomy/lvShape.ts: lvProfileGExact
 float lvProfileG(float zeta) {
@@ -515,6 +517,8 @@ bool classifyAorticExtension(vec3 p, inout Sample s) {
   return true;
 }
 const float PA_WALL_CM = ${PA_WALL_CM.toFixed(8)};
+const float RPA_DISTAL_SCALE = ${RPA_DISTAL_SCALE.toFixed(8)};
+const float PA_BIFURCATION_BLEND_CM = ${PA_BIFURCATION_BLEND_CM.toFixed(8)};
 /** Signed distance to the lumen of the pulmonary trunk and its branches (greatVessels.ts pulmonaryTrunkDistance). */
 // src/simulator/anatomy/greatVessels.ts: pulmonaryTrunkDistance
 float pulmonaryTrunkDist(vec3 p) {
@@ -522,9 +526,9 @@ float pulmonaryTrunkDist(vec3 p) {
   vec3 paStj = vec3(PA_SX, PA_SY, PA_SZ + PV_Z);
   vec3 paEnd = vec3(PA_EX, PA_EY, PA_EZ);
   float dPa = min(sdRoundCone(p, rvotB, paStj, PA_ROOT_R, PA_R), sdCapsule(p, paStj, paEnd, PA_R));
-  float dRpa = sdCapsule(p, paEnd, vec3(RPA_EX, RPA_EY, RPA_EZ), RPA_R);
+  float dRpa = sdRoundCone(p, paEnd, vec3(RPA_EX, RPA_EY, RPA_EZ), RPA_R, RPA_R * RPA_DISTAL_SCALE);
   float dLpa = sdCapsule(p, paEnd, vec3(LPA_EX, LPA_EY, LPA_EZ), LPA_R);
-  return min(dPa, min(dRpa, dLpa));
+  return smin(dPa, min(dRpa, dLpa), PA_BIFURCATION_BLEND_CM);
 }
 /** Distance beyond the epicardium of the pulmonary trunk (greatVessels.ts pulmonaryTrunkEpiDistance). */
 // src/simulator/anatomy/greatVessels.ts: pulmonaryTrunkEpiDistance

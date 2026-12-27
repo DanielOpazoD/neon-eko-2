@@ -1,3 +1,5 @@
+import { smoothstep } from '@/core/vec3';
+
 /**
  * Left-ventricular cavity shape: a bullet-shaped profile of revolution (elliptical cross-section)
  * instead of the former clipped ellipsoid. The dimensionless profile g(ζ) gives the cavity radius
@@ -156,13 +158,22 @@ export function ellipseFactor(ratio: number, az: number): number {
   return 1 / Math.sqrt(c * c + s * s);
 }
 
-/** A broad shoulder feeding a narrower cone. The odd lobe transfers
- * radius along the long axis without changing the annulus, maximal diameter
- * or apex. Its small first angular moment displaces the apical centre. */
+/** The septomarginal insertion already has a ridge on each side of the
+ * septum. Blend the extra apical bundles into those ridges over 8–22°
+ * from the septal meridian, in the resting material frame. */
+export function apicalBundleWeight(az: number): number {
+  return smoothstep(-0.99, -0.93, Math.cos(az));
+}
+
+/** A broad shoulder feeding a narrower cone. Preserve the annulus,
+ * maximal diameter and apex. */
 export function lvApicalTaper(az: number, level: number, radialScale: number): number {
   const u = (level - 0.76) / 0.23;
   const w = Math.max(0, 1 - u * u);
-  return radialScale * w * w * (0.20 * u - 0.038 * Math.cos(az + 0.57));
+  // Preserve the balance of the shoulder and cone on each meridian.
+  const apical = apicalBundleWeight(az);
+  const lateral = Math.cos(az - 0.42);
+  return radialScale * w * w * ((0.20 + 0.22 * apical * lateral * lateral) * u - 0.038 * Math.cos(az + 0.57));
 }
 
 /** Per-frame polar table of the cavity surface. */

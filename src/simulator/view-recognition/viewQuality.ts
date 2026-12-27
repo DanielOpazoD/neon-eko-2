@@ -37,7 +37,7 @@ import {
   type ImagingModality,
   type PolarFrame,
 } from '@/simulator/renderer/types';
-import { makeSample, Structure, Tissue, TISSUE_PROPS, type TissueSample } from '@/simulator/anatomy/tissue';
+import { makeSample, Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { CAMUS_GOOD } from '@/clinical/reference-values/camusImageStats';
 import {
@@ -45,6 +45,7 @@ import {
   attenuationFrequencyMHz,
   mineralAttenNp,
   CHEST_WALL_ATTEN_DB,
+  pathAttenuationDb,
   contactCoupling,
   refractionEdgeLossNp,
   REFRACT_COMP_SUPPRESS,
@@ -1476,13 +1477,9 @@ export function litAtDefaultSector(
           tisGrid.fill(Tissue.Lung, idx, base + nSteps);
           break;
         }
-        const props = TISSUE_PROPS[tis]!;
-        const wallExtraDb =
-          kind !== 2 && (tis === Tissue.Fat || tis === Tissue.Muscle)
-            ? CHEST_WALL_ATTEN_DB * windowAttenuation
-            : 0;
+        const loss = pathAttenuationDb(tis, q.structure, kind === 2, windowAttenuation);
         attenGrid[idx] =
-          ATTEN_NP_PER_DB * (props.attenuation + wallExtraDb) * fAtten * dr +
+          ATTEN_NP_PER_DB * loss * fAtten * dr +
           mineralAttenNp(q.mineralFraction * dr, fAtten);
       }
     }

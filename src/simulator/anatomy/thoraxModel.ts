@@ -279,6 +279,16 @@ export function leftPosteriorPleuralRecess(hx: number, hy: number, hz: number, l
     (1 - smoothstep(PLEURAL_RECESS_APEX_START, PLEURAL_RECESS_APEX_END, axial));
 }
 
+/** Crural soft tissue continuing behind the hepatic dome at the caval hiatus.
+ * Elliptic support in torso cm, tapering laterally into the pleural recess.
+ * The liver, diaphragm sheet, venous walls and spine take precedence. */
+export function cruralSupport(x: number, y: number, z: number): number {
+  const u = (x + 3.3) / 3.2;
+  const v = (y + 7.5) / 5.2;
+  const w = (z + 14.3) / 5.6;
+  return 1 - u * u - v * v - w * w;
+}
+
 /** True under the cardiac contact or its residual fat support. */
 export function isUnderHeart(
   t: ThoraxModel, x: number, y: number, z: number, recess = 0,
@@ -443,6 +453,7 @@ export const FASCIA_HALF_CM = 0.04;
  * of the chest wall, and thickness (cm).
  */
 export const STERNUM_HALF_WIDTH_CM = 1.6;
+export const STERNOCOSTAL_RIM_CM = 0.34;
 export const STERNUM_BOTTOM_Y_CM = -5;
 export const STERNUM_TOP_Y_CM = 9.5;
 export const STERNUM_DEPTH_FRACTION = 0.3;
@@ -492,8 +503,8 @@ export const SUPERIOR_MEDIASTINUM_FADE_CM = 0.75;
 /**
  * The esophagus (decision 377): a collapsed muscular tube in the posterior mediastinum, behind the left atrium and in
  * front of the vertebral body, right of the descending aorta. Its centre (torso x, z, cm, carried with the posterior
- * column), its lateral and anteroposterior half-axes (cm; collapsed, 2.0 × 1.5 cm), and the share of them its mucosa
- * fills, a bright line in its middle. Between the left atrium's pericardium (12.5 cm deep in the normal) and the vertebral
+ * column) and lateral and anteroposterior half-axes (cm; collapsed, 2.0 × 1.5 cm).
+ * The apposed mucosa shares the heterogeneous muscle return. Between the left atrium's pericardium (12.5 cm deep in the normal) and the vertebral
  * body (15.1) the posterior mediastinum was 2.3 cm of fat with no name, brighter than muscle: the reviewer read it as an
  * artefact; a dilated atrium flattens it, as in life.
  */
@@ -501,7 +512,6 @@ export const ESOPHAGUS_X = 0;
 export const ESOPHAGUS_Z = -13.9;
 export const ESOPHAGUS_RX = 1.0;
 export const ESOPHAGUS_RZ = 0.75;
-export const ESOPHAGUS_MUCOSA = 0.3;
 /**
  * Posterior mediastinal fat around the descending aorta, reaching forward to the pericardium behind the left atrium: the
  * lung wraps the aorta laterally and behind, and does not come between it and the atrium (the oesophagus and fat lie
@@ -728,15 +738,16 @@ export function classifyThorax(
     return true;
   }
   const T = t.chestWall;
-  // Sternum
+  // Lateral sternocostal cartilage admits a partial return on grazing
+  // rays. Preserve the footprint and the acoustic shadow of the bone.
+  const sternalDepth = (depth - T * STERNUM_DEPTH_FRACTION) / STERNUM_THICKNESS_CM;
   if (
     Math.abs(x) < STERNUM_HALF_WIDTH_CM &&
     y > STERNUM_BOTTOM_Y_CM &&
     y < STERNUM_TOP_Y_CM &&
-    depth > T * STERNUM_DEPTH_FRACTION &&
-    depth < T * STERNUM_DEPTH_FRACTION + STERNUM_THICKNESS_CM
+    sternalDepth > 0 && sternalDepth < 1
   ) {
-    out.tissue = Tissue.Bone;
+    out.tissue = Math.abs(x) > STERNUM_HALF_WIDTH_CM - STERNOCOSTAL_RIM_CM ? Tissue.Cartilage : Tissue.Bone;
     out.structure = Structure.Sternum;
     out.sdf = -0.3;
     return true;
@@ -938,19 +949,26 @@ export function classifyThorax(
       ez = (z - ESOPHAGUS_Z - t.columnShiftCm) / ESOPHAGUS_RZ;
     const e = Math.sqrt(ex * ex + ez * ez);
     if (e < 1) {
-      const mucosa = e < ESOPHAGUS_MUCOSA;
-      out.tissue = mucosa ? Tissue.Fibrous : Tissue.Muscle;
+      out.tissue = Tissue.Muscle;
       out.structure = Structure.Esophagus;
-      out.sdf =
-        (mucosa ? Math.max(e - ESOPHAGUS_MUCOSA, -e) : Math.max(e - 1, ESOPHAGUS_MUCOSA - e)) *
-        ESOPHAGUS_RZ;
+      out.sdf = (e - 1) * ESOPHAGUS_RZ;
       const gx = ex / ESOPHAGUS_RX,
         gz = ez / ESOPHAGUS_RZ;
-      const gl = Math.sqrt(gx * gx + gz * gz) || 1;
-      out.nx = gx / gl;
-      out.nz = gz / gl;
+      const gl = Math.sqrt(gx * gx + gz * gz);
+      if (gl > 0) {
+        out.nx = gx / gl;
+        out.nz = gz / gl;
+      }
       return true;
     }
+  }
+  if (x < 0 && y < -2 && zc < -8 && cruralSupport(x, y - t.diaphragmTravelCm, zc) > 0) {
+    // Retroperitoneal fat outside the thin diaphragm echo.
+    out.tissue = Tissue.Fat;
+    out.structure = Structure.None;
+    out.sdf = -1;
+    out.my = y - t.diaphragmTravelCm;
+    return true;
   }
   // Lungs: lateral to the cardiac notch borders (the acoustic windows), and everywhere beyond the pericardial fat pad and
   // the corridor under the chest wall that is not mediastinum (decision 150), except under the heart, which rests on the

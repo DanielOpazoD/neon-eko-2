@@ -8,6 +8,7 @@ import {
   aorticContactBand,
   aorticCuspDistance,
   aorticHit,
+  aorticLunuleSweep,
   aorticMineralFraction,
   aorticOutwardNodule,
   aorticPlaqueMottle,
@@ -115,8 +116,11 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
     nearSheet(out, mitralHit.d - (t - padding), t - padding, mitralHit.nx, mitralHit.ny, mitralHit.nz);
   }
   // aortic cusps: pockets hung from the crown-shaped attachment on the sinus wall
+  const sweep = V.cuspCount === 3 && rootT > 0 && rootRr < V.root.avR && !m.atrialVolumeReference
+    ? aorticLunuleSweep(rootRr / V.root.avR, V.aortic.open, aorticStiffness(V.aortic.thickness)) : 0;
+  const cuspPhi = rootPhi - sweep;
   if (rootT > -0.5 && rootRr < rootCuspR + 0.02) {
-    const baseHalf = aorticCuspDistance(V.aortic, V.root, rootT, rootRr, rootPhi, m.atrialVolumeReference);
+    const baseHalf = aorticCuspDistance(V.aortic, V.root, rootT, rootRr, cuspPhi, m.atrialVolumeReference);
     const calcium = m.anatomy.aorticValve.calcification;
     const deposit = calcium > 0 && baseHalf > 0 ? cuspCalciumPatch(aorticHit.frac, rootPhi, V.cuspCount) : 0;
     const stiff = aorticStiffness(V.aortic.thickness);
@@ -199,7 +203,7 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
   // of the cusps — 3.7° from the parasternal long-axis plane — reached 0.65 cm down into the ventricular side of the
   // valve and were 0.8 mm thick: a long bright line through the middle of the closed valve in PLAX.
   if (V.aortic.open < 1 && rootT > 0 && rootT < V.aortic.hComm && rootRr < rootCuspR * 0.97) {
-    const band = aorticContactBand(V.aortic, V.root, rootT, rootRr, rootPhi);
+    const band = aorticContactBand(V.aortic, V.root, rootT, rootRr, cuspPhi);
     const calcium = m.anatomy.aorticValve.calcification;
     const stiff = aorticStiffness(V.aortic.thickness);
     const coaptNod =
@@ -212,7 +216,7 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
     const axialDistance = band ? Math.max(band.bottom - rootT, rootT - band.top, 0) : Infinity;
     if (band && axialDistance < coaptHalf + SHEET_MARGIN_CM) {
       const n = V.cuspCount;
-      let dphi = (((rootPhi - 0.5 - Math.PI / n) % (TWO_PI / n)) + TWO_PI / n) % (TWO_PI / n);
+      let dphi = (((cuspPhi - 0.5 - Math.PI / n) % (TWO_PI / n)) + TWO_PI / n) % (TWO_PI / n);
       if (dphi > Math.PI / n) dphi = TWO_PI / n - dphi;
       const dist = Math.hypot(rootRr * Math.sin(dphi), axialDistance);
       if (dist >= coaptHalf && dist - coaptHalf < out.sheetGap!) {

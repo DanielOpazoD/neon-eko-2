@@ -100,6 +100,7 @@ const PR_FLAGSHIP_TESTS = [
   'src/simulator/doppler/color/r129Wave34ColorDopplerRealism.test.ts',
   'src/simulator/anatomy/valveMotion.test.ts',
   // Medium-duration (5..20 s) integration gates
+  'src/simulator/core/r134Wave39AnatomyPapillariesWeakViews.test.ts',
   'src/simulator/renderer/r117Wave22NormalsThiDropout.test.ts',
   'src/simulator/ai/r71AiV4DopplerNet.test.ts',
   'src/simulator/core/protocol.test.ts',

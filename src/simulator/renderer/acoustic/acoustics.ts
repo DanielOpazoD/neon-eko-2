@@ -1,7 +1,7 @@
 import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM } from '@/simulator/anatomy/mitralValve';
 import { MYO_HELIX_ENDO_DEG, MYO_HELIX_EPI_DEG } from '@/simulator/anatomy/myoFrame';
 import { IAS_FOSSA_EDGE_FROM, IAS_FOSSA_EDGE_TO } from '@/simulator/anatomy/laGeometry';
-import { Structure, Tissue, TISSUE_IMPEDANCE_MRAYL } from '@/simulator/anatomy/tissue';
+import { Structure, Tissue, TISSUE_IMPEDANCE_MRAYL, TISSUE_PROPS } from '@/simulator/anatomy/tissue';
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import { valueNoise3 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
@@ -343,11 +343,11 @@ export const IAS_RMS_CM = 0.0008;
 export const PERI_RMS_CM = 0.001;
 export const PERI_LAMINAR_GAIN = 1.34;
 export const DIAPHRAGM_LAMINAR_GAIN = 0.78;
-export const RA_DIFFUSE_RMS = 2.85;
-export const LA_DIFFUSE_RMS = 1.6;
+export const RA_DIFFUSE_RMS = 2.25;
+export const LA_DIFFUSE_RMS = 1.38;
 export const ATRIAL_DIFFUSE_FLOOR = 0.92;
 export const IAS_DIFFUSE_FLOOR = 0.44;
-export const IAS_LAMINAR_GAIN = 4.6;
+export const IAS_LAMINAR_GAIN = 3.65;
 export const IAS_LOBE_WIDTH = 0.3;
 
 /** Only the thin fossa loses its muscular scatterers at grazing incidence.
@@ -410,7 +410,7 @@ export const PERI_DIFFUSE_FLOOR = 0.3;
 // leaving shadowed lateral/inferior LA walls at `mz >= -2.4` intact).
 // Smoothly restores to 1.0 whenever a pericardial effusion is present (`effusionCm > 0.15`). Mirrored in GLSL.
 export const PERI_APEX_GAIN = 0.28;
-export const PERI_ATRIAL_GAIN = 0.52;
+export const PERI_ATRIAL_GAIN = 0.36;
 export function pericardiumRegionalGain(
   mz: number,
   lengthNowCm: number,
@@ -444,8 +444,33 @@ export const ARCH_BRANCH_SPECULAR_SCALE = 0.22;
 // Parallel-to-beam lateral walls of the aortic arch, ascending aorta, and supra-aortic trunks soften
 // naturally via angle-dependent backscatter while perpendicular arch roof/floor walls remain crisp.
 export const GREAT_VESSEL_GRAZING_FLOOR = 0.64;
+/** The descending limb belongs to the thorax. Preserve the broadside wall,
+ * progressively losing its laminar return parallel to the beam. The thinner
+ * pulmonary wall retains less diffuse contrast even at normal incidence. */
+export function arterialWallGain(incidence: number, pulmonary: number): number {
+  const t = smoothstep(0, 0.7, incidence);
+  return pulmonary > 0.5 ? 0.49 + 0.37 * t : 0.32 + 0.68 * t;
+}
 // Superior mediastinum fibrofatty tissue around the aortic arch lacks flat pectoral fascia striping.
 export const SUP_MEDIAST_FASCIA_SCALE = 0.45;
+// The thin sternocostal junction partly fills the elevational slice.
+// Use the mixed path loss across cartilage and the surrounding muscle.
+export const STERNOCOSTAL_ATTEN_DB = 1.2;
+export const CRURAL_DIFFUSE_DB = 10;
+
+/** One-way loss in dB/cm/MHz before mineral shadowing. Mirrored by GPU passes A and L. */
+export function pathAttenuationDb(tissue: Tissue, structure: Structure, inHeart: boolean, windowAttenuation: number): number {
+  if (structure === Structure.Sternum && tissue === Tissue.Cartilage) return STERNOCOSTAL_ATTEN_DB;
+  const extra = !inHeart && (tissue === Tissue.Fat || tissue === Tissue.Muscle)
+    ? CHEST_WALL_ATTEN_DB * windowAttenuation : 0;
+  return TISSUE_PROPS[tissue]!.attenuation + extra;
+}
+
+/** The thin venous media beyond the atrial roof loses its myocardial
+ * sleeve. Fade the wall echo with distance above the valve plane. */
+export function venousSleeveGain(mz: number): number {
+  return 1 - 0.82 * smoothstep(2.65, 4.2, -mz);
+}
 // Extracardiac fibromuscular hemidiaphragm (tendon + striated muscle against liver/fat) has softer backscatter and
 // specular reflection than the dense cardiac fibrous annulus or lung pleura, preventing bright left-flank PSAX sticks.
 export const DIAPHRAGM_DIFFUSE_SCALE = 0.62;
@@ -1974,6 +1999,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   ARCH_BRANCH_SPECULAR_SCALE,
   GREAT_VESSEL_GRAZING_FLOOR,
   SUP_MEDIAST_FASCIA_SCALE,
+  STERNOCOSTAL_ATTEN_DB,
+  CRURAL_DIFFUSE_DB,
   DIAPHRAGM_DIFFUSE_SCALE,
   DIAPHRAGM_SPECULAR,
   CHORD_DIFFUSE_FLOOR,

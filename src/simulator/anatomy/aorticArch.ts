@@ -138,9 +138,9 @@ function minBendRadius(ps: Vec3[]): number {
  * (CT 1.5-4.4), tilted 10° backward (CT median 8° forward), the arch was 5.8-6.4 cm wide (CT 7.0-10.6) and its apex
  * 11-14 cm behind the notch (CT 6.1-9.7). The apex keeps the height it had: the model's root sits 6.4 cm below it where
  * the CT's sits 9.4-13.2, and in that room the ascending aorta cannot always reach the CT's median gap from the sternum.
- * It takes the median where the room allows and otherwise the smallest gap, up to the CT's 90th percentile, at which no
- * bend of the course is tighter than its lumen; the course is chosen once per heart, for the root at rest and at its
- * systolic descent, so it does not change from frame to frame.
+ * A mobile root first tries a short axial inlet with the upper-quartile gap. The compact course starts at the median
+ * and widens the gap up to the CT's 90th percentile. Every candidate must clear the lumen at its tightest bend in
+ * both phases. The course is chosen once per heart so it does not change from frame to frame.
  */
 const STERNUM_GAP = CT_MEDIASTINUM.sternumToAscendingAorta;
 const APEX_BEHIND_NOTCH = CT_MEDIASTINUM.archApexBehindNotch;
@@ -160,6 +160,8 @@ const BEND_CLEARANCE_CM = 0.22;
 interface CourseDesign {
   onset: Vec3;
   onsetDir: Vec3;
+  /** Straight proximal tube before the anterior turn, measured from the STJ. */
+  stemCm: number;
   /** handle factors of the ascending aorta (along the root, into the onset) */
   ka: number;
   kb: number;
@@ -205,14 +207,19 @@ function ascendingCurve(
   onsetDir: Vec3,
   ka: number,
   kb: number,
+  stemCm = 0,
 ): Vec3[] {
-  const span = distance(from, onset);
-  return sampleBezier(
-    from,
-    add(from, scale(dir, ka * span)),
-    sub(onset, scale(onsetDir, kb * span)),
-    onset,
-  );
+  const start = stemCm ? add(from, scale(dir, stemCm)) : from;
+  const span = distance(start, onset);
+  const ca = add(start, scale(dir, ka * span));
+  const cb = sub(onset, scale(onsetDir, kb * span));
+  if (!stemCm) return sampleBezier(start, ca, cb, onset);
+  // Reserve two of the same 16 segments for the tubular inlet. The
+  // resulting knots are used for the curvature test, Doppler and AO_TUBES.
+  const points = [from, add(from, scale(dir, stemCm / 2)), start];
+  for (let i = 1; i <= STEPS_PER_CURVE - 2; i++)
+    points.push(bezier(start, ca, cb, onset, i / (STEPS_PER_CURVE - 2)));
+  return points;
 }
 
 /**
@@ -317,8 +324,10 @@ function designCourse(
   const descZ = DESC_AORTA_Z + heart.columnShiftCm;
   const descR = DESC_AORTA_MAX_OUTER_R;
   // the course for an apex height and a gap from the sternum, or null when every onset height and arrival folds
-  const tryAt = (apexY: number, gap: number, behindNotch: number, rightwardShare: number): CourseDesign | null => {
-    for (const share of ONSET_SHARES) {
+  const tryAt = (apexY: number, gap: number, behindNotch: number, rightwardShare: number, stemCm = 0): CourseDesign | null => {
+    const inlets = [rest, systolic];
+    const starts = stemCm ? inlets.map(p => add(p, scale(dir, stemCm))) : inlets;
+    for (const share of stemCm ? [0.65] : ONSET_SHARES) {
       const onsetY = anchor.y + share * (apexY - anchor.y);
       const sternumBackZ =
         neckSkinZ(onsetY) - (STERNUM_DEPTH_FRACTION * chestWall + STERNUM_THICKNESS_CM);
@@ -361,7 +370,7 @@ function designCourse(
         // arch's first half is searched for it
         const ascendingAlone = HANDLES.some((ka) =>
           HANDLES.some((kb) =>
-            [rest, systolic].every(
+            starts.every(
               (from) =>
                 ascendingBend(from, dir, onset, onsetDir, ka, kb) >=
                 Math.max(stjRadius, ascR) + BEND_CLEARANCE_CM,
@@ -390,8 +399,8 @@ function designCourse(
         let handles: [number, number] | null = null;
         for (const ka of HANDLES) {
           for (const kb of HANDLES) {
-            const fits = [rest, systolic].every((from) => {
-              const ps = ascendingCurve(from, dir, onset, onsetDir, ka, kb);
+            const fits = inlets.every((from) => {
+              const ps = ascendingCurve(from, dir, onset, onsetDir, ka, kb, stemCm);
               return (
                 minBendRadius(ps) >= Math.max(stjRadius, ascR) + BEND_CLEARANCE_CM &&
                 joint(ps) >= need
@@ -408,6 +417,7 @@ function designCourse(
         const design = {
           onset,
           onsetDir,
+          stemCm,
           ka: handles[0],
           kb: handles[1],
           firstHalf,
@@ -420,6 +430,19 @@ function designCourse(
     }
     return null;
   };
+  // Give the mobile sinus an axial run before the vessel turns anteriorly.
+  // Raise the crest by the inlet length and leave extra retrosternal space
+  // for the turn. Retain the compact course for the fixed reference and
+  // when the calibre or neighbouring trunk prevents it in either phase.
+  if (length(A.avBend) > 0) {
+    const stemCm = 0.2;
+    const fit = tryAt(Math.min(apexMax, apexAt + stemCm), STERNUM_GAP.q3, APEX_BEHIND_NOTCH.median, 0.46, stemCm);
+    if (fit) {
+      courseCache.set(heart, fit);
+      courseMemo.set(key, fit);
+      return fit;
+    }
+  }
   // the smallest gap that fits: feasibility only grows with the gap, so 0.4 cm strides, then 0.1 cm within the last one
   // A dilated ascending aorta in supine expiration may also need a different arch depth or rightward course.
   // Search the observed CT range while keeping all curvature and pulmonary-trunk clearance tests.
@@ -515,6 +538,7 @@ export function buildAorticArch(
     course.onsetDir,
     course.ka,
     course.kb,
+    course.stemCm,
   );
   const rest = ascendingCurve(
     restStart,
@@ -523,6 +547,7 @@ export function buildAorticArch(
     course.onsetDir,
     course.ka,
     course.kb,
+    course.stemCm,
   );
   const points: AorticPathPoint[] = [];
   const restPoints: Vec3[] = [];

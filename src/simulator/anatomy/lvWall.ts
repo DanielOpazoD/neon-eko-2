@@ -1,5 +1,5 @@
 import { smoothstep } from '@/core/vec3';
-import { axialWallFactor } from './lvShape';
+import { apicalBundleWeight, axialWallFactor } from './lvShape';
 import { latticeNoise3 } from '@/core/noise';
 import { RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD } from './lvSegments';
 import { lvRegionalMotion, segmentAmplitudes } from './lvGeometry';
@@ -147,12 +147,12 @@ export function septalShiftAt(shiftCm: number, az: number, levelFrac: number): n
   return shiftCm * c * c * (1 + flatBlend * (1 - c)) * zw;
 }
 
-/** Round the shoulders of a loaded septum about the same central chord.
- * No displacement at either orthogonal caliper axis or in diastole. */
+/** Redistribute the peak deflection toward the shoulders under high
+ * pressure. The correction vanishes in diastole and at the free wall. */
 export function septalShoulder(shift: number, az: number): number {
   if (shift <= 0.55) return 0;
   const c = Math.max(0, -Math.cos(az));
-  return 0.045 * smoothstep(0.55, 0.88, shift) * 6.75 * c * c * (1 - c);
+  return smoothstep(0.55, 0.94, shift) * c * c * (0.47 * (1 - c) - 0.036);
 }
 
 /**
@@ -211,16 +211,30 @@ export function lvTrabecularRelief(
   az: number, mz: number, levelFrac: number, coarseCentered: number,
 ): number {
   if (levelFrac <= 0.45 || levelFrac >= 0.98) return 0;
+  // The lateral shoulder stays broad. Fade in the finer forks from the
+  // papillary roots to the apical cone, so a fork crossing a ray in
+  // systolic twist cannot dominate the radial motion of the compact wall.
+  const apical = smoothstep(2 / 3, 0.76, levelFrac) * apicalBundleWeight(az);
   const w = smoothstep(0.54, 0.70, levelFrac) * (1 - smoothstep(0.85, 0.98, levelFrac));
   const ridges =
-    0.23 * lvCrest(az + 0.09 - 0.14 * (mz + 3.4), (mz + 2.94) / 1.69, 3.9) +
+    0.23 * lvCrest(az + 0.09 - 0.14 * (mz + 3.4), (mz + 2.94) / 1.69, 3.2) +
     0.19 * lvCrest(az + 2.75 + 0.23 * (mz + 3.4), (mz + 3.19) / 1.37, 4.6) +
     0.36 * lvCrest(az - 0.11 + 0.25 * (mz + 1.2), (mz + 1.24) / 1.34, 3.3) +
     0.27 * lvCrest(az + 1.14 - 0.12 * (mz + 1.6), (mz + 1.63) / 1.57, 4.1) +
     0.22 * lvCrest(az - 1.20 - 0.29 * (mz + 1.9), (mz + 1.91) / 1.58, 3.65) -
     0.36 * lvCrest(az + 2.17 - 0.055 * (mz + 1.9), (mz + 1.9) / 1.3, 3.4) +
     0.13 * lvCrest(az - 2.52 + 0.18 * (mz + 1.7), (mz + 1.73) / 1.88, 3.15);
-  return w * (ridges + 0.105 * coarseCentered);
+  // Oblique forks carry the two papillary roots into the compact wall.
+  // A shorter, finer set crosses the apical bundles. Each crest redistributes
+  // the same material from its flanks and fades before the pole.
+  const forks =
+    0.25 * lvCrest(az - 0.30 - 0.30 * (mz + 3.4), (mz + 2.79) / 1.44, 5.1) +
+    0.24 * lvCrest(az + 1.76 - 0.24 * (mz + 3.3), (mz + 2.85) / 1.28, 4.9) +
+    0.29 * lvCrest(az + 1.76 + 0.31 * (mz + 3.3), (mz + 2.68) / 1.4, 5.3) +
+    0.23 * lvCrest(az + 0.20 + 0.55 * (mz + 1.4), (mz + 1.49) / 1.08, 5.8) +
+    0.27 * lvCrest(az - 1.07 - 0.51 * (mz + 1.0), (mz + 1.10) / 1.02, 4.8) +
+    0.24 * lvCrest(az - 3.07 - 0.43 * (mz + 1.8), (mz + 1.82) / 1.26, 5.2);
+  return w * ((1 + 0.12 * apical) * ridges + apical * forks + 0.105 * coarseCentered);
 }
 
 /** Spread the mural end of each cone along its wall. The free tip

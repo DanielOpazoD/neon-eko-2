@@ -190,10 +190,13 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
     rot += drag * (0.8 * (1.0 - sam) * (1.0 - sam) + 0.30 * shoulder);
   }
   float cr = cos(rot), sr = sin(rot);
-  float openScale = 0.55 + 0.45 * sqrt(max(0.0, 1.0 - q * q));
+  float slackScale = 0.55 + 0.45 * sqrt(max(0.0, 1.0 - q * q));
+  float spread = (anterior ? 0.0 : MVL_FAN_TENSION) * smoothstep(0.2, 0.48, abs(q));
+  float openScale = slackScale + (1.02 - slackScale) * spread;
   float reach = mvBin(tab, 1, f);
   float tent = mvBin(tab, 2, f);
   float tipFraction = anterior ? 1.0 : posteriorTipFraction(q);
+  tipFraction += (1.0 - tipFraction) * (MVL_FAN_TENSION * 0.82);
   float baseLoad = min(0.218, MVL_PRELOAD);
   float mobile = MVL_PRELOAD - baseLoad;
   float posteriorLoad = baseLoad * clamp(2.0 - 4.0 * q * q, 0.0, 1.0) +
@@ -319,7 +322,7 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
   best = d;
   bestFrac = pos / 3.0;
   bestLeaflet = leaflet;
-  bestW = w;
+  bestW = w + (1.0 - w) * MVL_FAN_TENSION;
   bestQ = q;
   bestN = vec3(-p.w * inward, p.z);
   inset = inward * p.x;
@@ -383,6 +386,12 @@ float aorticStenoticRimOffsetCm(float phi, float aq, float cuspCount) {
   return commFuse + w * clamp(asym + focalBend + scallop, -0.22, 0.22);
 }
 
+// src/simulator/anatomy/aorticValve.ts: aorticLunuleSweep
+float aorticLunuleSweep(float radius, float opening, float stiffness) {
+  float r = clamp(radius / 0.24, 0.0, 1.0);
+  float closed = max(0.0, 1.0 - 4.0 * opening);
+  return 0.18 * (1.0 - stiffness) * closed * closed * (1.0 - r * r * (3.0 - 2.0 * r));
+}
 // src/simulator/anatomy/aorticValve.ts: aorticCoaptNodule
 float aorticCoaptNodule(float rFrac, float phi, float cuspCount) {
   float rf = clamp(rFrac, 0.0, 1.0);

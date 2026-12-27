@@ -43,6 +43,20 @@ export const CORRIDOR_ECHO_EDGE_CM = 0.65;
 export const CORRIDOR_ECHO_NOTCH_BLEND_CM = 0.45;
 export const CORRIDOR_ECHO_Y_HI_CM = 3.2;
 
+/** Partial-volume transitions where the fitted pleura abuts the caval and
+ * pulmonary venous sleeves or the flat posterior limit of the aortic pad.
+ * Suppress only their coherent return. The lumen, wall and shadow stay intact.
+ * z is relative to the moving posterior column. */
+export function retrocardiacEchoWeight(x: number, y: number, z: number): number {
+  // Limit both transitions to the posterior mediastinum at atrial height.
+  const posterior = smoothstep(8, 10, -z) * (1 - smoothstep(2.5, 4.2, y));
+  const veins = smoothstep(-2, -0.5, y) * (1 - smoothstep(1.25, 1.65, Math.abs(x + 2.35)));
+  const flank = smoothstep(0.85, 1.15, Math.abs(x - DESC_AORTA_X)) *
+    (1 - smoothstep(1.36, 1.68, Math.abs(x - DESC_AORTA_X)));
+  const pad = smoothstep(-3.2, -1.9, y) * flank * (1 - smoothstep(0.04, 0.48, Math.abs(z - DESC_AORTA_Z)));
+  return 1 - 0.90 * posterior * Math.max(veins, pad);
+}
+
 function aorticCuffEchoWeight(t: ThoraxModel, x: number, y: number, z: number): number {
   const height = y - t.descAortaTopY;
   const rear = DESC_AORTA_Z + t.columnShiftCm - z;
@@ -109,6 +123,7 @@ function anteriorCorridorEchoWeight(t: ThoraxModel, x: number, y: number, z: num
  */
 export function lungBoundaryEchoWeight(t: ThoraxModel, x: number, y: number, z: number, recess = 0): number {
   const cuffEcho = Math.min(
+    retrocardiacEchoWeight(x, y, z - t.columnShiftCm),
     aorticCuffEchoWeight(t, x, y, z),
     superiorMediastinumEchoWeight(t, x, y, z),
     anteriorCorridorEchoWeight(t, x, y, z),

@@ -3,11 +3,15 @@ import { classifyAorticExtension, type AorticExtension } from './aorticExtension
 import { setSample } from './classify/context';
 import { PA_ANTERIOR_FAT_CM, PERICARDIUM_CM } from './classify/pericardium';
 import type { HeartModel, HeartPose } from './heartModel';
-import { sdCapsule, sdRoundCone } from './sdf';
+import { sdCapsule, sdRoundCone, smin } from './sdf';
 import { Structure, Tissue, type TissueSample } from './tissue';
 
 /** Wall (cm) of the pulmonary trunk and its branches, outside their lumen. */
 export const PA_WALL_CM = 0.18;
+/** Modest distal taper inside the cylindrical envelope reserved by vascularPlacement. */
+export const RPA_DISTAL_SCALE = 0.92;
+/** Fillet at the bifurcation, at most 0.4 mm of extra radius. */
+export const PA_BIFURCATION_BLEND_CM = 0.16;
 
 /**
  * Signed distance (cm) to the lumen of the pulmonary trunk and its branches: from the valve plane to the sinotubular
@@ -49,7 +53,7 @@ export function pulmonaryTrunkDistance(
       A.paR,
     ),
   );
-  const dRpa = sdCapsule(
+  const dRpa = sdRoundCone(
     x,
     y,
     z,
@@ -60,6 +64,7 @@ export function pulmonaryTrunkDistance(
     A.rpaEnd.y,
     A.rpaEnd.z,
     A.rpaR,
+    A.rpaR * RPA_DISTAL_SCALE,
   );
   const dLpa = sdCapsule(
     x,
@@ -73,7 +78,7 @@ export function pulmonaryTrunkDistance(
     A.lpaEnd.z,
     A.lpaR,
   );
-  return Math.min(dPa, dRpa, dLpa);
+  return smin(dPa, Math.min(dRpa, dLpa), PA_BIFURCATION_BLEND_CM);
 }
 
 /** Distance (cm) beyond the epicardium of the pulmonary trunk: its lumen, wall and fat, as the pericardium wraps it. */

@@ -667,7 +667,9 @@ function solveSuprasternalPlane(heart: HeartModel, thorax: ThoraxModel) {
 }
 
 function turnFromApicalFour(viewId: 'a2c' | 'a5c', apical: ProbeControl, onAxis = true): ProbeControl {
-  return viewId === 'a2c' ? nudgedControl(apical, 0, -61) : nudgedControl(apical, onAxis ? 8.5 : 10.25, 0);
+  // Clear the bifid posteromedial head by rotating about the A4C shaft.
+  // A tilt or counter-rock here moves the inferior wall out of the strain plane.
+  return viewId === 'a2c' ? nudgedControl(apical, 0, -62.125) : nudgedControl(apical, onAxis ? 8.5 : 10.25, 0);
 }
 
 function centrePlax(control: ProbeControl, heart: HeartModel, thorax: ThoraxModel, maxRock: number): ProbeControl {
@@ -842,13 +844,16 @@ function aimedControl(
         // root tilts away from the pulmonary annulus. Recover the shared
         // great-vessel plane, limiting the correction to 5° and
         // leaving a fixed stenotic root perpendicular to the section.
-        const lateral = snapToIntercostal(thorax, Math.max(2.38, high.u), high.v);
+        // Follow the pulmonary trunk laterally as it enlarges. At normal
+        // calibre stay closer to the sternum to include the lateral RA.
+        const pa = Math.max(0, Math.min(1, (heart.anatomy.pulmonaryArtery.trunkDiameterCm - 2.3) / 0.8));
+        const lateral = snapToIntercostal(thorax, Math.max(2.24 + 0.14 * pa, high.u), high.v);
         const offset = dot(heartDirToTorso(heart.frame, AV_AXIS), plane.right);
         const limit = Math.sin(degToRad(5));
         const sine = Math.max(-limit, Math.min(limit, offset));
         const right = sub(scale(plane.right, Math.sqrt(1 - sine * sine)), scale(plane.normal, sine));
-        // Track that tilt within the interspace (up to 1 mm cranially).
-        const v = lateral.v + 0.1 * Math.abs(sine) / limit;
+        // Track that tilt within the interspace (up to 1.8 mm cranially).
+        const v = lateral.v + (0.18 - 0.08 * pa) * Math.abs(sine) / limit;
         const shifted = controlAimingAt(thorax, lateral.u, v, plane.target, right, 0.6);
         shifted.rockDeg -= 2;
         if (lungOcclusion(thorax, shifted, plane.target) <= blocked &&
@@ -856,9 +861,11 @@ function aimedControl(
         skin = high;
       }
     }
-  } else if (view.window === 'subcostal') {
-    // slide along the costal margin (never above it) until the plane passes through the window
-    const p = skinPointOnPlane(thorax, plane, preferred, 2.0);
+  } else if (view.id === 'subcostal-ivc') {
+    // When supine the cava sits deeper. Slide up to 5 mm caudally
+    // to retain the beam inclination and the transhepatic path.
+    const v = preferred.v + Math.max(-0.5, 0.5 * thorax.posturalColumnShiftCm);
+    const p = skinPointOnPlane(thorax, plane, { u: preferred.u, v }, 2.0);
     skin = { u: p.u, v: Math.min(COSTAL_MARGIN_V, p.v) };
   }
   // a sonographer always sits in an intercostal space, never on a rib (the subcostal window has none; the apical
@@ -939,14 +946,19 @@ export function canonicalPlane(
   if (view.id === 'subcostal-ivc') {
     // The long axis of the cava is the anatomy this view is defined by, and where the cava runs depends on the case
     // (the right atrium's size and position place its floor): a fixed plane sat 0.5 cm beside the cava and the hepatic
-    // vein in the pulmonary hypertension case. The plane contains the cava axis, through a point a third of the way
-    // from the junction, and keeps the declared beam direction otherwise (decision 131).
+    // vein in the pulmonary hypertension case. Centre on the caval axis 1.5 cm below the junction (decision 131).
     const A = anchorsCached(heart);
     const along = sub(A.ivcB, A.ivcA);
     targetH = add(A.ivcA, scale(along, 0.3));
     const axis = normalize(along);
     rightH = dot(axis, view.planeRight) < 0 ? scale(axis, -1) : axis;
-    downH = normalize(sub(view.planeDown, scale(rightH, dot(view.planeDown, rightH))));
+    // Follow half the tributary's lateral excursion. This leaves
+    // its distal centre within one lumen radius of the sagittal cut,
+    // even as the heart shifts from left lateral to subcostal supine.
+    const tributary = sub(A.hvB, A.hvA);
+    const left = v3(heart.frame.ex.x, heart.frame.ey.x, heart.frame.ez.x);
+    const anterior = sub(tributary, scale(left, 0.5 * dot(tributary, left)));
+    downH = normalize(sub(scale(rightH, dot(anterior, rightH)), anterior));
   }
   const target = heartToTorso(heart.frame, targetH);
   const right = heartDirToTorso(heart.frame, rightH);
