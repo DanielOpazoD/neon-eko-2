@@ -6,7 +6,7 @@ import { latticeNoise3 } from '@/core/noise';
 import { setSample, type ClassifyCtx } from './context';
 import { LA_WALL_ANALYTIC_CM, LA_WALL_CM, LAA_WALL_CM } from '../laGeometry';
 import { IVC_HEPATIC_SEGMENT_CM, type AnchorsCached } from '../anchors';
-import { PV_RADIUS, PV_WALL_CM, pulmonaryVeinSegment } from '../pulmonaryVeins';
+import { PV_OSTIUM_FLARE_CM, PV_RADIUS, PV_WALL_CM, pulmonaryVeinSegment } from '../pulmonaryVeins';
 import {
   LAA_BASE_X_FRAC,
   LAA_BASE_Y_FRAC,
@@ -150,6 +150,43 @@ export function svcDistance(A: AnchorsCached, x: number, y: number, z: number): 
   );
 }
 
+/**
+ * Bend each vein within the plane of its two centre lines. The caval flare is
+ * confined to the first 0.83 cm of the 5 cm segment, before the caliper site.
+ * The hepatic tributary curves into the confluence, keeping both endpoints.
+ * Differentiate the displaced section and the taper together for wall echoes.
+ */
+function venousSegmentDistance(
+  A: AnchorsCached, r: number, hepatic: boolean, x: number, y: number, z: number,
+  normal?: Float64Array,
+): number {
+  const a = hepatic ? A.hvA : A.ivcA, b = hepatic ? A.hvB : A.ivcB;
+  const c = hepatic ? A.ivcA : A.hvA, d = hepatic ? A.ivcB : A.hvB;
+  const ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
+  const vx = d.x - c.x, vy = d.y - c.y, vz = d.z - c.z;
+  const px = x - a.x, py = y - a.y, pz = z - a.z;
+  const uu = ux * ux + uy * uy + uz * uz;
+  const proj = (ux * vx + uy * vy + uz * vz) / uu;
+  const bx = vx - ux * proj, by = vy - uy * proj, bz = vz - uz * proj;
+  const h = Math.min(1, Math.max(0, (px * ux + py * uy + pz * uz) / uu));
+  const t = hepatic ? h : Math.min(1, 6 * h);
+  const u = t * (1 - t), flare = 1 - t * t * (3 - 2 * t);
+  const bend = hepatic ? -0.10 * u * u : -0.03 * r * flare;
+  const dr = hepatic ? 0.10 : 0.04 * r;
+  const dx = px - h * ux - bend * bx;
+  const dy = py - h * uy - bend * by;
+  const dz = pz - h * uz - bend * bz;
+  const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (normal) {
+    const db = hepatic ? -0.20 * u * (1 - 2 * t) : 0.18 * r * u;
+    const slope = (hepatic ? 1 : 6) * (6 * dr * u * len - db * (dx * bx + dy * by + dz * bz)) / uu;
+    normal[0] = dx + slope * ux;
+    normal[1] = dy + slope * uy;
+    normal[2] = dz + slope * uz;
+  }
+  return len - r - dr * flare;
+}
+
 /** Distance to the inferior vena cava and its intrahepatic segment, narrowed by its respiratory collapse (decision 113). */
 export function ivcDistance(
   A: AnchorsCached,
@@ -158,12 +195,16 @@ export function ivcDistance(
   y: number,
   z: number,
   useRef = false,
+  calibrating = false,
 ): number {
   const a = useRef && A.ivcRefA ? A.ivcRefA : A.ivcA;
   const b = useRef && A.ivcRefB ? A.ivcRefB : A.ivcB;
   const rI = A.ivcR * (1 - ivcCollapse);
+  const first = useRef || calibrating
+    ? sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, rI)
+    : venousSegmentDistance(A, rI, false, x, y, z);
   return Math.min(
-    sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, rI),
+    first,
     sdCapsule(
       x,
       y,
@@ -177,6 +218,14 @@ export function ivcDistance(
       rI,
     ),
   );
+}
+
+/** Blend the pulmonary venous sleeve into the LA. Limit the flare to the rim
+ * so it cannot label a distant part of the atrial wall as pulmonary vein. */
+function venousMouthDistance(c: ClassifyCtx, vein: number): number {
+  return c.m.atrialVolumeReference || c.m.calibratingChambers
+    ? vein
+    : Math.max(vein - PV_OSTIUM_FLARE_CM, smin(vein, c.laCav, 2 * PV_OSTIUM_FLARE_CM));
 }
 
 /**
@@ -206,11 +255,11 @@ export function leftAtrialMouthLumen(
   );
   const g = c.veinSeg;
   for (let i = 0; i < 24; i += 6) {
-    const dPv = smax(
+    const dPv = venousMouthDistance(c, smax(
       sdCapsule(x, y, z, g[i]!, g[i + 1]!, g[i + 2]!, g[i + 3]!, g[i + 4]!, g[i + 5]!, PV_RADIUS),
       0.12 - c.colDist,
       0.2,
-    );
+    ));
     d = Math.min(d, dPv);
   }
   return d;
@@ -259,7 +308,7 @@ export function atrialPoseCache(
   }
   const zAnn = c.hp.zAnn;
   const mv = c.hp.valves.mitral;
-  const grooveOff = LA_WALL_CM + CS_WALL_CM + csR;
+  const grooveOff = coronarySinusGrooveOffset(c.m, c.A.laR.x, csR);
   // the sinus lies in the groove, under the body's full posterior surface, whatever the radial scale (decision 330)
   const rx = lr.x,
     ry = lr.y;
@@ -298,6 +347,7 @@ export const CS_OSTIUM_FROM_IAS_CM = 1.2;
 export const CS_OSTIUM_Y_CM = -1.2;
 export const CS_OSTIUM_ABOVE_ANNULUS_CM = 0.4;
 export const CS_RADIUS_CM = 0.33;
+
 export const CS_OSTIUM_RADIUS_CM = 0.5;
 /** Maximum coronary sinus dilation increment (cm) at severely elevated RAP (≥ 16 mmHg). */
 export const CS_RAP_DILATION_MAX_CM = 0.16;
@@ -336,6 +386,15 @@ export const CS_GROOVE_OFFSET_CM = LA_WALL_CM + CS_WALL_CM + CS_RADIUS_CM;
 /** From the posterior mitral annulus to the sinus's axis (cm): the ring, the sinus's wall and its radius. */
 export const CS_ANNULUS_OFFSET_CM = 0.15 + CS_WALL_CM + CS_RADIUS_CM;
 
+/** Shared with Doppler. The sinus follows the posterior groove while the
+ * annulus and ostium remain fixed. Distension reduces the anterior shift. */
+export function coronarySinusGrooveOffset(m: ClassifyCtx['m'], laRx: number, radius: number): number {
+  const base = LA_WALL_CM + CS_WALL_CM + radius;
+  if (m.calibratingChambers || m.atrialVolumeReference) return base;
+  const dilation = Math.min(1, Math.max(0, (laRx - 1.9) / 1.1));
+  return base - (0.20 - 0.14 * dilation) / (1 + 2 * m.anatomy.pericardium.effusionCm);
+}
+
 /** Lowest y the sinus's axis may take at (x, z) to stay its wall in front of the posterior wall plane (decision 330). */
 function csWallFloor(c: ClassifyCtx, x: number, z: number, csR = CS_RADIUS_CM): number {
   const n = c.A.laPostN;
@@ -369,7 +428,7 @@ export function coronarySinusDistance(c: ClassifyCtx, x: number, y: number, z: n
     x1 = g[2]!;
   const csR = csRadiusForHeart(c.m);
   const csOstR = CS_OSTIUM_RADIUS_CM * (csR / CS_RADIUS_CM);
-  const grooveOff = LA_WALL_CM + CS_WALL_CM + csR;
+  const grooveOff = coronarySinusGrooveOffset(c.m, c.A.laR.x, csR);
   const annulusOff = 0.15 + CS_WALL_CM + csR;
   // the lumen lies within max(csR, csOstR) + 0.1 cm of zs + 0.05 and between the ostium and the lateral end
   const far = Math.max(
@@ -592,11 +651,11 @@ export function classifyAtrialVessels(
   for (let i = 0; i < 24; i += 6) {
     const g = c.veinSeg;
     // the veins pass beside the descending aorta and the vertebral body, not through them (decision 273)
-    const dPv = smax(
+    const dPv = venousMouthDistance(c, smax(
       sdCapsule(x, y, z, g[i]!, g[i + 1]!, g[i + 2]!, g[i + 3]!, g[i + 4]!, g[i + 5]!, PV_RADIUS),
       0.12 - c.colDist,
       0.2,
-    );
+    ));
     if (dPv < PV_WALL_CM) {
       const nPv = capsuleNormal(x, y, z, g[i]!, g[i + 1]!, g[i + 2]!, g[i + 3]!, g[i + 4]!, g[i + 5]!, 0, -1, 0);
       if (dPv < 0) {
@@ -663,7 +722,7 @@ export function classifyAtrialVessels(
         x1 = g[2]!;
       const csR = csRadiusForHeart(c.m);
       const csOstR = CS_OSTIUM_RADIUS_CM * (csR / CS_RADIUS_CM);
-      const grooveOff = LA_WALL_CM + CS_WALL_CM + csR;
+      const grooveOff = coronarySinusGrooveOffset(c.m, c.A.laR.x, csR);
       const annulusOff = 0.15 + CS_WALL_CM + csR;
       const xc = Math.min(x1, Math.max(x0, x));
       const yc = Math.max(
@@ -731,7 +790,7 @@ export function classifyAtrialVessels(
 /** Both faces must turn at the branch. Rounding the lumen alone leaves a
  * straight caval wall crossing the first few millimetres of the tributary. */
 export function hepaticConfluence(ivc: number, hv: number): number {
-  return smin(ivc, hv, 0.24);
+  return smin(ivc, hv, 0.28);
 }
 
 /** Shared intrahepatic lumen, hepatic confluence and thin walls for both anatomies. */
@@ -746,35 +805,30 @@ export function classifyInferiorCava(
   rIvc = A.ivcR,
   calibratingChambers = false,
 ): boolean {
-  const dHv = useRef
+  const fine = !useRef && !calibratingChambers;
+  const dHv = fine ? venousSegmentDistance(A, 0.35, true, x, y, z) : useRef
     ? sdCapsule(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.4)
     : sdRoundCone(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.45, 0.35);
-  const fine = !useRef && !calibratingChambers;
   const dCavaJoin = fine ? hepaticConfluence(dIvc, dHv)
     : useRef ? Math.min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
-  if (fine && dCavaJoin >= 0 && Math.abs(dIvc - dHv) < 0.34) {
+  if (fine && dCavaJoin >= 0 && Math.abs(dIvc - dHv) < 0.37) {
     const outer = hepaticConfluence(dIvc - 0.12, dHv - 0.03);
     if (outer >= 0) return false;
     // Differentiate the nearer face of the smooth union. The confluence
     // is on the first caval segment, 2.4 cm from its atrial endpoint.
     const inner = dCavaJoin < -outer;
     const delta = dIvc - dHv - (inner ? 0 : 0.09);
-    const w = Math.min(1, Math.max(0, 0.5 + delta / 0.48));
-    const ni = capsuleNormal(x, y, z, A.ivcA.x, A.ivcA.y, A.ivcA.z, A.ivcB.x, A.ivcB.y, A.ivcB.z, 0, 0, 1);
-    const fi = (1 - w) / Math.hypot(ni[0]!, ni[1]!, ni[2]!);
-    // capsuleNormal reuses its result buffer.
-    const ix = ni[0]! * fi, iy = ni[1]! * fi, iz = ni[2]! * fi;
-    const na = A.hvA, nb = A.hvB;
-    const nh = capsuleNormal(x, y, z, na.x, na.y, na.z, nb.x, nb.y, nb.z, 0, 0, 1);
-    const dx = nb.x - na.x, dy = nb.y - na.y, dz = nb.z - na.z;
-    const l2 = dx * dx + dy * dy + dz * dz;
-    const fh = w * Math.sqrt(1 - 0.01 / l2) / Math.hypot(nh[0]!, nh[1]!, nh[2]!);
-    const slope = w * 0.1 / l2;
+    const w = Math.min(1, Math.max(0, 0.5 + delta / 0.56));
+    const n = CAPSULE_N;
+    venousSegmentDistance(A, rIvc, false, x, y, z, n);
+    const fi = (1 - w) / Math.hypot(n[0]!, n[1]!, n[2]!);
+    const ix = n[0]! * fi, iy = n[1]! * fi, iz = n[2]! * fi;
+    venousSegmentDistance(A, 0.35, true, x, y, z, n);
+    const fh = w / Math.hypot(n[0]!, n[1]!, n[2]!);
     const side = inner ? -1 : 1;
     setSample(out, delta <= 0 ? Tissue.VesselWall : Tissue.Liver, Math.max(-dCavaJoin, outer),
-      side * (ix + fh * nh[0]! + slope * dx), side * (iy + fh * nh[1]! + slope * dy),
-      side * (iz + fh * nh[2]! + slope * dz), x, y, z, 0,
-      delta <= 0 ? Structure.Ivc : Structure.HepaticVein);
+      side * (ix + fh * n[0]!), side * (iy + fh * n[1]!), side * (iz + fh * n[2]!),
+      x, y, z, 0, delta <= 0 ? Structure.Ivc : Structure.HepaticVein);
     return true;
   }
   const inHvConfluence = !useRef && dCavaJoin < 0 && dIvc >= 0 && dHv >= 0;
@@ -798,6 +852,7 @@ export function classifyInferiorCava(
       d1 <= d2
         ? capsuleNormal(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, 0, 0, 1)
         : capsuleNormal(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, 0, 0, 1);
+    if (fine && d1 <= d2) venousSegmentDistance(A, rIvc, false, x, y, z, nIvc);
     if (dIvc < 0) {
       setSample(out, Tissue.Blood, dIvc, nIvc[0]!, nIvc[1]!, nIvc[2]!, x, y, z, 0, Structure.Ivc);
       return true;
@@ -820,6 +875,7 @@ export function classifyInferiorCava(
   }
   if (dHv < 0.03 || inHvConfluence) {
     const nHv = capsuleNormal(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0, 0, 1);
+    if (fine) venousSegmentDistance(A, 0.35, true, x, y, z, nHv);
     if (dHv < 0 || inHvConfluence) {
       setSample(out, Tissue.Blood, Math.min(dHv, dCavaJoin), nHv[0]!, nHv[1]!, nHv[2]!, x, y, z, 0, Structure.HepaticVein);
       return true;

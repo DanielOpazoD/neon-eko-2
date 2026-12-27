@@ -2,6 +2,7 @@ import { setSurfaceNormal } from './surfaceGradient';
 import { fastAtan2 } from '@/core/noise';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdRoundCone, smin } from '../sdf';
+import { capsuleNormal } from './atriaVessels';
 import { skirtOffsetAt } from '../valveSkirt';
 import {
   rvCrescent, rvInflowSdf, rvMaterialFrame, rvRadialState, rvReferenceTrabecularDepth,
@@ -118,9 +119,16 @@ function rvEndocardium(c: ClassifyCtx): number {
   const width = rvSdf[2]! - rvSdf[1]!;
   if (mz <= 0.24 * m.lv.lengthCm || width <= 0 || m.atrialVolumeReference || m.calibratingChambers) return d;
   const e = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, hp.state.contraction) * A.rvRadialScale;
-  const inset = rvTrabecularInset(mz, m.lv.lengthCm, az, width, e);
-  const septal = rvSeptomarginalInset(mz / m.lv.lengthCm, az, width);
   const r = Math.hypot(x, y);
+  // A ridge merges into the moving anterior papillary base. Avoid
+  // superimposing its full height where the muscle already fills the
+  // footprint. Use the same taper along the entire radial line.
+  const p = hp.rvPap;
+  const u = (y * p[0]! - x * p[1]!) / (Math.max(0.1, r) * 0.55);
+  const v = (c.z - p[2]!) / 0.6;
+  const foot = x < 0 ? Math.max(0, 1 - u * u - v * v) : 0;
+  const inset = rvTrabecularInset(mz, m.lv.lengthCm, az, width, e) * (1 - 0.24 * foot * foot);
+  const septal = rvSeptomarginalInset(mz / m.lv.lengthCm, az, width);
   return d + Math.max(0, inset - (c.rvBody - (r - rvSdf[2]!)), septal - (c.rvBody - (rvSdf[1]! - r)));
 }
 
@@ -181,13 +189,19 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
     return true;
   }
   if (dTrunk < PA_WALL_CM && dRvot > 0 && dRvU > 0 && (m.atrialVolumeReference || dCavRv > 0)) {
+    // At the right branch the normal points away from its own axis,
+    // not the remote pulmonary valve. Keep the fitted reference unchanged.
+    const a = A.paEnd, b = A.rpaEnd;
+    const rpa = !m.atrialVolumeReference && !m.calibratingChambers &&
+      sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, A.rpaR) <= dTrunk
+      ? capsuleNormal(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, vx, vy, vz) : null;
     setSample(
       out,
       Tissue.VesselWall,
       -Math.min(dTrunk, PA_WALL_CM - dTrunk),
-      vx,
-      vy,
-      vz,
+      rpa?.[0] ?? vx,
+      rpa?.[1] ?? vy,
+      rpa?.[2] ?? vz,
       x,
       y,
       z,
@@ -204,20 +218,38 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
     let rvTrab = false;
     let endo = dCavRv;
     const fine = !m.atrialVolumeReference && !m.calibratingChambers;
-    if (dRv < 0) {
-      // moderator band: tapering muscular trabecula from the lower septomarginal band (0.34 cm) to the base of
-      // the anterior papillary muscle (0.28 cm)
+    // The smooth union can extend beyond the unblended crescent. Carry the
+    // same endocardial surface all the way to the tricuspid inlet.
+    if (fine) {
+      endo = rvEndocardium(c);
+      rvTrab = endo > 0;
+    }
+    if (dRv < 0 && !rvTrab) {
+      // Follow the two moving radial faces. The septomarginal bundle is
+      // narrow axially and fans anteriorly into the papillary insertion.
+      // The old capsule only touched the septum in long-axis sections.
       const L = m.lv.lengthCm;
       const rIn = rvTmp[1]!;
       const rOut = rvTmp[2]!;
-      const bx0 = -(rIn + 0.12),
-        by0 = -0.2,
-        bz0 = L * 0.6;
-      const rB = rOut - fw * 1.2;
-      const bx1 = rB * Math.cos(A.rvPapAz),
-        by1 = rB * Math.sin(A.rvPapAz),
-        bz1 = L * 0.68;
-      const dBand = sdCapsule(x, y, z, bx0, by0, bz0, bx1, by1, bz1, 0.31);
+      let dBand = 1e3;
+      if (fine) {
+        if (x < 0) {
+          const u = Math.min(1, Math.max(0, (Math.hypot(x, y) - rIn) / Math.max(0.1, rOut - rIn)));
+          const y0 = -0.06 + u * (0.06 + rOut * Math.sin(A.rvPapAz));
+          const z0 = hp.zAnn + hp.lengthNow * (0.64 + 0.07 * u);
+          // As the tricuspid annulus dilates the bundle fans anteriorly.
+          // Preserve its posterior edge and thin the expanded sheet.
+          const spread = Math.max(0, A.tvR - 1.7) * (1.2 + 0.4 * u);
+          const w = 0.39 + 0.26 * u;
+          const t = (y - y0 - spread) / (w + spread);
+          const h = (z - z0) / (0.18 + 0.04 * u) * (1 + 0.75 * spread / w);
+          dBand = 0.18 * (Math.hypot(t, h) - 1);
+        }
+      } else {
+        const rB = rOut - fw * 1.2;
+        dBand = sdCapsule(x, y, z, -(rIn + 0.12), -0.2, L * 0.6,
+          rB * Math.cos(A.rvPapAz), rB * Math.sin(A.rvPapAz), L * 0.68, 0.31);
+      }
       if (dBand < 0) {
         setSample(out, Tissue.Myocardium, dBand, 0, 0, 1, x, y, z, 0, Structure.ModeratorBand);
         return true;
@@ -233,12 +265,6 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
         const trabDepth = rvReferenceTrabecularDepth(z, L, az);
         rvTrab = trabDepth > 0 && Math.hypot(x, y) > rIn + 0.12 && dRv + trabDepth > 0;
       }
-    }
-    // The smooth union can extend beyond the unblended crescent. Carry the
-    // same endocardial surface all the way to the tricuspid inlet.
-    if (fine) {
-      endo = rvEndocardium(c);
-      rvTrab = endo > 0;
     }
     const rr = Math.hypot(x, y) || 1;
     // the supraventricular crest (decision 334): above the annulus the inflow column is atrium, and between it and the

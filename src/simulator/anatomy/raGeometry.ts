@@ -23,12 +23,14 @@ export function sizedRightAtrialBody(
 export function fitRightAtrialBody(heart: HeartModel, endSystole: CycleState): number {
   const h = 0.31,
     q = makeSample();
-  const a = heartAnchors(heart);
-  const pose = computeHeartPose(heart, endSystole);
   // Keep the registered caval and appendage insertions and the same valve pose at every trial.
   // atrialReferenceHeart inherits this scale. Keep the quadrature on its calibrated
   // geometry even when the live analytic classifier carries finer surface relief.
-  const trial = { ...heart, calibratingChambers: true };
+  // The live heart can already have cached surface anchors. Rebuild the reference
+  // course of the great vessels before posing the same end-systolic instant.
+  const trial = { ...heart, _anchors: undefined, calibratingChambers: true };
+  const a = heartAnchors(trial);
+  const pose = computeHeartPose(trial, { ...endSystole, registration: undefined });
   function volume(scale: number) {
     trial.raBodyScale = scale;
     const centre = a.raCenter,

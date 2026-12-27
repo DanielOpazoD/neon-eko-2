@@ -121,6 +121,9 @@ export const FAT_FASCIA_OFFSET: readonly [number, number, number] = [17.3, 31.7,
 /** Fine-scale lobular heterogeneity octave for homogeneous salt-and-pepper hepatic parenchyma (cycles/cm, peak-to-peak dB). */
 export const LIVER_FINE_FREQ = 4.5;
 export const LIVER_FINE_DB = 6;
+// Independent short-scale lobular scatter, anchored to hepatic material during breathing.
+export const LIVER_LOBULAR_FREQ = 7.2;
+export const LIVER_LOBULAR_DB = 8;
 export const LIVER_FINE_OFFSET: readonly [number, number, number] = [19.3, 7.1, 13.7];
 /**
  * Fine-scale laminar second octave for compact LV myocardium (zero-mean, sheet-warped coordinates, cycles/cm & dB):
@@ -434,8 +437,10 @@ export function pericardiumRegionalGain(
 // avoiding vector-CAD bullseye rings in suprasternal arch and SVC glare behind the RA in subcostal-4C.
 export const GREAT_VESSEL_DIFFUSE_SCALE = 0.78;
 export const GREAT_VESSEL_SPECULAR_SCALE = 0.4;
-export const ARCH_BRANCH_DIFFUSE_SCALE = 0.72;
-export const ARCH_BRANCH_SPECULAR_SCALE = 0.26;
+// Both sides of the interpolated caval interface represent one reflector.
+export const IVC_SPECULAR_SCALE = 1.05;
+export const ARCH_BRANCH_DIFFUSE_SCALE = 0.6;
+export const ARCH_BRANCH_SPECULAR_SCALE = 0.22;
 // Parallel-to-beam lateral walls of the aortic arch, ascending aorta, and supra-aortic trunks soften
 // naturally via angle-dependent backscatter while perpendicular arch roof/floor walls remain crisp.
 export const GREAT_VESSEL_GRAZING_FLOOR = 0.64;
@@ -1788,7 +1793,12 @@ export function pleuralApertureEcho(
   const rough = Math.min(1, Math.abs(screenIm));
   const extra = Math.max(0, rCm - entryCm);
   const shift = 0.085 * walk * (0.6 + rough) * extra * extra / Math.max(0.1, rCm);
-  const overlap = Math.exp(-1.8 * walk - 1.2 * rough);
+  // A tilted, partially coherent facet spreads the returning bundle
+  // laterally with range. Use a Gaussian overlap over a 2 cm aperture
+  // on each extra traversal. Normal incidence and the primary echo
+  // keep their original gain.
+  const spread = 0.25 * entryCm * entryCm * oblique * (1 - Math.max(0, Math.min(1, coherence)));
+  const overlap = Math.exp(-1.8 * walk - 1.2 * rough - spread);
   return pleuralMultiple(rCm + shift, entryCm, pathT * overlap, coherence);
 }
 
@@ -1882,6 +1892,8 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   FAT_FASCIA_OFFSET,
   LIVER_FINE_FREQ,
   LIVER_FINE_DB,
+  LIVER_LOBULAR_FREQ,
+  LIVER_LOBULAR_DB,
   LIVER_FINE_OFFSET,
   MYO_FINE_FREQ,
   MYO_FINE_DB,
@@ -1920,6 +1932,7 @@ export const ACOUSTIC_GLSL_CONSTANTS: Readonly<
   PERI_ATRIAL_GAIN,
   GREAT_VESSEL_DIFFUSE_SCALE,
   GREAT_VESSEL_SPECULAR_SCALE,
+  IVC_SPECULAR_SCALE,
   ARCH_BRANCH_DIFFUSE_SCALE,
   ARCH_BRANCH_SPECULAR_SCALE,
   GREAT_VESSEL_GRAZING_FLOOR,

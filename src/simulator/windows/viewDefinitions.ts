@@ -62,13 +62,16 @@ const R = (v: Vec3): Vec3 => normalize(v);
 /** Heart-frame direction that PLAX sweeps across: anteroseptal (+) ↔ inferolateral (−). */
 const PLAX_AP = R(v3(-0.5, 0.866, 0)); // from lateral(x)/anterior(y): anteroseptal direction
 /**
- * A2C plane: 61° CCW from A4C (~2°, through the tricuspid inflow) and 59° from A3C/PLAX (120°). Shifting 3° from the
+ * A2C plane: 61° CCW from A4C (~2°, through the tricuspid inflow) and ~59° from A3C. Shifting 3° from the
  * former 64° toward the canonical ASE 60° clears the grazing Left Sinus of Valsalva wall across the THI elevational
  * thickness (±sliceHalfWidthCm) so the aortic root no longer paints a false bright septum across the LAA ostium, while
  * keeping HFrEF off-axis inspiration scores intact and leaving any deep IVC touch strictly behind lung air-shadow
  * (0 visible ultrasound pixels).
  */
 const A2C_RIGHT = R(v3(Math.cos((61 * Math.PI) / 180), Math.sin((61 * Math.PI) / 180), 0)); // 61°
+// Turn one dial step past 120° about the same shaft to separate the open
+// cusp bellies from the sinus walls in the apical plane.
+const A3C_RIGHT = R(v3(Math.cos((120.25 * Math.PI) / 180), Math.sin((120.25 * Math.PI) / 180), 0));
 const AV_CENTER = v3(-0.7, 1.35, -0.25);
 export function buildViewTargets(): ViewTarget[] {
   return [
@@ -222,12 +225,14 @@ export function buildViewTargets(): ViewTarget[] {
       id: 'psax-apex',
       name: 'PSAX nivel apical',
       window: 'parasternal',
-      planeRight: R(v3(0.866, 0.5, 0)),
+      // The medial interspace retains the apical RV crescent while
+      // the lateral edge of the plane reaches farther toward the LV apex.
+      planeRight: R(v3(0.866, 0.5, 0.28)),
       planeDown: R(v3(0.5, -0.866, 0)),
-      target: v3(0, 0, 6.6),
+      target: v3(0, 0, 7.8),
       // a fixed height left the dilated HFrEF ventricle cut 1.2 cm above its apical cavity landmark
       scalesWithLvLength: true,
-      skin: { u: 3.4, v: -1.0 },
+      skin: { u: 2.2, v: -2.5 },
       requiredLandmarks: [
         { landmarkId: 'lv-apical-cavity', weight: 1.5, required: true },
         { landmarkId: 'lv-apex', weight: 0.6, required: false },
@@ -349,7 +354,7 @@ export function buildViewTargets(): ViewTarget[] {
       id: 'a3c',
       name: 'Apical tres cámaras / eje largo apical (A3C)',
       window: 'apical',
-      planeRight: R(v3(-0.5, 0.866, 0)), // screen right = anteroseptal/LVOT side
+      planeRight: A3C_RIGHT, // screen right = anteroseptal/LVOT side
       planeDown: R(v3(0, 0, -1)),
       target: v3(-0.4, 0.6, 1.5),
       skin: { u: 6.8, v: -2.8 },

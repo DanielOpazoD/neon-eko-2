@@ -200,8 +200,9 @@ function voteFrame(
   const blood = new Uint32Array(BAND_COUNT * 256);
   const myoN = new Uint32Array(BAND_COUNT);
   const bloodN = new Uint32Array(BAND_COUNT);
-  const myoTgcSum = new Float64Array(BAND_COUNT);
-  const bloodTgcSum = new Float64Array(BAND_COUNT);
+  const obsDr = acquired.dynamicRangeDb > 0 ? acquired.dynamicRangeDb : DEFAULT_ACQUISITION.dynamicRangeDb;
+  const grayMap = acquired.grayMap ?? 'clinical';
+  const invObs = inverseGrayMap(grayMap);
   const depthCm =
     spec.depthCm && spec.depthCm > 0
       ? spec.depthCm
@@ -215,10 +216,10 @@ function voteFrame(
   };
   // each sample belongs to its nearest TGC knot (tgcAtDepth puts knot b at depth b/(BAND_COUNT − 1) of the image)
   const bandOf = new Uint8Array(samples);
-  const tgcOf = new Float64Array(samples);
+  const toKnot = new Float64Array(samples);
   for (let si = 0; si < samples; si++) {
     bandOf[si] = Math.round(((si + 0.5) / samples) * (BAND_COUNT - 1));
-    tgcOf[si] = tgcAtDepth(tgcSettings, (si + 0.5) * dr);
+    toKnot[si] = (acquired.tgcDb[bandOf[si]!]! - tgcAtDepth(tgcSettings, (si + 0.5) * dr)) / obsDr;
   }
   const [lStart, lEnd] = autoOptLines(lines);
   for (let li = lStart; li < lEnd; li++) {
@@ -227,23 +228,26 @@ function voteFrame(
       const c = classOf[labels[row + si]!]!;
       if (c === NOT_READ || shadow?.[row + si]) continue;
       const b = bandOf[si]!;
+      // Interpolated TGC varies within one band. Put each echo at the knot's gain
+      // before taking a median. A median shifted by the band's mean gain is biased
+      // when bright and dark tissue occupy different depths within that band.
+      // Reserve the clipping bins for echoes actually clipped on acquisition.
+      const g = display[row + si]!;
+      const grey = g === 0 || g === 255 || toKnot[si] === 0 ? g :
+        Math.min(254, Math.max(1, grayMapByte(softKneeCompress(invObs[g]! + toKnot[si]!), grayMap)));
       if (c === MYOCARDIUM) {
-        myo[b * 256 + display[row + si]!]!++;
+        myo[b * 256 + grey]!++;
         myoN[b]!++;
-        myoTgcSum[b]! += tgcOf[si]!;
       } else {
-        blood[b * 256 + display[row + si]!]!++;
+        blood[b * 256 + grey]!++;
         bloodN[b]!++;
-        bloodTgcSum[b]! += tgcOf[si]!;
       }
     }
   }
   let myoTotal = 0;
   for (let b = 0; b < BAND_COUNT; b++) myoTotal += myoN[b]!;
   if (myoTotal < AUTO_OPT_MIN_MYOCARDIUM_SHARE * (lEnd - lStart) * samples) return;
-  const obsDr = acquired.dynamicRangeDb > 0 ? acquired.dynamicRangeDb : DEFAULT_ACQUISITION.dynamicRangeDb;
   const tgtDr = target.dynamicRangeDb > 0 ? target.dynamicRangeDb : DEFAULT_ACQUISITION.dynamicRangeDb;
-  const invObs = inverseGrayMap(acquired.grayMap ?? 'clinical');
   const invTgt = inverseGrayMap(target.grayMap ?? 'clinical');
   // Log compression pivots at mid grey (y = 0.5 → DR_PIVOT_DB), so echo level relative to DR_PIVOT_DB is (y − 0.5)·DR.
   // Inverting the frame with its acquired DR/grey map and aiming at target's DR/grey map keeps Auto-Opt accurate right
@@ -269,8 +273,8 @@ function voteFrame(
       const p05 = quantileFromHist(myo, b * 256, count, 0.05);
       dbRelMyoObs = Math.max(dbRelMyoObs, dbRelObs(p05) + (p05 === 255 ? CLIP_TAIL_DB + 2 : CLIP_TAIL_DB));
     }
-    const myoTgcDb = myoTgcSum[b]! / count;
-    let targetTotalDb = acquired.gainDb + myoTgcDb + (dbRelMyoTgt - dbRelMyoObs);
+    const knotGain = acquired.gainDb + acquired.tgcDb[b]!;
+    let targetTotalDb = knotGain + (dbRelMyoTgt - dbRelMyoObs);
     if (bloodN[b]! >= MIN_BAND_SAMPLES) {
       const bloodMed = quantileFromHist(blood, b * 256, bloodN[b]!, 0.5);
       // When blood is clipped at black, its true dB is unknown (≤ floor); skip the blood cap so a
@@ -283,8 +287,7 @@ function voteFrame(
             dbRelObs(quantileFromHist(blood, b * 256, bloodN[b]!, 0.05)) + CLIP_TAIL_DB,
           );
         }
-        const bloodTgcDb = bloodTgcSum[b]! / bloodN[b]!;
-        const capTotalDb = acquired.gainDb + bloodTgcDb + (dbRelBloodTgt - dbRelBloodObs);
+        const capTotalDb = knotGain + (dbRelBloodTgt - dbRelBloodObs);
         targetTotalDb = Math.min(targetTotalDb, capTotalDb);
       }
     }

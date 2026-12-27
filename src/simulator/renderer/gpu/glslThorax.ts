@@ -126,6 +126,11 @@ float leftLungBorderX(float y) {
   return min(9.0, max(2.0, base)) - TH_LUNGSHIFT;
 }
 float rightLungBorderX() { return -1.8 + TH_LUNGSHIFT * 0.3; }
+// src/simulator/anatomy/thoraxModel.ts: rightPleuralTurn
+float rightPleuralTurn(float y, float behindWall) {
+  float inferior = smoothstep(0.55, 4.8, -y);
+  return 0.18 * inferior * (1.0 - smoothstep(0.2, 2.8, behindWall));
+}
 float ribSpacingAt(float x) { return TH_RIBSP * (1.0 + 0.03 * abs(x)); }
 float ribCenterY(float k, float x) { return TH_RIB2Y - (k - 2.0) * ribSpacingAt(x) + TH_RIBSLOPE * abs(x); }
 float ribRadiusAt(float x) { return TH_RIBR * (1.0 - 0.45 * min(1.0, abs(x) / 8.0)); }
@@ -138,7 +143,7 @@ bool isAnteriorLung(vec3 p) {
   if (p.x > border) {
     thick = min(5.0, (p.x - border) * 1.3 + 0.4);
   } else {
-    float rb = rightLungBorderX();
+    float rb = rightLungBorderX() - rightPleuralTurn(p.y, depth - TH_CHESTWALL);
     if (p.x < rb) {
       thick = min(5.0, (rb - p.x) * 1.3 + 0.4);
     } else {
@@ -148,6 +153,14 @@ bool isAnteriorLung(vec3 p) {
   if (depth >= TH_CHESTWALL + thick) return false;
   if (p.x <= ${f(LIVER_LEFT_EXTENT_CM)} && p.z > -14.0 && p.y < diaphragmY(p.x, p.z)) return false;
   return true;
+}
+
+// src/simulator/anatomy/thoraxModel.ts: airwayDistance
+float airwayDistance(float x, float y, float z) {
+  vec3 p = vec3(x, y, z);
+  return min(
+    sdCapsule(p, vec3(-0.35, 10.5, -10.2), vec3(0.15, 3.75, -11.65), 0.78),
+    sdCapsule(p, vec3(0.15, 3.75, -11.65), vec3(3.7, 1.2, -12.65), 0.47));
 }
 
 // heartDist: distance beyond the pericardial sac that classifyHeart leaves in s.sdf on a miss (decision 144)
@@ -288,14 +301,17 @@ bool classifyThorax(vec3 p, vec3 pH, out Sample s, float heartDist, float recess
       return true;
     }
   }
-  float medialMargin = min(leftLungBorderX(y) - x, x - rightLungBorderX());
+  float medialMargin = min(leftLungBorderX(y) - x, x - rightLungBorderX() + rightPleuralTurn(y, depth - T));
   float anteriorCorridor = x < 0.5 && y > 3.8 && heartDist > 1.0 ? 0.4 : ANTERIOR_CORRIDOR_CM;
   float corridorEnd = T + anteriorCorridor;
   float corridorFade = smoothstep(0.0, 1.5, x) * smoothstep(-2.5, -1.0, y) * (1.0 - smoothstep(corridorEnd, corridorEnd + ANTERIOR_CORRIDOR_BLEND_CM, depth));
+  float basalPad = 0.03 * smoothstep(0.2, 1.6, y) * smoothstep(6.0, 8.0, depth - T) *
+    (1.0 - smoothstep(3.0, 4.2, y));
   bool aroundHeart = depth > corridorEnd &&
-    heartDist > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade) * (1.0 - recess);
-  if ((medialMargin < 0.0 || aroundHeart) && outsideMediastinum &&
-      !isUnderHeart(x, y, z, recess, medialMargin, depth - T)) { s.tissue = T_LUNG; s.structure = S_LUNG; s.sdf = -1.0; s.n = vec3(0.0, 0.0, 1.0); return true; }
+    heartDist > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade + basalPad) * (1.0 - recess);
+  bool airway = superiorMd < 0.0 && y > 2.2 && z - TH_COL_SHIFT < -9.0 && airwayDistance(x, y, z - TH_COL_SHIFT) < 0.0;
+  if (airway || ((medialMargin < 0.0 || aroundHeart) && outsideMediastinum &&
+      !isUnderHeart(x, y, z, recess, medialMargin, depth - T))) { s.tissue = T_LUNG; s.structure = S_LUNG; s.sdf = -1.0; s.n = vec3(0.0, 0.0, 1.0); return true; }
   // the soft tissue left, named by region (thoraxModel.ts): the mediastinum proper, or the pericardial fat
   s.tissue = T_FAT; s.structure = outsideMediastinum ? S_PERI_FAT : (superiorMd < posteriorMd ? S_SUP_MEDIAST : S_POST_MEDIAST); s.sdf = -1.0;
   return true;

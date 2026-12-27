@@ -5,7 +5,7 @@ import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import { smoothstep } from '@/core/vec3';
 import { atrialScale } from '@/simulator/anatomy/classify/atria';
-import { PV_RADIUS, PV_REACH, pulmonaryVeinSegment } from '@/simulator/anatomy/pulmonaryVeins';
+import { PV_OSTIUM_FLARE_CM, PV_RADIUS, PV_REACH, pulmonaryVeinSegment } from '@/simulator/anatomy/pulmonaryVeins';
 import type { FlowFieldParams } from './flowField';
 import { fadeOut, jetProfile, jetReach, type FlowSample } from './jetProfiles';
 
@@ -34,9 +34,10 @@ function inferiorTubeLength(p: FlowFieldParams, hp: HeartPose, i: number, length
     if (classifyHeart(p.heart, hp, x, y, z, mouth) && mouth.structure === Structure.LaCavity) hi = t;
     else lo = t;
   }
-  // Approximate the flared mouth as starting half a radius upstream of the
-  // centreline crossing. The oblique wall opens before the axis enters LA.
-  const tube = Math.max(0, length * hi - 0.5 * PV_RADIUS);
+  // The oblique wall opens about half a radius before the axis enters LA.
+  // Start decelerating at the upstream rim of the rounded venous sleeve.
+  const flare = p.heart.atrialVolumeReference || p.heart.calibratingChambers ? 0 : PV_OSTIUM_FLARE_CM;
+  const tube = Math.max(0, length * hi - 0.5 * PV_RADIUS - flare);
   lengths[i - 2] = tube;
   return tube;
 }

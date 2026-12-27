@@ -15,11 +15,14 @@ import type { BeamFrame, ProbeControl } from '@/simulator/probe/pose';
 import {
   beamFrameFromPose,
   contactQuality,
+  plaxSurveyOffsetDeg,
   poseFromControl,
+  steerSectorInPlane,
   stepProbe,
 } from '@/simulator/probe/pose';
 import {
   canonicalBeam,
+  canonicalControl,
   canonicalPlane,
   VIEW_TARGETS,
   type ViewTarget,
@@ -603,6 +606,13 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   const hLvBlood = new Uint32Array(512),
     hLvMyo = new Uint32Array(512),
     hBlood = new Uint32Array(512);
+  // A bright near field can hide a distal TGC cut in the whole-LV median (and vice versa).
+  // Use the same nearest-knot bands as Auto-Opt, only when the TGC varies enough to matter.
+  const minTgc = Math.min(...settings.tgcDb);
+  const myoBands = input.display && minTgc <= -TGC_HINT_MIN_CUT_DB &&
+    Math.max(...settings.tgcDb) - minTgc >= TGC_HINT_MIN_CUT_DB
+    ? settings.tgcDb.map(() => ({ grey: new Uint32Array(256), n: 0, tgc: 0 }))
+    : null;
   const lvBloodN = [0, 0],
     lvMyoN = [0, 0],
     bloodN = [0, 0],
@@ -723,7 +733,14 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
           if (st >= Structure.LvWallSeptal && st <= Structure.LvApex) {
             hLvMyo[g]!++;
             lvMyoN[k]!++;
-            lvMyoTgc[k]! += tgcAtDepth(settings, r);
+            const tgc = tgcAtDepth(settings, r);
+            lvMyoTgc[k]! += tgc;
+            if (myoBands && !shadow) {
+              const band = myoBands[Math.round(((si + 0.5) / samples) * (myoBands.length - 1))]!;
+              band.grey[g]!++;
+              band.n++;
+              band.tgc += tgc;
+            }
           }
         }
       }
@@ -783,12 +800,24 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       lvMyoN[0]! >= MIN_LV_SAMPLES &&
       lvMyoN[1]! >= DIFFUSE_LV_MYO_SHADOW_SHARE * totalLvMyo
     );
-  const myoMedian = judgeMyocardium ? histogramMedian(hLvMyo, count(lvMyoN, myoWithShadow), myoWithShadow) : 1;
+  let myoMedian = judgeMyocardium ? histogramMedian(hLvMyo, count(lvMyoN, myoWithShadow), myoWithShadow) : 1;
   const { myoOk, myoHint } = consoleMyocardiumFences(settings);
   /** Mean TGC (dB) on the LV myocardium the gain check read: the hint and causes name lowered bands (`gainHint`). */
-  const lvTgcDb = count(lvMyoN, myoWithShadow)
+  let lvTgcDb = count(lvMyoN, myoWithShadow)
     ? count(lvMyoTgc, myoWithShadow) / count(lvMyoN, myoWithShadow)
     : undefined;
+  // Only a well-sampled, lit wall with genuinely low grey levels can identify a regional
+  // deficit. Report the actual interpolated TGC at that wall with its brightness.
+  if (judgeMyocardium && myoBands) {
+    for (const band of myoBands) {
+      if (band.n < MIN_LV_SAMPLES || band.tgc / band.n > -TGC_HINT_MIN_CUT_DB) continue;
+      const median = histogramMedian(band.grey, band.n, false);
+      if (median < myoOk && median < myoMedian) {
+        myoMedian = median;
+        lvTgcDb = band.tgc / band.n;
+      }
+    }
+  }
   /** Mean TGC (dB) on the blood cavity the gain check read: the hint and causes name raised bands (`gainHint`). */
   const lvBloodTgcDb =
     count(lvBloodN) >= MIN_LV_SAMPLES
@@ -858,10 +887,25 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
       ? beamFrameFromPose(poseFromControl(input.thorax, preset.control))
       : null;
   /** The pose a view is scored and hinted against: its preset's when it has its own, else the canonical beam. */
-  const referenceBeam = (view: ViewTarget): BeamFrame =>
-    presetBeam && view.id === preset?.viewId
-      ? presetBeam
-      : canonicalBeam(view, heart, input.thorax);
+  const referenceBeam = (view: ViewTarget): BeamFrame => {
+    if (presetBeam && view.id === preset?.viewId) return presetBeam;
+    // Match the electronic survey aperture, not a hand rotation. Both
+    // PLAX presets share the same shaft. Evaluate the actual sector against
+    // its own centre and retain all landmark, shadow and geometry penalties.
+    if (view.id === 'plax' && control.grip?.steering?.plaxSurveyRotationDeg !== undefined) {
+      const base = canonicalControl(view, heart, input.thorax);
+      // A change of aperture leaves the sector centre where it was set.
+      const s = control.grip.steering, target = base.grip?.steering;
+      if (target && Math.hypot(
+        s.at0 - plaxSurveyOffsetDeg(control, 0) - target.at0,
+        s.at90 - plaxSurveyOffsetDeg(control, 90) - target.at90,
+      ) < 0.01) {
+        const survey = steerSectorInPlane(base, plaxSurveyOffsetDeg(control, base.rotationDeg));
+        return beamFrameFromPose(poseFromControl(input.thorax, survey));
+      }
+    }
+    return canonicalBeam(view, heart, input.thorax);
+  };
   const outflowCm2 = (outflowRadialSum * 3 * dr * frame.spec.sectorRad) / lines;
   const perView: {
     id: string;

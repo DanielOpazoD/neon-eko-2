@@ -1,5 +1,6 @@
 import type { AcousticWindowConfig, BodyHabitusConfig } from '@/cases/schema';
 import { makeSample, Structure, Tissue, type TissueSample } from './tissue';
+import { sdCapsule } from './sdf';
 import type { Vec3 } from '@/core/vec3';
 import { normalize, smoothstep, v3 } from '@/core/vec3';
 
@@ -97,7 +98,10 @@ export const PLEURAL_RECESS_LATERAL_X_CM = 0.65;
 export const PLEURAL_RECESS_POSTERIOR_Y_CM = -1.8;
 export const PLEURAL_RECESS_ANTERIOR_Y_CM = -0.9;
 export const PLEURAL_RECESS_VENTRICULAR_FRACTION = 0.07;
-export const PLEURAL_RECESS_APEX_START = 0.94;
+// As the apical myocardium tapers, restore its soft-tissue support over
+// the distal 12% of the LV. The pleural recess then closes gradually
+// over the cap instead of clipping the outer pericardial surface.
+export const PLEURAL_RECESS_APEX_START = 0.88;
 export const PLEURAL_RECESS_APEX_END = 1;
 /** Recess weight above which the left pleural recess replaces subdiaphragmatic liver/diaphragm behind the LV. */
 export const PLEURAL_RECESS_DIAPHRAGM_CUTOFF = 0.15;
@@ -321,6 +325,16 @@ export function rightLungBorderX(t: ThoraxModel): number {
   return -1.8 + t.lungShiftCm * 0.3;
 }
 
+/** The inferior right pleural reflection turns laterally over the
+ * cardiophrenic pad. A vertical cut at the sternum made a long planar
+ * reflector where the anterior chest meets the lateral RV. Keep the same
+ * upper notch and posterior pleura, and carry this turn through both tests
+ * for lung (before and after testing the heart). */
+export function rightPleuralTurn(y: number, behindWall: number): number {
+  const inferior = smoothstep(0.55, 4.8, -y);
+  return 0.18 * inferior * (1 - smoothstep(0.2, 2.8, behindWall));
+}
+
 /** Intercostal spacing widens laterally (ribs diverge from the sternum toward the axilla). */
 export function ribSpacingAt(t: ThoraxModel, x: number): number {
   return t.ribSpacing * (1 + 0.03 * Math.abs(x));
@@ -388,7 +402,7 @@ export function isAnteriorLung(t: ThoraxModel, x: number, y: number, z: number):
   if (x > border) {
     thick = Math.min(5, (x - border) * 1.3 + 0.4);
   } else {
-    const rb = rightLungBorderX(t);
+    const rb = rightLungBorderX(t) - rightPleuralTurn(y, depth - t.chestWall);
     if (x < rb) {
       thick = Math.min(5, (rb - x) * 1.3 + 0.4);
     } else {
@@ -434,19 +448,16 @@ export const STERNUM_THICKNESS_CM = 1.0;
  * Descending thoracic aorta (decision 213): a vertical tube left-anterolateral to the vertebral body, behind the left atrium
  * near the atrioventricular groove, where the parasternal long axis shows it in cross-section (Goldstein et al., JASE
  * 2015;28:119-182) and against the posterior atrial wall (MRI, 2.8 mm between the inner walls, Hopman et al., Radiol
- * Cardiothorac Imaging 2022;4:e210192). Lumen 2.0 cm (MRI at the pulmonary artery, men 20.6 and women 18.9 mm, Davis et
- * al., JCMR 2014;16:9) and a 2 mm wall. It used to lie 1 cm right of the midline with a 2.2 cm lumen, and the long axis cut
- * it behind the upper atrium on the side of the aortic root, 14 cm deep and 2.6 × 3.8 cm across.
+ * Cardiothorac Imaging 2022;4:e210192). The modeled diastolic lumen is
+ * 17 mm, with a 1.5 mm media. PLAX cuts the descending column obliquely.
  */
 export const DESC_AORTA_X = 2.6;
 export const DESC_AORTA_Z = -14.5;
-export const DESC_AORTA_R = 1.0;
-export const DESC_AORTA_WALL = 0.2;
-/**
- * Outer radius (cm) of the descending aorta at the largest systolic distension the model gives it (decision 272, the
- * area strain of the twenties): what the heart keeps clear of (decision 273).
- */
-export const DESC_AORTA_MAX_OUTER_R = DESC_AORTA_R * Math.sqrt(1.33) + DESC_AORTA_WALL;
+export const DESC_AORTA_R = 0.85;
+export const DESC_AORTA_WALL = 0.15;
+// Preserve the calibrated posterior clearance envelope (including the
+// perivascular sleeve) independently of the visible lumen and media.
+export const DESC_AORTA_MAX_OUTER_R = Math.sqrt(1.33) + 0.2;
 /**
  * Chest wall (cm, with its obesity term) of the normal case, for which decisions 150 and 213 placed the posterior column
  * (decision 273). A thicker wall pushes the heart back (`createThoraxModel`), and it used to leave the vertebral body and
@@ -494,8 +505,10 @@ export const ESOPHAGUS_MUCOSA = 0.3;
  * `DESC_AORTA_SLEEVE_REACH`, as wide as the aorta all the way (decision 273). It was an ellipse shifted forward that
  * narrowed in front of the aorta, and the lung came in at its sides: tongues of lung 2–5 mm thick lay between the
  * pericardium and the aorta in the long axis and, a gas interface, hid a quarter of the aorta's circle behind them.
+ * The retroaortic support extends to a 1.5 cm radius. A narrower vessel leaves more room for fat inside that
+ * same pleural boundary.
  */
-export const DESC_AORTA_SLEEVE = 0.3;
+export const DESC_AORTA_SLEEVE = 1.5 - (DESC_AORTA_R + DESC_AORTA_WALL);
 export const DESC_AORTA_SLEEVE_REACH = 2.5;
 /**
  * Area strain of the proximal descending aorta, (Amax − Amin)/Amin, by decade of age (MRI in 100 healthy subjects,
@@ -565,7 +578,7 @@ export const GASTRIC_FUNDUS_RADII_CM = v3(3.2, 3.5, 2.7);
  * (`PORTAL_TRIAD_CUFF_CM`), maintaining >= 0.75 cm 3D clearance from the IVC and hepatic vein across
  * all cases, postures, and respiratory phases.
  */
-export const PORTAL_TRIAD_CUFF_CM = 0.056;
+export const PORTAL_TRIAD_CUFF_CM = 0.068;
 export const PORTAL_TRIADS_CM: readonly (readonly [
   number,
   number,
@@ -583,6 +596,7 @@ export const PORTAL_TRIADS_CM: readonly (readonly [
   [-2.7, -11.3, -5.2, -1.0, -10.9, -5.6, 0.17],
   [-3.3, -6.8, -3.6, -2.0, -7.0, -4.0, 0.16],
   [2.2, -6.7, -3.5, 3.3, -6.9, -3.9, 0.16],
+  [2.2, -6.7, -3.5, 2.74, -7.31, -3.21, 0.115],
 ];
 
 /**
@@ -624,20 +638,28 @@ export function posteriorMediastinumDistance(x: number, y: number, z: number): n
  */
 export function superiorMediastinumDistance(x: number, y: number, z: number): number {
   const u = Math.min(1, Math.max(0, (y - 4.2) / 1.8));
-  const halfWidth = 1.8 * u * u * (3 - 2 * u);
+  // Allow room for the supra-aortic branches above the atrial roof.
+  // The anterior neck widens between the clavicles, leaving the deep
+  // lateral pleural reflection behind the arch in its original position.
+  const neck = smoothstep(7.1, 10, y) * smoothstep(-12.1, -11.7, z);
+  const shoulder = smoothstep(5.5, 7, y) * (1 - smoothstep(-0.6, 1.2, x));
+  const halfWidth = (1.8 + 1.05 * neck + 1.35 * shoulder) * u * u * (3 - 2 * u);
   let superior = 1;
   if (halfWidth > 0.05) {
     const sx = (x - 1.2) / halfWidth;
     const postZ = 10.0 - 0.6 * smoothstep(6.5, 8.0, y);
-    const sz = (z + 5.8) / (z < -5.8 ? postZ : 4.8);
+    const sz = (z + 5.8) / (z < -5.8 ? postZ + neck : 4.8 + 0.45 * shoulder);
     superior = sx * sx + sz * sz - 1;
   }
   const v = Math.min(1, Math.max(0, (y - 2.2) / 1.2));
   const w = Math.min(1, Math.max(0, (y - 5.4) / 0.4));
-  const radius = 1.15 * v * v * (3 - 2 * v) * (1 - w * w * (3 - 2 * w));
+  const radius = (1.15 + 0.7 * smoothstep(4.35, 5.2, y)) *
+    v * v * (3 - 2 * v) * (1 - w * w * (3 - 2 * w));
   let bridge = 1;
   if (radius > 0.05) {
-    const bx = DESC_AORTA_X - 1.2;
+    // The inferior neck of the bridge follows the paraoesophageal column.
+    // It turns laterally only above the LA roof, under the arch.
+    const bx = 0.5 + (DESC_AORTA_X - 1.7) * smoothstep(4.35, 5.2, y);
     const bz = DESC_AORTA_Z + 8.3;
     const t = Math.min(1, Math.max(0, ((x - 1.2) * bx + (z + 8.3) * bz) / (bx * bx + bz * bz)));
     const dx = (x - 1.2 - t * bx) / radius;
@@ -645,6 +667,15 @@ export function superiorMediastinumDistance(x: number, y: number, z: number): nu
     bridge = dx * dx + dz * dz - 1;
   }
   return Math.min(superior, bridge);
+}
+
+/** Gas behind the pulmonary bifurcation. Only the lateral edge of the
+ * distal trachea and the left main bronchus enter the arch section. */
+export function airwayDistance(x: number, y: number, z: number): number {
+  return Math.min(
+    sdCapsule(x, y, z, -0.35, 10.5, -10.2, 0.15, 3.75, -11.65, 0.78),
+    sdCapsule(x, y, z, 0.15, 3.75, -11.65, 3.7, 1.2, -12.65, 0.47),
+  );
 }
 
 const ribProbe = makeSample();
@@ -917,18 +948,23 @@ export function classifyThorax(
   // the corridor under the chest wall that is not mediastinum (decision 150), except under the heart, which rests on the
   // diaphragm (decision 229). Above the cardiac base (y > 3.2) far from the heart, the anterior pleural margins meet
   // right behind the chest wall.
-  const medialMargin = Math.min(leftLungBorderX(t, y) - x, x - rightLungBorderX(t));
+  const medialMargin = Math.min(leftLungBorderX(t, y) - x, x - rightLungBorderX(t) + rightPleuralTurn(y, depth - T));
   const anteriorCorridor = x < 0.5 && y > 3.8 && heartDistCm > 1.0 ? 0.4 : ANTERIOR_CORRIDOR_CM;
   const corridorEnd = T + anteriorCorridor;
   const corridorFade =
     smoothstep(0, 1.5, x) *
     smoothstep(-2.5, -1.0, y) *
     (1 - smoothstep(corridorEnd, corridorEnd + ANTERIOR_CORRIDOR_BLEND_CM, depth));
+  // The subpleural fat widens from 1.5 to 1.8 mm behind the great
+  // vessels, merging with the superior mediastinum above the base.
+  const basalPad = 0.03 * smoothstep(0.2, 1.6, y) * smoothstep(6, 8, depth - T) *
+    (1 - smoothstep(3, 4.2, y));
   const aroundHeart =
     depth > corridorEnd &&
-    heartDistCm > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade) * (1 - recess);
-  if ((medialMargin < 0 || aroundHeart) && outsideMediastinum &&
-      !isUnderHeart(t, x, y, z, recess, medialMargin, depth - T)) {
+    heartDistCm > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade + basalPad) * (1 - recess);
+  const airway = superiorMd < 0 && y > 2.2 && zc < -9 && airwayDistance(x, y, zc) < 0;
+  if (airway || ((medialMargin < 0 || aroundHeart) && outsideMediastinum &&
+      !isUnderHeart(t, x, y, z, recess, medialMargin, depth - T))) {
     out.tissue = Tissue.Lung;
     out.structure = Structure.Lung;
     out.sdf = -1;

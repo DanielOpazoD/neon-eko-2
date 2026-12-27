@@ -115,6 +115,8 @@ export const PV_REACH = Math.max(
 );
 /** Lumen radius (cm); the wall adds PV_WALL_CM in the classifier. */
 export const PV_RADIUS = 0.45;
+/** Maximum radial flare at a pulmonary vein's junction with the atrial sleeve. */
+export const PV_OSTIUM_FLARE_CM = 0.12;
 /**
  * The veins' wall (cm, decision 370): thin, and near the ostia the left atrium's myocardial sleeve, so it scatters as
  * myocardium (0.21 at most, with its anisotropy) rather than as an artery's wall (0.55). With 1.2 mm of arterial wall

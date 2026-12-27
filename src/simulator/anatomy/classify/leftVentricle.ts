@@ -12,6 +12,7 @@ import {
   papillaryShoulder,
   papillaryFluting,
   septalCrestFactor,
+  septalShoulder,
   septalShiftAt,
   wallThicknessAt,
 } from '../lvWall';
@@ -41,7 +42,7 @@ export function lvWallFields(c: ClassifyCtx): void {
   // septal flattening (D-shape): the septum is pushed toward the LV centre by the RV; the LV ellipsoids are
   // evaluated at x − shift so that both endocardium and epicardium move (the RV crescent uses the same shift)
   const septalShift = septalShiftAt(hp.septalShiftCm, az, levelFrac);
-  const xs = x - septalShift;
+  const xs = x - septalShift - (m.atrialVolumeReference || m.calibratingChambers ? 0 : septalShoulder(septalShift, az));
   const sh = lv.shape;
   const n = c.lvNormal;
   const dProf = lvCavitySdf(hp.prof, sh.ratio, xs, y, z, n);
@@ -148,6 +149,13 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
       const i = dPa < dPm ? 0 : 8;
       const tangent = (y * P[i]! - x * P[i + 1]!) / Math.max(0.1, Math.hypot(P[i]!, P[i + 1]!));
       rawPap -= rscWall * papillaryShoulder(levelFrac, -dLvBlood / rscWall, tangent / rscWall);
+      // Split the two heads along their own long axes. The sulcus ends
+      // before the broad base, so both heads share the mural shoulder.
+      const u = Math.min(1, Math.max(0, (P[i + 2]! - z) / (P[i + 2]! - P[i + 5]!)));
+      const tip = (P[i + 4]! * P[i]! - P[i + 3]! * P[i + 1]!) / Math.max(0.1, Math.hypot(P[i]!, P[i + 1]!));
+      const split = (tangent - u * tip) / P[i + 6]! + (i === 0 ? 0.18 : -0.11);
+      const cleft = Math.max(0, 1 - 5 * split * split);
+      rawPap += u * (u * cleft * cleft * (i === 0 ? 0.17 : 0.23) - 0.045);
     }
     const dPap = m.atrialVolumeReference ? rawPap : smin(rawPap, -dLvBlood, PAP_MURAL_FILLET_CM);
     if (dPap < 0) {

@@ -311,21 +311,21 @@ test('22D · rough sheets use receive k, a two-way lobe and finite diffuse power
   }
 });
 
-test('22D · canonical IAS contrast reverses with incidence on the Wave 26 geometry', t => {
+test('22D · canonical IAS contrast reverses with incidence on the Wave 32 geometry', t => {
   const c = loadCaseById('normal-excellent-window');
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
   const acq = { ...DEFAULT_ACQUISITION, persistence: 0 };
   const spec = polarSpecFor(acq, 'high');
   const median = (a: number[]) => a.sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)]!;
   const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
-  // SHA-256 prefixes of tissue + structure + AHA on the Wave 26 geometry
-  // (finite LV/RV trabecular ridges with apical-third ramp + conical taper,
-  // papillary shoulders, atrial shoulders, caval mouth, LVOT and adjoining sac).
+  // SHA-256 prefixes of tissue + structure + AHA on the Wave 32 geometry
+  // (rounded atrial roofs, thin free walls, trabeculae and papillary bases,
+  // moderator band, curved root and caval mouth).
   // r121 guards the chamber volumes (<1%), wall thickness, normals and frozen CT
   // reference. Incidence and gray-level thresholds below are unchanged.
   for (const [phase, a4cMap, subMap] of [
-    [0, '353922cf3b2eb39e', 'e620d19ed9d08111'],
-    [0.36, '02cf95797d188252', 'e3c6c3bc2144fb0a'],
+    [0, 'c0544aa903bf2201', 'df9e323780956759'],
+    [0.36, 'd674ad28ccff02d5', 'b0fb94bf9b0b26f2'],
   ] as const) {
     const heartPose = computeHeartPose(heart, cycleStateAt(tables, phase));
     const scene = { heart, thorax, heartPose, physics: scenePhysicsFor(c, acq) };
@@ -379,7 +379,7 @@ test('22D · canonical IAS contrast reverses with incidence on the Wave 26 geome
       t.diagnostic(`${view} φ=${phase} · IAS μ=${median(angles).toFixed(2)}, gray ${median(septum)} vs blood ${median(blood)}`);
       return median(septum) - median(blood);
     };
-    if (!phase) acquire('plax', '8c075846fdd674e8');
+    if (!phase) acquire('plax', 'eb620ed260097c58');
     const apical = acquire('a4c', a4cMap), subcostal = acquire('subcostal-4c', subMap);
     assert.ok(subcostal >= apical + 15 && subcostal > 85, `contrast: ${subcostal} vs ${apical}`);
   }

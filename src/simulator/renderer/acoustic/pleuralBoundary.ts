@@ -10,6 +10,7 @@ import {
   leftLungBorderX,
   liverDomeY,
   rightLungBorderX,
+  rightPleuralTurn,
   skinZ,
   superiorMediastinumDistance,
   UNDERSIDE_FAT_CM,
@@ -69,21 +70,35 @@ function superiorMediastinumEchoWeight(t: ThoraxModel, x: number, y: number, z: 
  * Inside the cardiac notch (`notch > 0`), the anterior pericardial-fat corridor ends on a flat depth plane
  * (`depth = chestWall + ANTERIOR_CORRIDOR_CM`). In apical views (notably A3C at 10:30 o'clock), rays grazing
  * outside the apex hit that synthetic plane nearly perpendicularly and fired a blinding white diagonal needle
- * plus 2x/3x A-line harmonics. Fade only its coherent mirror return while leaving real lateral lung borders
- * (`notch <= 0`), deep posterior pleura, and diffuse lung reverberation untouched.
+ * plus 2x/3x A-line harmonics. The fitted transitions below affect the
+ * coherent return, preserving transmission and diffuse reverberation.
  */
 function anteriorCorridorEchoWeight(t: ThoraxModel, x: number, y: number, z: number): number {
   if (y >= CORRIDOR_ECHO_Y_HI_CM) return 1;
-  const notch = Math.min(leftLungBorderX(t, y) - x, x - rightLungBorderX(t));
-  if (notch <= 0) return 1;
   const depth = skinZ(t, x, y) - z;
+  const behind = depth - t.chestWall;
+  const gap = x - rightLungBorderX(t);
+  const turn = rightPleuralTurn(y, behind);
+  const notch = Math.min(leftLungBorderX(t, y) - x, gap + turn);
+  // Model the diffuse fat/pleural transition at the turned right notch
+  // as at the existing anterior corridor. A perfectly coherent mirror at
+  // this fitted seam projects a spur well beyond the tricuspid hinges.
+  const rim = 1 - smoothstep(0.04, 0.24, Math.abs(gap + turn));
+  // Behind the atria, partial fat/pleura voxels decorrelate the specular
+  // peak as the sac moves. Stay medial to the notch and above the
+  // cardiophrenic recess, which has its own fitted contact below.
+  const posterior = smoothstep(4, 7, behind) * smoothstep(0, 0.65, notch) *
+    (1 - smoothstep(4, 7, Math.abs(x))) * smoothstep(-3.2, -1.9, y) * (1 - smoothstep(0.8, 1.9, y));
+  const rightEcho = Math.min(1 - (1 - FAT_SUPPORT_ECHO_MIN) * rim * smoothstep(0, 0.018, turn),
+    1 - 0.5 * posterior);
+  if (notch <= 0) return rightEcho;
   const dist = Math.abs(depth - (t.chestWall + ANTERIOR_CORRIDOR_CM));
-  if (dist >= CORRIDOR_ECHO_EDGE_CM) return 1;
+  if (dist >= CORRIDOR_ECHO_EDGE_CM) return rightEcho;
   const seam =
     smoothstep(0, CORRIDOR_ECHO_NOTCH_BLEND_CM, notch) *
     (1 - smoothstep(0, CORRIDOR_ECHO_EDGE_CM, dist)) *
     (1 - smoothstep(CORRIDOR_ECHO_Y_HI_CM - 1.0, CORRIDOR_ECHO_Y_HI_CM, y));
-  return 1 - (1 - CORRIDOR_ECHO_MIN) * seam;
+  return Math.min(rightEcho, 1 - (1 - CORRIDOR_ECHO_MIN) * seam);
 }
 
 /**

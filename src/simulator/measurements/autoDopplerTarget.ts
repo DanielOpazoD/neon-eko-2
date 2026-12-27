@@ -442,7 +442,14 @@ export function findDopplerTargetFromPolar(
         const leaflet = mvCells.filter(c => structure[c.li * lut.samples + c.si] === id);
         const along = (c: PolarCell) => (c.x - annX) * uInX + (c.y - annY) * uInY;
         const end = leaflet.reduce((v, c) => Math.max(v, along(c)), -Infinity);
-        return areaCentroid(leaflet.filter(c => along(c) >= end - Math.max(lut.dr, 0.12)));
+        // Weight the free edge most and taper to zero at the base of the
+        // cap so cells enter the tip centroid continuously as the leaflet moves.
+        const span = Math.max(lut.dr, 0.12);
+        return areaCentroid(
+          leaflet
+            .filter(c => along(c) > end - span)
+            .map(c => ({ ...c, area: c.area * (1 - (end - along(c)) / span) })),
+        );
       };
       const anterior = tip(Structure.MitralAnterior), posterior = tip(Structure.MitralPosterior);
       const targetX = anterior && posterior ? (anterior.x + posterior.x) / 2 : annX + uInX * 1.05;

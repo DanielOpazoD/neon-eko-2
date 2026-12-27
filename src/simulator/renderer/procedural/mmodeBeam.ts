@@ -14,7 +14,7 @@ import { wavenumberRadPerCm } from '../acoustic/scatterers';
 import type { LineContext } from './beamMarch';
 
 /** Gaussian pressure integrated over each cell, in standard deviations.
- * Refinement halves both transverse pitches while keeping the same outer centres. */
+ * Doubling either radius halves that pitch at fixed outer centres. */
 function quadrature(radius: number, extent: number) {
   const pitch = extent / radius;
   return Array.from({ length: radius * 2 + 1 }, (_, i) => {
@@ -25,11 +25,14 @@ function quadrature(radius: number, extent: number) {
   });
 }
 
-function aperture(scale: number) {
-  const l = quadrature(2 * scale, 2.5), e = quadrature(scale, 1.5);
-  return l.flatMap(a => e.map(b => ({ u: a.x, v: b.x, w: a.weight * b.weight })));
+function aperture(lateral: number, elevation: number) {
+  const l = quadrature(lateral, 2.5), e = quadrature(elevation, 1.5);
+  return {
+    taps: l.flatMap(a => e.map(b => ({ u: a.x, v: b.x, w: a.weight * b.weight }))),
+    dl: 2.5 / lateral, de: 1.5 / elevation,
+  };
 }
-const nominal = aperture(1), reference = aperture(2);
+const nominal = aperture(2, 1), root = aperture(2, 2), reference = aperture(4, 2);
 
 export function isThinTarget(q: TissueSample) {
   return (q.tissue === Tissue.Valve && q.structure !== Structure.RaWall) ||
@@ -57,8 +60,6 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
   const boost = effectiveBeamWidthBoost(physics.beamWidth, physics.windowAttenuation, harm);
   const lateralScale = 0.05 * ELEVATION_SIGMA_PER_HALF_WIDTH / Math.cos(theta);
   const elevScale = ELEVATION_SIGMA_PER_HALF_WIDTH * (harm ? HARMONIC_ELEVATION_WIDTH_SCALE : 1);
-  const taps = order === 9 ? reference : nominal;
-  const step = order === 9 ? 0.5 : 1;
   const result = { re: 0, im: 0, fill: 0, mineral: 0, calcium: 0 };
   const tv = hp.valves.tv;
   const mv = hp.valves.mitral;
@@ -106,10 +107,15 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
       }
       if (!occupiedBlock) return;
     }
-    const dl = step * 1.25 * sigmaL, de = step * 1.5 * sigmaE;
+    // A cusp can cross the elevation aperture twice near a commissure.
+    // Sample both intermediate heights in the root lumen as well as on
+    // the leaflet, keeping the central ray and lateral pitch unchanged.
+    const inRoot = s.structure === Structure.AorticRoot || s.structure === Structure.AorticValve;
+    const grid = order === 9 ? reference : inRoot ? root : nominal;
+    const dl = grid.dl * sigmaL, de = grid.de * sigmaE;
     let re = 0, im = 0, fill = 0, mineral = 0, calcium = 0;
     let coherent = 0, mitralRe = 0, mitralIm = 0;
-    for (const tap of taps) {
+    for (const tap of grid.taps) {
       const u = tap.u * sigmaL, v = tap.v * sigmaE;
       let hit: TissueSample;
       if (u === 0 && v === 0) {
@@ -173,7 +179,7 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
     // remove the extra coherent lateral gain, bounded by the RMS of the
     // occupied patches. Refinement samples the same physical patches.
     const lateralGain = ctx.line!.kernels.lateralCoherent[Math.floor(r / dr)]!;
-    const patches = 1 + (nominal.length - 1) * fill;
+    const patches = 1 + (nominal.taps.length - 1) * fill;
     const scale = Math.max(1 / lateralGain, 1 / Math.sqrt(patches));
     result.re = coherent + (re + mitralRe * scale) * gain;
     result.im = (im + mitralIm * scale) * gain;

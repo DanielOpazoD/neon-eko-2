@@ -25,8 +25,8 @@ interface EvaluatedBeat {
 
 /**
  * Pure M-mode pixel leading-edge detector for TAPSE (tricuspid annular plane systolic excursion).
- * Evaluates all complete beats in the acquired M-mode strip and selects the cleanest,
- * highest-scoring single-beat trajectory using physical observables only.
+ * Selects one measured beat by trajectory quality and, when available,
+ * agreement across clean beats in the acquired M-mode strip.
  */
 export function autoMeasureTapse(
   grey: Uint8ClampedArray,
@@ -214,14 +214,28 @@ export function autoMeasureTapse(
     // Prefer contiguous ED->ES windows (ed.xPx < es.xPx) ahead of wrapped beats, falling back to
     // circularly wrapped beats only when no contiguous beat is present (e.g. 100 mm/s sweep).
     evaluated.sort((a, b) => Number(a.wrapped) - Number(b.wrapped) || b.score - a.score);
-    const best = evaluated[0]!;
+    let best = evaluated[0]!;
     const reliable = evaluated.filter((b) => b.reliable);
     const beatSpreadCm =
       reliable.length >= 2
         ? Math.max(...reliable.map((b) => b.tapseCm)) - Math.min(...reliable.map((b) => b.tapseCm))
         : undefined;
+    const discrepant = beatSpreadCm !== undefined && beatSpreadCm > 0.15;
+    // A different M-mode pulse budget can change edge contrast enough to
+    // reorder otherwise clean beats. When at least three agree, select a
+    // measured median excursion. Preserve score order for ties and never
+    // suppress a discrepancy or replace an ambiguous trajectory.
+    if (best.reliable && !best.ambiguous && !discrepant) {
+      const clean = reliable.filter((b) => !b.ambiguous && b.wrapped === best.wrapped);
+      if (clean.length >= 3) {
+        const sorted = clean.map((b) => b.tapseCm).sort((a, b) => a - b);
+        const lo = sorted[(sorted.length - 1) >> 1]!;
+        const hi = sorted[sorted.length >> 1]!;
+        best = clean.find((b) => b.tapseCm >= lo && b.tapseCm <= hi)!;
+      }
+    }
     const review: AutoTapseReview | undefined =
-      beatSpreadCm !== undefined && beatSpreadCm > 0.15
+      discrepant
         ? {
             needsReview: true,
             reason: 'beat-discrepancy',

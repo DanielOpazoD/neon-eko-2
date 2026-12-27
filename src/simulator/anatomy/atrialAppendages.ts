@@ -60,10 +60,10 @@ export const LAA_BASE_X_FRAC = 0.72;
 export const LAA_BASE_Y_FRAC = 0.48;
 export const LAA_TIP_DX_FRAC = 0.45;
 /** Analytic LAA lateral tip fraction keeping the conical pouch centered in the 61° A2C plane across ED & ES. */
-export const LAA_TIP_DX_ANALYTIC_FRAC = 0.52;
+export const LAA_TIP_DX_ANALYTIC_FRAC = 0.56;
 export const LAA_TIP_DY_CM = 2.0;
 /** Compact analytic LAA anterior reach (cm) keeping A5C clear while preserving an organic conical A2C appendage. */
-export const LAA_TIP_DY_ANALYTIC_CM = 1.88;
+export const LAA_TIP_DY_ANALYTIC_CM = 1.98;
 /** Legacy LAA axial offsets (cm) relative to `czL`, placing the ostium right beside the anterior mitral annulus. */
 export const LAA_BASE_Z_OFF_CM = 0.4;
 export const LAA_TIP_Z_OFF_CM = 0.9;

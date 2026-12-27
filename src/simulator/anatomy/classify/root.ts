@@ -4,11 +4,14 @@ import { ROOT_EXCURSION } from '../heartFrame';
 import type { ClassifyCtx } from './context';
 
 /**
- * Bend of the ascending aorta beyond the sinotubular junction (cm of lateral offset at `t` cm along the root
- * axis): it leaves the long-axis plane after ~3 cm instead of running straight for 7 cm.
+ * Fraction of the transverse displacement at the STJ. Zero slope at
+ * both joins keeps the LVOT and the acquired tube tangent to the root.
+ * The vector in AV_BX/Y/Z carries the patient-specific distance in cm.
  */
 export function rootBend(t: number): number {
-  return t > 3 ? 0.16 * (t - 3) * (t - 3) : 0;
+  // Keep the entire open cusp span on the flow axis, then ease into the STJ at 2 cm.
+  const u = Math.max(0, Math.min(1, (t - 1.4) / 0.6));
+  return u * u * (3 - 2 * u);
 }
 
 /** Root domain ends at the sinotubular junction; the shared vascular path continues from there. */

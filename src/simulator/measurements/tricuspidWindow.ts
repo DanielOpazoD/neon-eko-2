@@ -180,7 +180,12 @@ export function focusTrCw(
   const nearby = [
     add(target, scale(baseBeam.lateral, -0.75)),
     add(target, scale(baseBeam.lateral, 0.75)),
+    // In an RV-focused view the jet can lie well off axis. Sample both
+    // sides of the central beam at valve depth so a clear jet cannot
+    // conceal a narrow acoustic shadow through the adjacent ventricle.
     centre,
+    add(centre, scale(baseBeam.lateral, -1)),
+    add(centre, scale(baseBeam.lateral, 1)),
     apex,
   ];
 

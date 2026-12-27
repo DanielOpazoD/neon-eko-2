@@ -196,6 +196,9 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     } else if (structure == S_AO_ARCH || structure == S_ASC_AO) {
       sigma *= GREAT_VESSEL_DIFFUSE_SCALE * vesselInc;
       props.y *= GREAT_VESSEL_SPECULAR_SCALE;
+    } else if (structure == S_IVC) {
+      sigma *= 0.8 + 0.2 * vesselInc;
+      props.y *= IVC_SPECULAR_SCALE;
     } else if (structure == S_PA || structure == S_SVC) {
       sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
       props.y *= GREAT_VESSEL_SPECULAR_SCALE;
@@ -240,6 +243,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     if (tissue == T_LIVER) {
       float fineValue = lat(hm * LIVER_FINE_FREQ + LIVER_FINE_OFFSET, 1);
       contrastDb += (fineValue - 0.5) * LIVER_FINE_DB;
+      diffuseExtraDb += (lat(hm * LIVER_LOBULAR_FREQ, 0) - 0.5) * LIVER_LOBULAR_DB;
     } else if (isLvMyo) {
       float fineDb = lvMyoFineDb(MYO_IB);
       if (fineDb > 0.0) {
@@ -261,6 +265,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     } else if (!inHeart && (tissue == T_FAT || tissue == T_MUSCLE)) {
       vec3 fm = vec3(m.x * FASCIA_LAT_SCALE, m.y * FASCIA_LAT_SCALE, m.z * FASCIA_DEPTH_SCALE);
       float fascia = lat(fm * FAT_FASCIA_FREQ + FAT_FASCIA_OFFSET, 0);
+      if (structure == S_SUP_MEDIAST) diffuseExtraDb += (patchValue - 0.5) * 5.0 - 2.0;
       float fasciaScale = structure == S_SUP_MEDIAST ? SUP_MEDIAST_FASCIA_SCALE : 1.0;
       diffuseExtraDb += (fascia - 0.5) * fasciaScale * (tissue == T_FAT ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
     }
@@ -407,6 +412,10 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
         sigma = sqrt(sigma * sigma + fill * scatter * scatter);
       } else {
         float gain = s.structure == S_AV ? strength : 1.0;
+        if (mv && uElevK != 0.0 && MV_CALC == 0.0) {
+          float cell = max(h, sqrt(12.0) * membraneSigma(ne, nb, dr, r * SECTOR / LINES, 0.0));
+          gain = 1.0 - smoothstep(cell, 2.0 * cell, e * abs(ne));
+        }
         sigma *= gain * sqrt(fill);
         specular *= gain * fill * membraneFaceGain(h * nb, RX_K_CM);
       }
@@ -456,15 +465,23 @@ float superiorMediastinumEchoWeight(vec3 p) {
 }
 float anteriorCorridorEchoWeight(vec3 p) {
   if (p.y >= ${glslFloat(CORRIDOR_ECHO_Y_HI_CM)}) return 1.0;
-  float notch = min(leftLungBorderX(p.y) - p.x, p.x - rightLungBorderX());
-  if (notch <= 0.0) return 1.0;
   float depth = skinZ(p.x, p.y) - p.z;
+  float behind = depth - TH_CHESTWALL;
+  float gap = p.x - rightLungBorderX();
+  float turn = rightPleuralTurn(p.y, behind);
+  float notch = min(leftLungBorderX(p.y) - p.x, gap + turn);
+  float rim = 1.0 - smoothstep(0.04, 0.24, abs(gap + turn));
+  float posterior = smoothstep(4.0, 7.0, behind) * smoothstep(0.0, 0.65, notch) *
+    (1.0 - smoothstep(4.0, 7.0, abs(p.x))) * smoothstep(-3.2, -1.9, p.y) * (1.0 - smoothstep(0.8, 1.9, p.y));
+  float rightEcho = min(1.0 - (1.0 - ${glslFloat(FAT_SUPPORT_ECHO_MIN)}) * rim * smoothstep(0.0, 0.018, turn),
+    1.0 - 0.5 * posterior);
+  if (notch <= 0.0) return rightEcho;
   float dist = abs(depth - (TH_CHESTWALL + ${glslFloat(ANTERIOR_CORRIDOR_CM)}));
-  if (dist >= ${glslFloat(CORRIDOR_ECHO_EDGE_CM)}) return 1.0;
+  if (dist >= ${glslFloat(CORRIDOR_ECHO_EDGE_CM)}) return rightEcho;
   float seam = smoothstep(0.0, ${glslFloat(CORRIDOR_ECHO_NOTCH_BLEND_CM)}, notch)
     * (1.0 - smoothstep(0.0, ${glslFloat(CORRIDOR_ECHO_EDGE_CM)}, dist))
     * (1.0 - smoothstep(${glslFloat(CORRIDOR_ECHO_Y_HI_CM - 1.0)}, ${glslFloat(CORRIDOR_ECHO_Y_HI_CM)}, p.y));
-  return 1.0 - (1.0 - ${glslFloat(CORRIDOR_ECHO_MIN)}) * seam;
+  return min(rightEcho, 1.0 - (1.0 - ${glslFloat(CORRIDOR_ECHO_MIN)}) * seam);
 }
 float lungBoundaryEchoWeight(vec3 p, float recess) {
   float cuffEcho = min(min(aorticCuffEchoWeight(p), superiorMediastinumEchoWeight(p)), anteriorCorridorEchoWeight(p));

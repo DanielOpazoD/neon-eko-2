@@ -18,6 +18,7 @@ export function framePlaxAtrium(
   classifiers: () => HeartSectionClassifier[],
   margin = 36,
   wideVolumeSector = false,
+  sinusOutsideSector = false,
 ): ProbeControl {
   if (!probe.grip?.steering) return probe;
   const g = probe.grip,
@@ -32,6 +33,7 @@ export function framePlaxAtrium(
     old.at90,
     margin,
     wideVolumeSector,
+    sinusOutsideSector,
   ].join('/');
   let entry = cache.get(anatomy);
   if (!entry || entry.thorax !== thorax || entry.key !== key) {
@@ -78,6 +80,10 @@ export function framePlaxAtrium(
     };
     const atrialShift = centre(laLo, laHi, margin);
     let shift = atrialShift;
+    // When the sinus already crosses the sector edge, move towards it
+    // in pairs of 1.5° scan lines. This leaves room for the moving root
+    // without letting a single hit at the LA roof shift the cursor axis.
+    if (sinusOutsideSector && shift > 0) shift = 3 * Math.ceil(shift / 3);
     if (wideVolumeSector) {
       const bothShift = centre(Math.min(laLo, rootLo), Math.max(laHi, rootHi), 45);
       const extra = bothShift - atrialShift;
@@ -87,5 +93,5 @@ export function framePlaxAtrium(
     entry = { thorax, key, shift };
     cache.set(anatomy, entry);
   }
-  return steerSectorInPlane(probe, entry.shift);
+  return steerSectorInPlane(probe, entry.shift, 'reference');
 }

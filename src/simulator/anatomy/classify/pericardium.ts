@@ -22,7 +22,7 @@ import type { AnchorsCached } from '../anchors';
 import type { HeartModel } from '../heartModel';
 import type { ChamberPose } from '../heartPose';
 
-import { LA_WALL_ANALYTIC_CM, LAA_WALL_CM, RA_WALL_CM } from '../laGeometry';
+import { LA_WALL_ANALYTIC_CM, LAA_WALL_CM, RA_WALL_ANALYTIC_CM, RA_WALL_CM } from '../laGeometry';
 export { LA_WALL_CM, LA_WALL_ANALYTIC_CM, LAA_WALL_CM, RA_WALL_CM, RA_WALL_ANALYTIC_CM } from '../laGeometry';
 
 /**
@@ -472,9 +472,14 @@ function columnAt(c: ClassifyCtx): number {
 }
 
 function rightAtrialEpi(c: ClassifyCtx): number {
+  // The compressible 0.6 mm subepicardial layer recedes under a large
+  // effusion. The 1.6 mm muscular wall and annular excursion are unchanged.
+  const compression = c.m.atrialVolumeReference || c.m.calibratingChambers
+    ? 0 : Math.min(1, c.hp.effusion / 2);
+  const t = RA_WALL_CM - (RA_WALL_CM - RA_WALL_ANALYTIC_CM) * compression;
   return Math.min(
-    c.m.atrialVolumeReference ? c.raSleeve + RA_WALL_CM : c.raSleeve - RA_WALL_CM,
-    c.raBody - RA_WALL_CM, c.raaEpi, c.raColumn - RA_WALL_CM,
+    c.m.atrialVolumeReference ? c.raSleeve + t : c.raSleeve - t,
+    c.raBody - t, c.raaEpi, c.raColumn - t,
   );
 }
 
@@ -505,13 +510,22 @@ function epicardialDistance(c: ClassifyCtx, atria: number, dPaEpi: number): numb
   // the space between outflow and root are filled with epicardial fat, and one pericardium wraps the whole heart
   // the sac lies against the descending aorta, esophagus and vertebral body and does not run into them (decision 273)
   const outBlend = m.atrialVolumeReference ? 0.8 : 0.5;
+  const groove = avGrooveBlend(c.zHinge - z) * (m.atrialVolumeReference || m.calibratingChambers || hp.effusion > 0 ? 1 : 0.55);
   const rawEpi = smin(
-    smin(smin(dLvSac, dRvEpi, 0.8), atria, avGrooveBlend(c.zHinge - z)),
+    smin(smin(dLvSac, dRvEpi, 0.8), atria, groove),
     smin(dRvotEpi, dPaEpi, outBlend),
     outBlend,
   );
   c.rawEpi = rawEpi;
   return smax(rawEpi, PERICARDIUM_CM - c.colDist, 0.2);
+}
+
+// The thin visceral reflection follows the free atrial wall into the
+// groove. Keep the stationary parietal sheet and ventricular layer intact.
+// Include its varying thickness when differentiating the outer surface.
+function visceralRelief(c: ClassifyCtx, atria: number): number {
+  return c.m.atrialVolumeReference || c.m.calibratingChambers || c.hp.effusion > 0 ? 0 :
+    0.04 * Math.max(0, 1 - 3 * (atria - c.rawEpi));
 }
 
 export function sacSurface(q: ClassifyCtx, face: number): number {
@@ -531,7 +545,8 @@ export function sacSurface(q: ClassifyCtx, face: number): number {
     atria = smin(q.laEpi, rightAtrialEpi(q), 0.8);
   }
   const pa = pulmonaryTrunkEpiDistance(q.A, q.x, q.y, q.z);
-  return Math.sign(face) * epicardialDistance(q, atria, pa);
+  const epi = epicardialDistance(q, atria, pa);
+  return face < 0 ? -epi : epi + visceralRelief(q, atria);
 }
 
 /** Pericardium & effusion: the outer envelope of all epicardial surfaces. True when the point is in the sac. */
@@ -554,11 +569,12 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
     setSample(out, Tissue.Fat, dEpi, nx0, ny0, nz0, x, y, z, 0, Structure.EpicardialFat);
     return true;
   }
-  if (dEpi < PERICARDIUM_CM) {
+  const visceral = PERICARDIUM_CM - visceralRelief(c, atria);
+  if (dEpi < visceral) {
     setSample(
       out,
       Tissue.Pericardium,
-      -Math.min(Math.max(dEpi, 0), 0.12 - Math.max(dEpi, 0)),
+      -Math.min(Math.max(dEpi, 0), visceral - Math.max(dEpi, 0)),
       nx0,
       ny0,
       nz0,
@@ -568,14 +584,14 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
       0,
       Structure.Pericardium,
     );
-    setSurfaceNormal(c, sacSurface, dEpi < PERICARDIUM_CM - dEpi ? -surface : surface);
+    setSurfaceNormal(c, sacSurface, dEpi < visceral - dEpi ? -surface : surface);
     return true;
   }
   if (par < 0) {
     setSample(
       out,
       Tissue.Fluid,
-      Math.max(par, PERICARDIUM_CM - dEpi),
+      Math.max(par, visceral - dEpi),
       nx0,
       ny0,
       nz0,
@@ -597,11 +613,16 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
   }
   // outside the sac: how far beyond the parietal pericardium, or beyond the wall of the ascending aorta, which leaves
   // the sac — what the thorax classifier needs to wrap the lungs around the heart (decision 144)
-  const dSac = Math.min(dEpi, par) - PERICARDIUM_CM;
+  const dSac = Math.min(dEpi - visceral, par - PERICARDIUM_CM);
   const dRoot = c.rootT > -90 ? c.rootRr - c.rootR - AORTIC_ROOT_WALL_CM : dSac;
+  // The pericardial reflection turns onto the root at the atrial groove.
+  // Round this external contact over one root-wall thickness, so the lung
+  // cannot enter the cusp between the two surfaces as the atria empty.
+  const dContact = c.rootT > -90 && !m.atrialVolumeReference && !m.calibratingChambers && hp.effusion <= 0
+    ? smin(dSac, dRoot, AORTIC_ROOT_WALL_CM) : Math.min(dSac, dRoot);
   // in front of the pulmonary trunk the mediastinum's fat stands between the trunk and the lung, as far as the point lies
   // in front of the trunk's middle, the torso's anterior direction read in the heart frame (decision 336)
   const dTrunkFront = trunkFrontDistance(m, A, x, y, z, dPaEpi);
-  out.sdf = Math.min(dSac, dRoot, dTrunkFront);
+  out.sdf = Math.min(dContact, dTrunkFront);
   return false;
 }

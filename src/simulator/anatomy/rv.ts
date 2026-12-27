@@ -1,9 +1,10 @@
 import { myocardialZ } from './basalMotion';
 import { lvCavityRadius, lvRadialOffsetFactor, type LvProfileTable } from './lvShape';
 import { latticeNoise3 } from '@/core/noise';
+import { smoothstep } from '@/core/vec3';
 import { smax, smin } from './sdf';
 import { lvRegionalMotion, regionalCavityOffset } from './lvGeometry';
-import { septalCrestFactor, septalShiftAt, wallThicknessAt } from './lvWall';
+import { septalCrestFactor, septalShoulder, septalShiftAt, wallThicknessAt } from './lvWall';
 import { tvShortening, TWO_PI, skirtOffsetAt, tvInflowSdf, type SkirtDesc } from './valveSkirt';
 import type { AnchorsCached } from './anchors';
 import type { HeartModel } from './heartModel';
@@ -244,7 +245,8 @@ export function rvRadii(
   const below = Math.min(1, Math.max(0, (z - (A.tvCenter.z + tvZ - 0.6)) / 0.3));
   const crestLoss = wFull * (1 - septalCrestFactor(az, z - zAnn)) * below * below * (3 - 2 * below);
   const rEpi = rCav + wFull - crestLoss;
-  const rIn = rEpi - septalShiftAt(septalShiftCm, az, levelFrac) + 0.05;
+  const shift = septalShiftAt(septalShiftCm, az, levelFrac);
+  const rIn = rEpi - shift - (m.atrialVolumeReference || m.calibratingChambers ? 0 : septalShoulder(shift, az)) + 0.05;
   res[0] = rIn;
   res[1] = u;
   // At the two insertion lines the crescent closes. Allow one float precision margin.
@@ -384,7 +386,7 @@ export function rvCrescent(
     res[2] = rIn;
     return;
   }
-  const offTv = skirtOffsetAt(hp.valves.tv, x, y, !m.atrialVolumeReference);
+  let offTv = skirtOffsetAt(hp.valves.tv, x, y, !m.atrialVolumeReference);
   let zBase: number;
   if (m.atrialVolumeReference) {
     zBase =
@@ -392,6 +394,10 @@ export function rvCrescent(
         ? A.tvCenter.z + hp.tvZ + offTv
         : A.tvCenter.z + hp.pvZ + (hp.tvZ + offTv - hp.pvZ) * (u / 0.35) - 2.6 * (1 - u / 0.35);
   } else {
+    // The anterior saddle belongs to the tricuspid hinge. Release its tilt
+    // on the way to the pulmonary root, where extrapolating it in full
+    // leaves a tongue of basal free wall behind the aortic sinuses.
+    offTv *= 1 - smoothstep(1, 3, y - A.tvCenter.y - A.tvR);
     // Keep the basal anterior RV/infundibular floor (u < 0.55) anchored near the aortic/pulmonary root plane
     // during systole (strictly >= ED + 0.25·pvZ so it always descends apically without paradoxical basal motion)
     // while preserving full TAPSE descent across the lateral tricuspid inflow (u >= 0.67, A4C/RV-focused).
@@ -489,16 +495,18 @@ export function rvTrabecularDepth(mz: number, lengthCm: number, az: number): num
   if (f <= 0.36) return 0;
   const x = Math.min(1, (f - 0.36) / 0.34);
   const w = x * x * (3 - 2 * x);
-  const a = rvStrandPair(az - 0.196, f, 2.85, 15);
-  const b = rvStrandPair(az - 0.13, f, -3.65, 21);
-  return w * (0.042 + 0.195 * a + 0.150 * b);
+  const a = rvStrandPair(az - 0.196, f, 4.85, 15);
+  const b = rvStrandPair(az - 0.13, f, -6.65, 21);
+  return w * (0.014 + 0.26 * a + 0.196 * b);
 }
 
 /** Compensate the loss of trabecular volume during shortening. The smooth
  * cap retains at least 32% of the local crescent even at the apical tips. */
 export function rvTrabecularInset(mz: number, lengthCm: number, az: number, width: number, e: number): number {
   if (width <= 0) return 0;
-  const depth = rvTrabecularDepth(mz, lengthCm, az) * (1 + e * (0.24 + 0.42 * e));
+  // The ridges stand out most near full radial shortening. A weakly
+  // contracting wall retains the shallower relief of the relaxed state.
+  const depth = rvTrabecularDepth(mz, lengthCm, az) * (1 + e * (0.24 + 0.84 * e * e));
   return smin(depth, 0.68 * width, 0.08 * width);
 }
 
