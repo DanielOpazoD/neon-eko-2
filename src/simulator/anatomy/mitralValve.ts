@@ -201,6 +201,8 @@ function coaptV(u: number, R: number, D: number): number {
   return -s + COAPT * (vAnt + s);
 }
 
+const SLIT_HALF_SPAN_FRACTION = 0.48;
+
 /** Distance from a focus (v = fv, u = 0) along a unit direction whose v component is dv to the D-shaped annulus. */
 function rayToAnnulus(fv: number, dv: number, R: number, D: number): number {
   const b = fv * dv;
@@ -290,9 +292,9 @@ function buildLeaflet(
       else b = m;
     }
     const sK = (a + b) / 2;
-    // In functional MR the closed tips leave a central, tapered slit. Its width integrates
+    // In regurgitation the closed tips leave a central, tapered slit. Its width integrates
     // to the effective systolic orifice across the central portion of the coaptation line.
-    const gapHalfSpan = 0.48 * R;
+    const gapHalfSpan = SLIT_HALF_SPAN_FRACTION * R;
     const taper = Math.max(0, 1 - ((sK * du) / gapHalfSpan) ** 2);
     const halfWidth = ((3 * centralAreaCm2) / (8 * gapHalfSpan)) * taper;
     reach[k] = Math.max(0.05, h.s - sK - halfWidth / Math.max(0.45, Math.abs(dv)));
@@ -421,6 +423,7 @@ export function buildMitralValve(
   reference = false,
   arImpingement = 0,
   calibratingChambers = false,
+  meanRegurgitantAreaCm2 = 0,
 ): MitralValve {
   // The chamber fit integrates the polyline at end systole. Using the
   // dynamic prolapse hood here would move its septal and caval anchors.
@@ -452,16 +455,28 @@ export function buildMitralValve(
   const excursion = dome > 0 || reference
     ? rheumaticOpeningCurve(open, dome, reference)
     : open * (initialSlope + (1 - initialSlope) * open * open * open);
-  // Q/v is gated when the regurgitant jet is too slow to measure. Let the
-  // tethered tips separate and return over the first and last 0.5% of stroke
-  // instead of jumping a full half-gap at that threshold. Only the reach tables
-  // (MVL_A_TAB / MVL_P_TAB) change. The flow and effective area remain untouched.
+  // Q/v becomes unreliable as the pressure gradient disappears. A tethered
+  // valve still has a residual opening then. Blend from RVol/VTI to the
+  // instantaneous slit over the first and last 0.5% of stroke. The open
+  // leaflet profile takes over during filling.
   const tGap = Math.max(0, Math.min(1, (stroke - 0.0002) / (0.005 - 0.0002)));
   const gap = reference ? 1 : tGap * tGap * (3 - 2 * tGap);
-  const centralAreaCm2 = p.prolapse === 0 && p.samSeverity === 0 ? effectiveAreaCm2 * gap : 0;
-  // The prolapse slit opens vertically across the billowing scallop. Keep
-  // its midpoint (the jet origin) fixed as the two tips separate. The CT
-  // registration keeps its original tenting and hinge tables.
+  // Vertical billowing alone leaves overlapping solid tips at A2/P2. Separate
+  // their facing margins across the annulus as the leak recruits. The two
+  // rounded ends consume a strip of width 2t in the parabolic opening.
+  // Keep the midpoint fixed and preserve the registered CT profile.
+  const residual = registeredProfile ? 0 : meanRegurgitantAreaCm2 * (1 - excursion) ** 2;
+  let centralAreaCm2 = p.prolapse === 0 && p.samSeverity === 0
+    ? effectiveAreaCm2 * gap + residual * (1 - gap) : 0;
+  if (p.prolapse > 0 && !registeredProfile && effectiveAreaCm2 > 0) {
+    const t = mitralHalfThickness(p.thickeningCm, 1, 1) * mitralTipFeatherScale(p.thickeningCm, 1);
+    const gapHalfSpan = SLIT_HALF_SPAN_FRACTION * R;
+    const edge = Math.min(1, effectiveAreaCm2 / (t * t));
+    // The oblique free edge occupies more of a nascent slit than a
+    // horizontal tip. Once the slit clears it, only the rounded ends matter.
+    const ends = (8 / 3) * gapHalfSpan * t * edge;
+    centralAreaCm2 = Math.max(effectiveAreaCm2 + ends, ends * Math.hypot(1, p.prolapse));
+  }
   const halfGap = p.prolapse > 0 ? effectiveAreaCm2 / (2 * 1.6 * R) : 0;
   // Residual chordal tension restrains the free edges early, then falls
   // as the ventricle empties. Preserve the loaded P2 belly height by

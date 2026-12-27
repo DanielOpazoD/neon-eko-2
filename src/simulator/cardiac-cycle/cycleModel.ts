@@ -355,27 +355,39 @@ export function buildBeatTables(
     0.6 * etRv,
     Math.max(0.12 * etRv, pulmonaryAccelerationTimeS(mPapMmHg)),
   );
-  const peakU = pulmonaryAccelerationS / etRv;
+
   const phNotch = Math.min(1, Math.max(0, (mPapMmHg - 36) / 14));
-  const notchCenterU = Math.min(0.62, peakU + 0.25);
-  const reboundCenterU = Math.min(0.84, notchCenterU + 0.22);
-  const pvWarp = Math.log(0.5) / Math.log(Math.max(0.08, Math.min(0.85, peakU)));
-  const pvExp = 2.0 + 0.25 * phNotch;
-  const pvShape = (u: number): number => {
-    if (u <= 0 || u >= 1) return 0;
-    // Blend the rounded phase-warped sine dome (65 %) with the beta ejection kernel (35 %) so the
-    // pulmonary apex is smoothly rounded (no sharp V-corner) while preserving exact peakU timing,
-    // PH flying-W pre-notch accuracy, and chained free-breathing RV volume excursion (tamponade TAPSE).
-    const w = Math.pow(u, pvWarp);
-    const dome = Math.pow(Math.sin(Math.PI * w), 1.6);
-    const beta = Math.pow(u, pvExp * peakU) * Math.pow(1 - u, pvExp * (1 - peakU));
-    const betaNorm = beta / Math.max(1e-6, Math.pow(peakU, pvExp * peakU) * Math.pow(1 - peakU, pvExp * (1 - peakU)));
-    const base = 0.65 * dome + 0.35 * betaNorm;
-    if (phNotch <= 0) return base;
-    const dip = 1 - 0.56 * phNotch * Math.exp(-0.5 * ((u - notchCenterU) / 0.085) ** 2);
-    const rebound = 1 + 0.44 * phNotch * Math.exp(-0.5 * ((u - reboundCenterU) / 0.11) ** 2);
-    return base * dip * rebound;
+  // Both curves share the same ejection window, pressure and acceleration
+  // time. Keep the calibrated cusp excursion: the low-resistance bed sustains
+  // a broader flow dome, and the high-pressure reflection affects flow more
+  // than leaflet motion. Offset the incident PH wave by 3 ms at full reflection
+  // to compensate for the earlier peak of the combined wave.
+  const pulmonaryPulse = (mode: 'flow' | 'leaflets') => {
+    const flow = mode === 'flow';
+    const lowResistance = flow && !opts.atrialVolumeReference ? 1 - smoothstep(20, 36, mPapMmHg) : 0;
+    const peakU = (pulmonaryAccelerationS + (flow ? 0.003 * phNotch : 0)) / etRv;
+    const notchCenterU = Math.min(0.62, peakU + 0.25);
+    const reboundCenterU = Math.min(0.84, notchCenterU + 0.22);
+    const pvWarp = Math.log(0.5) / Math.log(Math.max(0.08, Math.min(0.85, peakU)));
+    const pvExp = 2 + 0.25 * phNotch - 0.6 * lowResistance;
+    const betaPeak = Math.max(1e-6, Math.pow(peakU, pvExp * peakU) * Math.pow(1 - peakU, pvExp * (1 - peakU)));
+    return (u: number): number => {
+      if (u <= 0 || u >= 1) return 0;
+      const w = Math.pow(u, pvWarp);
+      const dome = Math.pow(Math.sin(Math.PI * w), 1.6 - 0.75 * lowResistance);
+      const beta = Math.pow(u, pvExp * peakU) * Math.pow(1 - u, pvExp * (1 - peakU));
+      const base = 0.65 * dome + 0.35 * (beta / betaPeak);
+      if (phNotch <= 0) return base;
+      const width = flow ? 0.078 : 0.085;
+      const dip = 1 - (flow ? 0.63 : 0.56) * phNotch * Math.exp(-0.5 * ((u - notchCenterU) / width) ** 2);
+      const rebound = 1 + (flow ? 0.50 : 0.44) * phNotch * Math.exp(-0.5 * ((u - reboundCenterU) / 0.11) ** 2);
+      return base * dip * rebound;
+    };
   };
+  const pvShape = pulmonaryPulse('flow');
+  const pvDrive = pulmonaryPulse('leaflets');
+  const pvAreaFraction = new Float32Array(n);
+  let peakArea = 1e-6;
   let pvInt = 0;
   for (let i = 0; i < 400; i++) pvInt += pvShape((i + 0.5) / 400) * (etRv / 400);
   const forwardMl = Math.max(5, af?.rvEjectMl ?? sv - rvolAr);
@@ -395,7 +407,11 @@ export function buildBeatTables(
       aorticFlow[i] = kAo * aorticShape((t - timings.ejectionStartS) / et);
     }
     const tp = (((t - timings.pulmonaryOpenS) % rrS) + rrS) % rrS;
-    if (tp < etRv) pulmonaryFlow[i] = kPv * pvShape(tp / etRv);
+    if (tp < etRv) {
+      pulmonaryFlow[i] = kPv * pvShape(tp / etRv);
+      pvAreaFraction[i] = pvDrive(tp / etRv);
+      peakArea = Math.max(peakArea, pvAreaFraction[i]!);
+    }
     mitralFlow[i] = (mvVelocity[i] ?? 0) * mvArea * scaleMv;
     tricuspidFlow[i] = (tvVelocity[i] ?? 0) * tvArea;
     tricuspidFillMl += tricuspidFlow[i]! * dt;
@@ -406,6 +422,7 @@ export function buildBeatTables(
   let pulmonaryStrokeVolumeMl = 0,
     rvEndVolumeChangeMl = 0;
   for (let i = 0; i < n; i++) {
+    pvAreaFraction[i] = pvAreaFraction[i]! / peakArea;
     pulmonaryFlow[i] = (pulmonaryFlow[i]! * forwardMl) / Math.max(pvSampledMl, 1e-6);
     pulmonaryStrokeVolumeMl += pulmonaryFlow[i]! * dt;
     rvEndVolumeChangeMl += (tricuspidFlow[i]! - pulmonaryFlow[i]! - tr.flowMlps[i]!) * dt;
@@ -475,7 +492,9 @@ export function buildBeatTables(
     endRvLongitudinal: rv.rvLongitudinal[n - 1] ?? 0,
     aorticFlowMlps: aorticFlow,
     aorticStenosis: stenosis,
+    mitralStenosis: isStenoticMv ? 1 - smoothstep(1.1, 2.2, mvArea) : 0,
     pulmonaryFlowMlps: pulmonaryFlow,
+    pvAreaFraction,
     pulmonaryAccelerationS,
     mitralFlowMlps: mitralFlow,
     tricuspidFlowMlps: tricuspidFlow,

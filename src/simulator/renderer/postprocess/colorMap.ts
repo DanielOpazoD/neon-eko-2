@@ -68,8 +68,8 @@ export const COLOR_MAP = {
   GREEN_RANGE_AWAY: 210,
   GREEN_KNEE: 0.60,
   GREEN_GAIN: 2.4,
-  /** Level of the quiet channel. */
-  QUIET: 10,
+  /** Keep the opposite Doppler sign completely out of the Vivid map. */
+  QUIET: 0,
   /**
    * Variance display: keeps normal laminar valves pure BART while giving turbulent jets authentic
    * GE Vivid E95 crimson/gold/emerald/cobalt autocorrelation mosaics (draining neon yellow-cyan glare).
@@ -78,6 +78,17 @@ export const COLOR_MAP = {
   VARIANCE_GAIN: 2.02,
   VARIANCE_GREEN: 188,
   VARIANCE_FADE: 0.56,
+  /** Vivid only. DC and green onset are fractions of the signed Nyquist span. */
+  DC_WIDTH: 0.008,
+  SPREAD_TOE: 0.005,
+  GREEN_TOE: 0.35,
+  /** Signed endpoints and extra green at full spread (8-bit RGB). */
+  VARIANCE_RED: 160,
+  VARIANCE_BLUE: 128,
+  VARIANCE_KNEE_GAIN: 1.2,
+  VARIANCE_GREEN_LIFT: 16,
+  VARIANCE_GREEN_PEAK: 44,
+  VARIANCE_GREEN_AWAY: 30,
 } as const;
 
 export const COLOR_PALETTES: Record<ColorPaletteId, ColorPaletteParams> = {
@@ -165,12 +176,18 @@ export const COLOR_TISSUE_PRIO_LO = 76;
 export const COLOR_TISSUE_PRIO_HI = 146;
 /** Maximum axial thickness of a leaflet unresolved within one Color packet. */
 export const COLOR_PARTIAL_LEAFLET_CM = 0.21;
+/** Two phase-aligned returns can resolve convergence through a thickened
+ * tip within two axial gate lengths. Exclude extended oblique leaflet runs. */
+export const COLOR_CONVERGENCE_LEAFLET_CM = 0.27;
+/** Resolve only mixed phasors within 16 µrad of the Nyquist seam.
+ * Leave a resolved positive lag on the warm side, even very close to π. */
+export const COLOR_WRAP_EPS_RAD = 2 ** -16;
 /**
  * Shared Color Doppler / CMM boundary-feathering and low-velocity opacity ramp constants,
  * single-sourced across CPU `overlayColorField`, CMM `paintMmodeStripColumn`, and GPU `GLSL_PRESENT_FRAG`.
  * Span [0.12..0.56] covers the real post-wall-filter laminar margin (0.15–0.38 m/s at 0.66 m/s Nyquist)
  * so slow laminar borders dissolve organically instead of forming a hard painted edge, while turbulent
- * mosaic pixels (`variance >= 0.18`) retain full opacity even across aliased zero crossings.
+ * mosaic cores retain their opacity across aliased zero crossings when power and coverage agree.
  */
 export const COLOR_EDGE_W_LO = 0.14;
 export const COLOR_EDGE_W_HI = 0.92;
@@ -217,11 +234,15 @@ export function colorMap(
   const gBase = showVariance ? colorVarianceBlend(variance, palette) : 0;
   const spread = Math.min(1, 3 * gBase);
   const lift = palette === 'vivid' && showVariance
-    ? 0.65 * spread * a / (a + 0.014) * Math.max(0, 1 - 1.48 * a)
+    ? 0.65 * spread * a / (a + COLOR_MAP.SPREAD_TOE) * Math.max(0, 1 - 1.48 * a)
     : 0;
   const uDom = Math.min(1, (a + lift) * M.DOMINANT_GAIN);
   const domFactor = 0.45 * uDom + 0.55 * (uDom * uDom * (3 - 2 * uDom));
-  const dominant = M.DOMINANT_BASE + M.DOMINANT_RANGE * domFactor;
+  // A narrow DC null and a longer green toe keep both sides of the
+  // variance strip pure as the signed channel first rises out of black.
+  const dc = palette === 'vivid' ? Math.min(1, a / COLOR_MAP.DC_WIDTH) : 1;
+  const toe = palette === 'vivid' ? Math.min(1, a / COLOR_MAP.GREEN_TOE) : 1;
+  const dominant = (M.DOMINANT_BASE + M.DOMINANT_RANGE * domFactor) * dc;
   // C2 smootherstep (6u^5 - 15u^4 + 10u^3) green highlight onset: eliminates the sharp Mach-band
   // kink at GREEN_KNEE while keeping low/mid laminar speeds pure crimson/royal-blue and preserving
   // rich gold-yellow / electric-cyan Nyquist peaks across all four palettes.
@@ -233,11 +254,11 @@ export function colorMap(
   const hotTip = ht * ht * (3 - 2 * ht);
   if (t >= 0) {
     out[0] = dominant;
-    out[1] = Math.min(255, M.GREEN_BASE_TOWARD + M.GREEN_RANGE_TOWARD * gCurve);
+    out[1] = Math.min(255, M.GREEN_BASE_TOWARD * toe * toe + M.GREEN_RANGE_TOWARD * gCurve);
     out[2] = Math.min(255, M.QUIET + M.QUIET_BOOST_TOWARD * hotTip);
   } else {
     out[0] = Math.min(255, M.QUIET + M.QUIET_BOOST_AWAY * hotTip);
-    out[1] = Math.min(255, M.GREEN_BASE_AWAY + M.GREEN_RANGE_AWAY * gCurve);
+    out[1] = Math.min(255, M.GREEN_BASE_AWAY * toe * toe + M.GREEN_RANGE_AWAY * gCurve);
     out[2] = dominant;
   }
   if (gBase > 0) {
@@ -247,18 +268,22 @@ export function colorMap(
     const zeroTaper = palette === 'vivid' ? zU * (2 - zU) : zU * zU * (3 - 2 * zU);
     const peakKeep = Math.min(1, Math.max(0, (a - 0.58) / 0.42));
     const g = gBase * (palette === 'vivid' ? zeroTaper * zeroTaper : zeroTaper) * (1 - 0.56 * peakKeep);
-    out[1] = out[1] * (1 - g) + M.VARIANCE_GREEN * g;
-    out[0] = out[0] * (1 - g * M.VARIANCE_FADE);
-    out[2] = out[2] * (1 - g * M.VARIANCE_FADE);
     if (palette === 'vivid') {
-      const emerald = g * g * (1 - peakKeep);
-      // Keep the signed channel saturated in the intermediate band,
-      // before the fully decorrelated turquoise return takes over.
-      const hot = 1.6 * g * (1 - g);
-      if (t >= 0) out[0] += (255 - out[0]) * hot;
-      out[0] *= 1 - 0.66 * emerald;
-      out[1] += 16 * emerald * Math.max(0, 2 * g - 1);
-      out[2] += t >= 0 ? 74 * emerald : (255 - out[2]) * hot * (1 - g) + 24 * emerald;
+      // Bend the signed channel toward lime or turquoise only once.
+      // Restore full red/blue near Nyquist and never dim the green tip.
+      const u = Math.min(1, COLOR_MAP.VARIANCE_KNEE_GAIN * g);
+      const w = u * u * (3 - 2 * u) * (1 - peakKeep * peakKeep);
+      const tone = Math.max(0, 2 * gBase - 1);
+      const target = M.VARIANCE_GREEN + COLOR_MAP.VARIANCE_GREEN_LIFT * tone * tone
+        + COLOR_MAP.VARIANCE_GREEN_PEAK * peakKeep
+        + (t < 0 ? COLOR_MAP.VARIANCE_GREEN_AWAY * tone * (1 - peakKeep) : 0);
+      out[1] += Math.max(0, target - out[1]) * gBase * zeroTaper * zeroTaper;
+      if (t >= 0) out[0] += (COLOR_MAP.VARIANCE_RED - out[0]) * w;
+      else out[2] += (COLOR_MAP.VARIANCE_BLUE - out[2]) * w;
+    } else {
+      out[1] = out[1] * (1 - g) + M.VARIANCE_GREEN * g;
+      out[0] = out[0] * (1 - g * M.VARIANCE_FADE);
+      out[2] = out[2] * (1 - g * M.VARIANCE_FADE);
     }
   }
 }
@@ -274,6 +299,8 @@ export function colorMapDefinesGlsl(): string {
     `#define COLOR_DARK_LUM_LO ${glslFloat(COLOR_DARK_LUM_LO)}`,
     `#define COLOR_DARK_LUM_HI ${glslFloat(COLOR_DARK_LUM_HI)}`,
     `#define COLOR_PARTIAL_LEAFLET_CM ${glslFloat(COLOR_PARTIAL_LEAFLET_CM)}`,
+    `#define COLOR_CONVERGENCE_LEAFLET_CM ${glslFloat(COLOR_CONVERGENCE_LEAFLET_CM)}`,
+    `#define COLOR_WRAP_EPS_RAD ${glslFloat(COLOR_WRAP_EPS_RAD)}`,
     `#define COLOR_TISSUE_PRIO_LO ${glslFloat(COLOR_TISSUE_PRIO_LO)}`,
     `#define COLOR_TISSUE_PRIO_HI ${glslFloat(COLOR_TISSUE_PRIO_HI)}`,
     `#define COLOR_EDGE_W_LO ${glslFloat(COLOR_EDGE_W_LO)}`,
@@ -328,10 +355,12 @@ ${branches}
   float a = abs(t);
   float gBase = showVariance ? clamp((variance - varMin) * varGain, 0.0, 1.0) : 0.0;
   float spread = min(1.0, 3.0 * gBase);
-  float lift = paletteId == 0 && showVariance ? 0.65 * spread * a / (a + 0.014) * max(0.0, 1.0 - 1.48 * a) : 0.0;
+  float lift = paletteId == 0 && showVariance ? 0.65 * spread * a / (a + CM_SPREAD_TOE) * max(0.0, 1.0 - 1.48 * a) : 0.0;
   float uDom = min(1.0, (a + lift) * domGain);
   float domFactor = 0.45 * uDom + 0.55 * (uDom * uDom * (3.0 - 2.0 * uDom));
-  float dominant = domBase + domRange * domFactor;
+  float dc = paletteId == 0 ? min(1.0, a / CM_DC_WIDTH) : 1.0;
+  float toe = paletteId == 0 ? min(1.0, a / CM_GREEN_TOE) : 1.0;
+  float dominant = (domBase + domRange * domFactor) * dc;
   float gStart = max(0.16, gKnee - 0.14);
   float gSpan = max(0.15, min(1.0 - gStart, 1.0 / max(0.5, gGain) + 0.16));
   float gU = clamp((a - gStart) / gSpan, 0.0, 1.0);
@@ -339,23 +368,27 @@ ${branches}
   float ht = clamp((a - 0.72) / 0.28, 0.0, 1.0);
   float hotTip = ht * ht * (3.0 - 2.0 * ht);
   vec3 c = t >= 0.0
-    ? vec3(dominant, min(255.0, gBaseT + gRangeT * gCurve), min(255.0, quiet + qBoostT * hotTip))
-    : vec3(min(255.0, quiet + qBoostA * hotTip), min(255.0, gBaseA + gRangeA * gCurve), dominant);
+    ? vec3(dominant, min(255.0, gBaseT * toe * toe + gRangeT * gCurve), min(255.0, quiet + qBoostT * hotTip))
+    : vec3(min(255.0, quiet + qBoostA * hotTip), min(255.0, gBaseA * toe * toe + gRangeA * gCurve), dominant);
   if (gBase > 0.0) {
     float zU = min(1.0, a / (paletteId == 0 ? 0.41 : 0.18));
     float zeroTaper = paletteId == 0 ? zU * (2.0 - zU) : zU * zU * (3.0 - 2.0 * zU);
     float peakKeep = clamp((a - 0.58) / 0.42, 0.0, 1.0);
     float g = gBase * (paletteId == 0 ? zeroTaper * zeroTaper : zeroTaper) * (1.0 - 0.56 * peakKeep);
-    c.g = c.g * (1.0 - g) + varGreen * g;
-    c.r = c.r * (1.0 - g * varFade);
-    c.b = c.b * (1.0 - g * varFade);
     if (paletteId == 0) {
-      float emerald = g * g * (1.0 - peakKeep);
-      float hot = 1.6 * g * (1.0 - g);
-      if (t >= 0.0) c.r += (255.0 - c.r) * hot;
-      c.r *= 1.0 - 0.66 * emerald;
-      c.g += 16.0 * emerald * max(0.0, 2.0 * g - 1.0);
-      c.b += t >= 0.0 ? 74.0 * emerald : (255.0 - c.b) * hot * (1.0 - g) + 24.0 * emerald;
+      float u = min(1.0, CM_VARIANCE_KNEE_GAIN * g);
+      float w = u * u * (3.0 - 2.0 * u) * (1.0 - peakKeep * peakKeep);
+      float tone = max(0.0, 2.0 * gBase - 1.0);
+      float target = varGreen + CM_VARIANCE_GREEN_LIFT * tone * tone
+        + CM_VARIANCE_GREEN_PEAK * peakKeep
+        + (t < 0.0 ? CM_VARIANCE_GREEN_AWAY * tone * (1.0 - peakKeep) : 0.0);
+      c.g += max(0.0, target - c.g) * gBase * zeroTaper * zeroTaper;
+      if (t >= 0.0) c.r += (CM_VARIANCE_RED - c.r) * w;
+      else c.b += (CM_VARIANCE_BLUE - c.b) * w;
+    } else {
+      c.g = c.g * (1.0 - g) + varGreen * g;
+      c.r = c.r * (1.0 - g * varFade);
+      c.b = c.b * (1.0 - g * varFade);
     }
   }
   return c;

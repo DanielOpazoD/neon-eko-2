@@ -212,6 +212,10 @@ export function focusRvotPw(
   const sysPoses = sysPhases.map((ph) =>
     computeHeartPose(heart, cycleStateAt(tables, ph, flow.flowPeaks)),
   );
+  // Centre the sample on the accelerating stream just beyond the valve
+  // (~6 mm from the annulus, 13 mm before the STJ), including when the
+  // more distal main PA has dilated.
+  const earlyRoot = { ...A.rvotB, z: A.rvotB.z + sysPoses[0]!.pvZ };
   function locate(control: ProbeControl) {
     const finalBeam = beamFrameFromPose(poseFromControl(thorax, control));
     const paMidFallback = add(scale(paStj, 0.75), scale(paEnd, 0.25));
@@ -285,11 +289,13 @@ export function focusRvotPw(
         const ax = Math.abs(fs.vx * dhx + fs.vy * dhy + fs.vz * dhz);
         const ang = radToDeg(Math.acos(Math.min(1, ax / spd)));
         // Prefer full 3-phase PA wall clearance, strong centerline axial speed, and low Doppler angle.
+        const radial = sub(ptMid, earlyRoot);
+        const rho = Math.sqrt(Math.max(0, dot(radial, radial) - dot(radial, A.paDir) ** 2));
         const gateScore =
           clearHits * 4.0 +
           ax * 6.0 -
           Math.max(0, ang - 20) * 0.25 -
-          Math.abs(r - (stjR + 0.35)) * 0.3;
+          Math.abs(r - (stjR - 1.3)) * 1.5 - rho;
         if (sysHits === 3 && gateScore > bestGateScore) {
           bestGateScore = gateScore;
           gateAngle = ang;

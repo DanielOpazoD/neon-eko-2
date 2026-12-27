@@ -105,6 +105,13 @@ const MR_WALL_S0_CM = 1.0;
 const MR_WALL_DIR = { x: 0, y: 0, z: 0, attachment: 0 };
 
 const WALL_STEP_CM = 0.5;
+// Anterior P2 leakage turns towards the septal wall as the free shear layer
+// entrains blood. Use a transverse slope in the annular plane, perpendicular
+// to the launch axis, so distance projected on that axis stays unchanged.
+const SEPTAL_TURN = 0.5;
+const TURN_START_CM = 0.5;
+const TURN_END_CM = 1.5;
+const TURN_CENTRE_CM = (TURN_START_CM + TURN_END_CM) / 2;
 const wallFrames = new WeakMap<HeartPose, { flow: FlowFieldParams; wall: MrWallFrame | null }>();
 type BloodAt = (x: number, y: number, z: number) => boolean;
 
@@ -173,6 +180,14 @@ function buildMrWallFrame(
     rz = (zBottom - zTop) / 2;
   const blood = p.atrialBloodAt?.(hp);
   if (!blood) return null;
+  if (dir.x < 0) {
+    // Beyond the turn the integrated smoothstep is s - TURN_CENTRE_CM.
+    // Intersect that same line with the measured wall, not the launch ray.
+    const tx = -dir.y * SEPTAL_TURN, ty = dir.x * SEPTAL_TURN;
+    ox -= tx * TURN_CENTRE_CM;
+    oy -= ty * TURN_CENTRE_CM;
+    dir = { x: dir.x + tx, y: dir.y + ty, z: dir.z };
+  }
   let start = 0.2;
   while (start < 2.5 && !blood(ox + start * dir.x, oy + start * dir.y, oz + start * dir.z))
     start += 0.15;
@@ -547,12 +562,15 @@ export function jetRadiusEddy(along: number, phase: number, phi: number): number
   );
 }
 
-/** Smooth beat-periodic internal velocity eddy in [-1, 1] (zero azimuthal mean, modes m=3,4 orthogonal to eddyR). */
+/** Beat-periodic shear fluctuations with zero azimuthal mean. The shorter
+ * modes resolve millimetric variations across neighbouring Doppler gates. */
 export function jetVelocityEddy(along: number, phase: number, phi: number, rhoNorm: number): number {
   const ph2 = TWO_PI * phase;
   return (
-    0.56 * Math.sin(3.1 * along - 2 * ph2 + 3 * phi + 2.9 * rhoNorm) +
-    0.44 * Math.cos(4.7 * along - 3 * ph2 - 4 * phi - 3.4 * rhoNorm + 1.3)
+    0.33 * Math.sin(3.1 * along - 2 * ph2 + 3 * phi + 2.9 * rhoNorm) +
+    0.25 * Math.cos(4.7 * along - 3 * ph2 - 4 * phi - 3.4 * rhoNorm + 1.3) +
+    0.24 * Math.sin(13 * along - 4 * ph2 + 7 * phi - 8.2 * rhoNorm) +
+    0.18 * Math.cos(21 * along - 6 * ph2 - 11 * phi + 12.5 * rhoNorm)
   );
 }
 
@@ -577,7 +595,9 @@ function sampleInlet(
     convergenceWeight(rho, upstream, 1.1 * rVc, 0.12, 0.38);
   const neck = radial < 1 ? vj * jetProfile(rho, neckScale * rVc, 0, FAST_JET_SHEAR) : 0;
   const v = (radial * hemi + (1 - radial) * neck) * fadeOut(d, rMax * 0.78, rMax) * aperture;
-  if (v <= 0.03) return;
+  // Even a small recruiting orifice draws slow blood along its axis.
+  // Keep the weak lateral cutoff outside that footprint only.
+  if (v <= 0 || (v <= 0.03 && rho > rVc)) return;
   const turn = (1 - radial) * d;
   const scale = v / (radial === 1 ? d : Math.hypot(radial * rho, radial * upstream + turn));
   out.vx -= (radial * dx + turn * nx) * scale;
@@ -631,13 +651,19 @@ export function sampleRegurgitantJets(
         fSpeed = 0;
       if (dz <= 0.06 && allowMrJet && along >= -0.06 && along < Math.min(5.8, hitAlong + 0.5)) {
         const alongPos = Math.max(0, along);
-        // Before the wall the eccentric jet is a straight free jet; a central jet that never reaches it keeps the gentle
-        // Coanda roll toward the roof of decision-era jets.
+        // Smoothly turn the developed P2 jet toward the septal wall. Integrate
+        // the slope so the core and its velocity tangent follow the same arc.
+        const turn = wall && dir.x < 0 ? SEPTAL_TURN : 0;
+        const u = Math.min(1, Math.max(0, (alongPos - TURN_START_CM) / (TURN_END_CM - TURN_START_CM)));
+        const slope = turn * u * u * (3 - 2 * u);
+        const offset = turn * (u === 1
+          ? alongPos - TURN_CENTRE_CM
+          : (TURN_END_CM - TURN_START_CM) * u * u * u * (1 - 0.5 * u));
         const coandaU = ecc > 0 && !wall ? smoothstep(1.0, 3.6, alongPos) : 0;
         const bend = ecc * 0.42 * coandaU * Math.max(0, alongPos - 1.0);
         const sHoriz = alongPos - bend;
-        const cx = ox + dir.x * sHoriz;
-        const cy = oy + dir.y * sHoriz;
+        const cx = ox + dir.x * sHoriz - dir.y * offset;
+        const cy = oy + dir.y * sHoriz + dir.x * offset;
         const cz = oz + dir.z * alongPos - 0.14 * bend;
         const rx = x - cx,
           ry = y - cy,
@@ -688,8 +714,8 @@ export function sampleRegurgitantJets(
           // Local tangent follows the Coanda wall curve toward the LA roof (central-wall roll only without a wall jet)
           const roll = wall ? 0 : ecc * smoothstep(1.0, 3.2, along);
           const hSlope = Math.max(0.18, 1 - 0.58 * roll);
-          let txRaw = dir.x * hSlope;
-          let tyRaw = dir.y * hSlope;
+          let txRaw = dir.x * hSlope - dir.y * slope;
+          let tyRaw = dir.y * hSlope + dir.x * slope;
           let tzRaw = dir.z - 0.14 * roll;
           // Central MR LA-roof impingement fanning (strictly deep in LA past along > 2.0 cm so VC, PISA,
           // and CW centerline stay 100% untouched): outer streamlines deflect radially along the posterior LA roof.
@@ -858,10 +884,11 @@ export function sampleRegurgitantJets(
           const mixing = smoothstep(2 * diameter, coreLength, expandAlong);
           const rhoNorm = rho / Math.max(0.08, rHalf);
           const rPar = Math.min(1, rhoNorm);
-          // Parabolic rounded distal plume taper: rounds off outer plume well ahead of axis
-          // while preserving exact axial momentum conservation for along <= 4.0 cm.
-          const tipBlend = smoothstep(4.0, 4.4, along);
-          const taper = fadeOut(along + 1.15 * tipBlend * rPar * rPar, 4.0, 5.9);
+          // Beyond the momentum-matched section the dilute outer stream is
+          // entrained first. Give every streamline a smooth decay from 4 cm;
+          // shifting its station instead concentrated the loss in 4 mm.
+          const mixingEnd = 5.9 - 1.15 * rPar * rPar;
+          const taper = fadeOut(along, 4.0, mixingEnd);
           const core = jetProfile(sampledRadius, neckHalf, 0, FAST_JET_SHEAR);
           const coreEnergy = (1 - mixing) * core * core * areaJacobian;
           // The entrained flow approaches a momentum-matched Gaussian as the
@@ -932,10 +959,11 @@ export function sampleRegurgitantJets(
             const coreTurb = 0.24 * turbulence * shear * vBase;
             mixVarSq += coreTurb * coreTurb;
           }
-          if (ambientSpeed2 > 0.01 && v > 0.12 && along > 0.15) {
+          if (ambientSpeed2 > 0.01 && v > 0 && along > 0.15) {
             // Unresolved two-stream variance when oblique diastolic AR collides with mitral inflow
             const dv2 = (arVx - ambVx) ** 2 + (arVy - ambVy) ** 2 + (arVz - ambVz) ** 2;
-            const wColl = velocityShare * (1 - velocityShare) * smoothstep(0.15, 0.65, along);
+            const wColl = velocityShare * (1 - velocityShare) * smoothstep(0.15, 0.65, along) *
+              smoothstep(0, 0.24, v);
             mixVarSq += 0.55 * wColl * dv2;
           }
           if (mixVarSq > 0) {
@@ -944,7 +972,7 @@ export function sampleRegurgitantJets(
           const neckBlend = smoothstep(0.15, 0.7, along);
           const baseTurb = turbulence * (0.35 + 0.65 * neckBlend);
           const jetDispersion = baseTurb + 0.22 * neckBlend * Math.min(1, rho / Math.max(0.08, rHalf / neckScale));
-          out.dispersion = Math.max(out.dispersion, jetDispersion * velocityShare);
+          out.dispersion = Math.max(out.dispersion, jetDispersion * velocityShare * taper);
           out.present = 1;
         }
       } else if (along < 0 && allowArPisa) {

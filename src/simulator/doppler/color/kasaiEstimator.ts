@@ -215,10 +215,11 @@ export const COLOR_PSF_STEER_BROADEN = 0.45;
 export const COLOR_PSF_GRID_FLOOR = 0.70710678;
 /** Sample the packet's common frequency error on fundamental resolution
  * cells, independently of the number of B-mode lines and range samples.
- * Two sigma gives 1.36 mm axially and a 2.3 mm arc at 10 cm. */
+ * Overlapping receive gates share detuning over ~1.36 mm axially and
+ * a 2.3 mm arc at 10 cm, before the autocorrelation PSF is applied. */
 export const COLOR_GATE_RANGE_CM = 2 * COLOR_PSF_SIGMA_R_CM;
 export const COLOR_GATE_ANGLE_RAD = 2 * COLOR_PSF_SIGMA_L_SLOPE;
-export const COLOR_GATE_PHASE_RAD = 0.105;
+export const COLOR_GATE_PHASE_RAD = 0.145;
 /** Fraction of broad mixing power returned to the coherent population and
  * reduction of common transit jitter when the axial jet is resolved. */
 export const COLOR_GATE_CORE_RECOVERY = 0.31;
@@ -979,6 +980,17 @@ export function kasaiEstimate(
             w += wt;
           }
         }
+      }
+      // Retain a local look where neighboring lag vectors cancel in a
+      // broadband jet. Combine both lags and incident energy with the same
+      // weight so that coherence remains normalized. No extra noise source.
+      if (usePhysicalPsf && cls >= 0.75 && s0 > 0) {
+        const local = w * 0.15 * (1 - smoothstep(0.2, 0.65, Math.hypot(sr, sii) / s0));
+        s0 += local * r0[g]!;
+        received += local * inputPower[g]!;
+        sr += local * r1r[g]!;
+        sii += local * r1i[g]!;
+        w += local;
       }
       const p0 = s0 / w;
       if (p0 <= 0) continue;
