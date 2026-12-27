@@ -295,6 +295,8 @@ export function inflowJet(
 ): void {
   const rho = Math.hypot(dx, dy);
   const re = Math.sqrt(areaCm2 / Math.PI);
+  const mitral = table === tables.mitralFlowMlps;
+  const isStenoticAv = mitral && areaCm2 < 2.2;
   if (zr < 0) {
     // Smooth atrial convergence funnel meeting the wide mitral/tricuspid annulus continuously at 0.76x tip speed
     // so there is zero horizontal seam or premature aliasing line at zr = 0.
@@ -306,7 +308,12 @@ export function inflowJet(
     const rFunnel = re * 0.96 * (1 + 0.36 * up);
     const rNorm = Math.min(1.5, rho / Math.max(0.25, rFunnel));
     const radialCore = 1 / (1 + 0.48 * rNorm * rNorm);
-    const dEff = Math.hypot(rho * 0.72, up + 0.79 * re);
+    // Streamlines approach a finite disk, not a point sink. A broad
+    // unobstructed annulus collects flow from a wider atrial cross section.
+    const openMitral = mitral && !isStenoticAv;
+    const dEff = openMitral
+      ? Math.hypot(0.52 * rho, 0.79 * re + 0.56 * up)
+      : Math.hypot(0.72 * rho, 0.79 * re + up);
     const vOrifice = q / areaCm2 / 100;
     const baseMag =
       vOrifice *
@@ -317,7 +324,7 @@ export function inflowJet(
     // Stenotic mitral inflow (e.g. rheumatic mitral stenosis, MVA < 2.2 cm²): laminar 3D hemispheric
     // proximal flow convergence (LA-side PISA aliasing dome) accelerating into the restricted tips.
     let mag = baseMag;
-    const msWeight = table === tables.mitralFlowMlps && areaCm2 < 2.2 ? smoothstep(2.2, 1.3, areaCm2) : 0;
+    const msWeight = isStenoticAv ? smoothstep(2.2, 1.3, areaCm2) : 0;
     if (msWeight > 0) {
       const dPisa = Math.hypot(rho, up + 0.14);
       const vHemi = Math.min(vOrifice * 0.84, q / (2 * Math.PI * dPisa * dPisa * 100));
@@ -344,20 +351,26 @@ export function inflowJet(
   // Sculpted transmitral/tricuspid filling flame: accelerates physiologically from the wider annulus (0.76x at
   // zr = 0) to full orifice speed at the leaflet tips (zr >= 0.65 cm), preserving exact E/A/DT/VTI/Vp at the
   // leaflet-tip PW sampling plane while rounding off outer margins smoothly.
-  // For stenotic AV inflow (e.g. rheumatic MS), smoothly narrow the distal candle-flame tip strictly past
-  // zr > 5.75 cm so leaflet tips, E/A, PHT, and real A4C CMM Vp (+4 cm beyond tips, zr <= 5.88 cm) stay invariant.
-  const isStenoticAv = table === tables.mitralFlowMlps && areaCm2 < 2.2;
-  const tipU = isStenoticAv && zr > 5.75 ? smoothstep(5.75, 7.1, zr) : 0;
-  const baseRHalf = re + Math.min(2.5, Math.max(0, zr - INFLOW_CORE_CM)) * 0.16;
-  let rHalf = tipU > 0 ? baseRHalf * (1 - 0.68 * tipU) : baseRHalf;
-  // Subtle beat-periodic organic margin ripple strictly on the outer rim (rho > 0.62·rHalf, zr > 0.9 cm)
-  // breaks the geometric ruler-drawn oval silhouette of laminar inflow while leaving inner PW E/A/DT/VTI/CMM Vp invariant.
-  if (!isStenoticAv && zr > 0.9 && rho > 0.62 * rHalf) {
+  // Develop a free shear layer downstream of the tips. Restriction
+  // limits entrainment; the distal flame contracts beyond the Vp stations.
+  const tipU = isStenoticAv ? smoothstep(5.75, 7.1, zr) : 0;
+  const downstream = Math.min(2.5, Math.max(0, zr - INFLOW_CORE_CM));
+  const baseRHalf = re + 0.16 * downstream;
+  // Limit the roll-up to the free shear layer, preserving the propagating
+  // inner column even when the interrogating ray is slightly eccentric.
+  const rim = smoothstep(0.55, 0.95, rho / baseRHalf);
+  let rHalf = baseRHalf * (1 - 0.68 * tipU);
+  let eddy = 0;
+  if (zr > 0.9 && rim > 0) {
     const phi = Math.atan2(dy, dx);
-    const ph2 = 2 * Math.PI * phase;
-    const edgeW = smoothstep(0.9, 2.1, zr) * smoothstep(0.62, 0.92, rho / Math.max(0.2, rHalf));
-    const ripple = 0.6 * Math.sin(2.4 * zr - ph2 + 2 * phi) + 0.4 * Math.cos(3.8 * zr - 2 * ph2 - 3 * phi + 0.8);
-    rHalf *= 1 + 0.08 * edgeW * ripple;
+    const beat = 2 * Math.PI * phase;
+    const edge = smoothstep(0.9, 2.1, zr) * rim;
+    // An eccentric roll-up travels down the shear layer. The odd azimuthal
+    // mode displaces opposing flanks in the same direction, avoiding rings.
+    eddy = edge * (0.65 * Math.sin(2.4 * zr - 2 * beat + phi) +
+      0.35 * Math.cos(3.8 * zr - 3 * beat - 2 * phi + 0.8));
+    const narrowing = isStenoticAv ? 0.16 * edge * fadeOut(zr, 3.8, 5.2) : 0;
+    rHalf *= 1 - narrowing + (isStenoticAv ? 0.18 * fadeOut(zr, 3.9, 5.2) : 0.1) * eddy;
   }
   // The stenotic jet is confined between the leaflets until it reaches tip speed.
   // Growing its free shear layer from the annulus attenuated an off-axis tip sample
@@ -380,7 +393,9 @@ export function inflowJet(
   // without changing the centreline velocity or enlarging the distal rim.
   const radialCore = isStenoticAv
     ? 1 / (1 + msCoreFall * rNorm2 * (rNorm2 + Math.max(0, 1 - rNorm2) ** 2) + 1.5 * tipU * rNorm2)
-    : 1 / (1 + distalTaper * rNorm2 * rNorm2);
+    : mitral
+      ? 1 / (1 + distalTaper * rNorm2 * (rNorm2 * (1 - rim) + rim * (1 + 0.6 * smoothstep(2, 5, zr))))
+      : 1 / (1 + distalTaper * rNorm2 * rNorm2);
   const annulusAccel = 0.76 + 0.24 * smoothstep(0, 0.65, zr);
   out.vz +=
     (q / areaCm2 / 100) * annulusAccel * radialCore * jetProfile(rho, rHalf, shearS, jetShear) * axial(zr);
@@ -403,7 +418,7 @@ export function inflowJet(
     Math.min(turbulence, 0.08) + Math.max(0, turbulence - 0.08) * smoothstep(0.35, 0.95, zr);
   out.dispersion = Math.max(out.dispersion, turbNow + decelShear + 0.05 * Math.min(1, rho / r));
   if (isStenoticAv && zr > 0.6 && turbulence > 0.14) {
-    const msMix = 0.22 * smoothstep(0.6, 1.5, zr) * Math.min(1, rNorm) * (q / areaCm2 / 100);
+    const msMix = (0.22 + 0.11 * eddy) * smoothstep(0.6, 1.5, zr) * Math.min(1, rNorm) * (q / areaCm2 / 100);
     out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, msMix);
   }
   out.present = 1;

@@ -168,6 +168,8 @@ export interface AcquisitionSlice {
   a5cFramedPreset: {
     viewId?: 'a5c' | 'a3c';
     framed: ProbeControl;
+    /** A5C Color follows more of the ascending aorta than the atrial 2D survey. */
+    color?: ProbeControl;
     outflow: ProbeControl;
     cursorThetaRad?: number;
     gateDepthCm?: number;

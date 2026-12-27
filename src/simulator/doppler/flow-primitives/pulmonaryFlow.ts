@@ -24,15 +24,16 @@ import {
 } from './jetProfiles';
 
 /**
- * Blunted-parabolic systolic pulmonary artery velocity profile: retains the exact 4/3 centerline
- * peak-to-mean factor (keeping RVOT/PA PW Vmax and VTI invariant) while rolling off earlier toward
- * the vessel wall than the flat (4/3)(1 − r⁶) aortic plug so normal PSAX-AV PA flow paints a clean
- * deep-blue-to-cyan laminar profile without premature broadband red aliasing across the trunk.
+ * Blunted-parabolic pulmonary profile. As ejection accelerates the core flattens and the
+ * wall layer thins. Conserve the radial integral: the disk average of 1 − r^n is n/(n+2),
+ * so b·n/(n+2) = 2.8/4.8. This redistributes the pulse without changing its volume.
  */
-export function pulmonaryVelocityProfile(relativeRadius: number): number {
+export function pulmonaryVelocityProfile(relativeRadius: number, blunting = 1): number {
   if (!(relativeRadius < 1)) return 0;
   const r = Math.max(0, relativeRadius);
-  return (4 / 3) * (1 - Math.pow(r, 2.8));
+  const b = Math.max(0.61, Math.min(1, blunting));
+  const n = 5.6 / (4.8 * b - 2.8);
+  return (4 / 3) * b * (1 - Math.pow(r, n));
 }
 const RVOT_INLET_FADE_CM = 1.2;
 
@@ -46,6 +47,7 @@ const ACC = {
   vySum: 0,
   vzSum: 0,
   dispMax: 0,
+  blunting: 1,
 };
 
 function accumulateSegment(
@@ -66,6 +68,7 @@ function accumulateSegment(
   baseDisp: number,
   dilatedDisp: number,
   allowInletFade: boolean,
+  outlet?: { x: number; y: number; z: number },
 ): void {
   const dx = bx - ax;
   const dy = by - ay;
@@ -73,9 +76,9 @@ function accumulateSegment(
   const L2 = dx * dx + dy * dy + dz * dz;
   if (L2 < 1e-8) return;
   const L = Math.sqrt(L2);
-  const ux = dx / L;
-  const uy = dy / L;
-  const uz = dz / L;
+  let ux = dx / L;
+  let uy = dy / L;
+  let uz = dz / L;
 
   const px = x - ax;
   const py = y - ay;
@@ -116,7 +119,7 @@ function accumulateSegment(
   if (dNorm >= 1.08) return;
 
   const rNorm = Math.min(1, dNorm / 1.04);
-  const prof = pulmonaryVelocityProfile(rNorm) * axialFade;
+  const prof = pulmonaryVelocityProfile(rNorm, ACC.blunting) * axialFade;
   if (prof <= 1e-4) return;
 
   const areaCm2 = Math.PI * rEff * rEff;
@@ -127,6 +130,19 @@ function accumulateSegment(
   const clearance = 1.08 - dNorm;
   const w = clearance * clearance * clearance;
   ACC.wSum += w;
+  // The last infundibular segment bends into the valve. Evolve its tangent over
+  // one diameter instead of running straight into the edge of the root segment.
+  // Keep speed and the actual beam projection, including its transverse null.
+  if (outlet) {
+    const turn = smoothstep(-1.5 * rLumA, L, t);
+    ux += turn * (outlet.x - ux);
+    uy += turn * (outlet.y - uy);
+    uz += turn * (outlet.z - uz);
+    const len = Math.sqrt(ux * ux + uy * uy + uz * uz);
+    ux /= len;
+    uy /= len;
+    uz /= len;
+  }
   ACC.vxSum += w * ux * speed;
   ACC.vySum += w * uy * speed;
   ACC.vzSum += w * uz * speed;
@@ -177,6 +193,13 @@ export function samplePulmonarySystolicFlow(
   ACC.vySum = 0;
   ACC.vzSum = 0;
   ACC.dispMax = 0;
+  // Use a common degree of blunting throughout the tree so area-proportional
+  // splitting at the bifurcation is unchanged. This bounded transition around
+  // a trunk bulk speed of 0.70 m/s preserves a rising PW peak even at high
+  // output. Its calibration is independent of the Color scale.
+  const bulk = qpv / (100 * Math.PI * A.paR * A.paR);
+  const rise = (bulk / 0.70) ** 8;
+  ACC.blunting = 1 - 0.39 * rise / (1 + rise);
 
   // 1. Proximal RVOT infundibulum (rvotA → rvotM, contracting homogeneously with anterior RV wall & moving with pvZ)
   accumulateSegment(
@@ -213,11 +236,12 @@ export function samplePulmonarySystolicFlow(
     A.rvotRm * kM,
     A.rvotR * k,
     A.rvotRm,
-    A.rvotR,
+    A.paRootR,
     qpv,
     baseDisp,
     0,
     false,
+    A.paDir,
   );
 
   // 3. Pulmonary root / sinuses (rvotB → paStj, moving with pvZ)
@@ -233,7 +257,7 @@ export function samplePulmonarySystolicFlow(
     A.paStj.z + pvZ,
     A.paRootR,
     A.paR,
-    A.rvotR,
+    A.paRootR,
     A.paR,
     qpv,
     baseDisp,

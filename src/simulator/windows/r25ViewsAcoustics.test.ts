@@ -83,9 +83,17 @@ describe('R25 G4 View Framing & Open-Cusp Acoustics', () => {
       useSimStore.getState().setModality('color');
       await sim.startPresetView('a4c', { byLearner: true });
       useSimStore.getState().tickPresetAnimation(Infinity);
+      assert.equal(useSimStore.getState().settings.sectorDeg, 100);
+      assert.equal(useSimStore.getState().settings.depthCm, 18);
       const colBeam = beamFrameFromPose(poseFromControl(thorax, useSimStore.getState().probe), 1);
+      assert.ok(length(sub(colBeam.forward, expOv.forward)) < 1e-10, 'A4C Color overview must retain -6° framing');
+
+      useSimStore.getState().setModality('pw');
+      await sim.startPresetView('a4c', { byLearner: true });
+      useSimStore.getState().tickPresetAnimation(Infinity);
+      const pwBeam = beamFrameFromPose(poseFromControl(thorax, useSimStore.getState().probe), 1);
       const rawBeam = beamFrameFromPose(poseFromControl(thorax, START_PROBE), 1);
-      assert.ok(length(sub(colBeam.forward, rawBeam.forward)) < 1e-10, 'Non-overview A4C must remain unsteered');
+      assert.ok(length(sub(pwBeam.forward, rawBeam.forward)) < 1e-10, 'Non-overview A4C must remain unsteered');
     } finally {
       sim.loadCase(origCaseId);
     }

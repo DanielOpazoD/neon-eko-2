@@ -20,6 +20,7 @@ import {
   COLOR_EDGE_W_HI,
   COLOR_EDGE_W_LO,
   COLOR_PALETTE_DEFAULT,
+  COLOR_PARTIAL_LEAFLET_CM,
   COLOR_TISSUE_PRIO_HI,
   COLOR_TISSUE_PRIO_LO,
   COLOR_VEL_ALPHA_BASE,
@@ -137,15 +138,15 @@ export const DEFAULT_COLOR: ColorSettings = {
  */
 export const VIEW_COLOR_BOX_PRESETS: Readonly<Record<string, ColorBoxBounds>> = {
   plax: { boxRMinCm: 4.2, boxRMaxCm: 13.8, boxThetaMinRad: -0.38, boxThetaMaxRad: 0.64 },
-  'psax-av': { boxRMinCm: 4.0, boxRMaxCm: 12.2, boxThetaMinRad: -0.54, boxThetaMaxRad: 0.5 },
+  'psax-av': { boxRMinCm: 4.0, boxRMaxCm: 12.2, boxThetaMinRad: -0.44, boxThetaMaxRad: 0.62 },
   'psax-mv': { boxRMinCm: 3.2, boxRMaxCm: 11.4, boxThetaMinRad: -0.52, boxThetaMaxRad: 0.28 },
   'psax-pm': { boxRMinCm: 2.2, boxRMaxCm: 9.6, boxThetaMinRad: -0.5, boxThetaMaxRad: 0.34 },
   'psax-apex': { boxRMinCm: 3.2, boxRMaxCm: 8.4, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.34 },
   a4c: { boxRMinCm: 2.6, boxRMaxCm: 14.8, boxThetaMinRad: -0.52, boxThetaMaxRad: 0.38 },
-  a5c: { boxRMinCm: 3.5, boxRMaxCm: 14.4, boxThetaMinRad: -0.3, boxThetaMaxRad: 0.46 },
+  a5c: { boxRMinCm: 3.5, boxRMaxCm: 15.2, boxThetaMinRad: -0.3, boxThetaMaxRad: 0.46 },
   a2c: { boxRMinCm: 3.5, boxRMaxCm: 14.6, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.38 },
   a3c: { boxRMinCm: 3.5, boxRMaxCm: 14.4, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.4 },
-  'rv-focused': { boxRMinCm: 4.2, boxRMaxCm: 14.8, boxThetaMinRad: -0.45, boxThetaMaxRad: 0.18 },
+  'rv-focused': { boxRMinCm: 4.2, boxRMaxCm: 15.2, boxThetaMinRad: -0.45, boxThetaMaxRad: 0.18 },
   'subcostal-4c': { boxRMinCm: 5.0, boxRMaxCm: 14.4, boxThetaMinRad: -0.46, boxThetaMaxRad: 0.52 },
   'subcostal-ivc': { boxRMinCm: 5.6, boxRMaxCm: 13.0, boxThetaMinRad: -0.62, boxThetaMaxRad: 0.4 },
   'suprasternal-arch': {
@@ -165,17 +166,27 @@ export function colorBoxForView(
   depthCm = 16,
   sectorRad = (80 * Math.PI) / 180,
   plaxOffsetDeg = 0,
+  rvBasalDiameterCm?: number,
 ): ColorBoxBounds {
   const shift = viewId === 'plax' ? plaxOffsetDeg * Math.PI / 180 : 0;
   const base = (viewId ? VIEW_COLOR_BOX_PRESETS[viewId] : undefined) ?? DEFAULT_COLOR;
   const maxR = Math.max(3.2, depthCm - 0.5);
-  // Keep depthCm <= 16 presets 100% identical; extend boxRMaxCm smoothly for deeper dilated-heart imaging.
+  // Extend boxRMaxCm smoothly for deeper dilated-heart imaging.
   const deepExtension = Math.max(0, depthCm - 16) * 0.85;
   const boxRMaxCm = Math.max(3.2, Math.min(maxR, base.boxRMaxCm + deepExtension));
   const boxRMinCm = Math.max(1.2, Math.min(boxRMaxCm - 2.0, base.boxRMinCm));
   const half = Math.max(0.18, sectorRad / 2 - 0.04);
-  let boxThetaMinRad = Math.max(-half, Math.min(half - 0.12, base.boxThetaMinRad - shift));
-  let boxThetaMaxRad = Math.min(half, Math.max(-half + 0.12, base.boxThetaMaxRad - shift));
+  // The septal hinge stays medial. Project the excess basal width over the
+  // near RV free wall (~7 cm), splitting it across both edges when the RV
+  // is already centred. Without anatomy, allow half a cm per extra cm of
+  // survey depth at the tricuspid plane (~10 cm).
+  const widening = rvBasalDiameterCm === undefined
+    ? Math.atan2(Math.max(0, depthCm - 16) * 0.5, 10)
+    : Math.atan2(Math.max(0, rvBasalDiameterCm - 3.4), 7);
+  const right = viewId === 'rv-focused' ? widening / 2 : 0;
+  const left = viewId === 'a4c' ? widening : right;
+  let boxThetaMinRad = Math.max(-half, Math.min(half - 0.12, base.boxThetaMinRad - shift - left));
+  let boxThetaMaxRad = Math.min(half, Math.max(-half + 0.12, base.boxThetaMaxRad - shift + right));
   if (boxThetaMaxRad - boxThetaMinRad < 0.24) {
     const mid = 0.5 * (boxThetaMinRad + boxThetaMaxRad);
     boxThetaMinRad = Math.max(-half, mid - 0.12);
@@ -489,7 +500,7 @@ export function computeColorField(
           s.wallFilterMps,
           estimate,
           cellClass,
-          { samples, lines, depthCm, sectorRad },
+          { samples, lines, depthCm, sectorRad, frequencyMHz: acquisition.frequencyMHz, invert: s.invert },
         )
       : null;
 
@@ -647,6 +658,7 @@ export function overlayColorField(
   power?: Float32Array,
   tintMap?: TintMapId,
   polarGray?: Uint8Array | Uint8ClampedArray,
+  tissue?: Uint8Array | null,
 ): void {
   const rgb: [number, number, number] = [0, 0, 0];
   const S = lut.samples;
@@ -685,11 +697,13 @@ export function overlayColorField(
     const v10 = vel[i0 + dl]!;
     const v01 = vel[i0 + ds]!;
     const v11 = vel[i0 + dl + ds]!;
-    // Fast skip when all four corners carry no flow
-    if (v00 !== v00 && v10 !== v10 && v01 !== v01 && v11 !== v11) continue;
+    const near = lut.li[p]! * S + lut.si[p]!;
+    const leaflet = tissue?.[near] === Tissue.Valve;
+    if (!leaflet && v00 !== v00 && v10 !== v10 && v01 !== v01 && v11 !== v11) continue;
 
-    const fl = lut.wl[p] ?? 0;
-    const fs = lut.ws[p] ?? 0;
+    // The GPU uses the same ten-bit weights as the B-mode scan converter.
+    const fl = Math.floor((lut.wl[p] ?? 0) * 1024) / 1024;
+    const fs = Math.floor((lut.ws[p] ?? 0) * 1024) / 1024;
     const w00 = (1 - fl) * (1 - fs);
     const w10 = fl * (1 - fs);
     const w01 = (1 - fl) * fs;
@@ -737,6 +751,33 @@ export function overlayColorField(
       btAcc += w11 * breakthroughAt(i0 + dl + ds);
       wSum += w11;
     }
+    // A thin leaflet can share an axial sample volume with moving blood.
+    // Require two independently detected flanks with a broad return. Never
+    // cross a wall, calcium, shadow gap, or a second layer of tissue.
+    let partial = false;
+    if (leaflet && tissue) {
+      const s = near % S;
+      const dr = r / (s0 + fs + 0.5);
+      let a = near - 1, b = near + 1;
+      const first = near - s, end = first + S;
+      while (a >= first && tissue[a] === Tissue.Valve && near - a < 8) a--;
+      while (b < end && tissue[b] === Tissue.Valve && b - near < 8) b++;
+      if (a >= first && b < end && (b - a - 1) * dr <= COLOR_PARTIAL_LEAFLET_CM &&
+          tissue[a] === Tissue.Blood && tissue[b] === Tissue.Blood &&
+          Number.isFinite(vel[a]) && Number.isFinite(vel[b]) &&
+          Math.max(variance[a]!, variance[b]!) >= 0.22) {
+        const t = (s0 + fs - (a - first)) / (b - a);
+        const pa = (sgn * vel[a]! - baseline) * kPhi;
+        const pb = (sgn * vel[b]! - baseline) * kPhi;
+        re = (1 - t) * Math.cos(pa) + t * Math.cos(pb);
+        im = (1 - t) * Math.sin(pa) + t * Math.sin(pb);
+        varAcc = (1 - t) * variance[a]! + t * variance[b]!;
+        powAcc = (1 - t) * powAlphaAt(a) + t * powAlphaAt(b);
+        btAcc = 0;
+        wSum = 1;
+        partial = true;
+      }
+    }
     if (wSum <= COLOR_EDGE_W_LO) continue;
 
     const v = baseline + invPiScale * Math.atan2(im, re);
@@ -770,14 +811,12 @@ export function overlayColorField(
               const rawLum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
               return covQ < LUT_EDGE_COV_MAX && edgeCov > 0 ? rawLum / edgeCov : rawLum;
             })();
-    // Clinical tissue write priority: full color over dark blood pool, smoothly dropping to 0 on bright
-    // endocardium/valves, relaxed only when real clutter flash or extreme overgain carries breakthrough > 0.
+    // Luminance remains the fallback for unregistered (legacy) fields.
     const tpU = Math.min(
       1,
       Math.max(0, (lum - COLOR_TISSUE_PRIO_LO) / (COLOR_TISSUE_PRIO_HI - COLOR_TISSUE_PRIO_LO)),
     );
-    const tissuePrio = 1 - tpU * tpU * (3 - 2 * tpU);
-    const effTwp = tissuePrio + (1 - tissuePrio) * breakthrough;
+    let tissuePrio = 1 - tpU * tpU * (3 - 2 * tpU);
     // Gentle low-velocity opacity feathering on laminar margins while protecting turbulent mosaic zero-crossings
     const velU = Math.min(
       1,
@@ -787,6 +826,26 @@ export function overlayColorField(
     const turbU = Math.min(1, Math.max(0, (vari - 0.18) / 0.27));
     const turbKeep = turbU * turbU * (3 - 2 * turbU);
     const velAlpha = velAlphaRaw + (1 - velAlphaRaw) * turbKeep;
+    if (tissue) {
+      // Registered blood fraction is independent of color validity. A bright
+      // specular echo can cross the lumen, a dark wall is still a wall.
+      if (partial) {
+        tissuePrio = 0.85 * velAlpha * powAlpha;
+      } else if (tissue[near] === Tissue.Blood) {
+        const fraction =
+          (tissue[i0] === Tissue.Blood ? w00 : 0) +
+          (tissue[i0 + dl] === Tissue.Blood ? w10 : 0) +
+          (tissue[i0 + ds] === Tissue.Blood ? w01 : 0) +
+          (tissue[i0 + dl + ds] === Tissue.Blood ? w11 : 0);
+        const support = Math.min(1, fraction * 1.5) * powAlpha * velAlpha;
+        tissuePrio += (1 - tissuePrio) * support;
+      } else {
+        // Only an independently detected flash at this gate can break through.
+        if (!power || !(power[near]! > 1) || !Number.isFinite(vel[near])) continue;
+        tissuePrio = 0;
+      }
+    }
+    const effTwp = tissuePrio + (1 - tissuePrio) * breakthrough;
     // Dark-cavity chroma boost: deep anechoic blood pools render with crisp Vivid/EPIQ saturation while
     // smoothly relaxing to COLOR_BLEND over mid-gray SEC/tissue so subtle speckle breathes through.
     const darkU = Math.min(
@@ -794,7 +853,12 @@ export function overlayColorField(
       Math.max(0, (lum - COLOR_DARK_LUM_LO) / (COLOR_DARK_LUM_HI - COLOR_DARK_LUM_LO)),
     );
     const darkT = 1 - darkU * darkU * (3 - 2 * darkU);
-    const effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
+    // In Vel-Var the broadband energy contributes even at a wrapped zero.
+    // Keep the power/edge gates authoritative, including at the wall.
+    let effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
+    if (tissue && c.showVariance && (c.palette ?? COLOR_PALETTE_DEFAULT) === 'vivid') {
+      effBlend += (1 - effBlend) * 0.5 * turbKeep;
+    }
     const alpha = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;
     // Premultiplied AA composition over black: edgeCov * (alpha * C + (1 - alpha) * B) = (alpha * edgeCov) * C + (1 - alpha) * (edgeCov * B)
     const colorBlend = alpha * edgeCov;

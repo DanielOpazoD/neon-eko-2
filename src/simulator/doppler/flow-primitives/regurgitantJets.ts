@@ -267,7 +267,7 @@ function buildMrWallFrame(
 /**
  * Speed (m/s) of the MR wall jet at (x, y, z), its direction left in MR_WALL_DIR: a Glauert wall jet past the impact,
  * its centre `dc` off the wall in a sheet of half-thickness `delta`, spreading along the wall over a lateral half-width
- * `b` that grows five times faster than the sheet thickens, decaying as (s0 / (s + s0))^½ and gone 6 cm round the dome.
+ * `b` that fans out fastest near impact, decaying as (s0 / (s + s0))^½ around the dome.
  */
 function wallSegment(w: MrWallFrame, s: number): number {
   return Math.min(w.radialScale.length - 2, Math.max(0, Math.floor(s / WALL_STEP_CM)));
@@ -275,6 +275,11 @@ function wallSegment(w: MrWallFrame, s: number): number {
 function wallScale(w: MrWallFrame, i: number, s: number): number {
   const t = Math.max(0, Math.min(1, s / WALL_STEP_CM - i));
   return w.radialScale[i]! * (1 - t) + w.radialScale[i + 1]! * t;
+}
+
+/** The wall-normal velocity maximum stays within a few mm of the atrial endocardium. */
+function wallStandOff(s: number): number {
+  return 0.22 + 0.025 * Math.max(0, s);
 }
 
 function sampleMrWallJet(
@@ -297,7 +302,7 @@ function sampleMrWallJet(
   const toward = px * w.hx + py * w.hy + pz * w.hz;
   const phi = Math.atan2(along, toward);
   const s = phi * w.rm;
-  if (s < -0.4 || s > 6.2) return 0;
+  if (s < -0.4 || s > 5.6) return 0;
   const sp = Math.max(0, s);
   // distance to the wall along the body's radius through the point, and across the jet's plane on the wall
   const radial = Math.hypot(x - w.cx, y - w.cy, z - w.cz);
@@ -306,9 +311,11 @@ function sampleMrWallJet(
   const dWall = (factor / rn - 1) * radial;
   if (dWall < 0) return 0;
   const off = Math.asin(Math.max(-1, Math.min(1, px * w.bx + py * w.by + pz * w.bz))) * w.rm;
-  const delta = 0.34 + 0.07 * sp;
-  const dc = 0.3 + 0.05 * sp;
-  const b = Math.max(0.35, rImpact) + 0.38 * sp;
+  const delta = 0.47 + 0.08 * sp;
+  const dc = wallStandOff(sp);
+  // Rapid lateral deflection at impact, then a bounded sheet on the curved
+  // atrial wall. Linear widening can re-enter the section far past impact.
+  const b = Math.max(0.35, rImpact) + 1.55 * (1 - Math.exp(-1.6 * sp));
   const fn = Math.exp(-((dWall - dc) * (dWall - dc)) / (delta * delta));
   const fl = Math.exp(-(off * off) / (b * b));
   const v =
@@ -317,7 +324,7 @@ function sampleMrWallJet(
     fn *
     fl *
     smoothstep(-0.4, 0.2, s) *
-    fadeOut(sp, 4.2, 6.2);
+    fadeOut(sp, 3.5, 5.6);
   if (v <= 0.03) return 0;
   // the great ellipse's tangent at the point, back to the heart frame
   const sinP = Math.sin(phi),
@@ -366,7 +373,7 @@ export function mrWallJetCentre(
     gz = uz * w.rz;
   const gl = Math.hypot(gx, gy, gz);
   const i = wallSegment(w, s);
-  const k = wallScale(w, i, s) - (0.3 + 0.05 * Math.max(0, s)) / gl;
+  const k = wallScale(w, i, s) - wallStandOff(s) / gl;
   // Normal of the fitted sheet. Its longitudinal tangent includes the change in
   // measured wall radius along the arc.
   const factor = wallScale(w, i, s),
@@ -429,10 +436,42 @@ export function mitralRegurgitantOrigin(_p: FlowFieldParams, hp: HeartPose): Vec
   return point;
 }
 
+/** Across the annular chamber-label seam, follow the leak. The anterior
+ * leaflet moves towards the LVOT during SAM, away from this tract. */
+export function inMitralPocket(hp: HeartPose, dx: number, dy: number, dz: number): boolean {
+  if (Math.abs(dz) >= 1.1) return false;
+  const mv = hp.valves.mitral;
+  if (mv.samBlend <= 0) return dx * dx + dy * dy < 0.75 ** 2;
+  const posterior = Math.max(0, -dz) * 0.62;
+  const ap = dx * mv.ux + dy * mv.uy;
+  const lateral = dy * mv.ux - dx * mv.uy;
+  return (ap + posterior) ** 2 + lateral ** 2 < 0.49 ** 2;
+}
+
+/** Occlusion at the ventricular entrance to the coaptation pocket. The posterior
+ * scallop of a prolapsing valve shields the back of the sink. Project the finite
+ * orifice onto the mitral AP axis and reopen the cone beyond the annulus. During
+ * SAM it is the anterior leaflet that separates convergence from the LVOT. */
+export function mitralInletWeight(hp: HeartPose, o: Vec3, dx: number, dy: number, dz: number): number {
+  const mv = hp.valves.mitral;
+  const ap = dx * mv.ux + dy * mv.uy;
+  if (mv.samBlend > 0) return 1 - smoothstep(0.24, 0.48, ap);
+  if (o.z >= hp.zAnn) return 1;
+  const radius = Math.sqrt((hp.state.mrEffectiveAreaCm2 ?? 0) / Math.PI);
+  if (radius === 0) return 0;
+  const depth = hp.zAnn - o.z;
+  const opening = 0.28 + 0.42 * smoothstep(0.55 * depth, depth, dz);
+  const clearance = ap + radius * opening + 0.32 * Math.max(0, dz - depth);
+  return smoothstep(0, 0.09 * radius, clearance);
+}
+
 export interface AorticFlowFrame {
   centre: Vec3;
   axis: Vec3;
 }
+/** Half-speed radius of the vena contracta inside the finite cusp shear layer,
+ * as a fraction of the circular-equivalent opening. */
+export const AR_NECK_SCALE = 0.8;
 const aorticTips = new WeakMap<HeartPose, { flow: FlowFieldParams; frame: AorticFlowFrame | null }>();
 
 /** The free margins bound the residual orifice. The flow sampler uses unswung coordinates. */
@@ -505,6 +544,37 @@ export function jetVelocityEddy(along: number, phase: number, phi: number, rhoNo
   );
 }
 
+/**
+ * Converging blood turns through a finite valve opening. As in the tricuspid
+ * model, blend the upstream Q/(2πd²) hemisphere into a collimated stream
+ * inside one orifice diagonal. This removes the point-sink singularity at
+ * the coaptation line without changing the outer isovelocity shell.
+ */
+function sampleInlet(
+  out: FlowSample,
+  dx: number, dy: number, dz: number,
+  nx: number, ny: number, nz: number,
+  upstream: number, rho: number,
+  q: number, vj: number, rVc: number,
+  rMax: number, aperture: number, neckScale: number,
+): void {
+  const d = Math.hypot(rho, upstream);
+  if (d <= 1e-6 || d >= rMax || aperture <= 0) return;
+  const radial = 1 - fadeOut(upstream, 0, rVc) * fadeOut(d, rVc, Math.SQRT2 * rVc);
+  const hemi = Math.min(vj, q / (200 * Math.PI * d * d)) *
+    convergenceWeight(rho, upstream, 1.1 * rVc, 0.12, 0.38);
+  const neck = radial < 1 ? vj * jetProfile(rho, neckScale * rVc, 0, FAST_JET_SHEAR) : 0;
+  const v = (radial * hemi + (1 - radial) * neck) * fadeOut(d, rMax * 0.78, rMax) * aperture;
+  if (v <= 0.03) return;
+  const turn = (1 - radial) * d;
+  const scale = v / (radial === 1 ? d : Math.hypot(radial * rho, radial * upstream + turn));
+  out.vx -= (radial * dx + turn * nx) * scale;
+  out.vy -= (radial * dy + turn * ny) * scale;
+  out.vz -= (radial * dz + turn * nz) * scale;
+  out.dispersion = Math.max(out.dispersion, 0.06);
+  out.present = 1;
+}
+
 /** Regurgitant jets (MR in systole into the LA, AR in diastole into the LV) with proximal flow convergence (PISA). */
 export function sampleRegurgitantJets(
   p: FlowFieldParams,
@@ -528,8 +598,8 @@ export function sampleRegurgitantJets(
       const areaEff = Math.min(p.mrEroCm2, q / vj / 100);
       // True orifice radius: 2·rVc equals the circular-equivalent vena contracta width
       const rVc = Math.sqrt(areaEff / Math.PI);
-      const r0 = rVc * 1.1;
-      const { x: ox, y: oy, z: oz } = mitralRegurgitantOrigin(p, hp);
+      const origin = mitralRegurgitantOrigin(p, hp);
+      const { x: ox, y: oy, z: oz } = origin;
       const dir = mrJetInitialDirection(p.mrJetDirRad);
       const dx = x - ox,
         dy = y - oy,
@@ -636,6 +706,13 @@ export function sampleRegurgitantJets(
             const correlatedShare = smoothstep(0, mrTurb * centreSpeed, vBase);
             fMixWidth = Math.sqrt(variance * correlatedShare);
           }
+          // An eccentric leak turns abruptly between the tilted coaptation faces.
+          // Its angular spread persists for roughly one neck diameter. Unlike a
+          // uniform transverse stream it has a finite Doppler spectrum at 90°.
+          if (ecc > 0 && mrTurb > 0 && alongPos < 2 * diameter) {
+            const turn = Math.sin(Math.abs(p.mrJetDirRad)) * fadeOut(alongPos, 0.5 * diameter, 2 * diameter);
+            fMixWidth = Math.hypot(fMixWidth, 0.27 * turn * vBase);
+          }
         }
       }
       if (wall && dz <= 0) {
@@ -652,7 +729,10 @@ export function sampleRegurgitantJets(
         if (w > 0) {
           // In the attached sheet the wall turns momentum even when the continuation
           // of the ideal free-jet profile would have a larger wall-normal velocity.
-          const share = w >= fSpeed ? 1 : smoothstep(0.12, 0.83, MR_WALL_DIR.attachment);
+          const share = Math.max(
+            smoothstep(0.55, 1, w / Math.max(0.03, fSpeed)),
+            smoothstep(0.12, 0.83, MR_WALL_DIR.attachment),
+          );
           fvx += share * (MR_WALL_DIR.x * w - fvx);
           fvy += share * (MR_WALL_DIR.y * w - fvy);
           fvz += share * (MR_WALL_DIR.z * w - fvz);
@@ -684,23 +764,13 @@ export function sampleRegurgitantJets(
       } else if (dz > 0 && allowMrPisa) {
         // Proximal Isovelocity Surface Area (PISA): hemispheric continuity v(d) = Q / (2·π·d²·100)
         // on the LV side (dz > 0) of the anatomical mitral coaptation plane, even for eccentric jets.
-        const d = Math.hypot(dx, dy, dz);
         const rShell30 = Math.sqrt(q / (2 * Math.PI * 30)); // radius where v = 0.30 m/s
         const rMax = Math.min(2.6, Math.max(1.8, rShell30 * 1.9));
-        if (d < rMax && d > 0.05) {
-          const vHemisphere = q / (2 * Math.PI * d * d * 100);
-          const rhoAnn = Math.hypot(dx, dy);
-          // Gentler equatorial roll-off than inflow funnels so the 0.35–0.45 m/s shell forms a clean hemisphere
-          const hemiWeight = convergenceWeight(rhoAnn, dz, r0, 0.12, 0.38);
-          const v = Math.min(vj * 0.85, vHemisphere) * fadeOut(d, rMax * 0.78, rMax) * hemiWeight;
-          if (v > 0.03) {
-            out.vx += (-dx / d) * v;
-            out.vy += (-dy / d) * v;
-            out.vz += (-dz / d) * v;
-            // Proximal convergence is laminar (low spectral variance until the orifice)
-            out.dispersion = Math.max(out.dispersion, 0.06);
-            out.present = 1;
-          }
+        if (dx * dx + dy * dy + dz * dz < rMax * rMax) {
+          // Convergence normal to the coaptation plane can only carry the normal
+          // component of a tilted jet, particularly under anterior leaflet drag.
+          sampleInlet(out, dx, dy, dz, 0, 0, 1, dz, Math.hypot(dx, dy), q, -dir.z * vj, rVc, rMax,
+            mitralInletWeight(hp, origin, dx, dy, dz), 0.84);
         }
       }
     }
@@ -713,7 +783,6 @@ export function sampleRegurgitantJets(
     if (q > 1) {
       const vj = q / p.arEroCm2 / 100;
       const rVc = Math.sqrt(p.arEroCm2 / Math.PI);
-      const r0 = rVc * 1.1;
       const frame = aorticRegurgitantFrame(p, hp);
       if (!frame) return;
       const ax = frame.axis;
@@ -737,7 +806,7 @@ export function sampleRegurgitantJets(
         // The core and entrained layer carry the same integrated axial momentum when
         // measured separately. Transfer momentum between them as the potential core decays.
         const expandAlong = Math.max(0, along - 0.35);
-        const neckScale = 0.84;
+        const neckScale = AR_NECK_SCALE;
         const neckHalf = neckScale * rVc;
         const spreadSlope = 0.3 * (1 - 0.05 * Math.min(4, expandAlong));
         const baseRHalf = neckScale * (rVc + expandAlong * spreadSlope);
@@ -867,24 +936,14 @@ export function sampleRegurgitantJets(
         }
       } else if (along < 0 && allowArPisa) {
         // 3D hemispheric aortic-side PISA conserving Q_AR = 2·π·d²·v
-        const d = Math.hypot(dx, dy, dz);
         const rShell30 = Math.sqrt(q / (2 * Math.PI * 30));
         const rMax = Math.min(2.4, Math.max(1.6, rShell30 * 1.9));
-        if (d > 0.05 && d < rMax) {
+        if (dx * dx + dy * dy + dz * dz < rMax * rMax) {
           const qx = dx - ax.x * t,
             qy = dy - ax.y * t,
             qz = dz - ax.z * t;
           const rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
-          const vHemisphere = q / (2 * Math.PI * d * d * 100);
-          const hemiWeight = convergenceWeight(rho, -along, r0, 0.12, 0.38);
-          const v = Math.min(vj * 0.85, vHemisphere) * fadeOut(d, rMax * 0.78, rMax) * hemiWeight;
-          if (v > 0.03) {
-            out.vx += (-dx / d) * v;
-            out.vy += (-dy / d) * v;
-            out.vz += (-dz / d) * v;
-            out.dispersion = Math.max(out.dispersion, 0.06);
-            out.present = 1;
-          }
+          sampleInlet(out, dx, dy, dz, ax.x, ax.y, ax.z, t, rho, q, vj, rVc, rMax, 1, AR_NECK_SCALE);
         }
       }
     }

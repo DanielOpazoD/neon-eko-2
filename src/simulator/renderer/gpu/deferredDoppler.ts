@@ -10,6 +10,8 @@ import {
 } from './glHelpers';
 import { COLOR_THRESHOLD } from '@/simulator/doppler/color/colorDoppler';
 import {
+  colorGateTravelCm,
+  colorWallFilterCutoffMps,
   wallFilterShares,
   wallLagBias,
   type WallFilterShares,
@@ -38,6 +40,8 @@ export const DOPPLER_AUTOCORR_UNIFORMS = [
   'uSteerK',
   'uSignalPower',
   'uScaleMps',
+  'uGateTravelCm',
+  'uWallCutoffNyquist',
   'uWallShares',
   'uWallLagBias',
   'uBloomSamples',
@@ -511,6 +515,9 @@ export class DeferredDopplerPipeline {
     gl.uniform1f(ua.uSteerK, elementPhaseK(req.frequencyMHz));
     gl.uniform1f(ua.uSignalPower, req.signalPower ?? 1);
     gl.uniform1f(ua.uScaleMps, settings.scaleMps);
+    gl.uniform1f(ua.uGateTravelCm, colorGateTravelCm(req.frequencyMHz) * (settings.invert ? -1 : 1));
+    const scale = Math.max(1e-3, settings.scaleMps);
+    gl.uniform1f(ua.uWallCutoffNyquist, colorWallFilterCutoffMps(settings.wallFilterMps, scale) / scale);
     // the regression wall filter's shares, from the function the CPU estimator uses: both cut at the same −3 dB point
     const wf = wallFilterShares(settings.wallFilterMps, settings.scaleMps, WALL_SHARES);
     gl.uniform3f(ua.uWallShares, wf.mean, wf.trend, wf.quad);
