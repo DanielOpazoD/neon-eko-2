@@ -94,6 +94,7 @@ export const createReviewSlice: SimSliceCreator<ReviewSlice> = (set, get) => ({
       color: { ...i.color },
       colorBoxCustom: true,
       spectral: { ...i.spectral },
+      sweepManual: true,
       spectralByMode: {},
       cursorThetaRad: i.cursorThetaRad,
       gateDepthCm: i.gateDepthCm,

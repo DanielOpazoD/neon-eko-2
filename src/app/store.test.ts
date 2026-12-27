@@ -289,6 +289,77 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     assert.deepEqual(current(), { ...baseline, depthCm: 18 });
   });
 
+  it('sets the IVC sweep during a preset even with manual respiration and releases it on reset', async (t) => {
+    const get = useSimStore.getState;
+    const ivc = { ...START_PROBE, u: 0, v: -9.5 };
+    t.mock.method(frameBus, 'request', async () => ({ kind: 'canonicalControl', control: ivc }));
+    useHudStore.getState().setHud({ view: { bestViewId: 'plax', probe: START_PROBE } } as SimOutput);
+    get().setPatient({ respiration: 'breath-hold' });
+    const moving = get().startPresetView('subcostal-ivc');
+    get().setModality('m-mode');
+    assert.equal(get().spectral.sweepSpeedMmPerS, 25);
+    await moving;
+    get().tickPresetAnimation(Infinity);
+    assert.equal(get().patient.respiration, 'breath-hold');
+    useHudStore.getState().setHud({ view: { bestViewId: 'subcostal-ivc', probe: get().probe } } as SimOutput);
+    get().resetProbe();
+    assert.equal(get().spectral.sweepSpeedMmPerS, DEFAULT_SPECTRAL.sweepSpeedMmPerS);
+    get().setModality('2d');
+    get().setModality('m-mode');
+    assert.equal(get().spectral.sweepSpeedMmPerS, DEFAULT_SPECTRAL.sweepSpeedMmPerS);
+    get().setSpectral({ sweepSpeedMmPerS: 25 });
+    get().resetProbe();
+    assert.equal(get().spectral.sweepSpeedMmPerS, 25);
+  });
+
+  it('uses the hand-placed subcostal view for M-mode even if the previous preset still owns the breath', async (t) => {
+    const get = useSimStore.getState;
+    const ivc = { ...START_PROBE, u: 0, v: -9.5 };
+    t.mock.method(frameBus, 'request', async () => ({ kind: 'canonicalControl', control: ivc }));
+    await get().startPresetView('subcostal-ivc');
+    get().tickPresetAnimation(Infinity);
+    get().nudgeProbe({ rotationDeg: 85 });
+    useHudStore.getState().setHud({ view: { bestViewId: 'subcostal-4c', probe: get().probe } } as SimOutput);
+    assert.equal(get().respirationSource, 'ivc');
+    get().setModality('m-mode');
+    assert.equal(get().spectral.sweepSpeedMmPerS, DEFAULT_SPECTRAL.sweepSpeedMmPerS);
+    get().setModality('2d');
+    get().setPatient({ respiration: 'inspiration' });
+    get().nudgeProbe({ rotationDeg: -85 });
+    useHudStore.getState().setHud({ view: { bestViewId: 'subcostal-ivc', probe: get().probe } } as SimOutput);
+    get().setModality('m-mode');
+    assert.equal(get().spectral.sweepSpeedMmPerS, 25);
+    get().setProbe(START_PROBE);
+    assert.equal(get().spectral.sweepSpeedMmPerS, DEFAULT_SPECTRAL.sweepSpeedMmPerS);
+  });
+
+  it('releases the automatic sweep and frequency together on a slide out of the subcostal window', () => {
+    const get = useSimStore.getState;
+    const pose = { ...START_PROBE, u: 0, v: -9.5 };
+    useSimStore.setState({
+      probe: pose, modality: 'm-mode', presetFrequency: { viewId: 'subcostal-4c', pose },
+      settings: { ...get().settings, frequencyMHz: 2 },
+      spectral: { ...get().spectral, sweepSpeedMmPerS: 25 },
+    });
+    get().setProbe(START_PROBE);
+    assert.equal(get().presetFrequency, null);
+    assert.equal(get().settings.frequencyMHz, DEFAULT_ACQUISITION.frequencyMHz);
+    assert.equal(get().spectral.sweepSpeedMmPerS, DEFAULT_SPECTRAL.sweepSpeedMmPerS);
+  });
+
+  it('keeps the new PW velocity window when an instant jump also releases the IVC sweep', async (t) => {
+    const get = useSimStore.getState;
+    t.mock.method(frameBus, 'request', async () => ({ kind: 'canonicalControl', control: START_PROBE }));
+    useSimStore.setState({
+      modality: 'pw', targetViewId: 'subcostal-ivc',
+      spectral: { ...get().spectral, sweepSpeedMmPerS: 25, baselineShiftMps: -0.1, gainDb: 3 },
+    });
+    await get().startPresetView('a4c', { instant: true });
+    assert.equal(get().spectral.sweepSpeedMmPerS, DEFAULT_SPECTRAL.sweepSpeedMmPerS);
+    assert.equal(get().spectral.baselineShiftMps, 0.3);
+    assert.equal(get().spectral.gainDb, 3);
+  });
+
   it('a pressed preset opens at its own depth in its view range; the learner\'s and auto-measure\'s depths stay', async (t) => {
     t.mock.method(frameBus, 'request', async (request: SimRequest) => request.kind === 'canonicalControl'
       ? { kind: 'canonicalControl', control: START_PROBE }

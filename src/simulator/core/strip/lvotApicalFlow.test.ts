@@ -3,23 +3,25 @@ import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { add, dot, orthonormalBasis, scale } from '@/core/vec3';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
-import { computeHeartPose, ROOT_EXCURSION } from '@/simulator/anatomy/heartModel';
-import { Structure } from '@/simulator/anatomy/tissue';
+import { classifyHeart, computeHeartPose, ROOT_EXCURSION, torsoToHeart } from '@/simulator/anatomy/heartModel';
+import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { cycleStateAt, sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { SimInput, SimOutput } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { buildFlowParams, sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
 import { lvotApexBlend } from '@/simulator/doppler/flow-primitives/jetProfiles';
+import { LVOT_GATE_LENGTH_CM } from '@/simulator/doppler/lvotSection';
 import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
+import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 
 const deg = (c: number) => (Math.acos(Math.min(1, c)) * 180) / Math.PI;
 
 function canonicalCore(caseId: string, viewId: string) {
   const c = loadCaseById(caseId);
-  const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+  const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
   const inp: SimInput = {
     ...baseInput(),
     probe: canonicalControl(getViewTarget(viewId), heart, thorax),
@@ -28,7 +30,7 @@ function canonicalCore(caseId: string, viewId: string) {
     rendererBackend: 'procedural',
     display: { width: 480, height: 380 },
   };
-  return { core: new SimulatorCore(c, inp), inp, truth: computeGroundTruth(c).lvot };
+  return { core: new SimulatorCore(c, inp), inp, heart, thorax, tables, truth: computeGroundTruth(c).lvot };
 }
 
 describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
@@ -111,7 +113,7 @@ describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
 
   it('keeps the HOCM one-click gate proximal to the SAM neck, or declines it', () => {
     for (const viewId of ['a3c', 'a5c']) {
-      const { core, inp } = canonicalCore('hocm-sam', viewId);
+      const { core, inp, heart, thorax, tables } = canonicalCore('hocm-sam', viewId);
       try {
         for (let i = 0; i < 18; i++) core.step(0.05);
         const target = core.request({ kind: 'autoDopplerTarget', target: 'lvot' });
@@ -120,6 +122,24 @@ describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
         // The canonical A3C plane shows a clean proximal tract; A5C may not, and then no gate is placed.
         if (viewId === 'a3c') assert.ok(target.result.ok, JSON.stringify(target.result));
         if (!target.result.ok) continue;
+        // A2 can cross even a proximal gate between the displayed frames.
+        // Check the physical sample four times as finely as the planning sweep.
+        const { thetaRad, rCm } = target.result;
+        const beam = beamFrameFromPose(poseFromControl(thorax, inp.probe));
+        const ray = add(scale(beam.forward, Math.cos(thetaRad)), scale(beam.lateral, Math.sin(thetaRad)));
+        const gate = [-0.5, 0, 0.5].map(t =>
+          torsoToHeart(heart.frame, add(beam.origin, scale(ray, rCm + t * LVOT_GATE_LENGTH_CM))),
+        );
+        const { ejectionStartS, ejectionEndS } = tables.timings;
+        const sample = makeSample();
+        for (let i = 0; i <= 96; i++) {
+          const phase = (ejectionStartS + (ejectionEndS - ejectionStartS) * i / 96) / tables.rrS;
+          const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+          for (const { x, y, z } of gate) {
+            assert.ok(classifyHeart(heart, pose, x, y, z, sample));
+            assert.equal(sample.tissue, Tissue.Blood, `${viewId} at φ=${phase}, structure ${sample.structure}`);
+          }
+        }
         core.setInput({ ...inp, modality: 'pw', cursorThetaRad: target.result.thetaRad, gateDepthCm: target.result.rCm, spectral: spectralDefaultsFor('pw') });
         let out: SimOutput | null = null;
         for (let i = 0; i < 6; i++) out = core.step(0.05) ?? out;

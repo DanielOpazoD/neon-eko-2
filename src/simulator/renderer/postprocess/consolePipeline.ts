@@ -862,9 +862,19 @@ export function applyConsole(
         a[i]! += Math.sqrt(x * x + y * y);
       }
     }
+    // Short ensembles leave a broad distribution around the Rayleigh
+    // pedestal. Its variance falls as 1/N. At the long-ensemble limit
+    // the clinical grey map already rejects the residual floor.
+    const reject = 0.73 * smoothstep(1 / MMODE_CLINICAL_GRAY_LUT.length, 1 / 6, 1 / pulses);
     for (let si = 0; si < samples; si++) {
       const g = (compensation[si] ?? 1) / pulses;
-      for (let li = 0; li < lines; li++) a[li * samples + si]! *= g;
+      for (let li = 0; li < lines; li++) {
+        const i = li * samples + si;
+        // Reject before depth compensation, preserving resolved echoes.
+        // The decorrelated pleural coda already includes the noise floor.
+        const snr = frame.amplitude[i]! * tx / NOISE_RMS;
+        a[i]! *= frame.tissue[i] === Tissue.Lung ? g : g * (1 - reject * (1 - smoothstep(0, 1.6, snr)));
+      }
     }
   } else {
     receiverNoise(k, lines, samples, receiverNoisePosition(frame.timeS, fi), state.seed, nRe, nIm, tRe, tIm, lineCos);

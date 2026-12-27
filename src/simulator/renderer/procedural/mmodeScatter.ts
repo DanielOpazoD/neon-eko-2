@@ -26,6 +26,7 @@ import {
   SCATTER_FREQ_RATIO,
 } from '../acoustic/acoustics';
 import { grainCoef, torsoToHeartDir, type LineContext } from './beamMarch';
+import { APICAL_BEAM_COS } from './mmodeBeam';
 
 const [PRB_X, PRB_Y, PRB_Z] = PHASOR_RE_B;
 const [PIA_X, PIA_Y, PIA_Z] = PHASOR_IM_A;
@@ -164,6 +165,7 @@ export function synthesizeMmodeLine(
   const { re, im, sigma, across, elevation: elev, along, grainScale, grainCells, pulse } = bufs;
   const residual = { re: 0, im: 0 };
   const axes = ctx.line?.heartAxes;
+  const apical = (axes?.[2] ?? 0) < -APICAL_BEAM_COS;
   const clock = ctx.speckleClock;
   const focus = ctx.spec?.focusCm ?? ELEVATION_FOCUS_CM;
   const physics = ctx.scene?.physics;
@@ -186,6 +188,11 @@ export function synthesizeMmodeLine(
   // time and rotate them with depth, leaving axial material motion intact.
   const shearY = liveTime === undefined ? 0 : Math.sin(liveTime * 2 * Math.PI * 5.3);
   const shearZ = liveTime === undefined ? 0 : Math.sin(liveTime * 2 * Math.PI * 7.1);
+  // A second transverse motion for the near-field tissues and liver.
+  // Stagger its phase by material depth so adjacent layers do not pause
+  // or reverse together. Axial interfaces and flowing blood stay fixed.
+  const crossY = liveTime === undefined ? 0 : Math.sin(liveTime * 2 * Math.PI * 8.7);
+  const crossZ = liveTime === undefined ? 0 : Math.sin(liveTime * 2 * Math.PI * 11.3);
   let deepExtraY = 0;
   let deepExtraZ = 0;
   if (a1 !== 0) {
@@ -280,6 +287,13 @@ export function synthesizeMmodeLine(
         const c = shear * Math.cos(angle), s = shear * Math.sin(angle);
         dy += c * shearY - s * shearZ;
         dz += s * shearY + c * shearZ;
+        if (tiRun === Tissue.Liver || stRun === Structure.ChestWall || (apical && stRun === Structure.RvWall)) {
+          const layer = 7.4 * axial - offset;
+          const gain = tiRun === Tissue.Liver ? 0.95 : 0.8 * Math.max(0, Math.min(1, 7 - i * dr));
+          const cy = gain * Math.cos(layer), cz = gain * Math.sin(layer);
+          dy += cy * crossY + cz * crossZ;
+          dz += cz * crossY - cy * crossZ;
+        }
       }
       const phaseOffset = material ? 0 : offset;
       const gs = grainScale[i]!;

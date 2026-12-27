@@ -24,7 +24,7 @@ export interface CoreBeatContext {
 
 /**
  * The thorax at `timeS`: in free breathing the lung border slides medially by up to 1.15 cm and the
- * diaphragm descends 0.5 cm with the depth of inspiration; otherwise `base`, the patient's static thorax.
+ * diaphragm descends 0.9 cm with the depth of inspiration; otherwise `base`, the patient's static thorax.
  */
 export function thoraxAtTime(
   base: ThoraxModel,
@@ -33,7 +33,7 @@ export function thoraxAtTime(
 ): ThoraxModel {
   if (respiration !== 'free-breathing') return base;
   const d = respiratoryDepth(timeS);
-  const diaphragmTravelCm = -0.5 * d;
+  const diaphragmTravelCm = -0.9 * d;
   return {
     ...base,
     lungShiftCm: base.lungShiftCm + FREE_BREATHING_LUNG_SHIFT_CM * d,

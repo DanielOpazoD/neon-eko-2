@@ -291,10 +291,13 @@ export function lvedpBBump(tables: BeatTables, u: number, registration = false):
   if (!tm.hasAWave || !(u > 0.62) || !(u < 0.94)) return 0;
   const ef = (tables.edvMl - tables.esvMl) / Math.max(1, tables.edvMl);
   if (!(tables.edvMl >= 190) || !(ef < 0.35) || !(tm.eDecelS <= 0.165)) return 0;
-  // Asymmetric telediastolic A-C closing shelf (gentle plateau blending out of A descent, crisp drop to C closure)
+  // The transient pressure rise interrupts the A–C descent. Spread the
+  // shoulder over the late A limb, releasing with zero endpoint velocity.
+  if (!registration) return 0.24 * smoothstep(0.62, 0.74, u) * (1 - smoothstep(0.74, 0.94, u));
+  // Preserve the original CT registration.
   const t = (u - 0.62) / 0.32;
   const s = Math.sin(Math.PI * Math.pow(t, 0.78));
-  return (registration ? 0.18 : 0.22) * s * s;
+  return 0.18 * s * s;
 }
 
 function inflowOpening(
@@ -366,14 +369,23 @@ function cuspOpening(tables: BeatTables, t: number, relativeFlow: number): numbe
   const tm = tables.timings;
   const edge = Math.min(t - tm.ejectionStartS, tm.ejectionEndS - t);
   const q = Math.max(0, Math.min(1, relativeFlow));
-  const mobile = q > 0 ? smoothstep(0, 0.018, edge) * (0.94 + 0.06 * q) : 0;
+  // The free margin deploys slightly faster than it recoils. Retain the
+  // peak-flow area while allowing gradual inward motion as flow decays.
+  const deploy = smoothstep(0, 0.021, t - tm.ejectionStartS);
+  const recoil = smoothstep(0, 0.022, tm.ejectionEndS - t);
+  const mobile = q > 0 ? deploy * recoil * (0.94 + 0.06 * q) : 0;
   // Rigid cusps deploy gradually against the rising transvalvular gradient.
   const restriction = tables.aorticStenosis ?? 0;
   // The calcified free margins have finite overlap. Allow their pressure
   // driven separation and recoil to straddle the start and end of flow.
   // Peak excursion and the ejection integral are unchanged.
   const takeUp = 0.58 * smoothstep(-0.014, 0.001, edge);
-  return mobile * (1 - restriction) + restriction * Math.max(takeUp, Math.sqrt(q));
+  const lift = Math.sqrt(q);
+  // Blend across the take-up point without a corner in the stenotic slit.
+  const width = Math.min(0.08, takeUp, lift);
+  const blend = Math.max(0, width - Math.abs(lift - takeUp));
+  const rigid = Math.max(takeUp, lift) + (width > 0 ? blend * blend / (4 * width) : 0);
+  return mobile * (1 - restriction) + restriction * rigid;
 }
 
 /**

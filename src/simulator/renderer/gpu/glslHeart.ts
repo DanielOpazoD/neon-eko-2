@@ -336,18 +336,19 @@ bool classifyHeart(vec3 p0, out Sample s) {
   int bound = CHORD_BOUNDS_BASE;
   if (p.x >= P(bound) && p.y >= P(bound+1) && p.z >= P(bound+2) &&
       p.x <= P(bound+3) && p.y <= P(bound+4) && p.z <= P(bound+5)) {
+    bool cordHit = false;
     for (int i = 0; i < ${CHORD_SEGMENTS}; i++) {
       int o = CHORDAE_BASE + i * ${CHORD_STRIDE};
       vec3 ca = vec3(P(o), P(o + 1), P(o + 2)), cb = vec3(P(o + 3), P(o + 4), P(o + 5));
       float d = sdCapsule(p, ca, cb, P(o + 6));
       if (d < ${CHORD_SUPPORT_CM}) s.cordMask |= 1 << i;
-      if (d < 0.0) {
-        s.cordMask = 1 << i;
+      if (d < 0.0 && !cordHit) {
+        cordHit = true;
         s.thinCm = 2.0 * P(o + 6);
         setSample(s, T_CHORDAE, d, cb - ca, p, 0.0, S_CHORDAE);
-        return true;
       }
     }
+    if (cordHit) return true;
   }
   }
   // end of classifyValves

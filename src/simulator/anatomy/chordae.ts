@@ -35,14 +35,21 @@ export function buildChordae(
     offset += CHORD_STRIDE;
   }
   const a = [0, 0, 0], b = [0, 0, 0], fork = [0, 0, 0], stem = [0, 0, 0];
-  function bifurcate(pap: ArrayLike<number>, fused: number, first = a, second = b) {
+  function bifurcate(pap: ArrayLike<number>, fused: number, live: boolean, first = a, second = b, share = 0.5) {
     // In the restricted rheumatic apparatus the thicker common trunk extends
     // farther toward the leaflets and its separate distal branches are shorter.
-    const f = 0.48 + 0.23 * fused;
-    for (let k = 0; k < 3; k++) fork[k] = pap[k]! + f * (0.5 * (first[k]! + second[k]!) - pap[k]!);
-    segment(pap, fork, 0.052 + 0.025 * fused);
-    segment(fork, first, 0.038 + 0.016 * fused);
-    segment(fork, second, 0.042 + 0.016 * fused);
+    // As the tips swing toward the papillary muscle, the thinner branches
+    // take up more slack than the common stem. Keep the CT bake fixed.
+    const f = 0.48 + 0.23 * fused + (live ? 0.08 * mv.open * (1 - fused) : 0);
+    for (let k = 0; k < 3; k++) {
+      const mid = share * first[k]! + (1 - share) * second[k]!;
+      fork[k] = pap[k]! + f * (mid - pap[k]!);
+    }
+    // Conserve the cross-sectional area of the two daughter bundles.
+    const r1 = 0.038 + 0.016 * fused, r2 = 0.042 + 0.016 * fused;
+    segment(pap, fork, live ? Math.hypot(r1, r2) : 0.052 + 0.025 * fused);
+    segment(fork, first, r1);
+    segment(fork, second, r2);
   }
   // The posteromedial fan and its two mural supports share P2 and P3
   // insertions. Keep reference baking on the original geometry.
@@ -55,11 +62,14 @@ export function buildChordae(
     for (const side of [-1, 1]) {
       const pap = paps.subarray(side < 0 ? 3 : 11);
       if (!mv.reference && leaflet === 1 && side > 0) {
-        bifurcate(pap, restriction, p2, p3);
+        // The P2–P3 pair spans roughly three times the angular range.
+        // Bias the trunk toward P3, keeping the oblique P2 limb clear
+        // of the central regurgitant slit in a tethered valve.
+        bifurcate(pap, restriction, !mv.registeredProfile, p2, p3, 0.4);
       } else {
         mitralLeafletPoint(mv, leaflet, side * (leaflet === 0 ? 0.20 : 0.48), 1, a);
         mitralLeafletPoint(mv, leaflet, side * (leaflet === 0 ? 0.50 : 0.76), leaflet === 0 ? 0.79 : 1, b);
-        bifurcate(pap, restriction);
+        bifurcate(pap, restriction, !mv.registeredProfile);
       }
       if (mv.reference) {
         // Keep Rodero CT reference chordae 100% bit-exact for apparatus baking invariance.
@@ -86,18 +96,18 @@ export function buildChordae(
       if (side < 0) {
         if (leaflet === 0) mitralLeafletPoint(mv, 0, -0.04, 0.8, a);
         else mitralLeafletPoint(mv, 1, -0.08, 1, a);
-        segment(pap, a, (leaflet === 0 ? 0.058 : 0.052) + 0.014 * restriction);
+        segment(pap, a, (leaflet === 0 ? 0.064 : 0.052) + 0.014 * restriction);
         continue;
       }
 
       // Two tertiary branches (slots 7, 15) arise on the posterior wall.
-      // Preserve the existing P2 station. A third of the way toward
-      // P3 keeps the second branch inside even a hypertrophic LV.
+      // Splay the finer P2 stem a little toward P1 to separate the two
+      // supports. Keep P3 inside even a hypertrophic LV.
       const supportsP3 = leaflet === 0;
       const ix = -mv.uy, iy = mv.ux;
       const u2 = (p2[0]! - pap[0]!) * ix + (p2[1]! - pap[1]!) * iy;
       const u3 = (p3[0]! - pap[0]!) * ix + (p3[1]! - pap[1]!) * iy;
-      const du = supportsP3 ? u2 + (u3 - u2) / 3 : u2;
+      const du = supportsP3 ? u2 + (u3 - u2) / 3 : u2 - 0.065 * (u3 - u2);
       const bx = pap[0]! + du * ix, by = pap[1]! + du * iy, bz = pap[2]! + 0.42;
       let s = 0.90 * mv.R;
       if (lvCavityAt) {
@@ -117,11 +127,11 @@ export function buildChordae(
       stem[0] = bx - mv.ux * s;
       stem[1] = by - mv.uy * s;
       stem[2] = bz;
-      segment(stem, supportsP3 ? p3 : p2, (supportsP3 ? 0.054 : 0.052) + 0.014 * restriction);
+      segment(stem, supportsP3 ? p3 : p2, (supportsP3 ? 0.054 : 0.042) + 0.014 * restriction);
     }
   }
   skirtTip(tv, tv.zones[0]!, -0.50, a);
   skirtTip(tv, tv.zones[0]!, 0.40, b);
-  bifurcate(rvPap.subarray(3), 0);
+  bifurcate(rvPap.subarray(3), 0, false);
   return { segments, bounds };
 }

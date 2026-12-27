@@ -219,6 +219,8 @@ export interface AcquisitionSlice {
   pisaPrepared: boolean;
   /** The spectral settings of the mode on screen; each spectral mode keeps its own velocity window (decision 230). */
   spectral: SpectralSettings;
+  /** A manual sweep choice (even 25 or 50) takes precedence over view defaults. */
+  sweepManual: boolean;
   /** The velocity settings each spectral mode had when the learner left it, restored on return (decision 230). */
   spectralByMode: Partial<Record<SpectralModality, SpectralVelocitySetup>>;
   cursorThetaRad: number;
