@@ -143,8 +143,10 @@ export interface FlowFieldParams {
   tvR: number;
   rvotA: { x: number; y: number; z: number };
   rvotB: { x: number; y: number; z: number };
-  /** Regurgitant orifices (cm²) and the MR jet direction (rad, in the x–z plane; 0 = along the LV axis into the LA). */
+  /** Maximum regurgitant areas (cm²) and the MR jet direction (rad, 0 = along the LV axis into the LA). */
   mrEroCm2: number;
+  /** Reference slit area per unit annular radius of a billowing scallop (cm). */
+  mrProlapseGapCm?: number;
   mrJetDirRad: number;
   arEroCm2: number;
   arMomentumRadiusCm: number;
@@ -206,6 +208,17 @@ export function buildFlowParams(
     tables.mvEffectiveAreaCm2,
     inflowWaveCmps,
   );
+  // In prolapse the case specifies the PISA area at peak pressure. The
+  // late opening can exceed it. Use the actual maximum for jet sampling
+  // and for the filling fraction of a CW receive cell.
+  const mr = c.hemodynamics.regurgitation.mr;
+  let mrEroCm2 = mr?.eroaCm2 ?? 0;
+  if (mr?.timing === 'late-systolic') {
+    for (let i = 0; i < tables.n; i++) {
+      const v = tables.mrVelocityMps[i]!;
+      if (v > 0.1) mrEroCm2 = Math.max(mrEroCm2, tables.mrFlowMlps[i]! / (100 * v));
+    }
+  }
   return {
     atrialBloodAt,
     flowPeaks: measureFlowPeaks(tables),
@@ -231,7 +244,8 @@ export function buildFlowParams(
     tvR: A.tvR,
     rvotA: A.rvotA,
     rvotB: A.rvotB,
-    mrEroCm2: c.hemodynamics.regurgitation.mr?.eroaCm2 ?? 0,
+    mrEroCm2,
+    mrProlapseGapCm: mr?.timing === 'late-systolic' ? mr.eroaCm2 / A.mvR : undefined,
     mrJetDirRad: ((c.hemodynamics.regurgitation.mr?.jetDirectionDeg ?? 0) * Math.PI) / 180,
     arEroCm2,
     arMomentumRadiusCm: jetMomentumRadius(AR_NECK_SCALE * Math.sqrt(arEroCm2 / Math.PI)),

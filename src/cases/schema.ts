@@ -157,8 +157,9 @@ export const HemodynamicsSchema = z.object({
           /**
            * Time course of the orifice (decision 297): 'holosystolic' (default) the whole ERO from closure to opening;
            * 'functional' widest early and late, half of it at mid-systole; 'sam' open only while the leaflet obstructs the outflow.
+           * For 'late-systolic' prolapse, eroaCm2 is the area at peak pressure, with further recruitment late in ejection.
            */
-          timing: z.enum(['holosystolic', 'functional', 'sam']).optional(),
+          timing: z.enum(['holosystolic', 'functional', 'sam', 'late-systolic']).optional(),
         })
         .optional(),
       ar: z

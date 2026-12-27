@@ -2,7 +2,7 @@ import { basalDisplacement } from './basalMotion';
 import { buildChordae } from './chordae';
 import { radiusPreservingSeptalVolume } from './septalVolume';
 import { buildAorticExtension, type AorticExtension } from './aorticExtension';
-import type { CycleState } from '@/simulator/cardiac-cycle/cycleModel';
+import { cycleStateAt, type CycleState } from '@/simulator/cardiac-cycle/cycleModel';
 import { Structure } from './tissue';
 import { smin } from './sdf';
 import { fitOpenRotation, openProfile } from './openLeafletFit';
@@ -346,6 +346,8 @@ export function ventricularShell(
 }
 
 export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPose {
+  if (m.atrialVolumeReference && m.registrationBeat && state.registration)
+    state = cycleStateAt(m.registrationBeat, state.phase);
   if ((m.atrialVolumeReference || m.calibratingChambers) && state.registration)
     state = { ...state, ...state.registration, material: undefined };
   const { lv } = m;

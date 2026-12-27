@@ -425,7 +425,12 @@ export function samplePulmonaryRegurgitation(
   const qz = dz - uz * along;
   const rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
   const rvotScale = 1 + 1.3 * (A.rvotR / 1.1 - 1);
-  const r0 = (0.11 + 0.16 * phSev) * rvotScale;
+  // Coaptation reduces the area feeding the regurgitant jet even while
+  // the PA–RV gradient sustains a fast centreline. Use the same shrinking
+  // orifice for the downstream jet and the upstream convergence field.
+  const sinceClosure = ((phase * tables.rrS - tables.timings.pulmonaryCloseS) % tables.rrS + tables.rrS) % tables.rrS;
+  const areaFraction = 0.24 + 0.76 * Math.exp(-sinceClosure / 0.11);
+  const r0 = (0.11 + 0.16 * phSev) * rvotScale * Math.sqrt(areaFraction);
 
   if (along >= 0 && allowJet) {
     const spreadSlope = (0.17 + 0.1 * phSev) * rvotScale;
@@ -450,15 +455,17 @@ export function samplePulmonaryRegurgitation(
   } else if (along < 0 && allowPisa && phSev > 0.15) {
     const d = Math.hypot(dx, dy, dz);
     if (d > 0.08 && d < 0.95) {
+      // Finite neck instead of a point sink capped by a flat velocity
+      // plateau. At distance d >> r0 this recovers Q/(2πd²).
       const conv =
-        Math.min(vPr * 0.34, (vPr * r0 * r0) / (2 * d * d)) *
+        (vPr * r0 * r0) / (2 * d * d + 3 * r0 * r0) *
         fadeOut(d, 0.5, 0.95) *
         convergenceWeight(rho, -along, r0, 0.15, 0.38);
-      if (conv > 0.03) {
+      if (conv > 0) {
         out.vx += (-dx / d) * conv;
         out.vy += (-dy / d) * conv;
         out.vz += (-dz / d) * conv;
-        out.dispersion = Math.max(out.dispersion, 0.08);
+        out.dispersion = Math.max(out.dispersion, 0.08 * smoothstep(0, 0.2, conv));
         out.present = 1;
       }
     }

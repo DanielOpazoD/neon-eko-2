@@ -80,6 +80,8 @@ export interface BeatTables extends ReturnType<typeof lvMaterialStroke> {
   /** Tricuspid annular displacement toward the apex as a fraction of TAPSE, and its velocity (s⁻¹) (decision 106). */
   rvLongitudinal: Float32Array;
   rvLongitudinalVelocity: Float32Array;
+  /** Original tricuspid displacement used to register the CT atlas. */
+  rvRegistration: Pick<BeatTables, 'rvLongitudinal' | 'rvLongitudinalVelocity'>;
   /** Inferior vena cava collapse (fraction of its diameter) when the beat starts and ends, while breathing (decision 113). */
   ivcCollapse: readonly [number, number] | null;
   /** Physical origin and full inspiratory fraction for the continuous caval waveform. */
@@ -87,6 +89,8 @@ export interface BeatTables extends ReturnType<typeof lvMaterialStroke> {
 }
 
 export interface BeatOptions {
+  /** Nominal valve timing used to register the Rodero volume and fit the atrial bodies. */
+  atrialVolumeReference?: boolean;
   /** Preload scaling: scales SV and E peak. 1 = nominal. */
   preloadFactor?: number;
   aWave?: boolean;
@@ -455,7 +459,7 @@ export function cycleStateAt(
       rvRelaxationWindow: smoothstep(tm.ejectionEndS, tm.ejectionEndS + 0.018, t) *
         (1 - smoothstep(tm.ejectionEndS + 0.45 * (tm.tricuspidOpenS - tm.ejectionEndS), tm.tricuspidOpenS + 0.022, t)),
       longitudinal: sampleTable(tables.mitralPlane, p),
-      rvLongitudinal: sampleTable(tables.rvLongitudinal, p),
+      rvLongitudinal: sampleTable(tables.rvRegistration.rvLongitudinal, p),
     },
     // A respiratory extremum can occur between R waves. Use the same clock as the
     // diaphragm at every 2D frame and M pulse. Keep endpoint-only beat tables valid.

@@ -10,6 +10,10 @@ import { sampleFlow, sampleTissueVelocity } from '@/simulator/doppler/flow-primi
 import { aorticRegurgitantFrame } from '@/simulator/doppler/flow-primitives/regurgitantJets';
 import { lvotSectionAt, ventricularBlood } from '@/simulator/doppler/lvotSection';
 import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
+import { TDI_CELLS } from '@/simulator/doppler/spectral/tdiGate';
+import { DEFAULT_SPECTRAL } from '@/simulator/doppler/spectral/spectrum';
+import { beamHalfWidthCm, sliceHalfWidthCm } from '@/simulator/renderer/acoustic/acoustics';
+import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import {
   beamFrameFromPose,
   controlAimingAt,
@@ -241,6 +245,7 @@ export function focusRvotPw(
       );
     };
     let bestGateScore = -Infinity;
+    let gateAngle = Infinity;
     let bestFallbackScore = -Infinity;
     let bestCoverage = 0;
     let fbTh = bestTh;
@@ -287,6 +292,7 @@ export function focusRvotPw(
           Math.abs(r - (stjR + 0.35)) * 0.3;
         if (sysHits === 3 && gateScore > bestGateScore) {
           bestGateScore = gateScore;
+          gateAngle = ang;
           bestTh = th;
           bestR = r;
         } else if (bestGateScore === -Infinity) {
@@ -315,22 +321,35 @@ export function focusRvotPw(
         gateDepthCm: bestR,
       },
       coverage: bestGateScore > -Infinity ? sysPoses.length : bestCoverage,
+      gateAngle,
     };
   }
 
   let best = locate(bestControl);
+  const beam = beamFrameFromPose(poseFromControl(thorax, bestControl));
+  const offPlane = dot(sub(paStj, beam.origin), beam.normal);
+  const toward = offPlane < 0 ? 1 : -1;
   if (best.coverage < sysPoses.length) {
     // A tangential cut can lose the pulmonary lumen as the annulus
     // travels. Tilt towards the STJ, retaining the interspace and the
     // original acoustic/PSAX quality floor. Stop at the first full beat.
-    const beam = beamFrameFromPose(poseFromControl(thorax, bestControl));
-    const toward = dot(sub(paStj, beam.origin), beam.normal) < 0 ? 1 : -1;
     for (let degrees = 1; degrees <= 3; degrees++) {
       const next = nudgedControl(bestControl, toward * degrees, 0);
       if (scoreView && scoreView(next) < 56) continue;
       const trial = locate(next);
       if (trial.coverage > best.coverage) best = trial;
       if (best.coverage === sysPoses.length) break;
+    }
+  } else if (Math.abs(offPlane) > 0.6 * A.paR) {
+    // A tangential slice can contain blood on all three phases yet sample
+    // the peripheral shear layer throughout acceleration. Move the plane
+    // just inside the laminar core, retaining PSAX landmarks and coverage.
+    const excess = Math.abs(offPlane) - 0.6 * A.paR;
+    const tilt = Math.min(2, Math.ceil(radToDeg(Math.atan2(excess, distance(beam.origin, paStj)))));
+    const next = nudgedControl(bestControl, toward * tilt, 0);
+    if (!scoreView || scoreView(next) >= 60) {
+      const trial = locate(next);
+      if (trial.coverage === best.coverage && trial.gateAngle < best.gateAngle) best = trial;
     }
   }
   return best.gate;
@@ -360,6 +379,8 @@ export function focusRvTdiCursor(
       0.45 * Math.max(0.05, tables.timings.ejectionEndS - tables.timings.ejectionStartS)) /
     tables.rrS;
   const sysPose = computeHeartPose(heart, cycleStateAt(tables, sysPh));
+  const ivrt = (tables.timings.pulmonaryCloseS + tables.timings.tricuspidOpenS) / (2 * tables.rrS);
+  const stroke = [poses16[0]!, sysPose, computeHeartPose(heart, cycleStateAt(tables, ivrt))];
   const evalScene = { ...scene, heartPose: sysPose };
   const qSample = makeSample();
   let bestScore = -Infinity;
@@ -438,16 +459,30 @@ export function focusRvTdiCursor(
         qSample.structure === Structure.RvWall && qSample.tissue === Tissue.Myocardium;
       let supported = onWall(ptSys) ? 1 : 0;
       for (const delta of offsets) if (onWall(torsoToHeart(hf, add(center, delta)))) supported++;
+      // The coarse search above admits an isolated hit beyond the actual
+      // beam. Check its receiver cells at both ends of the stroke. As the
+      // free wall descends, the lateral RA wall just above the same hinge
+      // also carries its longitudinal motion. Keep the cursor fixed.
+      const spansStroke = stroke.every(pose => TDI_CELLS.some(cell => {
+        const depth = r + cell.r.mean * DEFAULT_SPECTRAL.gateLengthCm;
+        const u = cell.u.mean * beamHalfWidthCm(depth, DEFAULT_ACQUISITION.focusCm);
+        const v = cell.v.mean * sliceHalfWidthCm(depth);
+        const pt = torsoToHeart(hf,
+          add(add(beam.origin, scale(dir, depth)), add(scale(across, u), scale(beam.normal, v))));
+        return classifyHeart(heart, pose, pt.x, pt.y, pt.z, qSample) &&
+          qSample.tissue === Tissue.Myocardium &&
+          (qSample.structure === Structure.RvWall || qSample.structure === Structure.RaWall);
+      }));
       // Balance full-beat continuity, exact center-hit reliability (for HUD/technique), basal
       // systolic axial velocity (avoiding apical mid-wall tapering), and <=20° ASE alignment.
       const score =
-        Math.min(b16, 15) * 3.0 +
+        Math.min(b16, 15) * 3.0 + (spansStroke ? 16 : 0) +
         Math.min(c16, 9) + supported / (1 + offsets.length) +
         ax * 220.0 -
         Math.max(0, ang - 19.5) * 2.0 -
         0.12 * ang +
         echo * 3.5;
-      if (c16 >= 5) {
+      if (c16 >= 5 || spansStroke) {
         if (score > bestScore) {
           bestScore = score;
           best = { cursorThetaRad: th, gateDepthCm: r };

@@ -486,6 +486,7 @@ export function traceChamberContour(
     const isRvLumen = (st: number) =>
       st === Structure.RvCavity ||
       st === Structure.TricuspidValve ||
+      st === Structure.Chordae ||
       st === Structure.ModeratorBand ||
       st === Structure.RvPapillary;
     const tx = (h2.x - h1.x) / baseSpanCm;
@@ -529,9 +530,10 @@ export function traceChamberContour(
       if (!widest) continue;
       const len = widest.s1 - widest.s0;
       if (len < 1.5 || len > 7.5) continue;
-      const e0 = sampleSt(ox + tx * (widest.s0 - 0.14), oy + ty * (widest.s0 - 0.14));
-      const e1 = sampleSt(ox + tx * (widest.s1 + 0.14), oy + ty * (widest.s1 + 0.14));
-      if (!isWall(e0) || !isWall(e1)) continue;
+      // The outer probe can step past a thin RV free wall into lung.
+      const wallAt = (s: number) => isWall(sampleSt(ox + tx * s, oy + ty * s));
+      if (!wallAt(widest.s0 - 0.06) && !wallAt(widest.s0 - 0.14)) continue;
+      if (!wallAt(widest.s1 + 0.06) && !wallAt(widest.s1 + 0.14)) continue;
       chords.push({
         a: { x: ox + tx * widest.s0, y: oy + ty * widest.s0 },
         b: { x: ox + tx * widest.s1, y: oy + ty * widest.s1 },

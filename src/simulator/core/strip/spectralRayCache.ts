@@ -25,6 +25,7 @@ interface CwRawBin {
   range: readonly [number, number];
   origins: Float32Array;
   rawColumn: Float32Array;
+  density: Float32Array;
   clickPoints: number[];
   clickPowers: number[];
   rayHeartDir: { x: number; y: number; z: number };
@@ -167,8 +168,9 @@ export class SpectralRayCache {
           1,
           {
             mode: 'cw',
+            density: cached.density,
             measured: this.packets.measure(
-              this.colScratch, 'cw', inp.spectral, inp.settings.frequencyMHz, timeS, ctx.caseDef.seed,
+              cached.density, 'cw', inp.spectral, inp.settings.frequencyMHz, timeS, ctx.caseDef.seed,
             ),
           },
         );
@@ -210,9 +212,10 @@ export class SpectralRayCache {
         colDtS,
         ...(isCw
           ? {
-              onRawCw: (rawColumn, clickPoints, clickPowers, rayHeartDir, origins, range) => {
+              onRawCw: (rawColumn, clickPoints, clickPowers, rayHeartDir, origins, range, density) => {
                 this.cwRawBins[cwBin] = {
                   rawColumn: rawColumn.slice(),
+                  density: density.slice(),
                   clickPoints: clickPoints.slice(),
                   clickPowers: clickPowers.slice(),
                   rayHeartDir,

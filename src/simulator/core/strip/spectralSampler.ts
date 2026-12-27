@@ -8,6 +8,7 @@ import { SYSTOLIC_CLOSURE_S } from '@/simulator/cardiac-cycle/cycleState';
 import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import { PATH_STEP_CM, relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import {
+  lvotNarrowing,
   sampleFlow,
   sampleTissueVelocity,
   trRegurgitantOrigin,
@@ -27,6 +28,7 @@ import {
   rayleighBackscatterGain,
   sampleVolumeWeight,
   sliceHalfWidthCm,
+  wallFilterPower,
 } from '@/simulator/doppler/spectral/scatteringModel';
 import {
   presentSpectralColumn,
@@ -55,20 +57,10 @@ import { gateInSamAcceleration, insideLvot, lvotSectionAt, ventricularBlood } fr
 import { receivedVelocityRange } from './autoScale';
 import { CwSite } from './outflowQuality';
 
-/**
- * Echo power of the myocardium in the TDI sample volume, against the blood weight (1) of the PW and CW paths: 30 dB,
- * the low end of the 30–40 dB by which myocardial parenchyma outscatters blood. It used to be 12 (11 dB): at −20 dB of
- * Doppler power (decision 361) the annular signal then fell to the envelope's knee, the dimmer part of the e′ wave sank
- * into the receiver noise, and the auto-measured lateral e′ of the normal case fell from 14.1 to 13.0 cm/s. A console
- * acquires TDI at low output precisely because the tissue echo is that strong. The TDI sample volume holds no blood
- * (only myocardium is sampled), so the weight sets the tissue against the receiver noise alone.
- */
-const TDI_TISSUE_POWER = 1000;
-/**
- * Display calibration of the TDI strip (15.5 / TDI_TISSUE_POWER, tuned for 1-look ultrasonic
- * display speckle): preserves crisp annular brightness while the envelope gains 19 dB of SNR
- * against receiver noise across [-8, +8] dB gain and down to -20 dB Doppler transmit power.
- */
+// A myocardial return 35 dB above blood (midpoint of the 30–40 dB
+// range) keeps annular tones above the receiver knee at reduced drive.
+// Cancel this sensitivity on screen, where it would saturate the ridge.
+const TDI_TISSUE_POWER = 10 ** 3.5;
 const TDI_DISPLAY_POWER = 15.5 / TDI_TISSUE_POWER;
 
 /**
@@ -158,6 +150,7 @@ export interface SpectralSampleOptions {
     rayHeartDir: { x: number; y: number; z: number },
     origins: Float32Array,
     range: readonly [number, number],
+    density: Float32Array,
   ) => void;
   /** Sweep column duration (s) for sub-column valve-click peak integration (0 = point sample). */
   colDtS?: number;
@@ -220,6 +213,12 @@ export function sampleSpectralColumn(
   const valveX = av.x + hp.swingX;
   const valveZ = av.z + hp.zAnn * ROOT_EXCURSION;
   const trOrigin = trRegurgitantOrigin(ctx.flow, hp);
+  const { ejectionStartS, ejectionEndS } = ctx.tables.timings;
+  const obstruction = ctx.flow.lvotObstruction;
+  const samLoss = isCw && obstruction?.dynamic
+    ? lvotNarrowing(obstruction.fMax, true,
+      (phase * ctx.tables.rrS - ejectionStartS) / (ejectionEndS - ejectionStartS))
+    : 0;
   const trActive = isCw && ctx.flow.trVmaxMps && ctx.flow.enabled['tr-jet'] !== false &&
     sampleTable(ctx.tables.trVelocityMps, phase) > 0.02 * ctx.flow.trVmaxMps;
   const trCoreRadiusSq = ctx.flow.trEroCm2 ? ctx.flow.trEroCm2 / Math.PI : 0.16 ** 2;
@@ -288,6 +287,7 @@ export function sampleSpectralColumn(
 
   // The fixed gate can straddle moving walls or pass through blood.
   // Linearize each intercepted tissue independently at the gate centre.
+  let tissueEnergy = 0, tissueMass = 0;
   const tdi = isTdi ? {
     acceleration: tdiAccelerationSampler(phase, ctx.tables),
     rates: new Map<number, { gradient: ReturnType<typeof tdiGateGradient>; acceleration: number }>(),
@@ -341,11 +341,6 @@ export function sampleSpectralColumn(
       tapNorm;
     if (cell && tdi) {
       if (inScene && (cached?.tissue ?? tissueSample.tissue) === Tissue.Myocardium) {
-        // Myocardial parenchyma scatters ~30–40 dB more strongly than blood (TDI_TISSUE_POWER), keeping deep basal
-        // annuli (11–13 cm in dilated LV) well above the receiver noise in the envelope, the audio and the trace across
-        // [-8, +8] dB gain and down to −20 dB of power. The screen keeps its former calibration (TDI_DISPLAY_POWER), and
-        // the e′ measured on it its former margin: at −20 dB HFrEF's e′ reads 6–7 % low, and at −8 dB gain with −20 dB of
-        // power no e′ is found.
         const power = received(r) ** 2 * beamWeight * TDI_TISSUE_POWER;
         if (power <= 0) return cls;
         const structure = cached?.structure ?? tissueSample.structure;
@@ -354,6 +349,8 @@ export function sampleSpectralColumn(
         const vPerp = Math.sqrt(
           Math.max(0, tv.vx * tv.vx + tv.vy * tv.vy + tv.vz * tv.vz - axial * axial),
         );
+        tissueMass += power;
+        tissueEnergy += power * axial * axial;
         let rates = tdi.rates.get(structure);
         if (!rates) {
           // A shallow tap can be clamped to 0.25 cm. Undo its actual
@@ -455,8 +452,25 @@ export function sampleSpectralColumn(
       }
     }
     let occupancy = isCw ? cwMitralJetOccupancy(ctx.flow, hp, tissueSample.structure, hz, flowSample) : 1;
+    // A sub-resolution eccentric neck also occupies only part of the
+    // overlapping transmit and receive apertures of the CW image.
+    let cwPowerFactor = occupancy * occupancy;
     if (origins && isCw) {
       const st = tissueSample.structure;
+      // The remaining SAM throat area limits the volume backscattering
+      // at high speed. Preserve the broad, slow upstream outflow.
+      if (samLoss > 0 && axial > 0 && (st === Structure.Lvot || st === Structure.AorticRoot))
+        cwPowerFactor *= 1 - samLoss * smoothstep(0.8, 2, axial);
+      // In diastole only the fraction of the pencil occupied by the
+      // regurgitant neck returns fast flow. The angle to the jet and the
+      // split-aperture width at each depth differ between A3C and A5C.
+      if (ctx.flow.arEroCm2 > 0 && diastole && Math.abs(diastole.aorticRegurgitation) > 0) {
+        const footprint = Math.PI * Math.sqrt(cwOverlapWidthSq(r, focusCm)) * sliceHalfWidthCm(r);
+        const aligned = Math.abs(axial) / Math.max(1e-6, Math.sqrt(normSq));
+        const share = ctx.flow.arEroCm2 / (ctx.flow.arEroCm2 + footprint);
+        occupancy *= 1 - smoothstep(0, 0.45, Math.abs(diastole.aorticRegurgitation)) *
+          (1 - share * aligned * aligned);
+      }
       let site: CwSite | undefined;
       if (st === Structure.AorticRoot || st === Structure.AscendingAorta) site = CwSite.Aorta;
       else if (st === Structure.LaCavity || st === Structure.LaAppendage) site = CwSite.LeftAtrium;
@@ -464,6 +478,15 @@ export function sampleSpectralColumn(
         const upstream = (hx - valveX) * axis.x + (hy - av.y) * axis.y + (hz - valveZ) * axis.z;
         if (upstream <= -0.35 && upstream >= -1.8)
           site = CwSite.Proximal;
+        // In valvular stenosis a fully occupied proximal lumen and a
+        // contracted distal neck contribute distinct coherent populations.
+        if (site === CwSite.Proximal && axial > 0 && ctx.flow.avAreaCm2 < ctx.flow.lvotAreaCm2) {
+          const bulk = sampleTable(ctx.tables.aorticFlowMlps, phase) / (100 * ctx.flow.lvotAreaCm2);
+          const coherence = smoothstep(0.72, 0.94, axial / Math.max(bulk, 0.01));
+          // Bound each aperture's relative overlap by the sampled lumen.
+          const overlap = Math.min(4, ctx.flow.lvotAreaCm2 / ctx.flow.avAreaCm2);
+          cwPowerFactor *= 1 + coherence * (overlap * overlap - 1);
+        }
       }
       if (site !== undefined) {
         const index = site + (axial >= 0 ? 0 : 1);
@@ -498,10 +521,26 @@ export function sampleSpectralColumn(
       }
     }
     const vPerp = Math.sqrt(Math.max(0, normSq - axial * axial));
+    // Resolve the slower blood entrained at the leaflet tips as the
+    // filling column decelerates. The scatterers stay inside the PW band.
+    const inflow = !isCw && diastole && Math.abs(diastole.mitral) > 0.05;
+    // In a finite gate, blood that entered at peak E still contributes
+    // briefly as inflow decelerates. Match velocity and slope to the
+    // descending limb after one transit, without changing chamber flow.
+    let residence = 0;
+    if (inflow && axial < 0) {
+      const tm = ctx.tables.timings;
+      const elapsed = phase * ctx.tables.rrS - tm.mitralOpenS - tm.eAccelS;
+      const transit = Math.min(0.022, inp.spectral.gateLengthCm / (100 * -axial));
+      if (elapsed > 0 && elapsed < transit)
+        residence = elapsed * (1 - elapsed / transit) ** 2 / tm.eDecelS;
+    }
     samples.push({
-      v: -axial,
+      v: -axial * (1 + residence),
       weight: power * occupancy,
-      dispersion: flowSample.dispersion,
+      cwPowerFactor,
+      dispersion: inflow ? Math.max(flowSample.dispersion,
+        0.095 + 0.035 * smoothstep(0, 6, -gateAccelMps2)) : flowSample.dispersion,
       vPerp,
       depthCm: r,
       focusCm,
@@ -700,15 +739,22 @@ export function sampleSpectralColumn(
       timeS,
       true,
       clickSig.direction,
-      isTdi ? TDI_DISPLAY_POWER : 3.2,
+      // Reject coherent wall motion at the gate before displaying its
+      // window skirts. Keep the original spectrum for audio and tracing.
+      // Compensate partial tissue coverage at the moving hinge. Limit
+      // the boost to 8.5 dB as the last myocardial cell leaves the gate.
+      isTdi ? TDI_DISPLAY_POWER * (1 + 6 / (1 + tissueMass / 10)) * wallFilterPower(
+        Math.sqrt(tissueEnergy / Math.max(1e-12, tissueMass)), effectiveSpectral.wallFilterMps,
+      ) : 3.2,
       0,
       txPower,
       clickSig.instantWeight,
       2,
       {
         mode: isTdi ? 'tdi' : 'pw',
+        looks: 2,
         measured: (options?.packets ?? new SpectralPacketStream()).measure(
-          column, isTdi ? 'tdi' : 'pw', effectiveSpectral, f0MHz, timeS, ctx.caseDef.seed,
+          column, isTdi ? 'tdi' : 'pw', effectiveSpectral, f0MHz, timeS, ctx.caseDef.seed, 2,
         ),
       },
     );
@@ -723,10 +769,11 @@ export function sampleSpectralColumn(
       timeS,
       column,
       focusCm,
+      display,
     );
     if (timing) timing.spectrumSynthMs += performance.now() - tSynth;
     if (origins && options?.onRawCw) {
-      options.onRawCw(column, clickPoints, clickPowers, { x: dhx, y: dhy, z: dhz }, origins, range);
+      options.onRawCw(column, clickPoints, clickPowers, { x: dhx, y: dhy, z: dhz }, origins, range, display);
     }
     const tPres = timing ? performance.now() : 0;
     // onRawCw above kept a copy of the raw column: the power scales this one only
@@ -749,8 +796,9 @@ export function sampleSpectralColumn(
       1,
       {
         mode: 'cw',
+        density: display,
         measured: (options?.packets ?? new SpectralPacketStream()).measure(
-          column, 'cw', inp.spectral, f0MHz, timeS, ctx.caseDef.seed,
+          display, 'cw', inp.spectral, f0MHz, timeS, ctx.caseDef.seed,
         ),
       },
     );

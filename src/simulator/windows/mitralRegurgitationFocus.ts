@@ -4,6 +4,7 @@ import type { ThoraxModel } from '../anatomy/thoraxModel';
 import { cycleStateAt, type BeatTables } from '../cardiac-cycle/cycleModel';
 import type { FlowFieldParams } from '../doppler/flow-primitives/flowField';
 import {
+  mitralJetAngle,
   mitralRegurgitantOrigin,
   mrJetInitialDirection,
 } from '../doppler/flow-primitives/regurgitantJets';
@@ -29,7 +30,7 @@ export function focusMitralRegurgitation(
   for (let i = 1; i < q.length; i++) if (q[i]! > q[peak]!) peak = i;
   if (q[peak]! <= 1) return base;
   const hp = computeHeartPose(heart, cycleStateAt(tables, peak / q.length, flow.flowPeaks));
-  const direction = mrJetInitialDirection(flow.mrJetDirRad);
+  const direction = mrJetInitialDirection(mitralJetAngle(flow, hp));
   const point = add(mitralRegurgitantOrigin(flow, hp), scale(direction, 0.35));
   point.x += hp.swingX;
   const beam = beamFrameFromPose(poseFromControl(thorax, base));
@@ -49,7 +50,8 @@ export function focusMitralRegurgitation(
     const weight = q[i]! / q[peak]!;
     if (weight < 0.35) continue;
     const pose = computeHeartPose(heart, cycleStateAt(tables, i / q.length, flow.flowPeaks));
-    const centre = add(mitralRegurgitantOrigin(flow, pose), scale(direction, 0.2));
+    const axis = mrJetInitialDirection(mitralJetAngle(flow, pose));
+    const centre = add(mitralRegurgitantOrigin(flow, pose), scale(axis, 0.2));
     centre.x += pose.swingX;
     samples.push({
       centre: heartToTorso(heart.frame, centre),

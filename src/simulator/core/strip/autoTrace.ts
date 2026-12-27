@@ -798,8 +798,9 @@ export function autoTraceBestSystolicBeat(
 
     // For LVOT PW ejection, bound the aliasing check strictly to [ejStart, ejEnd] so post-closure
     // diastolic AR jet bleed inside the +0.06 tracing pad does not falsely reject a clean ejection.
-    const aliasC0 = outflow === 'lvot' && !holo && ej0 >= 0 && ejLen > 1 ? ej0 : sys0;
-    const aliasC1 = outflow === 'lvot' && !holo && ej0 >= 0 && ejLen > 1 ? ej1 : sys1;
+    const boundToEjection = outflow === 'lvot' && !holo && ej0 >= 0 && ejLen > 1;
+    const aliasC0 = boundToEjection ? ej0 : sys0;
+    const aliasC1 = boundToEjection ? ej1 : sys1;
     if (modal && detectSpectralAliasing(strip, cols, aliasC0, aliasC1, spectral)) {
       if (outflow === 'lvot') { rejected ??= lvotAliasFailure; continue; }
       return {
@@ -875,6 +876,15 @@ export function autoTraceBestSystolicBeat(
         i1 = i0 + h1;
         i0 += h0;
       }
+    }
+    // The padding helps find the valleys, but a rounded AR tail can reach
+    // baseline just before ejection. Integrate only the columns checked for
+    // aliasing, also when ejection crosses the circular strip boundary.
+    if (boundToEjection) {
+      const start = (ej0 - sys0 + cols) % cols;
+      i0 = Math.max(i0, start);
+      i1 = Math.min(i1, start + ejLen - 1);
+      if (i1 - i0 < 3) continue;
     }
     const trimmed = vels.slice(i0, i1 + 1);
     const startCol = (sys0 + i0) % cols;

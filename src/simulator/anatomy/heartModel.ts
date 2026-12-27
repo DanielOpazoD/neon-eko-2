@@ -62,6 +62,8 @@ export interface HeartModel {
   physiology: PhysiologyConfig;
   /** Resting beat for the anatomical presets, independent of the current RR in atrial fibrillation. */
   referenceBeat?: BeatTables;
+  /** Original chamber trajectories for CT registration when valve timing differs. */
+  registrationBeat?: BeatTables;
   /** Nominal pulmonary closure and integrated RV ejection (forward plus tricuspid regurgitation). */
   rvReferenceEjection?: { state: HeartPose['state']; strokeMl: number };
   lv: LvGeometry;

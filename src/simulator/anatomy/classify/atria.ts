@@ -19,6 +19,8 @@ import {
   laRoofShoulder,
   laLateralWallSdf,
   LA_LATERAL_WALL_HOLD,
+  LA_LATERAL_WALL_HALF_AP_CM,
+  LA_LATERAL_WALL_ROUND_CM,
   LA_LATERAL_WALL_TOP,
   LA_LATERAL_HINGE_CM,
   LA_LATERAL_WALL_AHEAD_CM,
@@ -745,23 +747,40 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     const tvLat =
       V.tv.cx - V.tv.R - (m.atrialVolumeReference ? RA_LATERAL_HINGE_REF_CM : RA_LATERAL_HINGE_CM);
     const hR = zBotR - z;
+    const wLatR = (czR - z) / rzR;
+    const yArc = m.atrialVolumeReference ? V.tv.cy : V.tv.cy - 0.35;
     const dLatR = Math.max(
       laLateralWallSdf(
         -freeX,
         y,
         hR,
-        (czR - z) / rzR,
+        wLatR,
         -ra.x,
-        -tvLat + (fine ? domeFreedom * atrialShoulderOffset((czR - z) / rzR, hR) : 0),
-        m.atrialVolumeReference ? V.tv.cy : V.tv.cy - 0.35,
+        -tvLat + (fine ? domeFreedom * atrialShoulderOffset(wLatR, hR) : 0),
+        yArc,
         RA_LATERAL_WALL_HOLD,
         RA_LATERAL_WALL_TOP,
         0,
       ),
       czR - RA_LATERAL_WALL_TOP * rzR - z,
     );
-    dFreeRa = smin(dFreeRa, dLatR, laLateralWallBlend(hR));
+    const blend = laLateralWallBlend(hR);
+    const body = dFreeRa;
+    dFreeRa = smin(body, dLatR, blend);
     c.raBody = dFreeRa;
+    // The return from the tricuspid hinge measures lateral clearance. At ED
+    // its steep cubic taper can squeeze the wall and sac into a single sample.
+    // Project only the exterior distance onto the normal, weighting the slope
+    // by the lateral face's share of the smooth union and its rounded corners.
+    const arcDistance = LA_LATERAL_WALL_HALF_AP_CM - Math.abs(y - yArc);
+    if (fine && !effAnalytic && dFreeRa > 0 && arcDistance > 0 && dLatR < body + blend) {
+      const span = RA_LATERAL_WALL_TOP - RA_LATERAL_WALL_HOLD;
+      const u = Math.min(1, Math.max(0, (wLatR - RA_LATERAL_WALL_HOLD) / span));
+      const side = smoothstep(0, LA_LATERAL_WALL_ROUND_CM, arcDistance);
+      const share = Math.min(1, 0.5 + (body - dLatR) / (2 * blend));
+      const slope = 6 * u * (1 - u) * (ra.x - tvLat) * side * share / (span * rzR);
+      c.raBody = dFreeRa / Math.sqrt(1 + slope * slope);
+    }
   }
   // the anteromedial atrium beside the right side of the aortic root (decision 218)
   {
@@ -901,7 +920,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // echo without shifting the end-systolic lateral tricuspid annulus in A4C TAPSE.
   const dFreeRaWall = m.atrialVolumeReference
     ? dFreeRa
-    : smax(Math.min(dFreeRaNoSleeve, dSleeveWall), rightVeinClear, 0.2);
+    : smax(Math.min(dFreeRaNoSleeve, c.raBody, dSleeveWall), rightVeinClear, 0.2);
   const sepLaClearRaw = Math.min(1, Math.max(0, (dLaBody - 0.05) / 0.35));
   const sepLaClear = sepLaClearRaw * sepLaClearRaw * (3 - 2 * sepLaClearRaw);
   const sepReleaseGate = m.atrialVolumeReference
