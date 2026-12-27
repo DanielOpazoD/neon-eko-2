@@ -108,6 +108,23 @@ function samEjectionSweep(frame: CineFrame) {
   });
 }
 
+/** A2 can sweep through a stationary PW gate between the three acquired
+ * frames. Check its centre and ends along the outflow axis when aiming,
+ * then along the acquired beam when selecting the sample. */
+function clearSamGate(
+  frame: CineFrame, sweep: ReturnType<typeof samEjectionSweep>, centre: Vec3, axis: Vec3,
+): boolean {
+  if (sweep.some(({ phase, pose }) =>
+    gateInSamAcceleration(frame.flow, frame.tables, pose, phase, centre, LVOT_GATE_LENGTH_CM),
+  )) return false;
+  const half = scale(axis, LVOT_GATE_LENGTH_CM / 2);
+  const gate = [centre, sub(centre, half), add(centre, half)];
+  const sample = makeSample();
+  return sweep.every(({ pose }) => gate.every(({ x, y, z }) =>
+    classifyHeart(frame.scene.heart, pose, x, y, z, sample) && ventricularBlood(sample.structure),
+  ));
+}
+
 function overlapDuringEjection(
   sweep: ReturnType<typeof samEjectionSweep>, point: Vec3, direction: Vec3, footprintCm: number,
 ) {
@@ -180,6 +197,7 @@ export function focusLvotPw(
           3 * velocity.dispersion -
           40 * overlapDuringEjection(sweep, p, mrDirection, LVOT_GATE_LENGTH_CM);
         if (forward > 0 && score > coreScore) {
+          if (obstructed && !clearSamGate(frame, sweep, p, flow.avAxis)) continue;
           coreScore = score;
           core = p;
           direction = normalize(v);
@@ -385,12 +403,6 @@ export function gateFromEjectionCine(
         )
       )
         continue;
-      if (
-        closureSweep.some(({ phase, pose }) =>
-          gateInSamAcceleration(mid.flow, mid.tables, pose, phase, point, LVOT_GATE_LENGTH_CM),
-        )
-      )
-        continue;
       let angle = 0,
         peakAngle = 0,
         peakSpeed = 0,
@@ -433,6 +445,9 @@ export function gateFromEjectionCine(
       const mean = signal / present;
       let mitralOverlapCm = 0;
       if (dynamic) {
+        const { ex, ey, ez } = mid.scene.heart.frame;
+        const axis = { x: dot(ray, ex), y: dot(ray, ey), z: dot(ray, ez) };
+        if (!clearSamGate(mid, closureSweep, point, axis)) continue;
         // A clean centre pixel can coexist with a regurgitant jet inside the PW beam.
         // Check the moving coaptation and the emerging jet against the sample's footprint.
         const footprint = Math.hypot(

@@ -400,6 +400,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
   const box = V.chordaeBounds;
   if (x < box[0]! || y < box[1]! || z < box[2]! || x > box[3]! || y > box[4]! || z > box[5]!) return false;
   const ch = V.chordae;
+  let hit = false;
   for (let o = 0; o < ch.length; o += CHORD_STRIDE) {
     const d = sdCapsule(
       x,
@@ -414,8 +415,9 @@ export function classifyValves(c: ClassifyCtx): boolean {
       ch[o + 6]!,
     );
     if (d < CHORD_SUPPORT_CM) out.cordMask |= 1 << (o / CHORD_STRIDE);
-    if (d < 0) {
-      out.cordMask = 1 << (o / CHORD_STRIDE);
+    // Keep the first capsule's anatomy, but complete the acoustic mask at forks.
+    if (d < 0 && !hit) {
+      hit = true;
       out.thinCm = 2 * ch[o + 6]!;
       setSample(
         out,
@@ -430,8 +432,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
         0,
         Structure.Chordae,
       );
-      return true;
     }
   }
-  return false;
+  return hit;
 }

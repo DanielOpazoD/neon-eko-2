@@ -1446,12 +1446,14 @@ export function cordBeamPower(
   const inv = 1 / Math.sqrt(span + dz * dz);
   const broadside = cordAngularGain(dx * inv, diameter, k);
   const slope = dz * inv * lens / diameter;
-  // Slack fibres also lose broadside coherence. Tension restores the
-  // unresolved return at both angles; direct cylinder hits keep their echo.
-  const tension = smoothstep(0, 0.4, contraction);
-  const grazing = 0.04 + 0.48 * tension;
-  const peak = 0.10 + 0.74 * tension;
-  const gain = (grazing + (peak - grazing) * broadside) * Math.exp(-32 * slope * slope * slope * slope);
+  // Collagen scatters throughout filling. Taper the longitudinal return
+  // where a stem forks or a branch spreads into the leaflet. The broadside
+  // packet adds coherently across its width (pressure proportional to fill),
+  // while grazing scatter adds in power. Direct capsule echoes stay separate.
+  const tension = smoothstep(0, 0.8, contraction);
+  const grazing = (0.31 + 0.16 * tension) * (1 - 0.75 * smoothstep(0.65, 0.90, t));
+  const directional = (0.31 + 0.23 * tension) * Math.sqrt(fill);
+  const gain = (grazing + (directional - grazing) * broadside) * Math.exp(-21 * slope * slope * slope * slope);
   return fill * gain * gain;
 }
 

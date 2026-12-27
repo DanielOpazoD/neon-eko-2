@@ -85,6 +85,16 @@ function moveProbe(s: SimStore, control: ProbeControl) {
   return placeProbe(s, manipulateProbe(s.probe, clampProbe(control, s.probe)));
 }
 
+/** One 100 mm sweep contains the four-second breath. Other modes share
+ * this setting, so release the temporary default on either kind of exit. */
+function presetSweep(s: SimStore, viewId: string | null | undefined) {
+  if (s.sweepManual || s.mode === 'exam' || s.ui.reviewMode) return {};
+  const sweepSpeedMmPerS = s.modality === 'm-mode' && viewId === 'subcostal-ivc'
+    ? 25 : DEFAULT_SPECTRAL.sweepSpeedMmPerS;
+  return sweepSpeedMmPerS === s.spectral.sweepSpeedMmPerS
+    ? {} : { spectral: { ...s.spectral, sweepSpeedMmPerS } };
+}
+
 /** Include the dilated RA roof or the distal outflow and posterior SAM jet in the survey. */
 function deepColorSurvey(s: SimStore, viewId: string, anatomy: ReturnType<typeof loadCaseById>['anatomy']) {
   const dilatedRV = viewId === 'rv-focused' && anatomy.rv.basalDiameterCm > 4.1;
@@ -137,17 +147,18 @@ function placeProbe(s: SimStore, probe: ProbeControl) {
     }
   }
   const anchor = s.presetFrequency?.pose;
+  let releaseFrequency = false;
   if (anchor) {
     const angle = probeAngleDifferences(anchor, probe);
     // Keep the setting while fine-tuning the view, and release it when the
     // learner slides to a new window or turns back toward the long axis.
-    if (Math.hypot(anchor.u - probe.u, anchor.v - probe.v) > 1.5 ||
-        Math.hypot(angle.twist, angle.fan, angle.rock) > 25)
-      return { probe, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null, ...patientPatch, ...restorePresetFrequency(s) };
+    releaseFrequency = Math.hypot(anchor.u - probe.u, anchor.v - probe.v) > 1.5 ||
+      Math.hypot(angle.twist, angle.fan, angle.rock) > 25;
   }
   return {
     probe, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
-    ...patientPatch, ...plaxColorPatch(s, probe),
+    ...patientPatch, ...(releaseFrequency ? restorePresetFrequency(s) : plaxColorPatch(s, probe)),
+    ...(prevWin === 'subcostal' && nextWin !== prevWin ? presetSweep(s, null) : {}),
   };
 }
 
@@ -522,6 +533,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   colorBoxCustom: false,
   pisaPrepared: false,
   spectral: { ...DEFAULT_SPECTRAL },
+  sweepManual: false,
   spectralByMode: {},
   cursorThetaRad: 0.05,
   gateDepthCm: 9,
@@ -738,6 +750,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             : spectralDefaultForView(to, resolvedViewId, s.caseId, a4cCwValve);
         out.spectral = { ...s.spectral, ...(memory ?? freshDefault) };
       }
+      // A preset can precede its first frame. After a manual move or reset only
+      // a matching frame identifies the view, even if the IVC breath continues.
+      const sweepView = currentPresetToken()?.viewId === s.targetViewId
+        ? s.targetViewId : hudMatchesPose ? resolvedViewId : null;
+      Object.assign(out, presetSweep({ ...s, ...out }, sweepView));
       // Frame the Color ROI over the active view's anatomical structures unless the learner positioned it manually
       // (skipped in exam mode so auto-framing never hints the recognised view).
       if (m === 'color' && s.modality !== 'color' && !s.colorBoxCustom && s.mode !== 'exam' && !s.ui.reviewMode) {
@@ -1121,7 +1138,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     memory.pw = spectralVelocitySetup(a.spectral);
     set(constrainWithAmm({ ...s, modality: 'pw', pisaPrepared: false, anatomy: 'analytic',
       probe: a.probe, patient: a.patient, respirationSource: 'manual', settings: a.settings, presetFrequency: null, presetDepthCm: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
-      color: a.color, spectral: a.spectral,
+      color: a.color, spectral: a.spectral, sweepManual: true,
       spectralByMode: memory,
       cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm, cursorCustom: true,
       cursorByMode: { pw: { cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm } },
@@ -1221,7 +1238,10 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   setSpectral: (sp) =>
     set((s) => {
       if (examClosed(s)) return s;
-      return constrainAcquisition({ ...s, spectral: { ...s.spectral, ...sp } });
+      return constrainAcquisition({
+        ...s, spectral: { ...s.spectral, ...sp },
+        sweepManual: s.sweepManual || sp.sweepSpeedMmPerS !== undefined,
+      });
     }),
   setCursor: (theta, depth) =>
     set((s) => {
@@ -1376,6 +1396,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   startPresetView: (viewId, opts) => {
     if (get().mode === 'exam') return;
     const prevViewId = get().targetViewId;
+    const token = nextPresetToken(viewId);
     // Recording targetViewId synchronously prevents an in-flight caseReady -> openOnStartView() from overriding
     // a preset view the learner just clicked immediately after switching cases.
     let postureChanged = false;
@@ -1398,6 +1419,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           (curPos === 'subcostal-supine' && get().patient.respiration === 'inspiration'));
       set((s) => ({
         targetViewId: viewId,
+        ...presetSweep(s, viewId),
         pisaPrepared: false,
         a5cFramedPreset: null,
         trCwPreset: null,
@@ -1413,7 +1435,6 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           : {}),
       }));
     }
-    const token = nextPresetToken();
     type CwOutflowTarget = { control: ProbeControl; cursorThetaRad?: number; gateDepthCm?: number };
     type TrCwTarget = {
       control: ProbeControl;
@@ -1585,9 +1606,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         );
         const sectorRad = (settings.sectorDeg * Math.PI) / 180;
         const halfSector = Math.max(0, sectorRad / 2 - 0.04);
-        const tapse = lateralHinge && viewId === 'rv-focused' && s.anatomy === 'analytic'
+        const tapse = lateralHinge && (viewId === 'rv-focused' || viewId === 'a4c') && s.anatomy === 'analytic'
           ? {
-              cursorThetaRad: Math.max(-halfSector, Math.min(halfSector, lateralHinge.cursorThetaRad)),
+              // The worker measured on the canonical plane. A4C overview
+              // may already have electronically steered this same plane.
+              cursorThetaRad: Math.max(-halfSector, Math.min(halfSector,
+                lateralHinge.cursorThetaRad - (inPlaneSteerDeg(baseTo) - inPlaneSteerDeg(canonical)) * Math.PI / 180)),
               gateDepthCm: Math.max(2, Math.min(settings.depthCm - 1, lateralHinge.gateDepthCm)),
             }
           : undefined;
@@ -1650,6 +1674,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             ? constrainWithAmm({
                 ...s,
                 ...spectralRefresh,
+                ...presetSweep({ ...s, ...spectralRefresh }, viewId),
                 settings,
                 ...depthSet,
                 ...usePresetFrequency(s, viewId, to),
@@ -1848,9 +1873,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         ]).then(async ([cm, vt]) => {
           const { heart, thorax, tables } = cm.getCaseModels(get().caseId, get().patient);
           let control = vt.canonicalControl(vt.getViewTarget(viewId), heart, thorax);
-          if (viewId === 'rv-focused' && get().anatomy === 'analytic') {
+          if ((viewId === 'rv-focused' || viewId === 'a4c') && get().anatomy === 'analytic') {
             const { focusAnalyticRightVentricle, rvTapsePresetCursor } = await import('@/simulator/windows/rightAtrialFocus');
-            control = focusAnalyticRightVentricle(control, heart, thorax, tables);
+            if (viewId === 'rv-focused') control = focusAnalyticRightVentricle(control, heart, thorax, tables);
             const tapse = rvTapsePresetCursor(control, heart, thorax, tables);
             return begin(clampProbe(control), cwTarget, trCwTarget, pwTarget, tapse);
           }
@@ -1858,6 +1883,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         });
       })
       .catch((e: unknown) => {
+        if (token === currentPresetToken()) cancelPendingPresets();
         console.warn('preset view request failed', e instanceof Error ? e.message : e);
       });
   },
@@ -1880,6 +1906,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       if (s.frozen || examClosed(s)) return s;
       return {
         ...restorePresetFrequency(s),
+        ...presetSweep(s, null),
         probe: { ...START_PROBE },
         presetAnim: null,
         a5cFramedPreset: null,

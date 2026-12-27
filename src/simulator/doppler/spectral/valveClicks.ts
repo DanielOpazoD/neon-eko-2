@@ -9,7 +9,7 @@ import { CLICK_SIGMA_S } from './spectrum';
 
 /** Distance (cm) at which a valve's click has fallen to 1/e: its leaflets must lie in or next to the sample volume. */
 const CLICK_REACH_CM = 0.5;
-/** Axial extent (cm) the leaflets of a valve sweep from its annulus as they open and close. */
+/** Default axial sweep (cm) for valves without an individual open tip depth. */
 const LEAFLET_SWEEP_CM = 1.5;
 
 /** Distance (cm) from a point to the cylinder a valve's leaflets sweep: the annulus radius, from its plane along its axis. */
@@ -24,13 +24,14 @@ function valveDistance(
   ay: number,
   az: number,
   radius: number,
+  sweepCm = LEAFLET_SWEEP_CM,
 ): number {
   const dx = px - cx,
     dy = py - cy,
     dz = pz - cz;
   const t = dx * ax + dy * ay + dz * az;
   const radial = Math.max(0, Math.hypot(dx - ax * t, dy - ay * t, dz - az * t) - radius);
-  const axial = t < 0 ? -t : t > LEAFLET_SWEEP_CM ? t - LEAFLET_SWEEP_CM : 0;
+  const axial = t < 0 ? -t : t > sweepCm ? t - sweepCm : 0;
   return Math.hypot(radial, axial);
 }
 
@@ -87,6 +88,7 @@ export function valveClickSignal(
     c: [number, number, number];
     a: [number, number, number];
     r: number;
+    sweepCm?: number;
     times: [number, number];
     calcBoost: number;
   }[] = [
@@ -94,6 +96,9 @@ export function valveClickSignal(
       c: [A.mvCenter.x + sx, A.mvCenter.y, hp.zAnn],
       a: [0, 0, 1],
       r: A.mvR,
+      // The PW gate stays at the open tips during closure. Use the farther
+      // tip's axial reach in the two open profiles for both mitral events.
+      sweepCm: Math.max(hp.valves.mitral.anterior.openProf[5]!, hp.valves.mitral.posterior.openProf[5]!),
       times: events.mitral,
       calcBoost: 1 + 0.55 * mvCalc,
     },
@@ -145,6 +150,7 @@ export function valveClickSignal(
               v.a[1],
               v.a[2],
               v.r,
+              v.sweepCm,
             ) /
               CLICK_REACH_CM) **
             2

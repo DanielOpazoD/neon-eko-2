@@ -76,6 +76,8 @@ export interface MitralValve {
   axialArc: number;
   /** Apical tether (cm) as a mobile apparatus follows the filling ventricle. */
   preloadCm: number;
+  /** Fraction of radial reach carried past the unloaded anterior belly. */
+  overhang: number;
   /** Systolic anterior motion: drag demand. Live excursion saturates at full extension. */
   samBlend: number;
   /** True only while aligning the calibrated Rodero CT reference mesh (`m.atrialVolumeReference`). */
@@ -151,7 +153,9 @@ export function mitralSegOpenness(open: number, sam: number, q: number, seg: num
  */
 export function mitralClosedArchCm(tent: number, seg: number): number {
   if (seg >= 1.5) return 0;
-  if (tent < 0) return tent * (seg < 0.5 ? 0.61 : 0.93);
+  // The rounded meridian spreads the belly's deflection over both
+  // neighbouring spans. Restore the hood here, keeping its tip fixed.
+  if (tent < 0) return tent * (seg < 0.5 ? 0.61 : 1.05);
   if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.3 : 0.62);
   return 0;
 }
@@ -398,10 +402,12 @@ export function arLeafletFlutter(
   const t = Math.min(1, (mvOpen - 0.15) / 0.25);
   const openEnv = t * t * (3 - 2 * t);
   const k = arFlutterCycles(rrS);
-  // Beat-locked second harmonic skews the flutter without a discontinuous reset.
-  const wave =
-    0.88 * Math.sin(2 * Math.PI * k * phase) -
-    0.14 * Math.sin(4 * Math.PI * k * phase);
+  // Slow modulation of the jet load varies the flutter interval and amplitude.
+  // Integer sidebands keep the velocity as well as the position beat-periodic.
+  const turn = 2 * Math.PI * phase;
+  const angle = k * turn + 0.36 * Math.sin(3 * turn) + 0.14 * Math.sin(7 * turn);
+  const wave = (0.90 + 0.10 * Math.sin(5 * turn)) *
+    (0.88 * Math.sin(angle) - 0.14 * Math.sin(2 * angle));
   return 0.38 * arImpingement * openEnv * wave;
 }
 
@@ -479,8 +485,8 @@ export function buildMitralValve(
   }
   const halfGap = p.prolapse > 0 ? effectiveAreaCm2 / (2 * 1.6 * R) : 0;
   // Residual chordal tension restrains the free edges early, then falls
-  // as the ventricle empties. Preserve the loaded P2 belly height by
-  // offsetting its arch (0.62 / (0.62 + 0.93) of the tip displacement).
+  // as the ventricle empties. Offset about two fifths of the tip
+  // displacement in the opposite direction to steady the P2 belly.
   const chordalLoad = 0.16 * p.prolapse * (1 - contraction * contraction) * (1 - excursion);
   const billow = 1.03 * p.prolapse + 0.4 * chordalLoad;
   const ar = dome <= 0 ? Math.max(0, Math.min(1.5, arImpingement)) : 0;
@@ -490,12 +496,27 @@ export function buildMitralValve(
   // profile is already constrained by its fused commissures.
   const swing = Math.max(0, 1 - ((excursion - 0.39) / 0.39) ** 2);
   const axialArc = registeredProfile || dome > 0 ? 0 : (1 - u * u * (3 - 2 * u)) * swing * swing;
-  // Papillary traction is greatest at end filling. Both tips follow
-  // the same displacement, including while the two leaflets coapt.
+  // As the annulus returns toward the atrium, the papillary heads draw
+  // the mobile free margin apically. Follow actual longitudinal position
+  // rather than relying on a volume-only correction near end filling.
+  // A regurgitant jet impinges on the exposed leaflet during filling.
+  // At coaptation the jet must not suppress systolic chordal traction.
   const preload = Math.min(1, Math.max(0, contraction / 0.42));
   const mobility = Math.min(1, Math.max(0, (p.maxOpeningDeg - 55) / 15));
-  const preloadCm = registeredProfile ? 0 : chordalLoad + 0.218 * mobility * (1 - Math.min(1, p.prolapse + p.samSeverity)) *
-    (1 - preload * preload * (3 - 2 * preload));
+  const tension = 0.218 * (1 - preload * preload * (3 - 2 * preload));
+  const exposed = 1 - (1 - excursion) ** 2;
+  const mobileShare = 1 - Math.min(1, 2 * p.prolapse + Math.min(1, 2 * ar) * exposed);
+  const slack = Math.max(0, 0.96 * (1 - 0.8 * cz) - tension);
+  // Fused chordae tether both margins near closure. The pull subsides
+  // as the ventricle shortens or the dome opens under the filling gradient.
+  const fusedLoad = 0.48 * (1 - contraction) * dome * (1 - excursion) ** 3;
+  const preloadCm = registeredProfile ? 0 : chordalLoad + fusedLoad + mobility *
+    (tension * (1 - Math.min(1, p.prolapse + p.samSeverity)) + mobileShare * slack);
+  // Early ejection loads the closed belly before the papillary tether
+  // relaxes. Ease in and out without moving the end-diastolic insertions.
+  const early = Number.isFinite(ejectionProgress)
+    ? Math.max(0, 1 - ((ejectionProgress - 0.15) / 0.15) ** 2) : 0;
+  const overhang = (0.4 + 0.45 * early * early) * Math.max(0, preloadCm - 0.47);
   const antAngles =
     dome > 0
       ? [
@@ -517,7 +538,12 @@ export function buildMitralValve(
   // Allow up to 4% elastic extension under drag. Fit the loaded profile
   // to the wall before packing it so both renderers use the same contact.
   const strain = registeredProfile ? 0 : 0.04 * Math.min(1, samBlend);
-  const anteriorProfile = openProfile(antAngles, (1 + strain) * p.anteriorLeafletLengthCm / 3);
+  // With the margin held against the septum the descending annulus
+  // shortens the hinge-to-tip chord. Take up this displacement as a
+  // bend in the belly (meridianHandles) before fitting the tip to the wall.
+  const descent = Math.min(0.31, 0.52 * Math.max(0, cz - 0.39));
+  const fold = registeredProfile ? 0 : descent * Math.min(1, samBlend);
+  const anteriorProfile = openProfile(antAngles, (1 - fold) * (1 + strain) * p.anteriorLeafletLengthCm / 3);
   if (dome > 0 && !registeredProfile) {
     // Fused tips stop first. The remaining compliant belly bows under
     // early inflow pressure and recoils as the E wave decelerates. Keep
@@ -546,6 +572,7 @@ export function buildMitralValve(
     open: excursion,
     axialArc,
     preloadCm,
+    overhang,
     samBlend,
     reference,
     registeredProfile,
@@ -661,12 +688,20 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
   // slightly more apical. Taper both effects away at the commissures.
   const drag = mv.registeredProfile ? 0 : sam * samShare(q);
   if (drag > 0) {
-    const shoulder = q * q / (q * q + 0.0025);
+    const restraint = Math.max(0, Math.min(1, (0.44 - mv.cz) / 0.17));
+    const shoulder = q * q / (q * q + 0.0025) * restraint;
     // Leave full extension with zero swing slope and fade the free-opening arc under drag.
-    rot += drag * (0.8 * (1 - sam) * (1 - sam) + 0.16 * shoulder);
+    rot += drag * (0.8 * (1 - sam) * (1 - sam) + 0.30 * shoulder);
   }
   const cr = Math.cos(rot),
     sr = Math.sin(rot);
+  // The fibrous hinge and body move together. Only the distal anterior
+  // rough zone can trail past P2. The shorter posterior scallop unloads
+  // sooner, with progressively less travel toward its two commissures.
+  const shared = Math.min(0.218, mv.preloadCm);
+  const mobile = mv.preloadCm - shared;
+  const posteriorLoad = shared * Math.min(1, Math.max(0, 2 - 4 * q * q)) +
+    Math.min(0.252, mobile) * Math.min(1, Math.max(0, 2 - 12 * q * q));
   for (let i = 0; i < 3; i++) {
     const segOpen = mitralSegOpenness(open, sam, q, i);
     const c = 1 - segOpen;
@@ -685,13 +720,26 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
       : mitralClosedArchCm(tent, i);
     const czClosed = tent * CLOSED_DEPTH[i]! + (mv.reference ? 0 : arch);
     poly[i * 2] = reach * CLOSED_REACH[i]! * c + (oa * cr + oz * sr) * segOpen;
+    const load = leaflet === 0
+      ? (i === 2 ? mv.preloadCm : shared) * (1 - segOpen ** 5)
+      : posteriorLoad * c * c;
     poly[i * 2 + 1] = czClosed * (1 - zOpen) + (oz * cr - oa * sr) * zOpen +
-      mv.preloadCm * CLOSED_DEPTH[i]!;
+      load * CLOSED_DEPTH[i]!;
   }
-  // Take up slack from the belly to the base without moving either end.
+  if (leaflet === 0 && mv.overhang > 0) {
+    // Carry the belly to the coaptation line before the loaded margin
+    // turns apically. Leave both the hinge and the tip on their trajectories.
+    poly[2] = poly[2]! + mv.overhang * (1 - tipOpenness) ** 2 * reach;
+  }
+  // Under SAM the tip reaches the septum, but the belly still bows toward
+  // coaptation, leaving the proximal outflow tract clear. Take up the slack
+  // as the shoulders release, then relax the bow as the annulus descends.
   if (drag > 0) {
-    const tension = 0.8 * drag;
-    poly[2] = poly[2]! + tension * ((2 / 3) * poly[4]! - poly[2]!);
+    const tension = 0.8 * drag * Math.min(1, Math.max(0, 1 - (mv.cz - 0.4) * 1.8));
+    const bend = (mv.cz - 0.49) / 0.11;
+    const slack = Math.max(0, 1 - bend * bend);
+    const bow = 0.19 + 0.30 * slack * slack;
+    poly[2] = poly[2]! + tension * ((2 / 3) * poly[4]! + bow * reach - poly[2]!);
     poly[3] = poly[3]! + tension * ((2 / 3) * poly[5]! - poly[3]!);
     poly[0] = poly[0]! + tension * (0.5 * poly[2]! - poly[0]!);
     poly[1] = poly[1]! + tension * (0.5 * poly[3]! - poly[1]!);
@@ -707,17 +755,20 @@ const meridian = { x: 0, z: 0, dx: 0, dz: 0 };
  * The derivative is a convex combination of the three control edges, each
  * of integrated weight one. Thus length cannot exceed the control polygon,
  * hinge and tip stay fixed, and both tangent and curvature are continuous.
- * The reference CT was registered to the unrounded polygon.
+ * Blend 45% of the cubic Bézier on the same controls to spread local
+ * flexion over the whole meridian. Both curves interpolate the endpoints
+ * with identical end tangents. The reference CT keeps its original polygon.
  */
 function meridianAt(s: number): void {
   const x = poly[0]!, z = poly[1]!;
   const ax = poly[2]! - 2 * x, az = poly[3]! - 2 * z;
   const bx = poly[4]! - 2 * poly[2]! + x, bz = poly[5]! - 2 * poly[3]! + z;
+  const t = s / 3;
   const a = Math.min(1, s * 0.5), b = Math.max(0, (s - 1) * 0.5);
-  const h1 = a * a * a * (2 - a) + Math.max(0, s - 2);
-  const h2 = b * b * b * (2 - b);
-  const d1 = a * a * (3 - 2 * a);
-  const d2 = b * b * (3 - 2 * b);
+  const h1 = 0.55 * (a * a * a * (2 - a) + Math.max(0, s - 2)) + 0.45 * t * t * (3 - t);
+  const h2 = 0.55 * b * b * b * (2 - b) + 0.45 * t * t * t;
+  const d1 = 0.55 * a * a * (3 - 2 * a) + 0.45 * t * (2 - t);
+  const d2 = 0.55 * b * b * (3 - 2 * b) + 0.45 * t * t;
   meridian.x = s === 3 ? poly[4]! : s * x + h1 * ax + h2 * bx;
   meridian.z = s === 3 ? poly[5]! : s * z + h1 * az + h2 * bz;
   meridian.dx = x + d1 * ax + d2 * bx;
@@ -804,7 +855,7 @@ function leafletDistance(
 /**
  * Rheumatic mitral calcification field `deposit ∈ [0, 1]` at profile fraction `frac` (0 hinge → 1 free edge),
  * fan azimuth `q ∈ [-1, 1]` (commissures near `±1`), and `leaflet` (0 anterior, 1 posterior).
- * Combines commissural fusion calcification (`|q| ∈ [0.60, 0.95]`), asymmetric distal rough-zone tip nodules,
+ * Combines commissural fusion calcification (`|q| ∈ [0.65, 0.95]`), asymmetric distal rough-zone tip nodules,
  * and focal mid-body plaques. The mineral field is zero in the intervening fibrous zones even
  * where the leaflet still has a bright interface. Mirrored in GLSL (`glslGenerated.ts`).
  */
@@ -813,8 +864,9 @@ export function mitralCalciumPatch(frac: number, q: number, leaflet: number): nu
   const qc = Math.max(-1, Math.min(1, q));
   const aq = Math.abs(qc);
   const isPost = leaflet > 0.5 ? 1 : 0;
-  // 1) Commissural fusion plaques peaking near |q| ∈ [0.60, 0.95] with mild medial/lateral asymmetry
-  const commSpan = (aq - 0.80) / 0.19;
+  // Confine the mineral core to |q| ∈ [0.65, 0.95]. Fibrous thickening
+  // spans the wider fused shoulders without mineralizing the whole body.
+  const commSpan = (aq - 0.80) / 0.15;
   const commQ = Math.max(0, 1 - commSpan * commSpan);
   const commFrac = 0.7 + 0.3 * Math.min(1, Math.max(0, (f - 0.06) / 0.45));
   const commAsym = 0.82 + 0.18 * Math.sin(1.9 * qc + 0.7 * isPost);
@@ -831,7 +883,9 @@ export function mitralCalciumPatch(frac: number, q: number, leaflet: number): nu
   // 3) Asymmetric mid-belly focal plaques breaking up the PSAX-MV ring while leaving fibrous troughs low
   const midF = (f - (0.34 + 0.1 * isPost)) / 0.22;
   const midEnv = Math.max(0, 1 - midF * midF);
-  const n1q = (qc - (-0.32 + 0.68 * isPost)) / 0.2;
+  // The larger anterior plaque spans more of the belly in azimuth.
+  // It stays separate from the fused commissure and the opposite nodule.
+  const n1q = (qc - (-0.32 + 0.68 * isPost)) / (isPost ? 0.20 : 0.28);
   const n1f = (f - (0.38 + 0.08 * isPost)) / 0.16;
   const n1 = Math.max(0, 1 - n1q * n1q - n1f * n1f);
   const n2q = (qc - (0.28 - 0.14 * isPost)) / 0.18;
@@ -1144,7 +1198,8 @@ export function fitOpenLeaflets(
     // Chordae take up slack near full excursion. Leave the longer A2
     // free to swing across early filling and release it again on closing.
     // The same fitted fibres drive the sheet, chordal insertions and GPU.
-    const restraint = mobile ? (L === mv.anterior ? 0.23 * mv.open ** 6 : 0.32 * mv.open ** 4) : 0;
+    const restraint = !mobile ? 0 : L === mv.anterior ? 0.23 * mv.open ** 6 :
+      0.32 * mv.open ** 4 + 0.35 * mv.axialArc;
     // Release the diastolic blood gap under SAM, allowing 0.1 mm for
     // the angular fit and interpolation. Commissural fibres stay tethered.
     const release = !mv.registeredProfile && L === mv.anterior

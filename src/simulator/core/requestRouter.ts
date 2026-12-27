@@ -405,8 +405,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     }
     if (!req.focus && (view.id === 'a4c' || view.id === 'rv-focused')) {
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
-      const tapse = view.id === 'rv-focused'
-        ? rvTapsePresetCursor(control, ctx.heart, ctx.thorax, ctx.tables) : undefined;
+      const tapse = rvTapsePresetCursor(control, ctx.heart, ctx.thorax, ctx.tables);
       if (frame) {
         const focused = focusTrCw(frame, control);
         const rvTdi =

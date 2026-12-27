@@ -172,6 +172,8 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
       ? PV_GRAZING_DIFFUSE_BOOST * g2 : 0.0;
     sigma *= rvWall ? RIGHT_WALL_DIFFUSE + RIGHT_WALL_OBLIQUE * grazing
                     : mix(LEAFLET_DIFFUSE_FLOOR, 1.0, incidence) + avGrazing + mvGrazing + tvGrazing + pvGrazing;
+    // Projected overlap of apposed lunules (sliceRenderer.ts).
+    if (structure == S_AV && isCoapt) sigma *= 1.0 - 0.40 * g2 * (1.0 - avOpenRaw);
     if (uElevK == 0.0 && structure == S_MV_POST) {
       float openPost = smoothstep(0.15, 0.55, clamp(MVL_OPEN, 0.0, 1.0)) * (1.0 - smoothstep(0.25, 0.45, MV_CALC));
       sigma *= 1.0 - MV_POST_OPEN_ATTEN * openPost;
@@ -450,13 +452,13 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
       vec3 a = vec3(P(o), P(o + 1), P(o + 2));
       vec3 v = vec3(P(o + 3), P(o + 4), P(o + 5)) - a;
       vec3 p = pH - vec3(SWING_X, 0.0, 0.0) - a;
-      power = max(power, cordBeamPower(
+      power += cordBeamPower(
         dot(p, dirH), dot(p, perpH), dot(p, nrm),
         dot(v, dirH), dot(v, perpH), dot(v, nrm),
-        2.0 * P(o + 6), dr, r * SECTOR / LINES, e * LENS_SIGMA_RATIO, RX_K_CM, CONTRACTION));
+        2.0 * P(o + 6), dr, r * SECTOR / LINES, e * LENS_SIGMA_RATIO, RX_K_CM, CONTRACTION);
     }
     float scatter = uTissue[T_CHORDAE].x;
-    float partialPower = power * scatter * scatter;
+    float partialPower = min(1.0, power) * scatter * scatter;
     sigma = sqrt(cord ? max(sigma * sigma, partialPower) : sigma * sigma + partialPower);
   }
 `;

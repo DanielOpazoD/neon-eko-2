@@ -292,6 +292,7 @@ const SCALARS = [
   'MVL_OPEN',
   'MVL_AXIAL_ARC',
   'MVL_PRELOAD',
+  'MVL_OVERHANG',
   'MVL_SAM',
   'MVL_REF',
   'MVL_INFLOW_SLOPE',
@@ -702,6 +703,7 @@ export function packScene(
   set('MVL_OPEN', mv.open);
   set('MVL_AXIAL_ARC', mv.axialArc);
   set('MVL_PRELOAD', mv.preloadCm);
+  set('MVL_OVERHANG', mv.overhang);
   set('MVL_SAM', mv.samBlend);
   set('MVL_REF', mv.reference ? 1 : 0);
   set('MVL_INFLOW_SLOPE', mv.inflowSlope);

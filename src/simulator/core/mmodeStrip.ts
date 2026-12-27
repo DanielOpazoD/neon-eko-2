@@ -45,6 +45,8 @@ export function mmodePulsesPerColumn(columnsPerSecond: number): number {
 export interface MmodeLine {
   /** Linear pre-console envelope on the line samples. */
   amp: Float32Array;
+  /** The pencil intersected a left leaflet, its hinge or the aortic root. */
+  leftValve?: boolean;
   /** First sample of the reverberant coda behind the pleural surface. */
   codaStart?: number;
   /** Axial blood flow velocity on the frame samples (m/s, + toward the probe, NaN without flow or behind a shadow); colour M-mode only. */
@@ -64,6 +66,8 @@ export interface MmodeLine {
 /** A physical acquisition instant from the clock and the corresponding unquantized scene. */
 export interface MmodeInstant {
   timeS: number;
+  /** Longitudinal apical pencil resolving annular motion. */
+  apical?: boolean;
   /** Shortest period of any fast motion active at this acquisition time. */
   vibrationPeriodS?: number;
   flutterCycles?: number;
@@ -297,13 +301,17 @@ export class MmodePulseCache {
     if (relPhase <= 1e-4) return { lo: a.line, hi: a.line, t: 0, span: 1 };
     if (dPhase - relPhase <= 1e-4) return { lo: b.line, hi: b.line, t: 0, span: 1 };
     if (instant.vibrationPeriodS && dPhase * rrS > 0.25 * instant.vibrationPeriodS) return null;
+    // Even on an exhausted tick two annular positions separated by more
+    // than one axial pulse would form two peaks after envelope blending.
+    const pulse = 2 * this.beatLimitCm;
+    if (instant.apical && Math.abs(b.pose.tvZ - a.pose.tvZ) > pulse) return null;
     const t = dPhase > 1e-9 ? Math.max(0, Math.min(1, relPhase / dPhase)) : 0;
-    if (!relaxed) {
-      if (dPhase * rrS > MMODE_MAX_BRACKET_S) return null;
+    if (dPhase * rrS > (relaxed ? 0.03 : MMODE_MAX_BRACKET_S)) return null;
+    const leftValve = a.line.leftValve || b.line.leftValve;
+    if (!relaxed || leftValve) {
       const dist = mmodeMotionCm(a.pose, b.pose, this.beatRadiusCm);
-      if (Math.min(t, 1 - t) * dist > this.beatLimitCm) return null;
-    } else if (dPhase * rrS > 0.03) {
-      return null;
+      if (leftValve && dist > pulse) return null;
+      if (!relaxed && Math.min(t, 1 - t) * dist > this.beatLimitCm) return null;
     }
     return { lo: a.line, hi: b.line, t, span: 1 };
   }
@@ -336,29 +344,22 @@ export class MmodePulseCache {
       let j = i;
       if (left && !dense && this.filled >= 4 && i + 1 < due.length) {
         const start = left.instant;
-        if (overBudget) {
-          // Budget already exhausted for this live tick: span up to 24 ms within the exact same
-          // coherent interval so we finish with a single closing trace and never enter slow-motion.
-          for (let k = i; k < due.length; k++) {
-            const next = due[k]!;
-            if (next.timeS <= (k === i ? start.timeS : due[k - 1]!.timeS)) break;
-            if (!sameInterval(start, next, 0.024)) break;
-            j = k;
-          }
-        } else {
-          const limit = mmodeMotionLimitCm(start.scene.physics);
-          const radius = start.scene.heart.anatomy.ivc.diameterCm / 2;
-          let path = 0, prev = start;
-          for (let k = i; k < due.length; k++) {
-            const next = due[k]!;
-            if (next.timeS <= prev.timeS || !sameInterval(start, next, MMODE_MAX_BRACKET_S)) break;
-            // Accumulate the path through intermediate column poses: a flutter reversal
-            // can put the two endpoints at equal depth despite a large excursion.
+        // Time alone does not bound displacement during opening, recoil
+        // or SAM. Even over budget, keep consecutive valve echoes within
+        // one pulse so their envelopes overlap instead of leaving dots.
+        const limit = (overBudget ? 2 : 1) * mmodeMotionLimitCm(start.scene.physics);
+        const radius = start.scene.heart.anatomy.ivc.diameterCm / 2;
+        let path = 0, prev = start;
+        for (let k = i; k < due.length; k++) {
+          const next = due[k]!;
+          if (next.timeS <= prev.timeS || !sameInterval(start, next, overBudget ? 0.024 : MMODE_MAX_BRACKET_S)) break;
+          if (!overBudget || left.line.leftValve) {
+            // A flutter reversal can have equal endpoints despite a large excursion.
             path += mmodeMotionCm(prev.scene.heartPose, next.scene.heartPose, radius, thoraxShift(prev, next));
             if (!(path <= limit)) break;
-            j = k;
-            prev = next;
-          }
+          } else if (start.apical && Math.abs(next.scene.heartPose.tvZ - start.scene.heartPose.tvZ) > limit) break;
+          j = k;
+          prev = next;
         }
       }
       const instant = due[j]!;

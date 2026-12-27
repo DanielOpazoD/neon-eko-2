@@ -23,19 +23,21 @@ export function reviewableCineFirst(hud: Pick<SimOutput, 'cineLength' | 'cineFir
   return Math.min(0, hud?.cineFirst ?? -((hud?.cineLength ?? 1) - 1));
 }
 
-/** The preset pose request in flight: a later request, a cancellation or a fresh session supersedes it. */
-let presetToken = 0;
+/** Identity distinguishes repeated requests for the same view. The preset remains current
+ * until the next request, a manual move, a reset or a fresh session. */
+let presetToken: { readonly viewId: string } | null = null;
 
-export function nextPresetToken(): number {
-  return ++presetToken;
+export function nextPresetToken(viewId: string) {
+  presetToken = { viewId };
+  return presetToken;
 }
 
-export function currentPresetToken(): number {
+export function currentPresetToken() {
   return presetToken;
 }
 
 export function cancelPendingPresets(): void {
-  presetToken++;
+  presetToken = null;
 }
 
 /** The view free practice opens on (decision 343). */
@@ -254,6 +256,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral'
     // black behind the lung) and a study ended in CW opened the next case in CW
     patient: { ...DEFAULT_PATIENT },
     respirationSource: 'default' as const,
+    sweepManual: false,
     modality: '2d' as const,
     // Keep machine-level Color preferences (palette, asked wallFilterMps, scaleMps) while clearing case/ROI state
     color: {

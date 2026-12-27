@@ -322,7 +322,7 @@ float mitralSegOpenness(float open, float sam, float q, float seg) {
 // src/simulator/anatomy/mitralValve.ts: mitralClosedArchCm
 float mitralClosedArchCm(float tent, float seg) {
   if (seg >= 1.5) return 0.0;
-  if (tent < 0.0) return tent * (seg < 0.5 ? 0.61 : 0.93);
+  if (tent < 0.0) return tent * (seg < 0.5 ? 0.61 : 1.05);
   if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.3 : 0.62);
   return 0.0;
 }
@@ -858,10 +858,10 @@ float cordBeamPower(float px, float py, float pz, float dx, float dy, float dz,
   float inv = 1.0 / sqrt(span + dz * dz);
   float broadside = cordAngularGain(dx * inv, diameter, k);
   float slope = dz * inv * lens / diameter;
-  float tension = smoothstep(0.0, 0.4, contraction);
-  float grazing = 0.04 + 0.48 * tension;
-  float peak = 0.10 + 0.74 * tension;
-  float gain = (grazing + (peak - grazing) * broadside) * exp(-32.0 * slope * slope * slope * slope);
+  float tension = smoothstep(0.0, 0.8, contraction);
+  float grazing = (0.31 + 0.16 * tension) * (1.0 - 0.75 * smoothstep(0.65, 0.90, t));
+  float directional = (0.31 + 0.23 * tension) * sqrt(fill);
+  float gain = (grazing + (directional - grazing) * broadside) * exp(-21.0 * slope * slope * slope * slope);
   return fill * gain * gain;
 }
 // src/simulator/renderer/acoustic/acoustics.ts: coaptationWeight
@@ -1028,7 +1028,7 @@ float mitralCalciumPatch(float frac, float q, float leaflet) {
   float qc = clamp(q, -1.0, 1.0);
   float aq = abs(qc);
   float isPost = leaflet > 0.5 ? 1.0 : 0.0;
-  float commSpan = (aq - 0.80) / 0.19;
+  float commSpan = (aq - 0.80) / 0.15;
   float commQ = max(0.0, 1.0 - commSpan * commSpan);
   float commFrac = 0.7 + 0.3 * clamp((f - 0.06) / 0.45, 0.0, 1.0);
   float commAsym = 0.82 + 0.18 * sin(1.9 * qc + 0.7 * isPost);
@@ -1043,7 +1043,7 @@ float mitralCalciumPatch(float frac, float q, float leaflet) {
   float tipNodule = tipSmooth * (0.14 + 0.86 * max(w1 * w1, 0.85 * w2 * w2));
   float midF = (f - (0.34 + 0.1 * isPost)) / 0.22;
   float midEnv = max(0.0, 1.0 - midF * midF);
-  float n1q = (qc - (-0.32 + 0.68 * isPost)) / 0.2;
+  float n1q = (qc - (-0.32 + 0.68 * isPost)) / (isPost > 0.5 ? 0.20 : 0.28);
   float n1f = (f - (0.38 + 0.08 * isPost)) / 0.16;
   float n1 = max(0.0, 1.0 - n1q * n1q - n1f * n1f);
   float n2q = (qc - (0.28 - 0.14 * isPost)) / 0.18;

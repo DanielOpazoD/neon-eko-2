@@ -139,6 +139,26 @@ describe('R51 · Spectral Doppler Visual & Audio Realism + Curved Parietal Peric
     assert.equal(quiet.weight, 0);
   });
 
+  it('keeps mitral opening and closing clicks at each valve’s open tips with the same 5 mm falloff', () => {
+    for (const id of ['normal-excellent-window', 'hocm-sam']) {
+      const { heart, tables } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      const { mvCenter } = heartAnchors(heart);
+      for (const [event, t] of valveEventTimes(tables).mitral.entries()) {
+        const hp = computeHeartPose(heart, cycleStateAt(tables, t / tables.rrS));
+        const { anterior, posterior } = hp.valves.mitral;
+        const tipZ = hp.zAnn + Math.max(anterior.openProf[5]!, posterior.openProf[5]!);
+        const at = (offsetCm: number) => valveClickSignal(
+          heart, hp, tables, t, [mvCenter.x + hp.swingX, mvCenter.y, tipZ + offsetCm], { x: 0, y: 0, z: -1 },
+        );
+        const tip = at(0);
+        assert.equal(tip.direction, event === 0 ? 1 : -1, id);
+        assert.equal(tip.weight, 1, id);
+        assert.ok(Math.abs(at(0.5).weight - 1 / Math.E) < 1e-9, id);
+        assert.equal(at(1).weight, 0, id);
+      }
+    }
+  });
+
   it('retains CW clickPoints in SpectralRayCache across within-bin phase skew and slower sweep / narrower viewport colDtS', () => {
     const c = loadCaseById('normal-excellent-window');
     const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);

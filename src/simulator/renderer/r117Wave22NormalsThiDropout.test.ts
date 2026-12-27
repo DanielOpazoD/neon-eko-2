@@ -311,21 +311,21 @@ test('22D · rough sheets use receive k, a two-way lobe and finite diffuse power
   }
 });
 
-test('22D · canonical IAS contrast reverses with incidence on the Wave 33 geometry', t => {
+test('22D · canonical IAS contrast reverses with incidence on the Wave 37 geometry', t => {
   const c = loadCaseById('normal-excellent-window');
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
   const acq = { ...DEFAULT_ACQUISITION, persistence: 0 };
   const spec = polarSpecFor(acq, 'high');
   const median = (a: number[]) => a.sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)]!;
   const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
-  // Wave 35 · SHA-256 prefixes of tissue + structure + AHA after exact RV
-  // stroke closure and the lateral RA wall correction. The latter changes
-  // only the A4C ED exterior here. Chamber volumes pass r121 (<1%) and
-  // the incidence and gray-level thresholds below are unchanged.
+  // Wave 37 · SHA-256 prefixes of tissue + structure + AHA vs 1321d40.
+  // Every changed sample touches a mitral leaflet or chord (122 PLAX ED,
+  // 28 A4C ED, 31 A4C φ=0.36). Restoring just mitralValve and chordae
+  // reproduces all five prior maps. AHA and IAS masks are unchanged.
   const septalMasks = createHash('sha256');
   for (const [phase, a4cMap, subMap] of [
-    [0, 'beff7c17bcbf7586', '7f115130e995e408'],
-    [0.36, '1e54924f200de61a', 'cd9a2b1a850236d4'],
+    [0, '51cef932cb3f7df9', '7f115130e995e408'],
+    [0.36, '3d0b0987b1ef4773', 'cd9a2b1a850236d4'],
   ] as const) {
     const heartPose = computeHeartPose(heart, cycleStateAt(tables, phase));
     const scene = { heart, thorax, heartPose, physics: scenePhysicsFor(c, acq) };
@@ -380,7 +380,7 @@ test('22D · canonical IAS contrast reverses with incidence on the Wave 33 geome
       t.diagnostic(`${view} φ=${phase} · IAS μ=${median(angles).toFixed(2)}, gray ${median(septum)} vs blood ${median(blood)}`);
       return median(septum) - median(blood);
     };
-    if (!phase) acquire('plax', '3de54a073bdff353');
+    if (!phase) acquire('plax', '69d82ad1daeaf08a');
     const apical = acquire('a4c', a4cMap), subcostal = acquire('subcostal-4c', subMap);
     assert.ok(subcostal >= apical + 15 && subcostal > 85, `contrast: ${subcostal} vs ${apical}`);
   }

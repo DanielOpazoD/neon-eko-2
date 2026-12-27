@@ -868,6 +868,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
             mvGrazing +
             tvGrazing +
             pvGrazing;
+        // Apposed lunules scatter as a single layer at grazing incidence.
+        // Their overlapping projected area diminishes as the cusps part.
+        if (s.structure === Structure.AorticValve && (s.membraneCm ?? 0) > 0)
+          sigma *= 1 - 0.40 * g2 * (1 - avOpenRaw);
         if (s.structure === Structure.MitralPosterior) {
           const openPost =
             smoothstep(0.15, 0.55, mvOpen) * (1 - smoothstep(0.25, 0.45, heart.anatomy.mitral.calcification));
@@ -1589,6 +1593,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
             mvGrazing +
             tvGrazing +
             pvGrazing;
+        // Apposed lunules scatter as a single layer at grazing incidence.
+        // Their overlapping projected area diminishes as the cusps part.
+        if (q.structure === Structure.AorticValve && (q.membraneCm ?? 0) > 0)
+          sigma *= 1 - 0.40 * g2 * (1 - avOpenRaw);
         if (centralPlane && q.structure === Structure.MitralPosterior) {
           const openPost =
             smoothstep(0.15, 0.55, mvOpen) *
@@ -1868,8 +1876,8 @@ export class ProceduralSliceRenderer implements RendererBackend {
         if (centralPlane && mask && (cord || q.structure === Structure.LvCavity || q.structure === Structure.RvCavity)) {
           const hp = ctx.scene.heartPose;
           const ch = hp.valves.chordae;
-          // Use the dominant projected fibre. Nearest in 3-D can be the
-          // wrong branch at a fork. Summing both counts the junction twice.
+          // Independent fibres contribute incoherent power. Bound the sum by
+          // a fully occupied cell and count a direct capsule only once.
           let power = 0;
           for (; mask; mask &= mask - 1) {
             const o = (31 - Math.clz32(mask & -mask)) * CHORD_STRIDE;
@@ -1877,14 +1885,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
             const y = emitter.y + range * dhy - ch[o + 1]!;
             const z = emitter.z + range * dhz - ch[o + 2]!;
             const vx = ch[o + 3]! - ch[o]!, vy = ch[o + 4]! - ch[o + 1]!, vz = ch[o + 5]! - ch[o + 2]!;
-            power = Math.max(power, cordBeamPower(
+            power += cordBeamPower(
               x * dhx + y * dhy + z * dhz, x * pxH + y * pyH + z * pzH, x * nrmH.x + y * nrmH.y + z * nrmH.z,
               vx * dhx + vy * dhy + vz * dhz, vx * pxH + vy * pyH + vz * pzH, vx * nrmH.x + vy * nrmH.y + vz * nrmH.z,
               2 * ch[o + 6]!, dr, range * dTheta, sliceHalfWidthCm(range) * lensSigmaRatio, rxK, hp.state.contraction,
-            ));
+            );
           }
           const scatter = TISSUE_PROPS[Tissue.Chordae]!.reflect;
-          const partial = power * scatter * scatter;
+          const partial = Math.min(1, power) * scatter * scatter;
           sigma = Math.sqrt(cord ? Math.max(sigma * sigma, partial) : sigma * sigma + partial);
         }
       }

@@ -185,14 +185,19 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
   float rot = tipOp > 0.0 ? mvBin(tab, 4, f) : 0.0;
   float drag = MVL_REF > 0.5 ? 0.0 : sam * (1.0 - q * q);
   if (drag > 0.0) {
-    float shoulder = q * q / (q * q + 0.0025);
-    rot += drag * (0.8 * (1.0 - sam) * (1.0 - sam) + 0.16 * shoulder);
+    float restraint = clamp((0.44 - MVL_CZ) / 0.17, 0.0, 1.0);
+    float shoulder = q * q / (q * q + 0.0025) * restraint;
+    rot += drag * (0.8 * (1.0 - sam) * (1.0 - sam) + 0.30 * shoulder);
   }
   float cr = cos(rot), sr = sin(rot);
   float openScale = 0.55 + 0.45 * sqrt(max(0.0, 1.0 - q * q));
   float reach = mvBin(tab, 1, f);
   float tent = mvBin(tab, 2, f);
   float tipFraction = anterior ? 1.0 : posteriorTipFraction(q);
+  float baseLoad = min(0.218, MVL_PRELOAD);
+  float mobile = MVL_PRELOAD - baseLoad;
+  float posteriorLoad = baseLoad * clamp(2.0 - 4.0 * q * q, 0.0, 1.0) +
+    min(0.252, mobile) * clamp(2.0 - 12.0 * q * q, 0.0, 1.0);
   for (int i = 0; i < 3; i++) {
     float segOpen = mitralSegOpenness(MVL_OPEN, sam, q, float(i));
     float sArc = clamp(segOpen, 0.0, 1.0);
@@ -208,28 +213,39 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
     }
     vec2 ov = vtx * openScale;
     float czClosed = tent * MV_CLOSED_DEPTH[i] + (MVL_REF > 0.5 ? 0.0 : mitralClosedArchCm(tent, float(i)));
+    float c = 1.0 - segOpen;
+    float load = anterior
+      ? (i == 2 ? MVL_PRELOAD : baseLoad) * (1.0 - segOpen * segOpen * segOpen * segOpen * segOpen)
+      : posteriorLoad * c * c;
     vec2 na = vec2(
-      reach * MV_CLOSED_REACH[i] * (1.0 - segOpen) + (ov.x * cr + ov.y * sr) * segOpen,
-      czClosed * (1.0 - zOpen) + (ov.y * cr - ov.x * sr) * zOpen + MVL_PRELOAD * MV_CLOSED_DEPTH[i]
+      reach * MV_CLOSED_REACH[i] * c + (ov.x * cr + ov.y * sr) * segOpen,
+      czClosed * (1.0 - zOpen) + (ov.y * cr - ov.x * sr) * zOpen + load * MV_CLOSED_DEPTH[i]
     );
     if (i == 0) p1 = na;
     else if (i == 1) p2 = na;
     else p3 = na;
   }
+  if (anterior && MVL_OVERHANG > 0.0) {
+    p2.x += MVL_OVERHANG * ((1.0 - tipOp) * (1.0 - tipOp)) * reach;
+  }
   if (drag > 0.0) {
-    float tension = 0.8 * drag;
-    p2 += tension * ((2.0 / 3.0) * p3 - p2);
+    float tension = 0.8 * drag * clamp(1.0 - (MVL_CZ - 0.4) * 1.8, 0.0, 1.0);
+    float bend = (MVL_CZ - 0.49) / 0.11;
+    float slack = max(0.0, 1.0 - bend * bend);
+    float bow = 0.19 + 0.30 * slack * slack;
+    p2 += tension * ((2.0 / 3.0) * p3 + vec2(bow * reach, 0.0) - p2);
     p1 += tension * (0.5 * p2 - p1);
   }
 }
 // Integral of smoothly blended fibre directions. xy = position, zw = derivative.
 vec4 mvMeridian(vec2 p1, vec2 p2, vec2 p3, float s) {
   vec2 da = p2 - 2.0 * p1, db = p3 - 2.0 * p2 + p1;
+  float t = s / 3.0;
   float a = min(1.0, s * 0.5), b = max(0.0, (s - 1.0) * 0.5);
-  float h1 = a * a * a * (2.0 - a) + max(0.0, s - 2.0);
-  float h2 = b * b * b * (2.0 - b);
-  float d1 = a * a * (3.0 - 2.0 * a);
-  float d2 = b * b * (3.0 - 2.0 * b);
+  float h1 = 0.55 * (a * a * a * (2.0 - a) + max(0.0, s - 2.0)) + 0.45 * t * t * (3.0 - t);
+  float h2 = 0.55 * b * b * b * (2.0 - b) + 0.45 * t * t * t;
+  float d1 = 0.55 * a * a * (3.0 - 2.0 * a) + 0.45 * t * (2.0 - t);
+  float d2 = 0.55 * b * b * (3.0 - 2.0 * b) + 0.45 * t * t;
   vec2 pos = s == 3.0 ? p3 : s * p1 + h1 * da + h2 * db;
   return vec4(pos, p1 + d1 * da + d2 * db);
 }

@@ -2,9 +2,10 @@ import type { AnnularDepthAt } from '@/simulator/measurements/tapseCine';
 import type { CaseDefinition } from '@/cases/schema';
 import { aseSweepDurationS } from '@/clinical/formulas';
 import { latticeNoise3, sceneLattice } from '@/core/noise';
+import { dot } from '@/core/vec3';
 import { arFlutterCycles } from '@/simulator/anatomy/mitralValve';
 import type { HeartModel } from '@/simulator/anatomy/heartModel';
-import { makeSample, Tissue } from '@/simulator/anatomy/tissue';
+import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
 import type { FlowFieldParams, FlowSample } from '@/simulator/doppler/flow-primitives/flowField';
@@ -23,6 +24,7 @@ import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scat
 import type { BeamFrame } from '@/simulator/probe/pose';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import { MMODE_DRIFT_PULSES } from '@/simulator/renderer/pulseTiming';
+import { APICAL_BEAM_COS } from '@/simulator/renderer/procedural/mmodeBeam';
 import {
   applyConsole,
   consoleCompensationAtDepths,
@@ -874,6 +876,8 @@ export class StripEngine {
     const polar = amm && ctx.polarFrameKey === frameKey ? ctx.polarFrame : null;
     const acquired = ctx.polarAcquisition;
     const breathing = inp.patient.respiration === 'free-breathing';
+    const z = ctx.heart.frame.ez;
+    const apical = !amm && dot(beam.forward, z) * Math.cos(theta) + dot(beam.lateral, z) * Math.sin(theta) < -APICAL_BEAM_COS;
     const due = times.map(timeS => {
       const m = ctx.moment(timeS);
       const tm = m.tables.timings;
@@ -885,6 +889,7 @@ export class StripEngine {
         t > tm.ejectionStartS + 0.43 * et && t < tm.ejectionStartS + 0.86 * et;
       return {
         timeS,
+        apical,
         flutterCycles,
         vibrationPeriodS: flutterCycles ? m.tables.rrS / flutterCycles : notch ? et / 11 : undefined,
         respiration: inp.patient.respiration,
@@ -1005,6 +1010,9 @@ export class StripEngine {
     const pleura = amm || cmm ? -1 : this.lineTi.indexOf(Tissue.Lung);
     const line: CmmLine = {
       amp: this.lineAmp.slice(),
+      leftValve: this.lineSt.includes(Structure.MitralAnterior) || this.lineSt.includes(Structure.MitralPosterior) ||
+        this.lineSt.includes(Structure.MitralAnnulus) || this.lineSt.includes(Structure.AorticRoot) ||
+        this.lineSt.includes(Structure.AorticValve),
       codaStart: pleura < 0 ? S : pleura,
       velocity: cmmData ? cmmData.velocity : null,
       sigmaV: cmmData ? cmmData.sigmaV : null,
@@ -1064,6 +1072,11 @@ export class StripEngine {
       b = src.hi.amp,
       t = src.t;
     const column = this.mmodeColumn;
+    // The pleural coda is present only when both source lines cross lung.
+    // Reset this reusable one-line frame even when a cached line changes.
+    const codaStart = Math.max(src.lo.codaStart ?? S, src.hi.codaStart ?? S);
+    this.mmodeFrame.tissue.fill(Tissue.None, 0, codaStart);
+    this.mmodeFrame.tissue.fill(Tissue.Lung, codaStart);
     for (let s = 0; s < S; s++) column[s] = a[s]! + (b[s]! - a[s]!) * t;
     let compensationOverride: Float64Array | undefined;
     let ammDepths: Float64Array | undefined;
@@ -1084,7 +1097,7 @@ export class StripEngine {
         ctx.caseDef.seed,
         ammDepths,
         1,
-        Math.max(src.lo.codaStart ?? S, src.hi.codaStart ?? S),
+        codaStart,
       );
     }
     const st = this.mmodeConsole;
