@@ -64,6 +64,8 @@ import {
 } from './jetProfiles';
 import { samplePulmonaryVeins } from './pulmonaryVeinsFlow';
 import {
+  AR_NECK_SCALE,
+  inMitralPocket,
   jetRadiusEddy,
   jetVelocityEddy,
   mitralRegurgitantOrigin,
@@ -232,7 +234,7 @@ export function buildFlowParams(
     mrEroCm2: c.hemodynamics.regurgitation.mr?.eroaCm2 ?? 0,
     mrJetDirRad: ((c.hemodynamics.regurgitation.mr?.jetDirectionDeg ?? 0) * Math.PI) / 180,
     arEroCm2,
-    arMomentumRadiusCm: jetMomentumRadius(0.84 * Math.sqrt(arEroCm2 / Math.PI)),
+    arMomentumRadiusCm: jetMomentumRadius(AR_NECK_SCALE * Math.sqrt(arEroCm2 / Math.PI)),
     trEroCm2: c.hemodynamics.regurgitation.tr?.eroaCm2 ?? null,
     lvotObstruction: caseLvotObstruction(c, tables),
     pulmonaryVeins: {
@@ -844,7 +846,7 @@ export function sampleFlow(
             narrowPeak > 0
               ? 0.34 * samActive * sinusBlend * (qao / (p.lvotAreaCm2 * (1 - narrowPeak)) / 100)
               : 0;
-          vSamEddy = Math.max(vBaseSam, vJetScale) * samEnv;
+          vSamEddy = Math.max(vBaseSam * samActive, vJetScale) * samEnv;
         }
         const vOut = Math.max(vTract, vJet, vEddy, vSamEddy);
         // Distal LVOT laminar proximal flow convergence beneath a stenotic AV (tAv in [-0.38, 0.14]) or
@@ -906,7 +908,7 @@ export function sampleFlow(
           vEddy > vTract && inSinusPlume
             ? (0.46 + 0.28 * asSev) * smoothstep(0.05, 0.3, eddyEnv)
             : vSamEddy > 0 && inSamPlume
-              ? (0.48 + 0.26 * samActive) * smoothstep(0.05, 0.35, samEnv)
+              ? 0.74 * samActive * smoothstep(0.05, 0.35, samEnv)
               : 0;
         // Valvular AS turbulence erupts across the stenotic orifice (tAv >= -0.02 cm) while upstream
         // proximal LVOT convergence remains physically laminar; subaortic SAM erupts inside the LVOT (tAv >= -0.6 cm).
@@ -1060,11 +1062,7 @@ export function sampleFlow(
       (hp.state.mrEffectiveAreaCm2 ?? 0) > 0
     ) {
       const o = mitralRegurgitantOrigin(p, hp);
-      const samActive = hp.valves.mitral.samBlend > 0;
-      const zMin = samActive ? Math.min(o.z - 1.1, zAnn - 0.35) : o.z - 1.1;
-      const zMax = o.z + 1.1;
-      const rPocket = samActive ? 1.1 : 0.75;
-      if (z > zMin && z < zMax && Math.hypot(x - o.x, y - o.y) < rPocket) {
+      if (inMitralPocket(hp, x - o.x, y - o.y, z - o.z)) {
         localMask |= FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA;
       }
     }

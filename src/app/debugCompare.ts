@@ -497,7 +497,7 @@ export function compareImageChain(
   };
   const cpuRgba = new Uint8ClampedArray(W * H * 4);
   scanConvertLut(dispGpu, lut, cpuRgba, settings.tintMap);
-  overlayColorField(cpuRgba, lut, vel, variance, colorSettings, undefined, settings.tintMap, dispGpu);
+  overlayColorField(cpuRgba, lut, vel, variance, colorSettings, undefined, settings.tintMap, dispGpu, fGpu.tissue);
   const gpuRgba = new Uint8Array(W * H * 4);
   gpu.present({
     lut,
@@ -734,7 +734,7 @@ export function compareDeferredDoppler(
     const lut = buildScanLut(spec, mapping);
     const cpuRgba = new Uint8ClampedArray(W * H * 4);
     scanConvertLut(disp, lut, cpuRgba, settings.tintMap);
-    overlayColorField(cpuRgba, lut, cpuDet.vel, cpuDet.variance, detCfg, cpuDet.power, settings.tintMap, disp);
+    overlayColorField(cpuRgba, lut, cpuDet.vel, cpuDet.variance, detCfg, cpuDet.power, settings.tintMap, disp, frame.tissue);
     const gpuRgba = new Uint8Array(W * H * 4);
     gpu.present({
       lut,

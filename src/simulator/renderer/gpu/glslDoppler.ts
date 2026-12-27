@@ -13,6 +13,14 @@ import {
   CLUTTER_BLOOD_RATIO_POW,
   CLUTTER_JITTER_RAD,
   CLUTTER_SIGMA_V_MPS,
+  COLOR_GATE_ANGLE_RAD,
+  COLOR_GATE_CORE_RECOVERY,
+  COLOR_GATE_CORE_SPREAD,
+  COLOR_GATE_JITTER_RELIEF,
+  COLOR_GATE_MIX_SPREAD,
+  COLOR_GATE_PHASE_RAD,
+  COLOR_GATE_RANGE_CM,
+  COLOR_GATE_SHEAR_SPREAD,
   COLOR_PACKET,
   COLOR_PSF_GRID_FLOOR,
   COLOR_PSF_SIGMA_L0_CM,
@@ -70,6 +78,14 @@ export function dopplerDefinesGlsl(): string {
     `#define COLOR_POWER_REF_FREQ_MHZ ${glslFloat(COLOR_POWER_REF_FREQ_MHZ)}`,
     `#define COLOR_THRESHOLD ${glslFloat(COLOR_THRESHOLD)}`,
     `#define COLOR_PACKET ${COLOR_PACKET}`,
+    `#define COLOR_GATE_ANGLE_RAD ${glslFloat(COLOR_GATE_ANGLE_RAD)}`,
+    `#define COLOR_GATE_RANGE_CM ${glslFloat(COLOR_GATE_RANGE_CM)}`,
+    `#define COLOR_GATE_PHASE_RAD ${glslFloat(COLOR_GATE_PHASE_RAD)}`,
+    `#define COLOR_GATE_CORE_RECOVERY ${glslFloat(COLOR_GATE_CORE_RECOVERY)}`,
+    `#define COLOR_GATE_JITTER_RELIEF ${glslFloat(COLOR_GATE_JITTER_RELIEF)}`,
+    `#define COLOR_GATE_CORE_SPREAD ${glslFloat(COLOR_GATE_CORE_SPREAD)}`,
+    `#define COLOR_GATE_SHEAR_SPREAD ${glslFloat(COLOR_GATE_SHEAR_SPREAD)}`,
+    `#define COLOR_GATE_MIX_SPREAD ${glslFloat(COLOR_GATE_MIX_SPREAD)}`,
     `#define NOISE_POWER ${glslFloat(NOISE_POWER)}`,
     `#define TRANSIT_JITTER_RAD ${glslFloat(TRANSIT_JITTER_RAD)}`,
     `#define TRANSIT_JITTER_FLOOR_RAD ${glslFloat(TRANSIT_JITTER_FLOOR_RAD)}`,
@@ -251,6 +267,8 @@ uniform float uSectorRad;    // the sector's width: each line's steering angle
 uniform float uSteerK;       // π·w/λ of the elements at the Doppler frequency (acoustics.ts elementPhaseK)
 uniform float uSignalPower;  // transmit power on the echo power against the noise (colorSignalPowerGain); 1 at full power
 uniform float uScaleMps;
+uniform float uGateTravelCm; // signed half-packet displacement at Nyquist
+uniform float uWallCutoffNyquist;
 uniform float uWallLagBias;  // sum of lag-one entries of FFᵀ / trace(FFᵀ)
 uniform vec3 uWallShares;     // shares of P0, P1, P2 the wall filter removes: kasaiEstimator.ts wallFilterShares
 uniform int uBloomSamples;
@@ -280,6 +298,24 @@ vec2 colorScatterWeights(float width) {
   float u = smoothstep(0.24, 1.95, width);
   float mixPower = 0.765 * u * u;
   return vec2(0.9 * u - mixPower, mixPower);
+}
+
+float gateDraw(float l, float r, uint stream) {
+  uint i = uint(int(floor(l))), j = uint(int(floor(r)));
+  float a = fract(l), b = fract(r);
+  float lo = (1.0 - a) * float(hash3u(i, j, stream, uSeed)) + a * float(hash3u(i + 1u, j, stream, uSeed));
+  float hi = (1.0 - a) * float(hash3u(i, j + 1u, stream, uSeed)) + a * float(hash3u(i + 1u, j + 1u, stream, uSeed));
+  float norm = (1.0 - 2.0 * a * (1.0 - a)) * (1.0 - 2.0 * b * (1.0 - b));
+  return (((1.0 - b) * lo + b * hi) * (1.0 / 4294967296.0) - 0.5) * sqrt(12.0 / norm);
+}
+
+// src/simulator/doppler/color/kasaiEstimator.ts: colorJetCoreShare
+float colorJetCoreShare(float speed, float width, float cutoff) {
+  float axial = smoothstep(0.8, 1.8, speed) * smoothstep(0.35, 1.25, speed / max(1e-3, width));
+  if (axial == 0.0 || cutoff <= 0.0 || width <= 0.35) return axial;
+  float alias = abs(speed - 2.0 * floor(0.5 * speed + 0.5));
+  float notch = 1.0 - smoothstep(0.25, 1.65, alias / cutoff);
+  return axial * (1.0 - notch * smoothstep(0.35, 0.6, width));
 }
 
 vec2 rotateEcho(vec2 z, float angle) {
@@ -363,8 +399,19 @@ void main() {
   vec2 zSpec2 = correlatedGaussianPair(li, si, baseStream + 40u, uSeed) * (amp * INV_SQRT2);
   float lookBoost = sqrt(0.5 * (1.0 + dot(zSpec2, zSpec2) / max(1e-8, dot(zSpec, zSpec))));
 
-  float phi = (PI * v) / scale;
+  float speed = v / scale;
+  float phi = PI * v / scale;
   float width = (PI * sigmaV) / scale;
+  float jet = useBlood ? colorJetCoreShare(abs(speed), sigmaV / scale, uWallCutoffNyquist) : 0.0;
+  float dr = uDepthCm / float(uSamples);
+  float dTheta = uSectorRad / float(uLines);
+  float rr = (float(si) + 0.5) * dr;
+  float theta = -0.5 * uSectorRad + (float(li) + 0.5) * dTheta;
+  if (useBlood) {
+    float gateRange = (rr + speed * uGateTravelCm) / COLOR_GATE_RANGE_CM;
+    float offset = gateDraw(theta / COLOR_GATE_ANGLE_RAD, gateRange, baseStream + 44u);
+    phi += COLOR_GATE_PHASE_RAD * clamp(speed * 1.5, -1.0, 1.0) * offset;
+  }
   float turbulent = (PI * sigmaV) / scale * INV_SQRT2;
   float speedFrac = min(1.25, abs(v) / scale);
   float baseJitter = useBlood
@@ -375,17 +422,13 @@ void main() {
   // shear/core offset is zero. Each sampled frequency lasts the whole packet.
   vec2 weights = colorScatterWeights(useBlood ? width : 0.0);
   float shearPower = weights.x;
-  float mixPower = weights.y;
+  float mixPower = weights.y * (1.0 - COLOR_GATE_CORE_RECOVERY * jet);
   float corePower = 1.0 - shearPower - mixPower;
   vec2 core = zSpec * lookBoost * sqrt(corePower);
   vec2 shear = vec2(0.0), mixing = vec2(0.0);
   float corePhi = phi, shearPhi = phi, mixPhi = phi;
   if (shearPower > 0.0) {
-    float dr = uDepthCm / float(uSamples);
-    float dTheta = uSectorRad / float(uLines);
-    float rr = (float(si) + 0.5) * dr;
     float dl = max(0.03, rr * dTheta);
-    float theta = -0.5 * uSectorRad + (float(li) + 0.5) * dTheta;
     float steerFactor = 1.0 + COLOR_PSF_STEER_BROADEN * (1.0 / max(0.75, packetPhase(theta).x) - 1.0);
     float sl = max((COLOR_PSF_SIGMA_L0_CM + COLOR_PSF_SIGMA_L_SLOPE * rr) * steerFactor, COLOR_PSF_GRID_FLOOR * dl);
     float sr = max(COLOR_PSF_SIGMA_R_CM, COLOR_PSF_GRID_FLOOR * dr);
@@ -394,13 +437,13 @@ void main() {
     shear = polarGaussianPair(li, si, baseStream + 18u, wl, wr) * (amp * INV_SQRT2 * sqrt(shearPower));
     mixing = polarGaussianPair(li, si, baseStream + 20u, wl, wr) * (amp * INV_SQRT2 * sqrt(mixPower));
     vec2 offsets = polarGaussianPair(li, si, baseStream + 22u, wl, wr);
-    float shift = 0.65 * min(width, abs(phi)) * sign(phi);
-    corePhi += shearPower * shift + 0.32 * (width - 0.24) * offsets.x;
-    shearPhi += -corePower * shift + 0.72 * width * offsets.y;
-    mixPhi += 0.60 * width * polarGaussianPair(li, si, baseStream + 42u, wl, wr).x;
+    float shift = 0.65 * min(min(width, abs(phi)), 1.95) * sign(phi);
+    corePhi += shearPower * shift + COLOR_GATE_CORE_SPREAD * min(width - 0.24, 1.5) * offsets.x;
+    shearPhi += -corePower * shift + COLOR_GATE_SHEAR_SPREAD * width * offsets.y;
+    mixPhi += COLOR_GATE_MIX_SPREAD * width * polarGaussianPair(li, si, baseStream + 42u, wl, wr).x;
   }
   float turbCorr = min(turbulent, TURB_DECOUPLE_FLOOR_RAD);
-  float corrJitter = length(vec2(baseJitter, turbCorr));
+  float corrJitter = length(vec2(baseJitter, turbCorr * (1.0 - COLOR_GATE_JITTER_RELIEF * jet)));
   float turbIndep = turbulent > TURB_DECOUPLE_FLOOR_RAD
     ? sqrt(max(0.0, turbulent * turbulent - turbCorr * turbCorr))
     : 0.0;
@@ -713,8 +756,8 @@ void main() {
       float phaseJump = smoothstep(0.45, ST_PHASE_JUMP_REF_RAD, phaseDelta);
       float steadyPhase = 1.0 - phaseJump;
       float maxVar = max(variance, prev.b);
-      float laminarCue = clamp(1.0 - maxVar * 2.2, 0.0, 1.0) * steadyPhase;
-      float turbCue = clamp(maxVar * 1.6, 0.0, 1.0);
+      float turbCue = smoothstep(0.0, 0.6, maxVar);
+      float laminarCue = (1.0 - turbCue) * steadyPhase;
 
       float rise = clamp((power - prev.a - 0.08) / 0.35, 0.0, 1.0);
       float attackScale = 1.0 - (1.0 - ST_ATTACK_PERSIST_SCALE) * rise * sm;
@@ -797,6 +840,12 @@ ${GLSL_DOPPLER_GAIN_NOISE}
 
 float colorPowerConf(float p) {
   return smoothstep(COLOR_THRESHOLD * ST_HYSTERESIS_RATIO, COLOR_THRESHOLD + 0.30, p);
+}
+
+// src/simulator/doppler/color/spatiotemporalFilter.ts: colorSpatialMix
+float colorSpatialMix(float smoothing, float laminarFactor) {
+  float weight = 0.5 * ST_SHARED_GATE_FRACTION + (1.0 - ST_SHARED_GATE_FRACTION) * laminarFactor;
+  return smoothing * (ST_SPATIAL_TURB_MIX + (ST_SPATIAL_LAMINAR_MIX - ST_SPATIAL_TURB_MIX) * weight);
 }
 
 float encodeDisplayAlpha(float powVal, bool isClutter) {
@@ -913,8 +962,8 @@ void main() {
   vec2 allPh = nPhSum + cWeight * c.rg;
   float spatialCoherence = allPowSum > 1e-6 ? min(1.0, length(allPh) / allPowSum) : 1.0;
   float varLocal = allPowSum > 1e-6 ? (nVarPowSum + cWeight * c.b) / allPowSum : c.b;
-  float varLaminar = clamp(1.0 - varLocal / 0.42, 0.0, 1.0);
-  float cohLaminar = smoothstep(0.55, 0.92, spatialCoherence);
+  float varLaminar = 1.0 - smoothstep(0.0, 0.6, varLocal);
+  float cohLaminar = smoothstep(0.45, 0.92, spatialCoherence);
   float laminarFactor = varLaminar * cohLaminar;
 
   // Edge-preserving circular phase-similarity bilateral gather (strictly within the same class).
@@ -953,7 +1002,7 @@ void main() {
 
   float bLen = length(bPh);
   vec2 fPh = bLen > 1e-6 ? (bPh / bLen) : c.rg;
-  float velMix = sm * mix(ST_SPATIAL_TURB_MIX, ST_SPATIAL_LAMINAR_MIX, laminarFactor);
+  float velMix = colorSpatialMix(sm, laminarFactor);
   vec2 outPhRaw = mix(c.rg, fPh, velMix);
   float outLen = length(outPhRaw);
   vec2 outPh = outLen > 1e-6 ? (outPhRaw / outLen) : c.rg;

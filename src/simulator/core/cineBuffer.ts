@@ -85,7 +85,7 @@ export interface CineFrame {
   colorPower?: Float32Array | null;
   /** Noise realization used for this GPU acquisition, for the CPU recovery path. */
   colorRealization?: number;
-  /** Compact G-buffer snapshot for lazy CPU Color Doppler reconstruction when scrubbing frozen GPU-deferred cine. */
+  /** Registered write priority for live/replayed Color and lazy reconstruction of GPU fields. */
   colorTissue?: Uint8Array | null;
   colorTransCode?: Uint8Array | null;
   beam: BeamFrame;

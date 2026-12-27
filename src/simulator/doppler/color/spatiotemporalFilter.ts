@@ -13,7 +13,7 @@ export const ST_DROPOUT_DECAY_PERSIST = 0.34;
 /** Attack persistence damping when new flow power rises sharply over history (fast systolic/E-wave onset). */
 export const ST_ATTACK_PERSIST_SCALE = 0.55;
 /** Extra temporal stability boost in steady laminar flow (low variance + small frame-to-frame phase delta). */
-export const ST_LAMINAR_PERSIST_BOOST = 0.22;
+export const ST_LAMINAR_PERSIST_BOOST = 0.19;
 /** Temporal persistence scale floor in high-turbulence or rapidly shifting flow (preserves lively mosaic & crisp onset). */
 export const ST_TURB_PERSIST_SCALE = 0.45;
 /** Frame-to-frame circular phase jump (rad) over which temporal persistence drops from steady to dynamic. */
@@ -32,6 +32,9 @@ export const ST_PINHOLE_MIN_POWER = 0.34;
 export const ST_SPATIAL_LAMINAR_MIX = 0.74;
 /** Residual circular phasor spatial smoothing mix in turbulent mosaic flow (at smoothing = 1.0). */
 export const ST_SPATIAL_TURB_MIX = 0.03;
+/** Shared finite-gate component of the spatial filter. Neither extreme of
+ * the bilateral filter represents a whole, partially resolved blood gate. */
+export const ST_SHARED_GATE_FRACTION = 0.30;
 /** Circular phase-similarity bilateral sharpness: weight = exp(-(1 - cos(dPhi)) * K). */
 export const ST_PHASE_BILATERAL_K = 1.8;
 /** Laminar variance cleanup strength: damps isolated stochastic variance spikes in coherent laminar flow. */
@@ -61,6 +64,7 @@ export function spatiotemporalDefinesGlsl(): string {
     `#define ST_PINHOLE_MIN_POWER ${glslFloat(ST_PINHOLE_MIN_POWER)}`,
     `#define ST_SPATIAL_LAMINAR_MIX ${glslFloat(ST_SPATIAL_LAMINAR_MIX)}`,
     `#define ST_SPATIAL_TURB_MIX ${glslFloat(ST_SPATIAL_TURB_MIX)}`,
+    `#define ST_SHARED_GATE_FRACTION ${glslFloat(ST_SHARED_GATE_FRACTION)}`,
     `#define ST_PHASE_BILATERAL_K ${glslFloat(ST_PHASE_BILATERAL_K)}`,
     `#define ST_LAMINAR_VAR_CLEANUP ${glslFloat(ST_LAMINAR_VAR_CLEANUP)}`,
     `#define ST_TURB_VAR_BOOST ${glslFloat(ST_TURB_VAR_BOOST)}`,
@@ -76,6 +80,13 @@ function clamp01(x: number): number {
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp01((x - edge0) / Math.max(1e-6, edge1 - edge0));
   return t * t * (3 - 2 * t);
+}
+
+/** Keep a common amount of phasor averaging even where the lag becomes
+ * incoherent. At the clinical setting, 6.1–28.5% instead of 1.35–33.3%. */
+export function colorSpatialMix(smoothing: number, laminarFactor: number): number {
+  const weight = 0.5 * ST_SHARED_GATE_FRACTION + (1 - ST_SHARED_GATE_FRACTION) * laminarFactor;
+  return smoothing * (ST_SPATIAL_TURB_MIX + (ST_SPATIAL_LAMINAR_MIX - ST_SPATIAL_TURB_MIX) * weight);
 }
 
 /**
@@ -171,8 +182,8 @@ export function adaptiveTemporalStep(inp: TemporalStepInput, out: TemporalStepOu
     const phaseJump = smoothstep(0.45, ST_PHASE_JUMP_REF_RAD, phaseDelta);
     const steadyPhase = 1 - phaseJump;
     const maxVar = Math.max(inp.varCurr, inp.varPrev);
-    const laminarCue = clamp01(1 - maxVar * 2.2) * steadyPhase;
-    const turbCue = clamp01(maxVar * 1.6);
+    const turbCue = smoothstep(0, 0.6, maxVar);
+    const laminarCue = (1 - turbCue) * steadyPhase;
 
     // Fast attack when flow power rises briskly above prior frame
     const rise = clamp01((inp.powCurr - inp.powPrev - 0.08) / 0.35);
@@ -453,8 +464,8 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
       const spatialCoherence =
         allPowSum > 1e-6 ? Math.min(1, Math.hypot(allRe, allIm) / allPowSum) : 1;
       const varLocal = allPowSum > 1e-6 ? (nVarPowSum + cWeight * varC) / allPowSum : varC;
-      const varLaminar = clamp01(1 - varLocal / 0.42);
-      const cohLaminar = smoothstep(0.55, 0.92, spatialCoherence);
+      const varLaminar = 1 - smoothstep(0, 0.6, varLocal);
+      const cohLaminar = smoothstep(0.45, 0.92, spatialCoherence);
       const laminarFactor = varLaminar * cohLaminar;
 
       // Edge-preserving circular phase-similarity bilateral gather (strictly within the same class).
@@ -500,8 +511,7 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
       const fRe = bMag > 1e-6 ? bRe / bMag : cosC;
       const fIm = bMag > 1e-6 ? bIm / bMag : sinC;
 
-      const velMix =
-        sm * (ST_SPATIAL_TURB_MIX + (ST_SPATIAL_LAMINAR_MIX - ST_SPATIAL_TURB_MIX) * laminarFactor);
+      const velMix = colorSpatialMix(sm, laminarFactor);
       const outRe = (1 - velMix) * cosC + velMix * fRe;
       const outIm = (1 - velMix) * sinC + velMix * fIm;
       const outAngle =

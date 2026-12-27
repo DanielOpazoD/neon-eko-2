@@ -97,7 +97,7 @@ export function stepLiveColorFrame(
     colorVel: cOut.vel,
     colorVar: cOut.variance,
     colorPower: cOut.power,
-    colorTissue: null,
+    colorTissue: colorCtx.frame.tissue,
     colorTransCode: null,
     transCodeScratch,
   };

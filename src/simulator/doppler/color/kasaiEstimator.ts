@@ -1,5 +1,6 @@
 import { smoothstep } from '@/core/vec3';
 import { hash3 } from '@/core/random';
+import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import { APERTURE_MM } from '@/simulator/probe/transducer';
 
 /**
@@ -7,7 +8,7 @@ import { APERTURE_MM } from '@/simulator/probe/transducer';
  * packet of echoes and the power from the same echoes of moving blood, so both scatter: the power of the blood's speckle
  * (exponential, averaged over the packet and the sample volume) decides whether a sample passes the display threshold,
  * and the velocity estimate scatters around the velocity, more with a broad spectrum and with a weak echo. Both are
- * correlated over about two samples and two lines (the resolution cell) and new at every update, as the blood moves on.
+ * correlated over the resolution cell. A 2D packet also has a shared frequency error on an advected polar grid.
  * Declared values: no measured colour Doppler texture was found to calibrate against.
  */
 export interface ColorEstimate {
@@ -212,6 +213,26 @@ export const COLOR_PSF_SIGMA_L_SLOPE = 0.0115;
 export const COLOR_PSF_STEER_BROADEN = 0.45;
 /** Discrete sample-spacing floor so coarse synthetic grids keep >= [1 2 1] autocorrelation support. */
 export const COLOR_PSF_GRID_FLOOR = 0.70710678;
+/** Sample the packet's common frequency error on fundamental resolution
+ * cells, independently of the number of B-mode lines and range samples.
+ * Two sigma gives 1.36 mm axially and a 2.3 mm arc at 10 cm. */
+export const COLOR_GATE_RANGE_CM = 2 * COLOR_PSF_SIGMA_R_CM;
+export const COLOR_GATE_ANGLE_RAD = 2 * COLOR_PSF_SIGMA_L_SLOPE;
+export const COLOR_GATE_PHASE_RAD = 0.105;
+/** Fraction of broad mixing power returned to the coherent population and
+ * reduction of common transit jitter when the axial jet is resolved. */
+export const COLOR_GATE_CORE_RECOVERY = 0.31;
+export const COLOR_GATE_JITTER_RELIEF = 0.27;
+/** Residual spectral spread per population following common detuning. */
+export const COLOR_GATE_CORE_SPREAD = 0.10;
+export const COLOR_GATE_SHEAR_SPREAD = 0.49;
+export const COLOR_GATE_MIX_SPREAD = 0.53;
+
+/** At Nyquist the blood travels λ/4 per pulse. Trace the packet midpoint
+ * back to the first pulse, in cm, before sampling its stochastic field. */
+export function colorGateTravelCm(frequencyMHz: number): number {
+  return (COLOR_PACKET - 1) * SPEED_OF_SOUND_MPS / (8e4 * Math.max(0.1, frequencyMHz));
+}
 
 /** Optional polar acquisition geometry enabling the physical depth/steering-aware Color PSF. */
 export interface ColorPolarGeometry {
@@ -219,6 +240,8 @@ export interface ColorPolarGeometry {
   lines: number;
   depthCm: number;
   sectorRad: number;
+  frequencyMHz?: number;
+  invert?: boolean;
 }
 
 /** Precomputed orthonormal linear Legendre basis (P1) over the fixed packet length COLOR_PACKET. */
@@ -505,6 +528,30 @@ function hashGaussianPair(
 
 const MIX_JITTER = { a: 0, b: 0 };
 
+/** Bilinear interpolation of independent uniform draws, normalized to unit
+ * variance even halfway between gate centres. Never resample flow or tissue
+ * across the gate: only the packet frequency error is shared. */
+function gateDraw(l: number, r: number, stream: number, seed: number): number {
+  const i = Math.floor(l), j = Math.floor(r);
+  const a = l - i, b = r - j;
+  const near = (1 - a) * hash3(i, j, stream, seed) + a * hash3(i + 1, j, stream, seed);
+  const far = (1 - a) * hash3(i, j + 1, stream, seed) + a * hash3(i + 1, j + 1, stream, seed);
+  const norm = (1 - 2 * a * (1 - a)) * (1 - 2 * b * (1 - b));
+  return ((1 - b) * near + b * far - 0.5) * Math.sqrt(12 / norm);
+}
+
+/** All arguments in Nyquist units. In a fast jet retain a narrow advecting
+ * population alongside the mixing component only where the mean is resolved.
+ * When the mean folds into the wall filter notch, the broadband tails still
+ * carry power. Leave that power in the mixing layer before packet filtering. */
+export function colorJetCoreShare(speed: number, width: number, cutoff: number): number {
+  const axial = smoothstep(0.8, 1.8, speed) * smoothstep(0.35, 1.25, speed / Math.max(1e-3, width));
+  if (axial === 0 || cutoff <= 0 || width <= 0.35) return axial;
+  const alias = Math.abs(speed - 2 * Math.floor(0.5 * speed + 0.5));
+  const notch = 1 - smoothstep(0.25, 1.65, alias / cutoff);
+  return axial * (1 - notch * smoothstep(0.35, 0.6, width));
+}
+
 /** Separable physical polar footprint, L²-normalized for unit expected complex power. */
 function polarGaussianPair(li: number, si: number, stream: number, seed: number, wl: number, wr: number) {
   hashGaussianPair(li, si, stream, seed, PAIR_TMP);
@@ -639,6 +686,7 @@ export function kasaiEstimate(
 
   const N = COLOR_PACKET;
   const scale = Math.max(1e-3, scaleMps);
+  const cutoff = colorWallFilterCutoffMps(wallFilterMps, scale) / scale;
   // 3-basis orthonormal Legendre regression wall filter (P0 mean + P1 linear + P2 quadratic), its −3 dB point on the
   // requested cutoff (`wallFilterShares`)
   const { mean: meanShare, trend: trendShare, quad: quadShare } = wallFilterShares(
@@ -655,6 +703,7 @@ export function kasaiEstimate(
   const drCm = usePhysicalPsf ? polarGeom!.depthCm / polarGeom!.samples : 0;
   const dTheta = usePhysicalPsf ? polarGeom!.sectorRad / polarGeom!.lines : 0;
   const halfSector = usePhysicalPsf ? 0.5 * polarGeom!.sectorRad : 0;
+  const gateTravel = colorGateTravelCm(polarGeom?.frequencyMHz ?? 2.5) * (polarGeom?.invert ? -1 : 1);
   const effSigmaRCm = Math.max(COLOR_PSF_SIGMA_R_CM, COLOR_PSF_GRID_FLOOR * drCm);
   const inv2Sr2 = 0.5 / (effSigmaRCm * effSigmaRCm);
 
@@ -667,6 +716,7 @@ export function kasaiEstimate(
 
   for (let l = 0; l < nL; l++) {
     const li = liMin + l;
+    const gateLine = ((li + 0.5) * dTheta - halfSector) / COLOR_GATE_ANGLE_RAD;
     const steerFactor = usePhysicalPsf
       ? 1 + COLOR_PSF_STEER_BROADEN * (1 / Math.max(0.75, Math.cos(-halfSector + (li + 0.5) * dTheta)) - 1)
       : 1;
@@ -699,24 +749,32 @@ export function kasaiEstimate(
       const ar = z1r * lookBoost;
       const ai = z1i * lookBoost;
 
-      const phi = (Math.PI * v) / scale;
+      const speed = v / scale;
+      let phi = Math.PI * v / scale;
       const width = Math.PI * cellSigmaV[g]! / scale;
+      const gated = usePhysicalPsf && !isClutter;
+      const jet = gated ? colorJetCoreShare(Math.abs(speed), cellSigmaV[g]! / scale, cutoff) : 0;
+      if (gated) {
+        const gateRange = ((si + 0.5) * drCm + speed * gateTravel) / COLOR_GATE_RANGE_CM;
+        const offset = gateDraw(gateLine, gateRange, baseStream + 44, seed);
+        phi += COLOR_GATE_PHASE_RAD * Math.max(-1, Math.min(1, speed * 1.5)) * offset;
+      }
       const turbulent = width * INV_SQRT2;
       const baseJitter = isClutter ? CLUTTER_JITTER_RAD : colorTransitJitterRad(v, scale);
       colorScatterWeights(isClutter ? 0 : width, SCATTER_WEIGHTS);
       const shearPower = SCATTER_WEIGHTS[0]!;
-      const mixPower = SCATTER_WEIGHTS[1]!;
+      const mixPower = SCATTER_WEIGHTS[1]! * (1 - COLOR_GATE_CORE_RECOVERY * jet);
       const corePower = 1 - shearPower - mixPower;
       const coreAmp = Math.sqrt(corePower);
       let shearR = 0, shearI = 0, mixR = 0, mixI = 0;
       let corePhi = phi, shearPhi = phi, mixPhi = phi;
       const turbCorr = Math.min(turbulent, TURB_DECOUPLE_FLOOR_RAD);
-      const corrJitter = Math.hypot(baseJitter, turbCorr);
+      const corrJitter = Math.hypot(baseJitter, turbCorr * (1 - COLOR_GATE_JITTER_RELIEF * jet));
       const turbIndep = Math.sqrt(Math.max(0, turbulent * turbulent - turbCorr * turbCorr));
       if (shearPower > 0) {
         // Scatterers in the shear layer move toward the slower flank. Offset the
         // core in the opposite direction, keeping the cell's power-weighted mean.
-        const shift = 0.65 * Math.min(width, Math.abs(phi)) * Math.sign(phi);
+        const shift = 0.65 * Math.min(width, Math.abs(phi), gated ? 1.95 : width) * Math.sign(phi);
         const rr = (si + 0.5) * drCm;
         const dl = Math.max(0.03, rr * dTheta);
         const sl = Math.max((COLOR_PSF_SIGMA_L0_CM + COLOR_PSF_SIGMA_L_SLOPE * rr) * steerFactor,
@@ -730,10 +788,13 @@ export function kasaiEstimate(
         mixR = PAIR_TMP.a * amp * Math.sqrt(mixPower);
         mixI = PAIR_TMP.b * amp * Math.sqrt(mixPower);
         polarGaussianPair(li, si, baseStream + 22, seed, wl, wr);
-        corePhi += shearPower * shift + 0.32 * (width - 0.24) * PAIR_TMP.a;
-        shearPhi += -corePower * shift + 0.72 * width * PAIR_TMP.b;
+        // The resolved 2D gate now carries the common detuning. The line-only
+        // CMM acquisition has no polar footprint and keeps its original spread.
+        const coreSpread = gated ? COLOR_GATE_CORE_SPREAD * Math.min(width - 0.24, 1.5) : 0.32 * (width - 0.24);
+        corePhi += shearPower * shift + coreSpread * PAIR_TMP.a;
+        shearPhi += -corePower * shift + (gated ? COLOR_GATE_SHEAR_SPREAD : 0.72) * width * PAIR_TMP.b;
         polarGaussianPair(li, si, baseStream + 42, seed, wl, wr);
-        mixPhi += 0.60 * width * PAIR_TMP.a;
+        mixPhi += (gated ? COLOR_GATE_MIX_SPREAD : 0.60) * width * PAIR_TMP.a;
       }
       for (let j = 0; j < N; j++) {
         const off = 4 + j;

@@ -26,7 +26,11 @@ import {
   type FlowFieldParams,
   type FlowSample,
 } from '@/simulator/doppler/flow-primitives/flowField';
-import { mitralRegurgitantOrigin } from '@/simulator/doppler/flow-primitives/regurgitantJets';
+import {
+  inMitralPocket,
+  mitralInletWeight,
+  mitralRegurgitantOrigin,
+} from '@/simulator/doppler/flow-primitives/regurgitantJets';
 import {
   allocColorField,
   colorBloomSamples,
@@ -239,7 +243,7 @@ const MR_ELEV_TMP: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0
  * WebGL2 deferred Doppler, and `reconstructCineColor` stay 1:1 identical. Evaluates `sampleRegurgitantJets`
  * at ±0.5·eStep and ±1.0·eStep along the beam elevation normal with Gaussian amplitude weighting for
  * monotonic off-plane decay, fast squared-distance & upper-bound pruning, and strict chamber containment
- * (`FLOW_MASK_MR_PISA` only in LvCavity; `FLOW_MASK_MR_JET` + gated prolapse-pocket PISA in LaCavity).
+ * (crossing the chamber-label seam only in the moving coaptation pocket).
  */
 function integrateMrElevationSlice(
   flow: FlowFieldParams,
@@ -290,20 +294,20 @@ function integrateMrElevationSlice(
     }
   } else {
     const coarseBound = mrPisaRMax + lvMaxStep;
-    if (d2 > coarseBound * coarseBound || hz < orig.z - lvMaxStep) return;
+    if (d2 > coarseBound * coarseBound || dz0 < -1.1 - lvMaxStep) return;
   }
 
-  const samActive = isLa && hp.valves.mitral.samBlend > 0;
-  const rPocket = samActive ? 1.1 : 0.75;
-  const rPocketSq = rPocket * rPocket;
-  const zMinPocket = samActive ? Math.min(orig.z - 1.1, hp.zAnn - 0.35) : orig.z - 1.1;
-  const pocketReach = rPocket + lvMaxStep;
+  const pocketReach = 0.75 + lvMaxStep;
   const nearPocketPisa =
     isLa &&
     hasMrOrifice &&
     hz > orig.z - lvMaxStep &&
     hz < orig.z + 1.1 + lvMaxStep &&
     dx0 * dx0 + dy0 * dy0 < pocketReach * pocketReach;
+  // The receiving cell and the displaced sample must see the same open inlet.
+  // A strong out-of-plane return must not jump over the back of a leaflet.
+  const inlet = mitralInletWeight(hp, orig, dx0, dy0, Math.max(0, dz0));
+  if (!isLa && dz0 > 0 && inlet === 0) return;
 
   let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
   let bestVx = fs.present ? fs.vx : 0;
@@ -339,12 +343,13 @@ function integrateMrElevationSlice(
   const eStep = !isLa || (nearPocketPisa && hz > orig.z) ? eStepLv : eStepLa;
   if (!isLa) {
     const tightBound = mrPisaRMax + eStep;
-    if (d2 > tightBound * tightBound || hz < orig.z - eStep) return;
+    if (d2 > tightBound * tightBound || dz0 < -1.1 - eStep) return;
   }
   const w2 = (isLa ? laW2 : lvW2) * zScale;
   const w2Bound = (isLa && !nearPocketPisa ? laW2 : lvW2) * zScale;
   const pisaRMaxSq = mrPisaRMax * mrPisaRMax;
   const pisaK = mrQ / (200 * Math.PI);
+  const nearDiskSq = 4 * pisaK / mrV;
   const tmp = MR_ELEV_TMP;
 
   for (let k = 0; k < 2; k++) {
@@ -363,27 +368,30 @@ function integrateMrElevationSlice(
       let mask: number;
       let sampleW = w;
       let isPocketPisa = false;
+      const dex = ex - orig.x;
+      const dey = ey - orig.y;
+      const dez = ez - orig.z;
+      const inPocket = hasMrOrifice && inMitralPocket(hp, dex, dey, dez);
       if (isLa) {
-        const dex = ex - orig.x;
-        const dey = ey - orig.y;
-        const inPocket =
-          hasMrOrifice && ez > zMinPocket && ez < orig.z + 1.1 && dex * dex + dey * dey < rPocketSq;
         if (ez > orig.z && !inPocket) continue;
         // Inside the prolapse pocket on the proximal PISA side (ez > orig.z), keep weight continuous
         // with the adjacent LvCavity PISA elevation shell so the hourglass never splits at the leaflet seam.
         if (inPocket && ez > orig.z) {
           isPocketPisa = true;
-          sampleW = (k === 0 ? lvW1 : lvW2) * zScale;
+          sampleW = (k === 0 ? lvW1 : lvW2) * zScale * inlet;
         }
         mask = inPocket ? FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA : FLOW_MASK_MR_JET;
+      } else if (dez <= 0) {
+        // A central jet can be parallel to A4C yet a centimetre out of the
+        // anatomical cut. Keep the full ventricular aperture to the annulus.
+        if (!inPocket) continue;
+        mask = FLOW_MASK_MR_JET;
       } else {
-        if (ez <= orig.z) continue;
-        const dex = ex - orig.x;
-        const dey = ey - orig.y;
-        const dez = ez - orig.z;
+        if (dz0 <= 0 && !inPocket) continue;
+        sampleW *= inlet;
         const de2 = dex * dex + dey * dey + dez * dez;
-        if (de2 >= pisaRMaxSq || de2 <= 0.0025) continue;
-        const vPisaCap = w * Math.min(0.85 * mrV, pisaK / de2);
+        if (de2 >= pisaRMaxSq) continue;
+        const vPisaCap = sampleW * (de2 < nearDiskSq ? mrV : pisaK / de2);
         if (vPisaCap * vPisaCap <= bestSpeedSq || vPisaCap <= 0.03 * w) continue;
         mask = FLOW_MASK_MR_PISA;
       }
@@ -400,7 +408,8 @@ function integrateMrElevationSlice(
       const wz = tmp.vz * sampleW;
       const speedSq = wx * wx + wy * wy + wz * wz;
       const dispW = isLa && !isPocketPisa ? Math.sqrt(sampleW) : sampleW;
-      const sampleDisp = tmp.dispersion * dispW;
+      // The stream in the ventricular tent is still collimated, as at a TR neck.
+      const sampleDisp = isLa ? tmp.dispersion * dispW : Math.min(0.08, tmp.dispersion) * dispW;
       const sampleMix = (tmp.mixingWidthMps ?? 0) * dispW;
       if (plumeBlend > 0 && !isPocketPisa && speedSq > 1e-6) {
         const eW = speedSq * sampleW;

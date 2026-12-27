@@ -303,7 +303,20 @@ export function sampleAorticNetwork(
   out.vz =
     (velocity * dz) / L +
     (centreVelocity('z') + expansion * rv.z + omega.x * rv.y - omega.y * rv.x) / 100;
+  // Unresolved shear increases with radius for the parabolic reverse
+  // profile. Branch mouths broaden the packet locally without changing
+  // the section flux, the absolute velocity or its Doppler sign.
   out.dispersion = 0;
+  if (reversal) {
+    const wall = Math.min(1, radial / r);
+    let ostium = 0;
+    for (const junction of n.junctions) {
+      const mouth = n.edges[aorticBranchEdgeStart(junction.branch)]![0]!;
+      const d2 = (x - mouth.p.x) ** 2 + (y - mouth.p.y) ** 2 + (z - mouth.p.z) ** 2;
+      ostium = Math.max(ostium, 1 / (1 + d2 / (mouth.radiusCm ** 2)));
+    }
+    out.dispersion = 0.035 + 0.065 * wall + 0.06 * ostium;
+  }
   out.present = 1;
   return true;
 }

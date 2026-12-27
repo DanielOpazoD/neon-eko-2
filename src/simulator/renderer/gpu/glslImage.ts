@@ -664,6 +664,11 @@ ${tintMapGlsl()}
 float greyF(int s, int l) { return floor(texelFetch(uPacked, ivec2(s, l), 0).r * 255.0 + 0.5); }
 ${colorMapGlsl()}
 
+// The blue byte holds the tissue ID and a transmission delta bank.
+int colorTissue(ivec2 cell) {
+  return int(texelFetch(uPacked, cell, 0).b * 255.0 + 0.5) % ${TISSUE_STRIDE};
+}
+
 void main() {
   int x = int(gl_FragCoord.x);
   int y = uHeightPx - 1 - int(gl_FragCoord.y);
@@ -723,6 +728,36 @@ void main() {
       vec4 d10 = texelFetch(uColor, ivec2(s0, cl1), 0);
       vec4 d01 = texelFetch(uColor, ivec2(cs1, l0), 0);
       vec4 d11 = texelFetch(uColor, ivec2(cs1, cl1), 0);
+      ivec2 nearest = ivec2(fs >= 0.5 ? cs1 : s0, fl >= 0.5 ? cl1 : l0);
+      // The CPU has the rounded display byte for grey and the original
+      // polar grey on tinted or antialiased pixels. Sample before leaflet interpolation.
+      float lum = g;
+      if (uTintMap != 0 || covQ < 31u) lum = mix(mix(v00, v10, fl), mix(v01, v11, fl), fs);
+      else lum = floor(lum + 0.5);
+      int material = colorTissue(nearest);
+      bool partial = false;
+      // Same finite axial footprint as overlayColorField. Test both sides
+      // of the leaflet; never extend a one-sided return across tissue.
+      if (material == ${Tissue.Valve}) {
+        int a = nearest.x - 1, b = nearest.x + 1;
+        float dr = rt.x / (float(s0) + fs + 0.5);
+        while (a >= 0 && nearest.x - a < 8 && colorTissue(ivec2(a, nearest.y)) == ${Tissue.Valve}) a--;
+        while (b < uSamples && b - nearest.x < 8 && colorTissue(ivec2(b, nearest.y)) == ${Tissue.Valve}) b++;
+        if (a >= 0 && b < uSamples && float(b - a - 1) * dr <= COLOR_PARTIAL_LEAFLET_CM &&
+            colorTissue(ivec2(a, nearest.y)) == ${Tissue.Blood} &&
+            colorTissue(ivec2(b, nearest.y)) == ${Tissue.Blood}) {
+          vec4 da = texelFetch(uColor, ivec2(a, nearest.y), 0);
+          vec4 db = texelFetch(uColor, ivec2(b, nearest.y), 0);
+          if (min(da.a, db.a) >= 0.5 && max(da.b, db.b) >= 0.22) {
+            float t = (float(s0 - a) + fs) / float(b - a);
+            d00 = vec4(da.rgb, min(1.0, da.a));
+            d01 = vec4(db.rgb, min(1.0, db.a));
+            fl = 0.0;
+            fs = t;
+            partial = true;
+          }
+        }
+      }
       float v00 = step(0.5, d00.a);
       float v10 = step(0.5, d10.a);
       float v01 = step(0.5, d01.a);
@@ -749,14 +784,28 @@ void main() {
         float baseline = uColorMap.z;
         float v = baseline + (scale / 3.141592653589793) * ((abs(ph.x) + abs(ph.y) > 1e-12) ? atan(ph.y, ph.x) : 0.0);
         float edgeAlpha = smoothstep(COLOR_EDGE_W_LO, COLOR_EDGE_W_HI, wSum);
-        // Pre-tint, pre-AA grayscale luminance so TWP and dark-cavity chroma stay invariant to tintMap and sector-rim coverage.
-        float lum = g;
         float tissuePrio = 1.0 - smoothstep(COLOR_TISSUE_PRIO_LO, COLOR_TISSUE_PRIO_HI, lum);
-        float effTwp = mix(tissuePrio, 1.0, breakthrough);
         float velAlphaRaw = COLOR_VEL_ALPHA_BASE + (1.0 - COLOR_VEL_ALPHA_BASE) * smoothstep(COLOR_VEL_ALPHA_LO, COLOR_VEL_ALPHA_HI, abs(v) / scale);
         float velAlpha = mix(velAlphaRaw, 1.0, smoothstep(0.18, 0.45, vari));
+        if (partial) {
+          tissuePrio = 0.85 * velAlpha * powAlpha;
+        } else if (material == ${Tissue.Blood}) {
+          float fraction =
+            (colorTissue(ivec2(s0, l0)) == ${Tissue.Blood} ? (1.0 - fl) * (1.0 - fs) : 0.0) +
+            (colorTissue(ivec2(s0, cl1)) == ${Tissue.Blood} ? fl * (1.0 - fs) : 0.0) +
+            (colorTissue(ivec2(cs1, l0)) == ${Tissue.Blood} ? (1.0 - fl) * fs : 0.0) +
+            (colorTissue(ivec2(cs1, cl1)) == ${Tissue.Blood} ? fl * fs : 0.0);
+          float support = min(1.0, fraction * 1.5) * powAlpha * velAlpha;
+          tissuePrio += (1.0 - tissuePrio) * support;
+        } else {
+          if (texelFetch(uColor, nearest, 0).a <= 1.0) breakthrough = 0.0;
+          tissuePrio = 0.0;
+        }
+        float effTwp = mix(tissuePrio, 1.0, breakthrough);
         float darkT = 1.0 - smoothstep(COLOR_DARK_LUM_LO, COLOR_DARK_LUM_HI, lum);
         float effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
+        if (uColorMap.y > 0.5 && uColorPalette == 0)
+          effBlend += (1.0 - effBlend) * 0.5 * smoothstep(0.18, 0.45, vari);
         float alpha = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;
         rgb = floor(colorMap(v, scale, vari, uColorMap.y > 0.5, baseline, uColorPalette) * (alpha * edgeCov) + rgb * (1.0 - alpha) + 0.5);
       }

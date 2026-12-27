@@ -58,14 +58,14 @@ export interface ColorPaletteParams {
 /** Default BART constants (Vivid palette). */
 export const COLOR_MAP = {
   /** Base level and range of the dominant channel (deep crimson/midnight-navy near zero -> saturated red/royal-blue). */
-  DOMINANT_BASE: 28,
-  DOMINANT_RANGE: 227,
+  DOMINANT_BASE: 50,
+  DOMINANT_RANGE: 205,
   DOMINANT_GAIN: 1.25,
   /** Green channel: pure red/blue at low speeds, brightening smoothly to luminous gold/cerulean at Nyquist. */
   GREEN_BASE_TOWARD: 6,
-  GREEN_BASE_AWAY: 16,
+  GREEN_BASE_AWAY: 22,
   GREEN_RANGE_TOWARD: 216,
-  GREEN_RANGE_AWAY: 208,
+  GREEN_RANGE_AWAY: 210,
   GREEN_KNEE: 0.60,
   GREEN_GAIN: 2.4,
   /** Level of the quiet channel. */
@@ -163,6 +163,8 @@ export const COLOR_DARK_LUM_HI = 56;
  */
 export const COLOR_TISSUE_PRIO_LO = 76;
 export const COLOR_TISSUE_PRIO_HI = 146;
+/** Maximum axial thickness of a leaflet unresolved within one Color packet. */
+export const COLOR_PARTIAL_LEAFLET_CM = 0.21;
 /**
  * Shared Color Doppler / CMM boundary-feathering and low-velocity opacity ramp constants,
  * single-sourced across CPU `overlayColorField`, CMM `paintMmodeStripColumn`, and GPU `GLSL_PRESENT_FRAG`.
@@ -213,7 +215,10 @@ export function colorMap(
   // energy. Lift only the low-speed shoulder, keeping the baseline and fast
   // aliases fixed and the laminar transfer function unchanged.
   const gBase = showVariance ? colorVarianceBlend(variance, palette) : 0;
-  const lift = palette === 'vivid' ? 0.4 * gBase * a / (a + 0.045) * Math.max(0, 1 - 2 * a) : 0;
+  const spread = Math.min(1, 3 * gBase);
+  const lift = palette === 'vivid' && showVariance
+    ? 0.65 * spread * a / (a + 0.014) * Math.max(0, 1 - 1.48 * a)
+    : 0;
   const uDom = Math.min(1, (a + lift) * M.DOMINANT_GAIN);
   const domFactor = 0.45 * uDom + 0.55 * (uDom * uDom * (3 - 2 * uDom));
   const dominant = M.DOMINANT_BASE + M.DOMINANT_RANGE * domFactor;
@@ -236,15 +241,25 @@ export function colorMap(
     out[2] = dominant;
   }
   if (gBase > 0) {
-    // Taper variance green smoothly near zero-velocity crossings (dark micro-valleys) and temper
-    // high-speed aliased peaks (|t| -> 1) so turbulent jets show rich crimson/gold/emerald/cobalt mosaic.
-    const zU = Math.min(1, a / (palette === 'vivid' ? 0.43 : 0.18));
-    const zeroTaper = zU * zU * (3 - 2 * zU);
+    // A short amplitude ramp, squared for power. Its nonzero initial slope
+    // keeps broad low-mean packets visible while preserving a dark DC null.
+    const zU = Math.min(1, a / (palette === 'vivid' ? 0.41 : 0.18));
+    const zeroTaper = palette === 'vivid' ? zU * (2 - zU) : zU * zU * (3 - 2 * zU);
     const peakKeep = Math.min(1, Math.max(0, (a - 0.58) / 0.42));
     const g = gBase * (palette === 'vivid' ? zeroTaper * zeroTaper : zeroTaper) * (1 - 0.56 * peakKeep);
     out[1] = out[1] * (1 - g) + M.VARIANCE_GREEN * g;
     out[0] = out[0] * (1 - g * M.VARIANCE_FADE);
     out[2] = out[2] * (1 - g * M.VARIANCE_FADE);
+    if (palette === 'vivid') {
+      const emerald = g * g * (1 - peakKeep);
+      // Keep the signed channel saturated in the intermediate band,
+      // before the fully decorrelated turquoise return takes over.
+      const hot = 1.6 * g * (1 - g);
+      if (t >= 0) out[0] += (255 - out[0]) * hot;
+      out[0] *= 1 - 0.66 * emerald;
+      out[1] += 16 * emerald * Math.max(0, 2 * g - 1);
+      out[2] += t >= 0 ? 74 * emerald : (255 - out[2]) * hot * (1 - g) + 24 * emerald;
+    }
   }
 }
 
@@ -258,6 +273,7 @@ export function colorMapDefinesGlsl(): string {
     `#define COLOR_DARK_CHROMA_BOOST ${glslFloat(COLOR_DARK_CHROMA_BOOST)}`,
     `#define COLOR_DARK_LUM_LO ${glslFloat(COLOR_DARK_LUM_LO)}`,
     `#define COLOR_DARK_LUM_HI ${glslFloat(COLOR_DARK_LUM_HI)}`,
+    `#define COLOR_PARTIAL_LEAFLET_CM ${glslFloat(COLOR_PARTIAL_LEAFLET_CM)}`,
     `#define COLOR_TISSUE_PRIO_LO ${glslFloat(COLOR_TISSUE_PRIO_LO)}`,
     `#define COLOR_TISSUE_PRIO_HI ${glslFloat(COLOR_TISSUE_PRIO_HI)}`,
     `#define COLOR_EDGE_W_LO ${glslFloat(COLOR_EDGE_W_LO)}`,
@@ -311,7 +327,8 @@ ${branches}
   float t = v >= 0.0 ? min(1.0, v / posSpan) : -min(1.0, -v / negSpan);
   float a = abs(t);
   float gBase = showVariance ? clamp((variance - varMin) * varGain, 0.0, 1.0) : 0.0;
-  float lift = paletteId == 0 ? 0.4 * gBase * a / (a + 0.045) * max(0.0, 1.0 - 2.0 * a) : 0.0;
+  float spread = min(1.0, 3.0 * gBase);
+  float lift = paletteId == 0 && showVariance ? 0.65 * spread * a / (a + 0.014) * max(0.0, 1.0 - 1.48 * a) : 0.0;
   float uDom = min(1.0, (a + lift) * domGain);
   float domFactor = 0.45 * uDom + 0.55 * (uDom * uDom * (3.0 - 2.0 * uDom));
   float dominant = domBase + domRange * domFactor;
@@ -325,13 +342,21 @@ ${branches}
     ? vec3(dominant, min(255.0, gBaseT + gRangeT * gCurve), min(255.0, quiet + qBoostT * hotTip))
     : vec3(min(255.0, quiet + qBoostA * hotTip), min(255.0, gBaseA + gRangeA * gCurve), dominant);
   if (gBase > 0.0) {
-    float zU = min(1.0, a / (paletteId == 0 ? 0.43 : 0.18));
-    float zeroTaper = zU * zU * (3.0 - 2.0 * zU);
+    float zU = min(1.0, a / (paletteId == 0 ? 0.41 : 0.18));
+    float zeroTaper = paletteId == 0 ? zU * (2.0 - zU) : zU * zU * (3.0 - 2.0 * zU);
     float peakKeep = clamp((a - 0.58) / 0.42, 0.0, 1.0);
     float g = gBase * (paletteId == 0 ? zeroTaper * zeroTaper : zeroTaper) * (1.0 - 0.56 * peakKeep);
     c.g = c.g * (1.0 - g) + varGreen * g;
     c.r = c.r * (1.0 - g * varFade);
     c.b = c.b * (1.0 - g * varFade);
+    if (paletteId == 0) {
+      float emerald = g * g * (1.0 - peakKeep);
+      float hot = 1.6 * g * (1.0 - g);
+      if (t >= 0.0) c.r += (255.0 - c.r) * hot;
+      c.r *= 1.0 - 0.66 * emerald;
+      c.g += 16.0 * emerald * max(0.0, 2.0 * g - 1.0);
+      c.b += t >= 0.0 ? 74.0 * emerald : (255.0 - c.b) * hot * (1.0 - g) + 24.0 * emerald;
+    }
   }
   return c;
 }

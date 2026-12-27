@@ -3,6 +3,8 @@
  * continuous LVOT -> aortic valve -> sinuses corridor while preserving a clear left atrium and 0 LAA.
  */
 export const A5C_2D_FRAMING_TILT_DEG = -3.0;
+/** A short anterior fan from canonical keeps the accelerating LVOT and proximal ascending aorta together. */
+export const A5C_COLOR_FRAMING_TILT_DEG = 1.5;
 
 import {
   clearResidualSteering,
@@ -81,6 +83,12 @@ function usePresetFrequency(s: SimStore, viewId: string, pose: ProbeControl) {
 
 function moveProbe(s: SimStore, control: ProbeControl) {
   return placeProbe(s, manipulateProbe(s.probe, clampProbe(control, s.probe)));
+}
+
+/** The dilated atrial roof can fall beyond 16 cm in the right-heart preset. */
+function deepRvColorSurvey(s: SimStore, viewId: string, rvBasalDiameterCm: number) {
+  return viewId === 'rv-focused' && rvBasalDiameterCm > 4.1 &&
+    !s.activeMeasurementId && s.settings.zoom === 1;
 }
 
 /** Keep a live PLAX preset on its reference rays as the sector turns or changes size. */
@@ -631,7 +639,17 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         teachingPointerOn: false,
         teachingArrows: [],
       };
-      const activePoseForResolve = s.presetAnim ? s.presetAnim.to : s.probe;
+      // Leave the untouched Color plane through its paired survey pose, so
+      // transitions to PW/CW still use the ordinary spectral alignment path.
+      const active = s.presetAnim?.to ?? s.probe;
+      const pair = s.a5cFramedPreset;
+      const leaveColor = s.modality === 'color' && m !== 'color' && s.mode !== 'exam' &&
+        !s.ui.reviewMode && pair?.color && isUntouchedPresetPose(pair.color, active);
+      const activePoseForResolve = leaveColor ? pair.framed : active;
+      if (leaveColor) {
+        if (s.presetAnim) out.presetAnim = { ...s.presetAnim, to: pair.framed };
+        else out.probe = pair.framed;
+      }
       const untouchedPresetViewId = (() => {
         if (s.mode === 'exam') return null;
         if (
@@ -712,11 +730,18 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       if (m === 'color' && s.modality !== 'color' && !s.colorBoxCustom && s.mode !== 'exam' && !s.ui.reviewMode) {
         const viewId = s.targetViewId ?? useHudStore.getState().hud?.view?.bestViewId ?? null;
         if (viewId) {
+          const diameter = loadCaseById(s.caseId).anatomy.rv.basalDiameterCm;
+          if (s.settings.depthCm === DEFAULT_ACQUISITION.depthCm &&
+              deepRvColorSurvey(s, viewId, diameter)) {
+            out.settings = { ...s.settings, depthCm: 18 };
+            out.presetDepthCm = 18;
+          }
           const box = colorBoxForView(
             viewId,
-            s.settings.depthCm,
+            out.settings?.depthCm ?? s.settings.depthCm,
             (s.settings.sectorDeg * Math.PI) / 180,
             plaxSurveyOffsetDeg(s.presetAnim?.to ?? s.probe),
+            diameter,
           );
           out.color = { ...s.color, ...box };
         }
@@ -726,7 +751,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       let pwAlignCursorOverride: { cursorThetaRad: number; gateDepthCm: number } | null = null;
       if (s.mode !== 'exam' && s.pwAlignPreset) {
         const pw = s.pwAlignPreset;
-        const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
+        const activePose = activePoseForResolve;
         if (
           m === 'pw' &&
           s.modality !== 'pw' &&
@@ -774,14 +799,18 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           out.pwAlignPreset = { ...pw, active: false };
         }
       }
-      // Entering CW from the untouched −4.25° analytic A5C 2D framing pose (or its aligned PW pose) steps
+      // Entering CW from the untouched analytic A5C 2D framing pose (or its aligned PW pose) steps
       // onto the outflow CW plane so the continuous-wave beam intersects the aortic / LVOT / AR jet core;
       // manual probe placement and exam mode are never touched.
       let a5cCwCursorOverride: { cursorThetaRad: number; gateDepthCm: number } | null = null;
       if (s.mode !== 'exam' && s.a5cFramedPreset) {
-        const activePose = s.presetAnim ? s.presetAnim.to : s.probe;
+        const activePose = activePoseForResolve;
         const framedViewId = s.a5cFramedPreset.viewId ?? 'a5c';
-        if (m === 'cw' && s.modality !== 'cw' && !s.a5cFramedPreset.active) {
+        if (m === 'color' && s.modality !== 'color' && !s.ui.reviewMode && pair?.color &&
+            isUntouchedPresetPose(pair.framed, out.presetAnim?.to ?? out.probe ?? activePose)) {
+          if (s.presetAnim) out.presetAnim = { ...s.presetAnim, to: pair.color };
+          else out.probe = pair.color;
+        } else if (m === 'cw' && s.modality !== 'cw' && !s.a5cFramedPreset.active) {
           const untouchedFromA5c =
             isUntouchedPresetPose(s.a5cFramedPreset.framed, activePose) ||
             Boolean(
@@ -1162,6 +1191,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         s.settings.depthCm,
         (s.settings.sectorDeg * Math.PI) / 180,
         plaxSurveyOffsetDeg(s.presetAnim?.to ?? s.probe),
+        loadCaseById(s.caseId).anatomy.rv.basalDiameterCm,
       );
       return constrainAcquisition({
         ...s,
@@ -1396,7 +1426,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         // went back to practice by then
         if (token !== currentPresetToken() || s.mode === 'exam') return s;
         if (viewId !== s.presetFrequency?.viewId) s = { ...s, ...restorePresetFrequency(s) };
-        const overview = viewId === 'a4c' && s.modality === '2d' && !s.activeMeasurementId &&
+        const anatomy = loadCaseById(s.caseId).anatomy;
+        const overview = viewId === 'a4c' && (s.modality === '2d' || s.modality === 'color') && !s.activeMeasurementId &&
           (s.settings.sectorDeg === DEFAULT_ACQUISITION.sectorDeg || s.settings.sectorDeg === 100) &&
           s.settings.zoom === 1;
         // Widening alone can still clip the RV free wall in A4C, while A3C frames the right-edge RV wall
@@ -1415,7 +1446,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           (s.settings.sectorDeg === DEFAULT_ACQUISITION.sectorDeg || s.settings.sectorDeg === 100);
         if (plaxOverview) to = framePlaxOutflow(canonical, s.settings.sectorDeg);
         const baseTo = to;
-        const frameA5cFor2d =
+        const pairA5c =
           viewId === 'a5c' &&
           !opts?.aorticOutflow &&
           s.modality !== 'cw';
@@ -1443,19 +1474,23 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           (viewId === 'a5c' || viewId === 'psax-av') &&
           s.modality === 'pw' &&
           Boolean(pwAligned);
-        const framedA5cPose = frameA5cFor2d
+        const framedA5cPose = pairA5c
           ? nudgedControl(canonical, A5C_2D_FRAMING_TILT_DEG, 0)
           : baseTo;
+        const colorA5cPose = pairA5c && s.anatomy === 'analytic'
+          ? nudgedControl(canonical, A5C_COLOR_FRAMING_TILT_DEG, 0)
+          : undefined;
         if (usePwAligned && pwAligned) to = pwAligned.control;
-        else if (frameA5cFor2d) to = framedA5cPose;
+        else if (pairA5c) to = s.modality === 'color' ? colorA5cPose ?? canonical : framedA5cPose;
         else if (useA5cCwAligned && cwOutflow) to = cwOutflow.control;
         else if (useTrCwAligned && trCw) to = trCw.control;
         else if (useMitralCwAligned && trCw?.mitralCw) to = trCw.mitralCw.control;
         const a5cFramedPreset =
-          frameA5cFor2d || frameA3cFor2d || (viewId === 'a3c' && useA5cCwAligned)
+          pairA5c || frameA3cFor2d || (viewId === 'a3c' && useA5cCwAligned)
             ? {
                 ...(viewId === 'a3c' ? { viewId: 'a3c' as const, active: useA5cCwAligned } : {}),
                 framed: framedA5cPose,
+                ...(colorA5cPose ? { color: colorA5cPose } : {}),
                 outflow: cwOutflow?.control ?? canonical,
                 ...(cwOutflow?.cursorThetaRad !== undefined && cwOutflow?.gateDepthCm !== undefined
                   ? { cursorThetaRad: cwOutflow.cursorThetaRad, gateDepthCm: cwOutflow.gateDepthCm }
@@ -1487,8 +1522,10 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 active: usePwAligned,
               }
             : null;
-        const hasEffusion = loadCaseById(s.caseId).anatomy.pericardium.effusionCm >= 1.0;
+        const hasEffusion = anatomy.pericardium.effusionCm >= 1.0;
         const effusionPlax = viewId === 'plax' && hasEffusion;
+        const deepSurvey = overview || effusionPlax ||
+          (s.modality === 'color' && deepRvColorSurvey(s, viewId, anatomy.rv.basalDiameterCm));
         // Leaving a significant-effusion PLAX whose 18 cm depth was preset-set resets programmatic
         // jumps (e.g. autoMeasureOrchestrator -> psax-av/psax-pm) back to the target view's range,
         // while preserving manual learner depths (presetDepthCm === null) and non-effusion retries.
@@ -1500,7 +1537,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           leavingEffusionPlax;
         // Leave room for the atrial roofs as they fill, including the dilated heart, and for the
         // descending aorta behind a significant posterior pericardial effusion in PLAX.
-        let depthCm = (overview || effusionPlax) && presetDepth
+        let depthCm = deepSurvey && presetDepth
           ? 18
           : leavingEffusionPlax
             ? (() => {
@@ -1508,8 +1545,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 return Math.max(lo, Math.min(hi, DEFAULT_ACQUISITION.depthCm));
               })()
             : s.settings.depthCm;
-        // A pressed preset replaces such a depth with its own: the default (18 for the A4C overview
-        // and significant-effusion PLAX) brought into the view's recommended range. After the overview's 18 cm the PSAX presets opened too deep (range 12-16), and the
+        // A pressed preset replaces such a depth with its own: the default (18 for deep surveys)
+        // brought into the view's recommended range. After the overview's 18 cm the PSAX presets opened too deep (range 12-16), and the
         // subcostal 4C opened too shallow at 16 (18-24): the tutor flagged a depth its own button set, 2-4 points off the
         // score (depth component 0.50-0.75; the landmarks the same at the range's edge in the 10 cases). Each view starts
         // from the default rather than from the depth the last preset left, or the PSAX apex's 14 cm carried into the
@@ -1517,7 +1554,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         // every case). The auto-measure jumps leave `byLearner` unset, so they keep the depth their retries raised.
         if (opts?.byLearner && presetDepth) {
           const [lo, hi] = getViewTarget(viewId).recommendedDepthRangeCm;
-          depthCm = Math.max(lo, Math.min(hi, overview || effusionPlax ? 18 : DEFAULT_ACQUISITION.depthCm));
+          depthCm = Math.max(lo, Math.min(hi, deepSurvey ? 18 : DEFAULT_ACQUISITION.depthCm));
         }
         const settings = overview || depthCm !== s.settings.depthCm ? {
           ...s.settings,
@@ -1531,6 +1568,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           settings.depthCm,
           (settings.sectorDeg * Math.PI) / 180,
           plaxSurveyOffsetDeg(to),
+          anatomy.rv.basalDiameterCm,
         );
         const sectorRad = (settings.sectorDeg * Math.PI) / 180;
         const halfSector = Math.max(0, sectorRad / 2 - 0.04);

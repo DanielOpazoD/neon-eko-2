@@ -310,7 +310,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       ctx.prepareFrozenColor(frame);
       if (frame.colorVel && frame.colorVar) overlayColorField(rgba, lut, frame.colorVel, frame.colorVar,
         resolveFrozenColorSettings(frame.acquisition.color, ctx.input.color), frame.colorPower ?? undefined,
-        ctx.input.settings.tintMap, frame.display);
+        ctx.input.settings.tintMap, frame.display, frame.colorTissue);
     }
     return { kind: req.kind, rgba };
   }

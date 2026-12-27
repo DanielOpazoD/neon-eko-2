@@ -234,12 +234,15 @@ test('frozen colour, the live Invert swaps red and blue as on a scanner in cine 
       }
       return { red, blue };
     };
-    const frozen = { ...live, frozen: true, cineOffset: 0 };
+    // Choose the recorded E wave by phase. The last acquisition depends on
+    // box width and packet time and may still be in isovolumic relaxation.
+    const filling = internals(core).cine.findNearestPhaseOffset(0.65);
+    assert.ok(filling && Math.abs(filling.phase - 0.65) < 0.05);
+    const frozen = { ...live, frozen: true, cineOffset: filling.offset };
     core.setInput(frozen);
     const acquired = counts(core.step(0.08)!);
     core.setInput({ ...frozen, color: { ...frozen.color, invert: true } });
     const inverted = counts(core.step(0.08)!);
-    // measured 6605/3394 red/blue acquired (after removing spurious RA SVC red blob), 3394/6605 inverted
     assert.ok(acquired.red > 1.5 * acquired.blue, JSON.stringify(acquired));
     assert.ok(inverted.blue > 1.5 * inverted.red, JSON.stringify(inverted));
     assert.ok(Math.abs(inverted.blue - acquired.red) < 0.1 * acquired.red, `${JSON.stringify(acquired)} → ${JSON.stringify(inverted)}`);
