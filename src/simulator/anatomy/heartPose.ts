@@ -47,6 +47,7 @@ import {
   TV_BUMP_N,
   TV_BUMP_PHI0,
   TV_BUMP_STEP_RAD,
+  SKIRT_THICK_FLOOR_CM,
   type SkirtDesc,
   TV_SYSTOLIC_SHORTENING,
   tvShortening,
@@ -458,6 +459,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     : Math.min(1, Math.max(0, ((m.aorticClosureOpening ?? 0) - 0.15) / 0.2));
   const arImpingement = arBase + arLeafletFlutter(arBase, open, state.phase, state.rrS);
   const ringContraction = state.material?.ringContraction ?? state.contraction;
+  const mr = m.referenceBeat?.regurgitation;
   const mitral = buildMitralValve(
     A.mvCenter.x,
     A.mvCenter.y,
@@ -476,6 +478,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     Boolean(m.atrialVolumeReference),
     arImpingement,
     Boolean(m.calibratingChambers),
+    mr && mr.mrVtiCm > 0 ? mr.mrVolumeMl / mr.mrVtiCm : 0,
   );
   {
     // inflow below the annulus: from the outline where it lies farthest outside the cavity profile, straight to just
@@ -622,8 +625,15 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
           [0.0, 0.85, 1.0, [-0.3, -0.38, -0.46]],
           [-1.98, 1.18, 1.0, [-0.22, -0.26, -0.3]],
         ];
-    // Closed, every leaflet reaches the centre, where the three meet: a shallow dome (3 mm normal, deepening
-    // smoothly with pronounced RV/annular dilation in PH into classic 8–9 mm apical functional TR tenting).
+    // The systolic dome deepens as the annulus dilates. A quantified TR leaves
+    // an opening even at maximal closure. The beat has constant EROA = RVol/VTI.
+    // Offset the profile by the rounded free edge so the *blood* radius, not
+    // the tissue midline, carries that area. Chordal insertions follow the tips.
+    const tr = m.referenceBeat?.regurgitation;
+    const registered = m.atrialVolumeReference || m.calibratingChambers;
+    const residual = !registered && tr && tr.trVtiCm > 0 && tr.trVolumeMl > 0
+      ? Math.sqrt(tr.trVolumeMl / (Math.PI * tr.trVtiCm)) + tv.thickness * 0.5 + SKIRT_THICK_FLOOR_CM
+      : 0;
     const phTent = m.atrialVolumeReference ? 0 : Math.min(0.54, Math.max(0, A.tvR - 1.78) * 1.35);
     const tvTentCm = TV_TENTING_CM + phTent;
     const closedProf = new Float64Array(8);
@@ -634,7 +644,9 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
         ? [0.46, 0.84, 1]
         : TV_CLOSED_DEPTH;
     for (let i = 0; i < 3; i++) {
-      closedProf[2 + i * 2] = tvRNow * (1 - (m.atrialVolumeReference || m.calibratingChambers ? 0.97 : 1) * TV_CLOSED_REACH[i]!);
+      // Preserve the registered CT radius down to the binary64 rounding order.
+      const reach = (registered ? 0.97 : 1) * TV_CLOSED_REACH[i]!;
+      closedProf[2 + i * 2] = tvRNow * (1 - reach) + residual * reach;
       closedProf[3 + i * 2] = tvTentCm * tvClosedCurve[i]!;
     }
     const blendProfiles = (open: Float64Array): Float64Array =>

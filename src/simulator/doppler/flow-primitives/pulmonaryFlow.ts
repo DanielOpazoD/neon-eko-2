@@ -5,7 +5,6 @@ import {
   RVOT_RADIAL_A,
   RVOT_RADIAL_M,
   rvotContractionScale,
-  rvOutflowScale,
 } from '@/simulator/anatomy/classify/rightVentricle';
 import { rvRadialState } from '@/simulator/anatomy/rv';
 import { Structure } from '@/simulator/anatomy/tissue';
@@ -24,18 +23,23 @@ import {
 } from './jetProfiles';
 
 /**
- * Blunted-parabolic pulmonary profile. As ejection accelerates the core flattens and the
- * wall layer thins. Conserve the radial integral: the disk average of 1 − r^n is n/(n+2),
- * so b·n/(n+2) = 2.8/4.8. This redistributes the pulse without changing its volume.
+ * Pulsatile profile with a unit disk average. In s = (rho / R)², a descending
+ * smoothstep has integral (lo + hi) / 2. The low-flow core and wall layers
+ * have areas .42 and .93. Their weights preserve a 4/3 centreline. As bulk
+ * velocity rises a flatter systolic plug replaces the core, also with unit
+ * integral. Both vanish at the lumen wall.
  */
 export function pulmonaryVelocityProfile(relativeRadius: number, blunting = 1): number {
   if (!(relativeRadius < 1)) return 0;
   const r = Math.max(0, relativeRadius);
-  const b = Math.max(0.61, Math.min(1, blunting));
-  const n = 5.6 / (4.8 * b - 2.8);
-  return (4 / 3) * b * (1 - Math.pow(r, n));
+  const s = r * r;
+  const shell = (1 - (4 / 3) * 0.42) / (0.93 - 0.42);
+  const core = (4 / 3 - shell) * (1 - smoothstep(0.35, 0.49, s)) +
+    shell * (1 - smoothstep(0.86, 1, s));
+  const plug = (33 / 32) * (1 - s ** 32);
+  return plug + Math.max(0, Math.min(1, blunting)) * (core - plug);
 }
-const RVOT_INLET_FADE_CM = 1.2;
+const RVOT_INLET_FADE_CM = 2.2;
 
 /**
  * Accumulator for smooth junction-blended evaluation across the 6-segment RVOT → PA tree
@@ -48,6 +52,7 @@ const ACC = {
   vzSum: 0,
   dispMax: 0,
   blunting: 1,
+  branchWeight: 1,
 };
 
 function accumulateSegment(
@@ -60,15 +65,14 @@ function accumulateSegment(
   bx: number,
   by: number,
   bz: number,
-  rLumA: number,
-  rLumB: number,
   rEffA: number,
-  rEffB: number,
+  rLumB: number,
   flowMlps: number,
   baseDisp: number,
   dilatedDisp: number,
-  allowInletFade: boolean,
+  segment: 'inlet' | 'outlet' | 'root' | 'trunk' | 'branch',
   outlet?: { x: number; y: number; z: number },
+  rLumA = rEffA,
 ): void {
   const dx = bx - ax;
   const dy = by - ay;
@@ -91,7 +95,7 @@ function accumulateSegment(
   let rLum = rLumA;
   let rEff = rEffA;
 
-  if (allowInletFade && t < 0) {
+  if (segment === 'inlet' && t < 0) {
     if (t <= -RVOT_INLET_FADE_CM) return;
     const up = -t;
     axialFade = smoothstep(-RVOT_INLET_FADE_CM, 0, t);
@@ -101,7 +105,7 @@ function accumulateSegment(
     rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
     const widen = 1 + 0.25 * up;
     rLum = rLumA * widen;
-    rEff = rEffA * widen;
+    rEff = rLum;
   } else {
     const rMax = Math.max(rLumA, rLumB);
     if (t < -rMax * 1.15 || t > L + rMax * 1.15) return;
@@ -112,29 +116,43 @@ function accumulateSegment(
     const qz = pz - uz * tc;
     rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
     rLum = rLumA + (rLumB - rLumA) * u;
-    rEff = rEffA + (rEffB - rEffA) * u;
+    rEff = rLum;
+    if (segment === 'root') {
+      // The vena contracta persists farther into dilated sinuses. Expand
+      // smoothly from the orifice to the full trunk, inside the wall.
+      const expansion = smoothstep(0.1, 0.3, rLumB - rEffA);
+      const fraction = smoothstep(0.06 + 0.14 * expansion, 0.64 + 0.3 * expansion, u);
+      rEff = Math.min(rLum, rEffA + (rLumB - rEffA) * fraction);
+    }
   }
 
   const dNorm = rho / Math.max(0.15, rLum);
-  if (dNorm >= 1.08) return;
+  if (dNorm >= 1) return;
 
-  const rNorm = Math.min(1, dNorm / 1.04);
+  const rNorm = rho / rEff;
   const prof = pulmonaryVelocityProfile(rNorm, ACC.blunting) * axialFade;
-  if (prof <= 1e-4) return;
+  if (prof <= 0) return;
 
   const areaCm2 = Math.PI * rEff * rEff;
   const speed = (flowMlps / areaCm2 / 100) * prof;
-  if (speed <= 0.005) return;
 
-  // Smooth cubic clearance weight blends direction and speed seamlessly across RVOT bends and the PA bifurcation
-  const clearance = 1.08 - dNorm;
-  const w = clearance * clearance * clearance;
+  // Reduce the weight of rounded end caps at joins. The overlapping
+  // branch caps must not dilute the trunk upstream of the bifurcation.
+  const clearance = 1 - dNorm;
+  const cap = outlet ? 1 : 1 - smoothstep(0, 0.6 * rLum, Math.max(-t, t - L));
+  const w = ACC.branchWeight * clearance * clearance * clearance * cap;
+  if (w <= 0) return;
+  if (segment === 'trunk') {
+    // Confine the turn to the last fifth of a radius. A longer overlap
+    // loses axial flux from the distal trunk, especially in dilated PAs.
+    ACC.branchWeight = 1 - smoothstep(0, 0.2 * rLum, L - t) * (1 - smoothstep(0.99, 1, dNorm));
+  }
   ACC.wSum += w;
-  // The last infundibular segment bends into the valve. Evolve its tangent over
-  // one diameter instead of running straight into the edge of the root segment.
-  // Keep speed and the actual beam projection, including its transverse null.
   if (outlet) {
-    const turn = smoothstep(-1.5 * rLumA, L, t);
+    // Ejection is directed at the pulmonary valve across the broad
+    // infundibulum. Retain the moving tract's bend, aligning fully at
+    // the annulus. This rotation is independent of the insonation beam.
+    const turn = segment === 'inlet' ? 0.875 : 0.875 + 0.125 * smoothstep(0, L, t);
     ux += turn * (outlet.x - ux);
     uy += turn * (outlet.y - uy);
     uz += turn * (outlet.z - uz);
@@ -168,7 +186,7 @@ export function samplePulmonarySystolicFlow(
 ): void {
   if (p.enabled['rvot'] === false) return;
   const qpv = sampleTable(tables.pulmonaryFlowMlps, phase);
-  if (qpv <= 1) return;
+  if (qpv <= 0) return;
 
   const A = heartAnchors(p.heart);
   const pvZ = hp.pvZ;
@@ -178,28 +196,26 @@ export function samplePulmonarySystolicFlow(
   const cM = rvotContractionScale(sEff, RVOT_INWARD_M);
   const kA = rvotContractionScale(sEff, RVOT_RADIAL_A);
   const kM = rvotContractionScale(sEff, RVOT_RADIAL_M);
-  const k = rvOutflowScale(s);
   const baseDisp = p.turbulence['rvot'] ?? 0.04;
   // Mild systolic swirling dispersion in dilated pulmonary trunks (e.g. pulmonary hypertension)
-  const dilatedDisp = 0.08 * smoothstep(1.25, 1.65, A.paR);
+  const dilatedDisp = 0.12 * smoothstep(1.25, 1.65, A.paR);
 
-  // Area-proportional flow split at the PA bifurcation (~53% RPA / ~47% LPA in adult anatomy)
+  // Area-proportional flow split at the PA bifurcation.
   const rpaA = A.rpaR * A.rpaR;
   const lpaA = A.lpaR * A.lpaR;
   const rpaShare = rpaA / Math.max(1e-6, rpaA + lpaA);
 
   ACC.wSum = 0;
+  ACC.branchWeight = 1;
   ACC.vxSum = 0;
   ACC.vySum = 0;
   ACC.vzSum = 0;
   ACC.dispMax = 0;
-  // Use a common degree of blunting throughout the tree so area-proportional
-  // splitting at the bifurcation is unchanged. This bounded transition around
-  // a trunk bulk speed of 0.70 m/s preserves a rising PW peak even at high
-  // output. Its calibration is independent of the Color scale.
-  const bulk = qpv / (100 * Math.PI * A.paR * A.paR);
-  const rise = (bulk / 0.70) ** 8;
-  ACC.blunting = 1 - 0.39 * rise / (1 + rise);
+  // Flow accelerates across the RVOT / leaflet orifice. The orifice
+  // is bounded by the infundibulum even in a dilated pulmonary trunk.
+  const dilation = smoothstep(0.06, 0.3, A.paR - A.rvotR);
+  const root = Math.min(A.rvotR, 0.5 * (A.pvR + A.rvotR));
+  ACC.blunting = 0;
 
   // 1. Proximal RVOT infundibulum (rvotA → rvotM, contracting homogeneously with anterior RV wall & moving with pvZ)
   accumulateSegment(
@@ -214,12 +230,11 @@ export function samplePulmonarySystolicFlow(
     A.rvotM.z + pvZ,
     A.rvotRa * kA,
     A.rvotRm * kM,
-    A.rvotRa,
-    A.rvotRm,
     qpv,
     baseDisp,
     0,
-    true,
+    'inlet',
+    A.paDir,
   );
 
   // 2. Distal RVOT to pulmonary valve plane (rvotM → rvotB, moving with pvZ)
@@ -234,13 +249,11 @@ export function samplePulmonarySystolicFlow(
     A.rvotB.y,
     A.rvotB.z + pvZ,
     A.rvotRm * kM,
-    A.rvotR * k,
-    A.rvotRm,
-    A.paRootR,
+    root,
     qpv,
     baseDisp,
     0,
-    false,
+    'outlet',
     A.paDir,
   );
 
@@ -255,15 +268,20 @@ export function samplePulmonarySystolicFlow(
     A.paStj.x,
     A.paStj.y,
     A.paStj.z + pvZ,
-    A.paRootR,
-    A.paR,
-    A.paRootR,
+    root,
     A.paR,
     qpv,
     baseDisp,
-    dilatedDisp,
-    false,
+    dilatedDisp + 0.15 * dilation,
+    'root',
+    undefined,
+    A.paRootR,
   );
+
+  // The developed flow in the trunk and both branches flattens with
+  // rising velocity. All three share the same area-normalised profile.
+  const bulk = qpv / (100 * Math.PI * A.paR * A.paR);
+  ACC.blunting = 1 - smoothstep(0.49, 0.77, bulk);
 
   // 4. Main pulmonary artery trunk (paStj + pvZ → fixed bifurcation paEnd)
   accumulateSegment(
@@ -278,12 +296,10 @@ export function samplePulmonarySystolicFlow(
     A.paEnd.z,
     A.paR,
     A.paR,
-    A.paR,
-    A.paR,
     qpv,
     baseDisp,
     dilatedDisp,
-    false,
+    'trunk',
   );
 
   // 5. Right pulmonary artery (paEnd → rpaEnd, passing beneath the aortic arch)
@@ -299,12 +315,10 @@ export function samplePulmonarySystolicFlow(
     A.rpaEnd.z,
     A.rpaR,
     A.rpaR,
-    A.rpaR,
-    A.rpaR,
     qpv * rpaShare,
     baseDisp,
     dilatedDisp * 0.6,
-    false,
+    'branch',
   );
 
   // 6. Left pulmonary artery (paEnd → lpaEnd)
@@ -320,12 +334,10 @@ export function samplePulmonarySystolicFlow(
     A.lpaEnd.z,
     A.lpaR,
     A.lpaR,
-    A.lpaR,
-    A.lpaR,
     qpv * (1 - rpaShare),
     baseDisp,
     dilatedDisp * 0.6,
-    false,
+    'branch',
   );
 
   if (ACC.wSum > 0) {

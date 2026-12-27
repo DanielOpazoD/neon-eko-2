@@ -19,9 +19,13 @@ export interface BeatTables extends ReturnType<typeof lvMaterialStroke> {
   lvVolumeMl: Float32Array; // V(φ)
   /** Restriction of cusp mobility from the calibrated effective area. */
   aorticStenosis?: number;
+  /** Thickened leaflet shoulders must separate before the first filling packet. */
+  mitralStenosis?: number;
   aorticFlowMlps: Float32Array; // Q_ao(φ) ≥ 0 during ejection
   /** Q_pv(φ) ≥ 0: right ventricular ejection, with the case's pulmonary acceleration time (decision 105). */
   pulmonaryFlowMlps: Float32Array;
+  /** Relative area opening of the pulmonary valve, with its own response to wave reflection. */
+  pvAreaFraction: Float32Array;
   /** Acceleration time (s) of the right ventricular ejection. */
   pulmonaryAccelerationS: number;
   mitralFlowMlps: Float32Array; // Q_mv(φ) ≥ 0 during filling
@@ -310,6 +314,18 @@ function inflowOpening(
   const openS = side === 'tricuspid' ? tm.tricuspidOpenS : tm.mitralOpenS;
   // closing runs on a clock TRICUSPID_LAG_S late: before it reaches zero the valve is still in the previous beat's end
   const tc = t - (side === 'tricuspid' ? TRICUSPID_LAG_S : 0);
+  // Take up the thickness of the apposed rheumatic tips before forward
+  // filling and settle back into coaptation as the A wave ends. This is
+  // leaflet excursion only, with no added diastolic flow.
+  const restriction = tables.mitralStenosis ?? 0;
+  if (restriction > 0 && side === 'mitral' && !registration && tm.hasAWave) {
+    const separate = smoothstep(openS - 0.012, openS + 0.002, t);
+    // Use the inflow excursion exponent for the terminal 6.8 ms so that
+    // the domed tips return continuously, even across the RR boundary.
+    const close = Math.min(tables.rrS, tm.aEndS + 0.006);
+    const settle = Math.min(1, Math.pow(Math.max(0, close - t) / 0.0068, 0.6));
+    flow = Math.max(flow, restriction * 0.30 * separate * settle);
+  }
   const afterE = t >= openS + tm.eAccelS;
   let floor = 0;
   if (tm.hasAWave) {
@@ -349,12 +365,15 @@ function inflowOpening(
 function cuspOpening(tables: BeatTables, t: number, relativeFlow: number): number {
   const tm = tables.timings;
   const edge = Math.min(t - tm.ejectionStartS, tm.ejectionEndS - t);
-  if (relativeFlow <= 0) return 0;
-  const q = Math.min(1, relativeFlow);
-  const mobile = smoothstep(0, 0.018, edge) * (0.94 + 0.06 * q);
+  const q = Math.max(0, Math.min(1, relativeFlow));
+  const mobile = q > 0 ? smoothstep(0, 0.018, edge) * (0.94 + 0.06 * q) : 0;
   // Rigid cusps deploy gradually against the rising transvalvular gradient.
   const restriction = tables.aorticStenosis ?? 0;
-  return mobile * (1 - restriction) + restriction * Math.sqrt(q);
+  // The calcified free margins have finite overlap. Allow their pressure
+  // driven separation and recoil to straddle the start and end of flow.
+  // Peak excursion and the ejection integral are unchanged.
+  const takeUp = 0.58 * smoothstep(-0.014, 0.001, edge);
+  return mobile * (1 - restriction) + restriction * Math.max(takeUp, Math.sqrt(q));
 }
 
 /**
@@ -391,7 +410,7 @@ export function cycleStateAt(
   const qao = sampleTable(tables.aorticFlowMlps, p);
   const mrVelocity = sampleTable(tables.mrVelocityMps, p);
   const mrFlow = sampleTable(tables.mrFlowMlps, p);
-  const { mitral: qmvMax, tricuspid: qtvMax, aortic: qaoMax, pulmonary: qpvMax } = peaks;
+  const { mitral: qmvMax, tricuspid: qtvMax, aortic: qaoMax } = peaks;
   const t = p * tables.rrS;
   const tm = tables.timings;
   let atrial = 0;
@@ -401,7 +420,7 @@ export function cycleStateAt(
   const mvOpen = inflowOpening(tables, p, qmvMax);
   const avOpen = cuspOpening(tables, t, qao / qaoMax);
   const tvOpen = inflowOpening(tables, p, qtvMax, tables.tricuspidFlowMlps, 'tricuspid');
-  const pvOpen = Math.min(1, Math.pow(sampleTable(tables.pulmonaryFlowMlps, p) / qpvMax, 0.5));
+  const pvOpen = Math.sqrt(sampleTable(tables.pvAreaFraction, p));
   // Central finite difference over ±4 ms (half a ~120 Hz acoustic dwell), normalized against 14 s⁻¹ full-stroke snap speed
   const snapDt = 0.004;
   const dPhase = snapDt / Math.max(0.25, tables.rrS);
@@ -418,8 +437,8 @@ export function cycleStateAt(
     inflowOpening(tables, pMinus, qtvMax, tables.tricuspidFlowMlps, 'tricuspid'),
   );
   const pvSnap = normSnap(
-    Math.min(1, Math.pow(Math.max(0, sampleTable(tables.pulmonaryFlowMlps, pPlus)) / qpvMax, 0.5)),
-    Math.min(1, Math.pow(Math.max(0, sampleTable(tables.pulmonaryFlowMlps, pMinus)) / qpvMax, 0.5)),
+    Math.sqrt(sampleTable(tables.pvAreaFraction, pPlus)),
+    Math.sqrt(sampleTable(tables.pvAreaFraction, pMinus)),
   );
   return {
     phase: p,

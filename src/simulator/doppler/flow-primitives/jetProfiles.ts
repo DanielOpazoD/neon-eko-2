@@ -72,6 +72,7 @@ const SHEAR_GROWTH = 0.25;
 export const FAST_JET_SHEAR = { orifice: 0.11, growth: 0.085 } as const;
 /** Stenotic AV inflow shear: sharp vena contracta at calcified tips, feathering organically downstream into the LV. */
 const MS_INFLOW_SHEAR = { orifice: 0.14, growth: 0.23 } as const;
+const ANNULAR_SPEED_FRACTION = 0.76;
 export const SLOW_SHEAR = { orifice: SHEAR_ORIFICE_CM, growth: SHEAR_GROWTH } as const;
 export type Shear = { orifice: number; growth: number };
 
@@ -305,6 +306,40 @@ export function inflowJet(
     if (d >= FUNNEL_FADE_TO_CM) return;
     const q = inflowFlow(tables, phase, 0, waveCmps, table, maxFadePhase);
     if (q <= 1) return;
+    const vOrifice = q / areaCm2 / 100;
+    // A restricted mitral inlet draws from a hemisphere centred on the
+    // annulus. Resolve the finite receiving disk near the plane itself:
+    // turn axially and match the downstream profile without a point sink.
+    const msWeight = isStenoticAv ? smoothstep(2.2, 1.3, areaCm2) : 0;
+    if (msWeight > 0) {
+      const radial = smoothstep(0, re, up);
+      // Q matches both the annular disk at reduced speed and the hemisphere
+      // one effective radius upstream (area 2πre²). Interpolate area, so
+      // axial speed rises continuously as the stream contracts.
+      const areaRatio = 1 / ANNULAR_SPEED_FRACTION + (2 - 1 / ANNULAR_SPEED_FRACTION) * (up / re) ** 2;
+      const peak = vOrifice / areaRatio;
+      const hemi = Math.min(peak, q / (200 * Math.PI * d * d)) *
+        fadeOut(d, 1.45, FUNNEL_FADE_TO_CM) * convergenceWeight(rho, up, r, 0.15, 0.45);
+      const disk = peak * jetProfile(rho, re * Math.sqrt(areaRatio), up, MS_INFLOW_SHEAR);
+      const speed = msWeight * (disk + radial * (hemi - disk));
+      const normal = up + r * fadeOut(up, re, r);
+      if (speed > 0.01) {
+        const gain = speed / Math.hypot(rho * radial, normal);
+        out.vx -= dx * radial * gain;
+        out.vy -= dy * radial * gain;
+        out.vz += normal * gain;
+        // The unresolved acceleration across a 3.2 mm receive volume
+        // broadens the lag even for laminar flow. Use |dv/du| from Q/A(u)
+        // near the disk, leaving the outer PISA hemisphere coherent.
+        // This keeps moving blood detectable through a full phase wrap.
+        const gradient = speed * 2 * (2 - 1 / ANNULAR_SPEED_FRACTION) * up / (areaRatio * re * re);
+        const width = Math.min(0.32, re) * gradient * fadeOut(up, 0.55 * re, 1.4 * re);
+        out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, width);
+        out.dispersion = Math.max(out.dispersion, Math.min(turbulence, 0.08));
+        out.present = 1;
+      }
+      if (msWeight === 1) return;
+    }
     const rFunnel = re * 0.96 * (1 + 0.36 * up);
     const rNorm = Math.min(1.5, rho / Math.max(0.25, rFunnel));
     const radialCore = 1 / (1 + 0.48 * rNorm * rNorm);
@@ -314,32 +349,17 @@ export function inflowJet(
     const dEff = openMitral
       ? Math.hypot(0.52 * rho, 0.79 * re + 0.56 * up)
       : Math.hypot(0.72 * rho, 0.79 * re + up);
-    const vOrifice = q / areaCm2 / 100;
     const baseMag =
       vOrifice *
-      Math.min(0.76, (0.48 * re * re) / (dEff * dEff)) *
+      Math.min(ANNULAR_SPEED_FRACTION, (0.48 * re * re) / (dEff * dEff)) *
       radialCore *
       fadeOut(d, FUNNEL_FADE_FROM_CM, FUNNEL_FADE_TO_CM) *
       convergenceWeight(rho, up + 0.24, r * 0.98, 0.18, 0.52);
-    // Stenotic mitral inflow (e.g. rheumatic mitral stenosis, MVA < 2.2 cm²): laminar 3D hemispheric
-    // proximal flow convergence (LA-side PISA aliasing dome) accelerating into the restricted tips.
-    let mag = baseMag;
-    const msWeight = isStenoticAv ? smoothstep(2.2, 1.3, areaCm2) : 0;
-    if (msWeight > 0) {
-      const dPisa = Math.hypot(rho, up + 0.14);
-      const vHemi = Math.min(vOrifice * 0.84, q / (2 * Math.PI * dPisa * dPisa * 100));
-      const pisaMag =
-        msWeight *
-        vHemi *
-        fadeOut(d, 1.45, FUNNEL_FADE_TO_CM) *
-        convergenceWeight(rho, up + 0.18, r * 0.98, 0.15, 0.45);
-      if (pisaMag > mag) mag = pisaMag;
-    }
+    const mag = baseMag * (1 - msWeight);
     if (mag <= 0.01) return;
-    const radialGain = msWeight > 0 ? 0.65 + 0.25 * msWeight : 0.65;
-    const sx = -dx * radialGain,
-      sy = -dy * radialGain,
-      sz = r * (1 - 0.45 * msWeight) + up;
+    const sx = -dx * 0.65,
+      sy = -dy * 0.65,
+      sz = r + up;
     const n = Math.hypot(sx, sy, sz);
     out.vx += (sx / n) * mag;
     out.vy += (sy / n) * mag;
@@ -355,7 +375,8 @@ export function inflowJet(
   // limits entrainment; the distal flame contracts beyond the Vp stations.
   const tipU = isStenoticAv ? smoothstep(5.75, 7.1, zr) : 0;
   const downstream = Math.min(2.5, Math.max(0, zr - INFLOW_CORE_CM));
-  const baseRHalf = re + 0.16 * downstream;
+  const annulusAccel = ANNULAR_SPEED_FRACTION + (1 - ANNULAR_SPEED_FRACTION) * smoothstep(0, 0.65, zr);
+  const baseRHalf = (isStenoticAv ? re / Math.sqrt(annulusAccel) : re) + 0.16 * downstream;
   // Limit the roll-up to the free shear layer, preserving the propagating
   // inner column even when the interrogating ray is slightly eccentric.
   const rim = smoothstep(0.55, 0.95, rho / baseRHalf);
@@ -396,7 +417,6 @@ export function inflowJet(
     : mitral
       ? 1 / (1 + distalTaper * rNorm2 * (rNorm2 * (1 - rim) + rim * (1 + 0.6 * smoothstep(2, 5, zr))))
       : 1 / (1 + distalTaper * rNorm2 * rNorm2);
-  const annulusAccel = 0.76 + 0.24 * smoothstep(0, 0.65, zr);
   out.vz +=
     (q / areaCm2 / 100) * annulusAccel * radialCore * jetProfile(rho, rHalf, shearS, jetShear) * axial(zr);
   // Subtle transmitral/tricuspid vortex-ring roll-up during E deceleration stays well inside the laminar

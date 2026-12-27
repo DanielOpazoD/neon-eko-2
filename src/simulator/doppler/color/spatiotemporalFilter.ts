@@ -82,10 +82,11 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Keep a common amount of phasor averaging even where the lag becomes
- * incoherent. At the clinical setting, 6.1–28.5% instead of 1.35–33.3%. */
+/** Preserve the short-range lag fluctuations of coherent packets at routine
+ * smoothing. The full bilateral kernel is still available at maximum smoothing. */
 export function colorSpatialMix(smoothing: number, laminarFactor: number): number {
-  const weight = 0.5 * ST_SHARED_GATE_FRACTION + (1 - ST_SHARED_GATE_FRACTION) * laminarFactor;
+  const weight = 0.5 * ST_SHARED_GATE_FRACTION +
+    (1 - ST_SHARED_GATE_FRACTION) * laminarFactor * (0.35 + 0.65 * smoothstep(0, 0.7, smoothing));
   return smoothing * (ST_SPATIAL_TURB_MIX + (ST_SPATIAL_LAMINAR_MIX - ST_SPATIAL_TURB_MIX) * weight);
 }
 
@@ -108,8 +109,10 @@ export interface TemporalStepInput {
   vCurr: number;
   /** Current normalized spectral variance [0..1] (ignored when !hasCurr). */
   varCurr: number;
-  /** Current gated signal power [0..1] (ignored when !hasCurr). */
+  /** Current gated signal power [0..1], including subthreshold echoes. */
   powCurr: number;
+  /** Fraction of this packet's incident energy passed by the wall filter. */
+  passband?: number;
   /** Whether valid previous frame history exists under matching scale/baseline/inversion. */
   hasPrev: boolean;
   /** Previous aliased velocity in m/s. */
@@ -196,14 +199,21 @@ export function adaptiveTemporalStep(inp: TemporalStepInput, out: TemporalStepOu
       sm *
         (ST_LAMINAR_PERSIST_BOOST * laminarCue * (1 - pBase) -
           (1 - ST_TURB_PERSIST_SCALE) * dynamicCue * pBase);
-    const pEff = Math.max(0, Math.min(0.92, pRegime * attackScale));
+    // A new narrow spectrum after a broadband jet or a collapse in echo
+    // power invalidates the previous ensemble, even at the same wrapped phase.
+    const release = Math.max(
+      smoothstep(0.18, 0.42, inp.varPrev - inp.varCurr),
+      smoothstep(0.28, 0.62, inp.powPrev - inp.powCurr),
+    );
+    const hold = 1 - Math.min(1, sm * 4) * release;
+    const pEff = Math.max(0, Math.min(0.92, pRegime * attackScale)) * hold;
 
     const re = (1 - pEff) * inp.powCurr * c1 + pEff * inp.powPrev * c0;
     const im = (1 - pEff) * inp.powCurr * s1 + pEff * inp.powPrev * s0;
     const angle = Math.abs(re) + Math.abs(im) > 1e-12 ? Math.atan2(im, re) : a1;
 
     // Slightly stronger variance damping in steady laminar flow suppresses 1-frame green blips
-    const pVar = Math.max(0, Math.min(0.92, pEff + 0.12 * sm * laminarCue));
+    const pVar = Math.max(0, Math.min(0.92, pEff + 0.12 * sm * laminarCue * hold));
 
     out.valid = true;
     out.vel = aliasVelocity(baseline + (scale * angle) / Math.PI, scale, baseline);
@@ -220,7 +230,12 @@ export function adaptiveTemporalStep(inp: TemporalStepInput, out: TemporalStepOu
       pBase * (1 + sm * ST_LAMINAR_PERSIST_BOOST * (1 - pBase)),
       (ST_DROPOUT_DECAY_BASE + ST_DROPOUT_DECAY_PERSIST * pBase) * (0.75 + 0.25 * sm),
     );
-    const decayedPow = inp.powPrev * decay;
+    // Retire a broadband plume when the wall filter now rejects the packet.
+    // Preserve hysteresis on a coherent tone during an isolated power fade.
+    // Use the same passband transition as colorPacketStrength2d.
+    const expired = smoothstep(0.15, 0.42, inp.varPrev);
+    const stopband = 1 - smoothstep(0.12, 0.28, inp.passband ?? 0);
+    const decayedPow = inp.powPrev * decay * (1 - expired * stopband);
     const hystFloor = inp.colorThreshold * ST_HYSTERESIS_RATIO;
     if (decayedPow >= hystFloor) {
       out.valid = true;
@@ -533,7 +548,12 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
 
       const powSmooth = bGeomW > 1e-6 ? bPow / bGeomW : powC;
       const powMix = sm * (0.25 + 0.45 * laminarFactor);
-      const powOut = clamp01(powC + (powSmooth - powC) * powMix);
+      // A partially occupied resolution cell cannot return a full-power
+      // ensemble. Use the same-class support before renormalizing the PSF.
+      // Limit only display power, keeping temporal history unchanged.
+      const support = smoothstep(5, 12, nGeomW);
+      const powOut = Math.min(isClutter ? 1 : 0.22 + 0.78 * support * support,
+        clamp01(powC + (powSmooth - powC) * powMix));
 
       p.dstVel[idx] = aliasVelocity(baseline + invPiScale * outAngle, scale, baseline);
       p.dstVar[idx] = varOut;

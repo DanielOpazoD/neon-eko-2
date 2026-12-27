@@ -85,10 +85,12 @@ function moveProbe(s: SimStore, control: ProbeControl) {
   return placeProbe(s, manipulateProbe(s.probe, clampProbe(control, s.probe)));
 }
 
-/** The dilated atrial roof can fall beyond 16 cm in the right-heart preset. */
-function deepRvColorSurvey(s: SimStore, viewId: string, rvBasalDiameterCm: number) {
-  return viewId === 'rv-focused' && rvBasalDiameterCm > 4.1 &&
-    !s.activeMeasurementId && s.settings.zoom === 1;
+/** Include the dilated RA roof or the distal outflow and posterior SAM jet in the survey. */
+function deepColorSurvey(s: SimStore, viewId: string, anatomy: ReturnType<typeof loadCaseById>['anatomy']) {
+  const dilatedRV = viewId === 'rv-focused' && anatomy.rv.basalDiameterCm > 4.1;
+  const sam = (viewId === 'a3c' || viewId === 'a5c') && anatomy.mitral.samSeverity > 0 &&
+    !s.colorBoxCustom && s.mode !== 'exam' && !s.ui.reviewMode;
+  return (dilatedRV || sam) && !s.activeMeasurementId && s.settings.zoom === 1;
 }
 
 /** Keep a live PLAX preset on its reference rays as the sector turns or changes size. */
@@ -741,9 +743,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       if (m === 'color' && s.modality !== 'color' && !s.colorBoxCustom && s.mode !== 'exam' && !s.ui.reviewMode) {
         const viewId = s.targetViewId ?? useHudStore.getState().hud?.view?.bestViewId ?? null;
         if (viewId) {
-          const diameter = loadCaseById(s.caseId).anatomy.rv.basalDiameterCm;
+          const anatomy = loadCaseById(s.caseId).anatomy;
           if (s.settings.depthCm === DEFAULT_ACQUISITION.depthCm &&
-              deepRvColorSurvey(s, viewId, diameter)) {
+              deepColorSurvey(s, viewId, anatomy)) {
             out.settings = { ...s.settings, depthCm: 18 };
             out.presetDepthCm = 18;
           }
@@ -752,7 +754,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             out.settings?.depthCm ?? s.settings.depthCm,
             (s.settings.sectorDeg * Math.PI) / 180,
             plaxSurveyOffsetDeg(s.presetAnim?.to ?? s.probe),
-            diameter,
+            anatomy.rv.basalDiameterCm,
           );
           out.color = { ...s.color, ...box };
         }
@@ -1536,7 +1538,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const hasEffusion = anatomy.pericardium.effusionCm >= 1.0;
         const effusionPlax = viewId === 'plax' && hasEffusion;
         const deepSurvey = overview || effusionPlax ||
-          (s.modality === 'color' && deepRvColorSurvey(s, viewId, anatomy.rv.basalDiameterCm));
+          (s.modality === 'color' && deepColorSurvey(s, viewId, anatomy));
         // Leaving a significant-effusion PLAX whose 18 cm depth was preset-set resets programmatic
         // jumps (e.g. autoMeasureOrchestrator -> psax-av/psax-pm) back to the target view's range,
         // while preserving manual learner depths (presetDepthCm === null) and non-effusion retries.

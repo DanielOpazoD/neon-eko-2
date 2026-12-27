@@ -28,7 +28,7 @@ import { measureFlowPeaks, type FlowPeaks } from '@/simulator/cardiac-cycle/flow
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CaseDefinition } from '@/cases/schema';
-import { smoothstep } from '@/core/vec3';
+import { normalize, smoothstep } from '@/core/vec3';
 import { lvotRadiusAt } from '@/simulator/anatomy/aorticValve';
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import { classifyHeart } from '@/simulator/anatomy/classify';
@@ -219,6 +219,13 @@ export function buildFlowParams(
       if (v > 0.1) mrEroCm2 = Math.max(mrEroCm2, tables.mrFlowMlps[i]! / (100 * v));
     }
   }
+  // In a patent, mobile root the emerging streamline turns slightly ahead
+  // of the collar. Keep the annular centre and azimuth fixed. The correction
+  // is <0.4°. A stenotic neck, regurgitant opening or SAM conduit fixes
+  // the streamline to the anatomical axis instead.
+  const lvotObstruction = caseLvotObstruction(c, tables);
+  const patent = !lvotObstruction && c.hemodynamics.avEffectiveAreaCm2 >= 2 && arEroCm2 === 0;
+  const lead = patent ? 0.02 * Math.hypot(A.avBend.x, A.avBend.y, A.avBend.z) : 0;
   return {
     atrialBloodAt,
     flowPeaks: measureFlowPeaks(tables),
@@ -235,7 +242,7 @@ export function buildFlowParams(
     rapMmHg: c.hemodynamics.rapMmHg,
     turbulence,
     enabled,
-    avAxis: A.avAxis,
+    avAxis: lead ? normalize({ ...A.avAxis, z: A.avAxis.z + lead }) : A.avAxis,
     avBend: A.avBend,
     avCenter: A.avCenter,
     mvCenter: A.mvCenter,
@@ -250,7 +257,7 @@ export function buildFlowParams(
     arEroCm2,
     arMomentumRadiusCm: jetMomentumRadius(AR_NECK_SCALE * Math.sqrt(arEroCm2 / Math.PI)),
     trEroCm2: c.hemodynamics.regurgitation.tr?.eroaCm2 ?? null,
-    lvotObstruction: caseLvotObstruction(c, tables),
+    lvotObstruction,
     pulmonaryVeins: {
       laCenter: A.laCenter,
       laR: A.laR,
@@ -417,11 +424,11 @@ export function sampleTrFlow(
   if (dzj >= 0 && dzj < maxReach && allowTrJet) {
     // The proximal high-speed core sets the CW axis. Broaden and bend the
     // plume further toward the IAS (+x) only past this core.
-    const spread = dilated * smoothstep(1.4, 2.35, dzj);
+    const spread = dilated * smoothstep(0.95, 2.65, dzj);
     const septalBend = isTraceTr ? 0 : trEro >= 0.2 ? 0.065 + 0.04 * spread : 0.035;
     const bendProgress = smoothstep(0.35, 2.4, dzj);
     const centerX = ox + septalBend * bendProgress * Math.max(0, dzj - 0.35);
-    const lateral = 1 + 0.85 * spread;
+    const lateral = 1 + 0.93 * spread;
     const anterior = 1 + 0.25 * dilated * smoothstep(1.4, 2.8, dzj);
     const rhoJet = Math.hypot((x - centerX) / lateral, dy / anterior);
     const expandAlong = isTraceTr ? dzj : Math.max(0, dzj - 0.35);
@@ -436,7 +443,11 @@ export function sampleTrFlow(
     let rHalf = 0.84 * Rj * distalPinch;
     if (shearRamp > 0) {
       phi = rhoJet > 1e-5 ? Math.atan2(dy / anterior, (x - centerX) / lateral) : 0;
-      rHalf *= 1 + 0.16 * shearRamp * jetRadiusEddy(dzj, phase, phi);
+      // Shorter helical rolls on the flanks of the developed, flattened
+      // jet. Both modes have zero circumferential mean and repeat each beat.
+      const roll = 0.08 * Math.sin(8.4 * dzj - 6 * Math.PI * phase + 3 * phi)
+        + 0.045 * Math.cos(13.6 * dzj - 10 * Math.PI * phase - 5 * phi);
+      rHalf *= 1 + shearRamp * (0.16 * jetRadiusEddy(dzj, phase, phi) + spread * roll);
     }
     if (rhoJet < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
       const rhoNorm = rhoJet / Math.max(0.08, rHalf);
@@ -447,7 +458,7 @@ export function sampleTrFlow(
       const centreSpeed = vmax * centreDecay * fadeOut(dzj, fadeStart, maxReach);
       // Parabolic rounded distal plume taper (eliminates flat horizontal cutoff on deep RA TR jets)
       const rPar = Math.min(1, rhoNorm);
-      const alongEff = isTraceTr ? dzj : dzj + 0.5 * shearRamp * rPar * rPar;
+      const alongEff = isTraceTr ? dzj : dzj + (0.5 + 0.18 * dilated) * shearRamp * rPar * rPar;
       const decay = centreDecay * fadeOut(alongEff, fadeStart, maxReach);
       const vBase = vmax * prof * decay;
       if (vBase > 1e-4) {
@@ -456,11 +467,7 @@ export function sampleTrFlow(
           const offCore = smoothstep(0.05, 0.35, rhoNorm);
           const shearLayer = smoothstep(0.92, 0.55, prof);
           if (shearLayer > 0) {
-            const baseEddy = jetVelocityEddy(dzj, phase, phi, rhoNorm);
-            // Extra high-wavenumber azimuthal-radial micro-eddy on TR breaks axial Nyquist zebra stripes
-            // while keeping zero azimuthal mean and preserving AR/MR CW spectral envelopes untouched.
-            const microEddy = Math.sin(6.7 * dzj + 4 * Math.PI * phase - 5 * phi + 5.1 * rhoNorm + 0.4);
-            const eddyV = 0.78 * baseEddy + 0.22 * microEddy;
+            const eddyV = jetVelocityEddy(dzj, phase, phi, rhoNorm);
             const mod =
               1 + 0.2 * shearRamp * offCore * shearLayer * (0.3 + 0.7 * Math.min(1, rhoNorm)) * eddyV;
             v = Math.min(centreSpeed, vBase * mod);
@@ -476,7 +483,7 @@ export function sampleTrFlow(
         const rawDisp =
           baseTurb +
           (isTraceTr ? 0.08 : 0.24 * neckBlend) *
-            Math.min(1, rhoJet / Math.max(0.08, Rj));
+            Math.min(1, rhoJet / Math.max(0.08, Rj)) * smoothstep(0, 0.25, prof);
         // Keep the ventricular-side leaflet tenting pocket (RvCavity) laminar inside the vena contracta
         // before post-orifice turbulent mixing erupts in the RA receiving chamber.
         const disp = structure === Structure.RvCavity ? Math.min(rawDisp, 0.08) : rawDisp;
@@ -599,12 +606,9 @@ export function sampleFlow(
     zrMv > -FUNNEL_FADE_TO_CM &&
     zrMv < hp.lengthNow - 0.2
   ) {
-    // Rheumatic mitral stenosis ("hockey-stick" anterior leaflet doming) directs the narrowed
-    // candle-flame orifice jet slightly anteriorly into the A4C long-axis plane while LA PISA stays on-annulus.
-    const msDomeShiftY =
-      p.mvAreaCm2 < 2.2
-        ? 0.38 * smoothstep(2.2, 1.3, p.mvAreaCm2) * smoothstep(-0.6, 0.3, zrMv)
-        : 0;
+    // Centre atrial convergence and the receiving jet on the same anteriorly
+    // displaced opening under the rheumatic dome, including across the annulus.
+    const msDomeShiftY = p.mvAreaCm2 < 2.2 ? 0.38 * smoothstep(2.2, 1.3, p.mvAreaCm2) : 0;
     inflowJet(
       tables,
       tables.mitralFlowMlps,

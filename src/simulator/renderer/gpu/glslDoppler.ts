@@ -5,6 +5,7 @@ import {
   COLOR_POWER_REF_DEPTH_CM,
   COLOR_POWER_REF_FREQ_MHZ,
   COLOR_THRESHOLD,
+  COLOR_POWER_TIE,
   DOPPLER_SHADOW_TRANSMISSION,
 } from '@/simulator/doppler/color/colorDoppler';
 import {
@@ -77,6 +78,7 @@ export function dopplerDefinesGlsl(): string {
     `#define COLOR_POWER_REF_DEPTH_CM ${glslFloat(COLOR_POWER_REF_DEPTH_CM)}`,
     `#define COLOR_POWER_REF_FREQ_MHZ ${glslFloat(COLOR_POWER_REF_FREQ_MHZ)}`,
     `#define COLOR_THRESHOLD ${glslFloat(COLOR_THRESHOLD)}`,
+    `#define COLOR_POWER_TIE ${glslFloat(COLOR_POWER_TIE)}`,
     `#define COLOR_PACKET ${COLOR_PACKET}`,
     `#define COLOR_GATE_ANGLE_RAD ${glslFloat(COLOR_GATE_ANGLE_RAD)}`,
     `#define COLOR_GATE_RANGE_CM ${glslFloat(COLOR_GATE_RANGE_CM)}`,
@@ -670,6 +672,7 @@ void main() {
   float power = 0.0;
   float vEstimate = 0.0;
   float variance = 0.0;
+  float passband = 0.0;
 
   // Physical depth- and steering-aware fundamental Color Doppler autocorrelation PSF on a fixed
   // deterministic 3x5 stencil with line-of-sight blocking across intervening tissue/invalid cells
@@ -717,6 +720,15 @@ void main() {
       wSum += wt;
     }
   }
+  // Same local look in decorrelated blood as kasaiEstimate.
+  if (!isClutter && sumR0 > 0.0) {
+    float local = wSum * 0.15 * (1.0 - smoothstep(0.2, 0.65, length(vec2(sumR1r, sumR1i)) / sumR0));
+    sumR0 += local * center.r;
+    sumInputPower += local * abs(center.a);
+    sumR1r += local * center.g;
+    sumR1i += local * center.b;
+    wSum += local;
+  }
   if (wSum > 0.0) {
     float R0 = sumR0 / wSum;
     if (R0 > 0.0) {
@@ -727,9 +739,10 @@ void main() {
       float clutterPass = isClutter ? colorClutterPass(retained, uTrendShare) : 1.0;
       float rawPow = max(0.0, R0 - NOISE_POWER) * clutterPass;
       float coherence = min(1.0, length(vec2(R1r, R1i)) / R0);
-      float passband = isClutter ? 0.0 : retained;
+      passband = isClutter ? 0.0 : retained;
       power = colorPacketStrength2d(rawPow, coherence, uGainLin, passband, COLOR_THRESHOLD);
       variance = colorNormalizedSpread(coherence, rawPow);
+      if (abs(power - COLOR_THRESHOLD) <= COLOR_POWER_TIE) power = COLOR_THRESHOLD;
       hasCurr = power >= COLOR_THRESHOLD;
     }
   }
@@ -766,13 +779,16 @@ void main() {
         ST_LAMINAR_PERSIST_BOOST * laminarCue * (1.0 - pBase) -
         (1.0 - ST_TURB_PERSIST_SCALE) * dynamicCue * pBase
       );
-      float pEff = clamp(pRegime * attackScale, 0.0, 0.92);
+      float release = max(smoothstep(0.18, 0.42, prev.b - variance),
+                          smoothstep(0.28, 0.62, prev.a - power));
+      float hold = 1.0 - min(1.0, sm * 4.0) * release;
+      float pEff = clamp(pRegime * attackScale, 0.0, 0.92) * hold;
 
       vec2 blended = (1.0 - pEff) * power * ph1 + pEff * prev.rg;
       float bLen = length(blended);
       phOut = bLen > 1e-6 ? blended / bLen : ph1;
 
-      float pVar = clamp(pEff + 0.12 * sm * laminarCue, 0.0, 0.92);
+      float pVar = clamp(pEff + 0.12 * sm * laminarCue * hold, 0.0, 0.92);
       varOut = variance * (1.0 - pVar) + prev.b * pVar;
       powOut = power * (1.0 - pEff) + prev.a * pEff;
     }
@@ -788,7 +804,9 @@ void main() {
       pBase * (1.0 + sm * ST_LAMINAR_PERSIST_BOOST * (1.0 - pBase)),
       (ST_DROPOUT_DECAY_BASE + ST_DROPOUT_DECAY_PERSIST * pBase) * (0.75 + 0.25 * sm)
     );
-    float decayedPow = prev.a * decay;
+    float expired = smoothstep(0.15, 0.42, prev.b);
+    float stopband = 1.0 - smoothstep(0.12, 0.28, passband);
+    float decayedPow = prev.a * decay * (1.0 - expired * stopband);
     if (decayedPow >= COLOR_THRESHOLD * ST_HYSTERESIS_RATIO) {
       float prevMag = max(1e-6, length(prev.rg));
       vec2 ph0 = prev.rg / prevMag;
@@ -844,7 +862,8 @@ float colorPowerConf(float p) {
 
 // src/simulator/doppler/color/spatiotemporalFilter.ts: colorSpatialMix
 float colorSpatialMix(float smoothing, float laminarFactor) {
-  float weight = 0.5 * ST_SHARED_GATE_FRACTION + (1.0 - ST_SHARED_GATE_FRACTION) * laminarFactor;
+  float weight = 0.5 * ST_SHARED_GATE_FRACTION +
+    (1.0 - ST_SHARED_GATE_FRACTION) * laminarFactor * (0.35 + 0.65 * smoothstep(0.0, 0.7, smoothing));
   return smoothing * (ST_SPATIAL_TURB_MIX + (ST_SPATIAL_LAMINAR_MIX - ST_SPATIAL_TURB_MIX) * weight);
 }
 
@@ -1023,7 +1042,9 @@ void main() {
 
   float powSmooth = bGeomW > 1e-6 ? (bPow / bGeomW) : c.a;
   float powMix = sm * (0.25 + 0.45 * laminarFactor);
-  float powOut = clamp(mix(c.a, powSmooth, powMix), 0.0, 1.0);
+  float support = smoothstep(5.0, 12.0, nGeomW);
+  float powOut = min(isClutter ? 1.0 : 0.22 + 0.78 * support * support,
+    clamp(mix(c.a, powSmooth, powMix), 0.0, 1.0));
 
   outDisplay = vec4(outPh, varOut, encodeDisplayAlpha(powOut, isClutter));
 }

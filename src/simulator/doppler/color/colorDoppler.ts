@@ -1,3 +1,4 @@
+import { smoothstep } from '@/core/vec3';
 import {
   ATTEN_NP_PER_DB,
   ELEVATION_FOCUS_CM,
@@ -14,6 +15,7 @@ import type { PolarFrame } from '@/simulator/renderer/types';
 import { LUT_EDGE_COV_MAX, type ScanLut } from '@/simulator/renderer/scanConvert';
 import {
   COLOR_BLEND,
+  COLOR_CONVERGENCE_LEAFLET_CM,
   COLOR_DARK_CHROMA_BOOST,
   COLOR_DARK_LUM_HI,
   COLOR_DARK_LUM_LO,
@@ -26,6 +28,7 @@ import {
   COLOR_VEL_ALPHA_BASE,
   COLOR_VEL_ALPHA_HI,
   COLOR_VEL_ALPHA_LO,
+  COLOR_WRAP_EPS_RAD,
   colorMap,
   type ColorPaletteId,
 } from '@/simulator/renderer/postprocess/colorMap';
@@ -132,7 +135,7 @@ export const DEFAULT_COLOR: ColorSettings = {
 
 /**
  * Anatomically fitted default Color Doppler ROI bounds per canonical TTE view at standard depth (`depthCm <= 16`).
- * Derived from the polar footprint of each view's target chambers/valves/great vessels, capped at 15.2 cm depth so
+ * Derived from the polar footprint of each view's target chambers/valves/great vessels, capped at 15.5 cm depth so
  * 2.5 MHz Color PRF sustains the default 0.68 m/s Nyquist limit; `colorBoxForView` extends `boxRMaxCm` smoothly
  * when `depthCm > 16` for dilated hearts.
  */
@@ -143,9 +146,9 @@ export const VIEW_COLOR_BOX_PRESETS: Readonly<Record<string, ColorBoxBounds>> = 
   'psax-pm': { boxRMinCm: 2.2, boxRMaxCm: 9.6, boxThetaMinRad: -0.5, boxThetaMaxRad: 0.34 },
   'psax-apex': { boxRMinCm: 3.2, boxRMaxCm: 8.4, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.34 },
   a4c: { boxRMinCm: 2.6, boxRMaxCm: 14.8, boxThetaMinRad: -0.52, boxThetaMaxRad: 0.38 },
-  a5c: { boxRMinCm: 3.5, boxRMaxCm: 15.2, boxThetaMinRad: -0.3, boxThetaMaxRad: 0.46 },
+  a5c: { boxRMinCm: 3.5, boxRMaxCm: 15.5, boxThetaMinRad: -0.3, boxThetaMaxRad: 0.46 },
   a2c: { boxRMinCm: 3.5, boxRMaxCm: 14.6, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.38 },
-  a3c: { boxRMinCm: 3.5, boxRMaxCm: 14.4, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.4 },
+  a3c: { boxRMinCm: 3.5, boxRMaxCm: 15.5, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.4 },
   'rv-focused': { boxRMinCm: 4.2, boxRMaxCm: 15.2, boxThetaMinRad: -0.45, boxThetaMaxRad: 0.18 },
   'subcostal-4c': { boxRMinCm: 5.0, boxRMaxCm: 14.4, boxThetaMinRad: -0.46, boxThetaMaxRad: 0.52 },
   'subcostal-ivc': { boxRMinCm: 5.6, boxRMaxCm: 13.0, boxThetaMinRad: -0.62, boxThetaMaxRad: 0.4 },
@@ -321,6 +324,8 @@ export interface ColorVelocitySample {
 
 /** Display threshold of the colour power (after gain). */
 export const COLOR_THRESHOLD = 0.25;
+/** Eight float32 ULPs at full receiver scale. Snap only threshold ties before the binary D2 write. */
+export const COLOR_POWER_TIE = COLOR_PACKET * 2 ** -23;
 
 export function allocColorField(n: number): ColorField {
   return {
@@ -549,6 +554,7 @@ export function computeColorField(
           );
           vEstimate = kv;
           variance = kasai.variance[g]!;
+          if (Math.abs(power - COLOR_THRESHOLD) <= COLOR_POWER_TIE) power = COLOR_THRESHOLD;
           hasCurr = power >= COLOR_THRESHOLD;
         }
       }
@@ -564,6 +570,7 @@ export function computeColorField(
       tIn.vCurr = hasCurr ? aliasVelocity(vEstimate, s.scaleMps, s.baselineShiftMps) : 0;
       tIn.varCurr = variance;
       tIn.powCurr = power;
+      tIn.passband = kasai?.passband[g] ?? 0;
       tIn.hasPrev = hasPrev;
       tIn.vPrev = hasPrev ? pv : 0;
       tIn.varPrev = hasPrev ? (histVar![idx] ?? 0) : 0;
@@ -751,9 +758,9 @@ export function overlayColorField(
       btAcc += w11 * breakthroughAt(i0 + dl + ds);
       wSum += w11;
     }
-    // A thin leaflet can share an axial sample volume with moving blood.
-    // Require two independently detected flanks with a broad return. Never
-    // cross a wall, calcium, shadow gap, or a second layer of tissue.
+    // A leaflet can share an axial sample volume with moving blood.
+    // At a restricted inlet two coherent, fast flanks can still be laminar.
+    // Never cross a wall, calcium, shadow gap, or a second layer of tissue.
     let partial = false;
     if (leaflet && tissue) {
       const s = near % S;
@@ -762,25 +769,36 @@ export function overlayColorField(
       const first = near - s, end = first + S;
       while (a >= first && tissue[a] === Tissue.Valve && near - a < 8) a--;
       while (b < end && tissue[b] === Tissue.Valve && b - near < 8) b++;
-      if (a >= first && b < end && (b - a - 1) * dr <= COLOR_PARTIAL_LEAFLET_CM &&
+      if (a >= first && b < end &&
           tissue[a] === Tissue.Blood && tissue[b] === Tissue.Blood &&
-          Number.isFinite(vel[a]) && Number.isFinite(vel[b]) &&
-          Math.max(variance[a]!, variance[b]!) >= 0.22) {
-        const t = (s0 + fs - (a - first)) / (b - a);
-        const pa = (sgn * vel[a]! - baseline) * kPhi;
-        const pb = (sgn * vel[b]! - baseline) * kPhi;
-        re = (1 - t) * Math.cos(pa) + t * Math.cos(pb);
-        im = (1 - t) * Math.sin(pa) + t * Math.sin(pb);
-        varAcc = (1 - t) * variance[a]! + t * variance[b]!;
-        powAcc = (1 - t) * powAlphaAt(a) + t * powAlphaAt(b);
-        btAcc = 0;
-        wSum = 1;
-        partial = true;
+          Number.isFinite(vel[a]) && Number.isFinite(vel[b])) {
+        const span = (b - a - 1) * dr;
+        const broad = span <= COLOR_PARTIAL_LEAFLET_CM && Math.max(variance[a]!, variance[b]!) >= 0.22;
+        const coherent = span <= COLOR_CONVERGENCE_LEAFLET_CM &&
+          Math.max(Math.cos(vel[a]! * kPhi), Math.cos(vel[b]! * kPhi)) < 0 &&
+          Math.cos((vel[a]! - vel[b]!) * kPhi) > 0.5;
+        if (broad || coherent) {
+          const t = (s0 + fs - (a - first)) / (b - a);
+          const pa = (sgn * vel[a]! - baseline) * kPhi;
+          const pb = (sgn * vel[b]! - baseline) * kPhi;
+          re = (1 - t) * Math.cos(pa) + t * Math.cos(pb);
+          im = (1 - t) * Math.sin(pa) + t * Math.sin(pb);
+          varAcc = (1 - t) * variance[a]! + t * variance[b]!;
+          powAcc = (1 - t) * powAlphaAt(a) + t * powAlphaAt(b);
+          btAcc = 0;
+          wSum = 1;
+          partial = true;
+        }
       }
     }
     if (wSum <= COLOR_EDGE_W_LO) continue;
 
-    const v = baseline + invPiScale * Math.atan2(im, re);
+    // Match aliasVelocity's half-open interval when two wrapped gates
+    // interpolate to ±π, independent of the last bit of the imaginary lag.
+    // A uniform return close to Nyquist still has a resolved sign.
+    const wrap = re < 0 && -re < (1 - COLOR_WRAP_EPS_RAD) * wSum &&
+      Math.abs(im) <= -re * COLOR_WRAP_EPS_RAD;
+    const v = wrap ? baseline - scale : baseline + invPiScale * Math.atan2(im, re);
     const vari = varAcc / wSum;
     const powAlpha = powAcc / wSum;
     const breakthrough = btAcc / wSum;
@@ -825,7 +843,10 @@ export function overlayColorField(
     const velAlphaRaw = COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
     const turbU = Math.min(1, Math.max(0, (vari - 0.18) / 0.27));
     const turbKeep = turbU * turbU * (3 - 2 * turbU);
-    const velAlpha = velAlphaRaw + (1 - velAlphaRaw) * turbKeep;
+    // Protect wrapped zeroes only where power and angular coverage
+    // support the broadband return. Preserve the velocity ramp in shear.
+    const occupied = tissue ? wSum * powAlpha : 1;
+    const velAlpha = velAlphaRaw + (1 - velAlphaRaw) * turbKeep * occupied;
     if (tissue) {
       // Registered blood fraction is independent of color validity. A bright
       // specular echo can cross the lumen, a dark wall is still a wall.
@@ -857,9 +878,16 @@ export function overlayColorField(
     // Keep the power/edge gates authoritative, including at the wall.
     let effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
     if (tissue && c.showVariance && (c.palette ?? COLOR_PALETTE_DEFAULT) === 'vivid') {
-      effBlend += (1 - effBlend) * 0.5 * turbKeep;
+      effBlend += (1 - effBlend) * 0.5 * turbKeep * occupied;
     }
-    const alpha = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;
+    let alpha = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;
+    if (tissue && tissue[near] === Tissue.Blood) {
+      // A specular PSF halo is bright even on the blood side of a cusp.
+      // Preserve chroma only at independently detected blood returns.
+      const halo = smoothstep(COLOR_TISSUE_PRIO_HI, 185, lum);
+      alpha += (1 - alpha) * 0.9 * halo * smoothstep(0.06, 0.56, alpha);
+      alpha *= wSum;
+    }
     // Premultiplied AA composition over black: edgeCov * (alpha * C + (1 - alpha) * B) = (alpha * edgeCov) * C + (1 - alpha) * (edgeCov * B)
     const colorBlend = alpha * edgeCov;
     const inv = 1 - alpha;

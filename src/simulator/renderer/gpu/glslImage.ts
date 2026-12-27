@@ -743,12 +743,18 @@ void main() {
         float dr = rt.x / (float(s0) + fs + 0.5);
         while (a >= 0 && nearest.x - a < 8 && colorTissue(ivec2(a, nearest.y)) == ${Tissue.Valve}) a--;
         while (b < uSamples && b - nearest.x < 8 && colorTissue(ivec2(b, nearest.y)) == ${Tissue.Valve}) b++;
-        if (a >= 0 && b < uSamples && float(b - a - 1) * dr <= COLOR_PARTIAL_LEAFLET_CM &&
+        if (a >= 0 && b < uSamples &&
             colorTissue(ivec2(a, nearest.y)) == ${Tissue.Blood} &&
             colorTissue(ivec2(b, nearest.y)) == ${Tissue.Blood}) {
           vec4 da = texelFetch(uColor, ivec2(a, nearest.y), 0);
           vec4 db = texelFetch(uColor, ivec2(b, nearest.y), 0);
-          if (min(da.a, db.a) >= 0.5 && max(da.b, db.b) >= 0.22) {
+          float span = float(b - a - 1) * dr;
+          bool broad = span <= COLOR_PARTIAL_LEAFLET_CM && max(da.b, db.b) >= 0.22;
+          float dcAngle = -3.141592653589793 * uColorMap.z / max(1e-3, uColorMap.x);
+          vec2 dc = vec2(cos(dcAngle), sin(dcAngle));
+          bool coherentFlow = span <= COLOR_CONVERGENCE_LEAFLET_CM &&
+            max(dot(da.rg, dc), dot(db.rg, dc)) < 0.0 && dot(da.rg, db.rg) > 0.5;
+          if (min(da.a, db.a) >= 0.5 && (broad || coherentFlow)) {
             float t = (float(s0 - a) + fs) / float(b - a);
             d00 = vec4(da.rgb, min(1.0, da.a));
             d01 = vec4(db.rgb, min(1.0, db.a));
@@ -782,11 +788,16 @@ void main() {
         float breakthrough = (bt00 * w00 + bt10 * w10 + bt01 * w01 + bt11 * w11) / wSum;
         float scale = max(1e-3, uColorMap.x);
         float baseline = uColorMap.z;
-        float v = baseline + (scale / 3.141592653589793) * ((abs(ph.x) + abs(ph.y) > 1e-12) ? atan(ph.y, ph.x) : 0.0);
+        bool wrap = ph.x < 0.0 && -ph.x < (1.0 - COLOR_WRAP_EPS_RAD) * wSum
+                 && abs(ph.y) <= -ph.x * COLOR_WRAP_EPS_RAD;
+        float v = wrap ? baseline - scale
+                       : baseline + (scale / 3.141592653589793) * ((abs(ph.x) + abs(ph.y) > 1e-12) ? atan(ph.y, ph.x) : 0.0);
         float edgeAlpha = smoothstep(COLOR_EDGE_W_LO, COLOR_EDGE_W_HI, wSum);
         float tissuePrio = 1.0 - smoothstep(COLOR_TISSUE_PRIO_LO, COLOR_TISSUE_PRIO_HI, lum);
         float velAlphaRaw = COLOR_VEL_ALPHA_BASE + (1.0 - COLOR_VEL_ALPHA_BASE) * smoothstep(COLOR_VEL_ALPHA_LO, COLOR_VEL_ALPHA_HI, abs(v) / scale);
+        float occupied = wSum * powAlpha;
         float velAlpha = mix(velAlphaRaw, 1.0, smoothstep(0.18, 0.45, vari));
+        velAlpha = mix(velAlphaRaw, velAlpha, occupied);
         if (partial) {
           tissuePrio = 0.85 * velAlpha * powAlpha;
         } else if (material == ${Tissue.Blood}) {
@@ -805,8 +816,13 @@ void main() {
         float darkT = 1.0 - smoothstep(COLOR_DARK_LUM_LO, COLOR_DARK_LUM_HI, lum);
         float effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
         if (uColorMap.y > 0.5 && uColorPalette == 0)
-          effBlend += (1.0 - effBlend) * 0.5 * smoothstep(0.18, 0.45, vari);
+          effBlend += (1.0 - effBlend) * 0.5 * smoothstep(0.18, 0.45, vari) * occupied;
         float alpha = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;
+        if (material == ${Tissue.Blood}) {
+          float halo = smoothstep(COLOR_TISSUE_PRIO_HI, 185.0, lum);
+          alpha += (1.0 - alpha) * 0.9 * halo * smoothstep(0.06, 0.56, alpha);
+          alpha *= wSum;
+        }
         rgb = floor(colorMap(v, scale, vari, uColorMap.y > 0.5, baseline, uColorPalette) * (alpha * edgeCov) + rgb * (1.0 - alpha) + 0.5);
       }
     }
