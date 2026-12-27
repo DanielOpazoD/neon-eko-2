@@ -274,6 +274,15 @@ export function atrialShoulderOffset(w: number, h: number): number {
   return 0.3 * t * e * e * u * u * (3 - 2 * u);
 }
 
+/** Transfer height from the flanks to the main reservoir between the
+ * venous insertions. The unsupported span migrates posteriorly as the
+ * chamber dilates. The biquadratic has zero slope at both margins. */
+export function laReservoirSpan(uy: number, dilation: number): number {
+  const u = (uy - 0.39 + 0.5 * dilation) / 0.65;
+  const span = Math.max(0, 1 - u * u);
+  return (1.0 - dilation) * (span * span - 0.30 + 0.61 * dilation);
+}
+
 /** Redistribute dome height from the inner arch to the posterior and septal
  * shoulders. The pole stays fixed and the turn into each wall remains smooth. */
 export function laRoofShoulder(ux: number, uy: number): number {

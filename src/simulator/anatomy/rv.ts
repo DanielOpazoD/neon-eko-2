@@ -1,5 +1,5 @@
 import { myocardialZ } from './basalMotion';
-import { lvCavityRadius, lvRadialOffsetFactor, type LvProfileTable } from './lvShape';
+import { apicalBundleWeight, lvCavityRadius, lvRadialOffsetFactor, type LvProfileTable } from './lvShape';
 import { latticeNoise3 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
 import { smax, smin } from './sdf';
@@ -497,7 +497,11 @@ export function rvTrabecularDepth(mz: number, lengthCm: number, az: number): num
   const w = x * x * (3 - 2 * x);
   const a = rvStrandPair(az - 0.196, f, 4.85, 15);
   const b = rvStrandPair(az - 0.13, f, -6.65, 21);
-  return w * (0.014 + 0.26 * a + 0.196 * b);
+  // Raise the crossing bundles at the expense of the intervening grooves.
+  // A broader, more longitudinal family fans into the apical free wall.
+  const fan = rvStrandPair(az + 0.91, f, -2.8, 11);
+  const apical = smoothstep(0.57, 0.69, f) * apicalBundleWeight(az);
+  return w * (0.014 + 0.26 * a + 0.196 * b + apical * (0.12 * a * b + 0.10 * fan - 0.08 * a - 0.06 * b));
 }
 
 /** Compensate the loss of trabecular volume during shortening. The smooth

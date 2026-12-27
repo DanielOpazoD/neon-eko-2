@@ -2,7 +2,6 @@ import { setSurfaceNormal } from './surfaceGradient';
 import { fastAtan2 } from '@/core/noise';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdRoundCone, smin } from '../sdf';
-import { capsuleNormal } from './atriaVessels';
 import { skirtOffsetAt } from '../valveSkirt';
 import {
   rvCrescent, rvInflowSdf, rvMaterialFrame, rvRadialState, rvReferenceTrabecularDepth,
@@ -11,6 +10,10 @@ import {
 import { ctx, setSample, type ClassifyCtx } from './context';
 import { LV_WALL_BASAL_OVERHANG_CM } from '../heartFrame';
 import { PA_WALL_CM, pulmonaryTrunkDistance } from '../greatVessels';
+
+function pulmonarySurface(q: ClassifyCtx, side: number): number {
+  return side * pulmonaryTrunkDistance(q.A, q.hp.pvZ, q.x, q.y, q.z);
+}
 
 /** RV free-wall thickness now: thickens with the contraction. */
 export function rvFreeWallNow(freeWallCm: number, contraction: number): number {
@@ -193,25 +196,23 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
     return true;
   }
   if (dTrunk < PA_WALL_CM && dRvot > 0 && dRvU > 0 && (m.atrialVolumeReference || dCavRv > 0)) {
-    // At the right branch the normal points away from its own axis,
-    // not the remote pulmonary valve. Keep the fitted reference unchanged.
-    const a = A.paEnd, b = A.rpaEnd;
-    const rpa = !m.atrialVolumeReference && !m.calibratingChambers &&
-      sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, A.rpaR) <= dTrunk
-      ? capsuleNormal(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, vx, vy, vz) : null;
     setSample(
       out,
       Tissue.VesselWall,
       -Math.min(dTrunk, PA_WALL_CM - dTrunk),
-      rpa?.[0] ?? vx,
-      rpa?.[1] ?? vy,
-      rpa?.[2] ?? vz,
+      vx,
+      vy,
+      vz,
       x,
       y,
       z,
       0,
       Structure.PulmonaryArtery,
     );
+    // Follow the local intima/adventitia over the valve-to-trunk transition
+    // and through the bifurcation, including the taper of the right branch.
+    if (!m.atrialVolumeReference && !m.calibratingChambers)
+      setSurfaceNormal(c, pulmonarySurface, dTrunk < PA_WALL_CM - dTrunk ? -1 : 1);
     return true;
   }
   // tricuspid inflow: the RV cavity and its wall reach the whole annulus. The crescent is closed at the tricuspid
@@ -240,13 +241,16 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
         if (x < 0) {
           const u = Math.min(1, Math.max(0, (Math.hypot(x, y) - rIn) / Math.max(0.1, rOut - rIn)));
           const y0 = -0.06 + u * (0.06 + rOut * Math.sin(A.rvPapAz));
-          const z0 = hp.zAnn + hp.lengthNow * (0.64 + 0.07 * u);
+          // Bow toward the apex between the two moving attachments.
+          // The free span narrows before flaring into the papillary base.
+          const arch = 4 * u * (1 - u);
+          const z0 = hp.zAnn + hp.lengthNow * (0.64 + 0.07 * u + 0.022 * arch);
           // As the tricuspid annulus dilates the bundle fans anteriorly.
           // Preserve its posterior edge and thin the expanded sheet.
           const spread = Math.max(0, A.tvR - 1.7) * (1.2 + 0.4 * u);
           const w = 0.39 + 0.26 * u;
           const t = (y - y0 - spread) / (w + spread);
-          const h = (z - z0) / (0.18 + 0.04 * u) * (1 + 0.75 * spread / w);
+          const h = (z - z0) / (0.195 + 0.025 * u - 0.024 * arch) * (1 + 0.75 * spread / w);
           dBand = 0.18 * (Math.hypot(t, h) - 1);
         }
       } else {

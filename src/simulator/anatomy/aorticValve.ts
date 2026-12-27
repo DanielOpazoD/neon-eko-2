@@ -81,6 +81,17 @@ export const AV_OPEN_EDGE_FRACTION = 0.8;
 export const AV_OPEN_WALL_GAP = 0.05;
 /** Azimuth (rad, e1/e2 basis) of the centre of cusp 0; the sinus bulges share it. */
 export const AV_PHI0 = 0.5;
+
+/** Sweep of a pliable closed cusp toward its neighbour, in radians.
+ * Apply the same twist to all three radial profiles and their contact
+ * surfaces. Keep the twist on the central free margin, clear of the
+ * attached cusp body and commissural posts. It fades before ejection,
+ * preserving the 120° spacing, sinus shape and calibrated open area. */
+export function aorticLunuleSweep(radius: number, open: number, stiffness: number): number {
+  const r = Math.max(0, Math.min(1, radius / 0.24));
+  const closed = Math.max(0, 1 - 4 * open);
+  return 0.18 * (1 - stiffness) * closed * closed * (1 - r * r * (3 - 2 * r));
+}
 /**
  * Contraction coefficient of the aortic jet, EOA / GOA: the effective orifice area (the vena contracta that the Doppler
  * and the continuity equation measure) over the geometric one (the orifice the cusps leave, which planimetry traces).

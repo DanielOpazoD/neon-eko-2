@@ -18,6 +18,7 @@ export function buildChordae(
   rvPap: Float64Array,
   restriction: number,
   lvCavityAt?: (x: number, y: number, z: number) => number,
+  muralOriginZ?: number,
 ) {
   const segments = new Float64Array(CHORD_SEGMENTS * CHORD_STRIDE);
   const bounds = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
@@ -35,18 +36,30 @@ export function buildChordae(
     offset += CHORD_STRIDE;
   }
   const a = [0, 0, 0], b = [0, 0, 0], fork = [0, 0, 0], stem = [0, 0, 0];
-  function bifurcate(pap: ArrayLike<number>, fused: number, live: boolean, first = a, second = b, share = 0.5) {
+  function bifurcate(
+    pap: ArrayLike<number>, fused: number, live: boolean, first = a, second = b,
+    share = 0.5, fan?: 'pm-anterior' | 'al-posterior',
+  ) {
     // In the restricted rheumatic apparatus the thicker common trunk extends
     // farther toward the leaflets and its separate distal branches are shorter.
     // As the tips swing toward the papillary muscle, the thinner branches
     // take up more slack than the common stem. Keep the CT bake fixed.
-    const f = 0.48 + 0.23 * fused + (live ? 0.08 * mv.open * (1 - fused) : 0);
+    // The short P1 pair shares more of its stem under closing tension.
+    // Let it spread again as the scallop unloads. The fan vertices and
+    // radii below are packed directly into the GPU chord table.
+    const tension = fan === 'al-posterior' ? 0.06 * (1 - mv.open) ** 3 : 0;
+    // The oblique posteromedial fan shares a slightly longer stem.
+    const stemExtension = fan === 'pm-anterior' ? 0.01 : 0;
+    const f = 0.48 + 0.23 * fused + (live ? (0.08 * mv.open + tension + stemExtension) * (1 - fused) : 0);
     for (let k = 0; k < 3; k++) {
       const mid = share * first[k]! + (1 - share) * second[k]!;
       fork[k] = pap[k]! + f * (mid - pap[k]!);
     }
-    // Conserve the cross-sectional area of the two daughter bundles.
-    const r1 = 0.038 + 0.016 * fused, r2 = 0.042 + 0.016 * fused;
+    // On the narrower PM head the marginal branch has half the usual
+    // radius. Preserve the deeper strut and conserve the combined area
+    // at the fork as the two branches thicken under fusion.
+    const taper = live && fan === 'pm-anterior' ? 0.019 * (1 - fused) : 0;
+    const r1 = 0.038 + 0.016 * fused - taper, r2 = 0.042 + 0.016 * fused;
     segment(pap, fork, live ? Math.hypot(r1, r2) : 0.052 + 0.025 * fused);
     segment(fork, first, r1);
     segment(fork, second, r2);
@@ -69,7 +82,8 @@ export function buildChordae(
       } else {
         mitralLeafletPoint(mv, leaflet, side * (leaflet === 0 ? 0.20 : 0.48), 1, a);
         mitralLeafletPoint(mv, leaflet, side * (leaflet === 0 ? 0.50 : 0.76), leaflet === 0 ? 0.79 : 1, b);
-        bifurcate(pap, restriction, !mv.registeredProfile);
+        const fan = leaflet === 0 && side > 0 ? 'pm-anterior' : leaflet === 1 && side < 0 ? 'al-posterior' : undefined;
+        bifurcate(pap, restriction, !mv.registeredProfile, a, b, 0.5, fan);
       }
       if (mv.reference) {
         // Keep Rodero CT reference chordae 100% bit-exact for apparatus baking invariance.
@@ -108,7 +122,9 @@ export function buildChordae(
       const u2 = (p2[0]! - pap[0]!) * ix + (p2[1]! - pap[1]!) * iy;
       const u3 = (p3[0]! - pap[0]!) * ix + (p3[1]! - pap[1]!) * iy;
       const du = supportsP3 ? u2 + (u3 - u2) / 3 : u2 - 0.065 * (u3 - u2);
-      const bx = pap[0]! + du * ix, by = pap[1]! + du * iy, bz = pap[2]! + 0.42;
+      // Tertiary chordae arise on the wall. Moving the PM head toward
+      // the valve must not carry these origins into the closing leaflet.
+      const bx = pap[0]! + du * ix, by = pap[1]! + du * iy, bz = muralOriginZ ?? pap[2]! + 0.42;
       let s = 0.90 * mv.R;
       if (lvCavityAt) {
         // Bracket the true regional wall and stop just inside the lumen.

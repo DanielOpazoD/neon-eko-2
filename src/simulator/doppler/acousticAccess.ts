@@ -2,14 +2,14 @@ import { cross, dot, orthonormalBasis, type Vec3 } from '@/core/vec3';
 import { anchorsCached } from '@/simulator/anatomy/anchors';
 import { aorticStiffness, ROOT_STJ_T } from '@/simulator/anatomy/aorticValve';
 import { heartDirToTorso, ROOT_EXCURSION } from '@/simulator/anatomy/heartFrame';
-import { makeSample, TISSUE_PROPS, Tissue } from '@/simulator/anatomy/tissue';
+import { makeSample, Tissue } from '@/simulator/anatomy/tissue';
 import type { Scene } from '@/simulator/renderer/types';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import {
   ATTEN_NP_PER_DB,
   sliceHalfWidthCm,
   mineralAttenNp,
-  CHEST_WALL_ATTEN_DB,
+  pathAttenuationDb,
   SOFT_TISSUE_ATTEN_DB,
 } from '@/simulator/renderer/acoustic/acoustics';
 import { DOPPLER_SHADOW_TRANSMISSION } from './color/colorDoppler';
@@ -144,11 +144,8 @@ export function relativeEchoAmplitude(
       if (cls !== 0) {
         if (sample.tissue === Tissue.Lung) soft = 0;
         else {
-          const wallExtraDb =
-            cls === 1 && (sample.tissue === Tissue.Fat || sample.tissue === Tissue.Muscle)
-              ? CHEST_WALL_ATTEN_DB * wallAtten
-              : 0;
-          soft *= Math.exp(-(TISSUE_PROPS[sample.tissue]!.attenuation + wallExtraDb - softTissueRefDb) * k);
+          const loss = pathAttenuationDb(sample.tissue, sample.structure, cls === 2, wallAtten);
+          soft *= Math.exp(-(loss - softTissueRefDb) * k);
         }
       }
       if (aperture) mineral = aperture(x, y, z, r, sample.mineralFraction);

@@ -1,6 +1,6 @@
 import type { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
-import { makeSample, Structure, Tissue, TISSUE_PROPS } from '@/simulator/anatomy/tissue';
-import { ATTEN_NP_PER_DB, CHEST_WALL_ATTEN_DB, TX_APERTURE_SPREAD } from '../acoustic/acoustics';
+import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
+import { ATTEN_NP_PER_DB, pathAttenuationDb, TX_APERTURE_SPREAD } from '../acoustic/acoustics';
 import type { PolarFrameSpec } from '../types';
 import { beamMarch, beamWindowHalfLines, type LineContext } from './beamMarch';
 
@@ -97,9 +97,8 @@ export class AmmPath {
           structure.fill(Structure.Lung, j + 1, base + end);
           break;
         }
-        const wall = kind !== 2 && (sample.tissue === Tissue.Fat || sample.tissue === Tissue.Muscle)
-          ? CHEST_WALL_ATTEN_DB * ctx.windowAttenuation : 0;
-        attenuation[j] = ATTEN_NP_PER_DB * (TISSUE_PROPS[sample.tissue]!.attenuation + wall) * ctx.fAtten * dr;
+        const loss = pathAttenuationDb(sample.tissue, sample.structure, kind === 2, ctx.windowAttenuation);
+        attenuation[j] = ATTEN_NP_PER_DB * loss * ctx.fAtten * dr;
         mineral[j] = sample.mineralFraction;
         if (sample.mineralFraction > 0) hasMineral = true;
       }

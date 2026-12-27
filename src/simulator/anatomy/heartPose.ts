@@ -55,7 +55,7 @@ import {
 import { meanWallThicknessCm, septalCrestFactor, septalShiftAt, wallThicknessAt } from './lvWall';
 import { lvRegionalMotion, regionalCavityOffset } from './lvGeometry';
 import { rvFloorZ, rvInflowSdf, rvRadialState, rvRadii } from './rv';
-import { anchorsCached, type AnchorsCached } from './anchors';
+import { anchorsCached, PAPILLARY_AXES, type AnchorsCached } from './anchors';
 import type { HeartModel } from './heartModel';
 
 /** Scratch for the RV radii queried by the pose solver (single-threaded). */
@@ -385,7 +385,8 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     const rt = lvCavityRadius(sh, prof, paz, zt) * A.papTipFrac;
     return [rt * Math.cos(paz), rt * Math.sin(paz), zt];
   };
-  const tetherTipPM = papTip(A.papAzPM);
+  // Tether length uses the same reference axis as the fitted valve.
+  const tetherTipPM = papTip(PAPILLARY_AXES[1].referenceAz);
   // papillary muscles: mural muscular columns rooted inside the actual local LV wall (including
   // regional cavity offset so akinetic walls never detach their papillary muscle in systole) with
   // physiological systolic thickening; keep reference baking invariant under atrialVolumeReference.
@@ -393,7 +394,10 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   const papAz = [A.papAzAL, A.papAzPM];
   for (let i = 0; i < 2; i++) {
     const paz = papAz[i]!;
-    const zb = zAnn + A.papZetaBase * lengthNow;
+    const axis = m.atrialVolumeReference || m.calibratingChambers ? undefined : PAPILLARY_AXES[i];
+    const pm = i === 1 && axis !== undefined;
+    const baseLevel = axis?.rootLevel ?? A.papZetaBase;
+    const zb = zAnn + baseLevel * lengthNow;
     if (m.atrialVolumeReference) {
       const rb = lvCavityRadius(sh, prof, paz, zb) + 0.25;
       const tip = i === 0 ? papTip(A.papAzAL) : tetherTipPM;
@@ -415,21 +419,24 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       // The smaller posteromedial head rises more obliquely, close to the
       // inferior wall. Keep the chordal origins on the actual heads. The
       // tethering reference above is independent of this muscle geometry.
-      const pm = i === 1 && !m.calibratingChambers;
-      const tipAz = pm ? paz + 0.09 : paz;
-      const tipLevel = pm ? A.papZetaTip + 0.05 : A.papZetaTip;
+      const tipAz = paz + (axis?.tipTurn ?? 0);
+      const tipLevel = axis?.tipLevel ?? A.papZetaTip;
       const tipZ = zAnn + tipLevel * lengthNow;
-      const motionB = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, paz, A.papZetaBase) : 1;
+      const motionB = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, paz, baseLevel) : 1;
       const motionT = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, tipAz, tipLevel) : 1;
-      const regB = regionalCavityOffset(lv, rMax, paz, A.papZetaBase, motionB);
+      const regB = regionalCavityOffset(lv, rMax, paz, baseLevel, motionB);
       const regT = regionalCavityOffset(lv, rMax, tipAz, tipLevel, motionT);
       const rb = lvCavityRadius(sh, prof, paz, zb) + regB + 0.25;
       // As the inferior wall thickens, its broad papillary base thickens
-      // with it and the shorter head apposes the wall. Akinetic segments
-      // retain their diastolic profile.
+      // with it. Keep the oblique PM tip just clear of the compact wall
+      // at full contraction so the two heads remain distinct. Akinetic
+      // segments retain their diastolic profile.
       const active = state.contraction * Math.max(0, motionB);
-      const rt = (lvCavityRadius(sh, prof, tipAz, tipZ) + regT) * (pm ? 0.74 + 0.17 * active : 0.56);
-      const grow = 0.78 + 0.1 * active;
+      const tipFrac = (axis?.tipRadiusFrac ?? 0.56) + (pm ? 0.16 * active : 0);
+      const rt = (lvCavityRadius(sh, prof, tipAz, tipZ) + regT) * tipFrac;
+      // The smaller pressure-loaded cavity leaves less room for
+      // radial bulging of the two papillary bellies.
+      const grow = m.calibratingChambers ? 0.78 + 0.10 * active : 0.735 + (0.13 - 0.12 * septalShiftCm) * active;
       paps.set(
         [
           rb * Math.cos(paz),
@@ -438,8 +445,8 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
           rt * Math.cos(tipAz),
           rt * Math.sin(tipAz),
           tipZ,
-          A.papR * (pm ? grow + 0.07 * active : grow),
-          A.papR * 0.65 * grow,
+          A.papR * (pm ? 0.79 * grow + 0.05 * active : grow),
+          A.papR * (pm ? 0.51 : 0.65) * grow,
         ],
         i * 8,
       );
@@ -453,7 +460,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   const antAnnX = A.mvCenter.x + (A.mvR * (A.avCenter.x - A.mvCenter.x)) / toAv,
     antAnnY = A.mvCenter.y + (A.mvR * (A.avCenter.y - A.mvCenter.y)) / toAv,
     antAnnZ = ROOT_EXCURSION * zAnn;
-  const tetherTipAL = papTip(-0.5);
+  const tetherTipAL = papTip(PAPILLARY_AXES[0].referenceAz);
   const arBase = m.atrialVolumeReference
     ? 0
     : Math.min(1, Math.max(0, ((m.aorticClosureOpening ?? 0) - 0.15) / 0.2));
@@ -835,6 +842,8 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       const motion = lvRegionalMotion(m.segAmp, az, levelFrac);
       return base - regionalCavityOffset(m.lv, rMax, az, levelFrac, motion);
     },
+    // Preserve the wall attachment at its original longitudinal station.
+    mitral.registeredProfile ? undefined : zAnn + 0.38 * lengthNow + 0.42,
   );
   const valves: ValveGeometry = {
     mitral,

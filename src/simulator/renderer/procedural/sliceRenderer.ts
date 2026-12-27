@@ -47,7 +47,7 @@ import {
 import {
   ATTEN_NP_PER_DB,
   attenuationFrequencyMHz,
-  CHEST_WALL_ATTEN_DB,
+  pathAttenuationDb,
   SOFT_TISSUE_ATTEN_DB,
   softTissueTransmission,
   BLOOD_HARMONIC_SIGMA,
@@ -118,6 +118,7 @@ import {
   RIGHT_WALL_DIFFUSE,
   RIGHT_WALL_OBLIQUE,
   atrialDiffuseGain,
+  venousSleeveGain,
   endocardialFacetGain,
   fossaDiffuseGain,
   lvProjectionGain,
@@ -131,11 +132,13 @@ import {
   pericardiumRegionalGain,
   GREAT_VESSEL_DIFFUSE_SCALE,
   GREAT_VESSEL_GRAZING_FLOOR,
+  arterialWallGain,
   GREAT_VESSEL_SPECULAR_SCALE,
   IVC_SPECULAR_SCALE,
   ARCH_BRANCH_DIFFUSE_SCALE,
   ARCH_BRANCH_SPECULAR_SCALE,
   SUP_MEDIAST_FASCIA_SCALE,
+  CRURAL_DIFFUSE_DB,
   DIAPHRAGM_DIFFUSE_SCALE,
   DIAPHRAGM_SPECULAR,
   CHORD_DIFFUSE_FLOOR,
@@ -887,7 +890,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
           s.structure === Structure.InteratrialSeptum)) {
         sigma *= atrialDiffuseGain(s.isLaaWall ? Structure.LaAppendage : s.structure, nd * nd);
       }
-      if (inHeart && vascular) {
+      if (inHeart && ((tissue === Tissue.Myocardium && s.structure === Structure.PulmonaryVein) ||
+          (vascular && s.structure === Structure.Svc))) {
+        const sleeve = venousSleeveGain(s.mz);
+        sigma *= sleeve;
+        reflection *= sleeve;
+      }
+      if (vascular && (inHeart || s.structure === Structure.DescendingAorta)) {
         const vesselInc = GREAT_VESSEL_GRAZING_FLOOR + (1 - GREAT_VESSEL_GRAZING_FLOOR) * (nd * nd);
         if (
           s.structure === Structure.BrachiocephalicArtery ||
@@ -902,7 +911,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
         } else if (s.structure === Structure.Ivc) {
           sigma *= 0.8 + 0.2 * vesselInc;
           reflection *= IVC_SPECULAR_SCALE;
-        } else if (s.structure === Structure.PulmonaryArtery || s.structure === Structure.Svc) {
+        } else if (s.structure === Structure.DescendingAorta) {
+          sigma *= arterialWallGain(nd * nd, 0);
+        } else if (s.structure === Structure.PulmonaryArtery) {
+          sigma *= GREAT_VESSEL_DIFFUSE_SCALE * arterialWallGain(nd * nd, 1);
+          reflection *= GREAT_VESSEL_SPECULAR_SCALE;
+        } else if (s.structure === Structure.Svc) {
           sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
           reflection *= GREAT_VESSEL_SPECULAR_SCALE;
         }
@@ -999,6 +1013,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             latA,
           );
           if (s.structure === Structure.SuperiorMediastinum) diffuseExtraDb += (patch - 0.5) * 5 - 2;
+          if (s.structure === Structure.None && tissue === Tissue.Fat) diffuseExtraDb += CRURAL_DIFFUSE_DB;
           const fasciaScale = s.structure === Structure.SuperiorMediastinum ? SUP_MEDIAST_FASCIA_SCALE : 1;
           diffuseExtraDb += (fascia - 0.5) * fasciaScale * (tissue === Tissue.Fat ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
         }
@@ -1619,7 +1634,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
             q.mz - a.fossaZ - IAS_FOSSA_DESCENT_SHARE * ctx.scene.heartPose.zAnn, incidence);
         }
       }
-      if (cardiacB && vascular) {
+      if (cardiacB && ((q.tissue === Tissue.Myocardium && q.structure === Structure.PulmonaryVein) ||
+          (vascular && q.structure === Structure.Svc))) {
+        const sleeve = venousSleeveGain(q.mz);
+        sigma *= sleeve;
+        reflection *= sleeve;
+      }
+      if (vascular && (cardiacB || q.structure === Structure.DescendingAorta)) {
         const incidence = sc > 0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
         const vesselInc = GREAT_VESSEL_GRAZING_FLOOR + (1 - GREAT_VESSEL_GRAZING_FLOOR) * incidence;
         if (
@@ -1635,7 +1656,12 @@ export class ProceduralSliceRenderer implements RendererBackend {
         } else if (q.structure === Structure.Ivc) {
           sigma *= 0.8 + 0.2 * vesselInc;
           reflection *= IVC_SPECULAR_SCALE;
-        } else if (q.structure === Structure.PulmonaryArtery || q.structure === Structure.Svc) {
+        } else if (q.structure === Structure.DescendingAorta) {
+          sigma *= arterialWallGain(incidence, 0);
+        } else if (q.structure === Structure.PulmonaryArtery) {
+          sigma *= GREAT_VESSEL_DIFFUSE_SCALE * arterialWallGain(incidence, 1);
+          reflection *= GREAT_VESSEL_SPECULAR_SCALE;
+        } else if (q.structure === Structure.Svc) {
           sigma *= GREAT_VESSEL_DIFFUSE_SCALE;
           reflection *= GREAT_VESSEL_SPECULAR_SCALE;
         }
@@ -1743,6 +1769,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
             latA,
           );
           if (q.structure === Structure.SuperiorMediastinum) diffuseExtraDb += (patch - 0.5) * 5 - 2;
+          if (q.structure === Structure.None && q.tissue === Tissue.Fat) diffuseExtraDb += CRURAL_DIFFUSE_DB;
           const fasciaScale = q.structure === Structure.SuperiorMediastinum ? SUP_MEDIAST_FASCIA_SCALE : 1;
           diffuseExtraDb += (fascia - 0.5) * fasciaScale * (q.tissue === Tissue.Fat ? FAT_FASCIA_DB : MUSCLE_FASCIA_DB);
         }
@@ -2622,21 +2649,18 @@ export class ProceduralSliceRenderer implements RendererBackend {
       // attenuation, so a layer loses the same whatever the sampling. Bone, calcium and spine used a fixed 1.2 Np per
       // sample, which made a rib's shadow depend on the quality tier (17 dB between low and high behind 4 mm of rib).
       // A frame integrates the mineral separately in beamMarch. A single M-mode line pays it here.
-      const wallExtraDb =
-        !inHeart && (tissue === Tissue.Fat || tissue === Tissue.Muscle)
-          ? CHEST_WALL_ATTEN_DB * ctx.windowAttenuation
-          : 0;
-      const attenNp = ATTEN_NP_PER_DB * (props.attenuation + wallExtraDb) * fAtten * dr
+      const loss = pathAttenuationDb(tissue, s.structure, inHeart, ctx.windowAttenuation);
+      const attenNp = ATTEN_NP_PER_DB * loss * fAtten * dr
         + (line ? mineralAttenNp((harm ? harmonicMineralFill(mineralFill) : mineralFill) * dr, fAtten) : 0);
       if (atten) atten[idx] = attenNp;
       if (cmmTr) {
         // CMM shares the classifier, not the M-mode line's harmonic quadrature or loss.
         const f0 = ctx.scene.physics.frequencyMHz;
-        const txNp = ATTEN_NP_PER_DB * (props.attenuation + wallExtraDb) * f0 * dr;
+        const txNp = ATTEN_NP_PER_DB * loss * f0 * dr;
         txLine *= Math.exp(-(txNp + mineralAttenNp(txFill * dr, f0)));
       }
       if (fundamental) {
-        fundamental[idx] = ATTEN_NP_PER_DB * (props.attenuation + wallExtraDb) * ctx.scene.physics.frequencyMHz * dr;
+        fundamental[idx] = ATTEN_NP_PER_DB * loss * ctx.scene.physics.frequencyMHz * dr;
       }
       if (tissue === Tissue.Fluid) seenFluid = true;
       transmission *= Math.exp(-attenNp);

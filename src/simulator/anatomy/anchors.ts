@@ -154,7 +154,7 @@ export interface Anchors {
   ivcRefB?: Vec3;
   hvA: Vec3;
   hvB: Vec3;
-  /** Papillary muscles: azimuth of each, level fractions of the wall root and of the tip, tip radius fraction, radius. */
+  /** Papillary root azimuths, reference tethering geometry and muscle radius. */
   papAzAL: number;
   papAzPM: number;
   papZetaBase: number;
@@ -162,6 +162,13 @@ export interface Anchors {
   papTipFrac: number;
   papR: number;
 }
+
+/** AL and PM columns in the end-diastolic LV. The view landmarks and
+ * moving chordal origins use the same oblique muscle axes. */
+export const PAPILLARY_AXES = [
+  { rootLevel: 0.60, tipLevel: 0.28, tipTurn: 0, tipRadiusFrac: 0.56, referenceAz: -0.5 },
+  { rootLevel: 0.625, tipLevel: 0.32, tipTurn: 0.42, tipRadiusFrac: 0.75, referenceAz: -2.4 },
+] as const;
 
 /** Keep the reference collar fixed. Effusion limits root motion with the
  * same compliance factor used by the neighbouring atrial roof. */
@@ -382,18 +389,17 @@ export function anchors(m: HeartModel): Anchors {
     ivcR: a.ivc.diameterCm / 2,
     ...(ivcRefA && ivcRefB ? { ivcRefA, ivcRefB } : {}),
     hvA,
-    // the middle hepatic vein reaches the cava from the liver parenchyma in front of and below the junction, a little to
-    // the left: the course the subcostal long axis of the cava contains. Until 2026-09-16 it ran posterior and to the
-    // right, out of that plane, so the view that is defined by the vein joining the cava never showed it (decision 131)
+    // The middle hepatic vein courses anteriorly, inferiorly and about
+    // 5 mm to the left within the liver. Preserve the CT fit. Both
+    // classifiers read these same packed endpoints.
     hvB: add(
       hvA,
-      scale(normalize(add(add(scale(tAnt, 0.65), scale(tLeft, 0.3)), scale(tInf, 0.65))), 2.5),
+      scale(normalize(add(add(scale(tAnt, 0.65), scale(tLeft, m.atrialVolumeReference ? 0.3 : 0.2)), scale(tInf, 0.65))), 2.5),
     ),
-    // papillary azimuths (model frame = AHA − 28°): anterolateral in 12-MidAntLat (~3:36 o'clock in
-    // PSAX-PM, clear of PLAX/A4C), posteromedial at the inferior / inferoseptal junction (AHA ≈ 250°, 7–8 o'clock);
-    // keep −0.5 and papR 0.55 under atrialVolumeReference so Rodero CT apparatus baking stays bit-identical.
-    papAzAL: m.atrialVolumeReference ? -0.5 : 0.26,
-    papAzPM: -2.4,
+    // The inferior root sits closer to the posterior wall than the
+    // original tethering reference. Keep the reference chart fixed.
+    papAzAL: m.atrialVolumeReference ? PAPILLARY_AXES[0].referenceAz : 0.26,
+    papAzPM: m.atrialVolumeReference || m.calibratingChambers ? PAPILLARY_AXES[1].referenceAz : -1.96,
     papZetaBase: 0.6,
     papZetaTip: 0.33,
     papTipFrac: 0.5,
@@ -426,6 +432,21 @@ export function restAorticArch(m: HeartModel): AorticArchGeometry {
   return geometry;
 }
 
+/** Centre of a papillary column 40% of the way from wall to tip at ED. */
+export function papillaryLandmark(m: HeartModel, side: 0 | 1): Vec3 {
+  const A = anchorsCached(m), L = m.lv.lengthCm;
+  const axis = m.atrialVolumeReference || m.calibratingChambers ? undefined : PAPILLARY_AXES[side];
+  const az = side === 0 ? A.papAzAL : A.papAzPM;
+  const tipAz = az + (axis?.tipTurn ?? 0);
+  const zb = (axis?.rootLevel ?? A.papZetaBase) * L,
+    zt = (axis?.tipLevel ?? A.papZetaTip) * L;
+  const rb = lvCavityRadius(m.lv.shape, m.lv.edProfile, az, zb) + 0.25,
+    rt = lvCavityRadius(m.lv.shape, m.lv.edProfile, tipAz, zt) * (axis?.tipRadiusFrac ?? A.papTipFrac);
+  const root = v3(rb * Math.cos(az), rb * Math.sin(az), zb);
+  const tip = v3(rt * Math.cos(tipAz), rt * Math.sin(tipAz), zt);
+  return add(scale(root, 0.6), scale(tip, 0.4));
+}
+
 export function heartLandmarks(m: HeartModel): Landmark[] {
   const A = anchorsCached(m);
   const arch = restAorticArch(m).arch;
@@ -437,16 +458,6 @@ export function heartLandmarks(m: HeartModel): Landmark[] {
   const aB = m.lv.rMax * lvProfileG(m.lv.shape, zB / L) + 0.45,
     bB = aB * m.lv.shape.ratio;
   const rvc = A.rvCenter;
-  // the papillary landmarks: 40 % of the way from the wall root to the tip, on the muscle's axis at end diastole
-  const papAt = (az: number): Vec3 => {
-    const zb = A.papZetaBase * L,
-      zt = A.papZetaTip * L;
-    const rb = lvCavityRadius(m.lv.shape, m.lv.edProfile, az, zb) + 0.25,
-      rt = lvCavityRadius(m.lv.shape, m.lv.edProfile, az, zt) * A.papTipFrac;
-    const f = 0.4;
-    const r = rb + (rt - rb) * f;
-    return v3(r * Math.cos(az), r * Math.sin(az), zb + (zt - zb) * f);
-  };
   return [
     {
       id: 'aortic-arch-crest',
@@ -569,7 +580,7 @@ export function heartLandmarks(m: HeartModel): Landmark[] {
       p: v3(-a * 0.469, -b * 0.883, L * 0.45),
       radius: 0.9,
     },
-    { id: 'pap-al', label: 'Papilar anterolateral', p: papAt(A.papAzAL), radius: 0.7 },
+    { id: 'pap-al', label: 'Papilar anterolateral', p: papillaryLandmark(m, 0), radius: 0.7 },
     // a thorax structure: the point of its axis at the height of the posterior mitral annulus, behind the atrioventricular
     // groove where the long axis shows it (decision 213); it used to be a fixed heart-frame point 1.5 cm from the tube
     {
@@ -585,7 +596,7 @@ export function heartLandmarks(m: HeartModel): Landmark[] {
       ),
       radius: DESC_AORTA_R,
     },
-    { id: 'pap-pm', label: 'Papilar posteromedial', p: papAt(A.papAzPM), radius: 0.7 },
+    { id: 'pap-pm', label: 'Papilar posteromedial', p: papillaryLandmark(m, 1), radius: 0.7 },
     { id: 'ias', label: 'Septum interauricular', p: v3(A.iasX, -1.6, -2.2), radius: 1.0 },
     {
       id: 'svc',

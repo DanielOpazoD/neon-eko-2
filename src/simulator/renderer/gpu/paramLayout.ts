@@ -290,6 +290,7 @@ const SCALARS = [
   'MVL_LIFT',
   'MVL_T',
   'MVL_OPEN',
+  'MVL_FAN_TENSION',
   'MVL_AXIAL_ARC',
   'MVL_PRELOAD',
   'MVL_OVERHANG',
@@ -701,6 +702,7 @@ export function packScene(
   set('MVL_T', mv.thickness);
   // The Hermite law, fitted leaflets and papillary branches are evaluated once per pose.
   set('MVL_OPEN', mv.open);
+  set('MVL_FAN_TENSION', mv.fanTension);
   set('MVL_AXIAL_ARC', mv.axialArc);
   set('MVL_PRELOAD', mv.preloadCm);
   set('MVL_OVERHANG', mv.overhang);
