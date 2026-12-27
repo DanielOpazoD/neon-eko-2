@@ -76,19 +76,26 @@ export function buildCaseModels(caseDef: CaseDefinition, patient: PatientState):
   if (ar && ar.eroaCm2 > 0) {
     heart.aorticClosureOpening = Math.min(heart.aorticOpening, aorticOpeningForEoa(root, thickness, ar.eroaCm2));
   }
-  const tables = buildBeatTables(
+  const restBeat = (atrialVolumeReference: boolean) => buildBeatTables(
     60 / caseDef.rhythm.heartRateBpm,
     caseDef.physiology,
     caseDef.rhythm,
     caseDef.hemodynamics,
-    { outflow: caseOutflow(caseDef) },
+    { outflow: caseOutflow(caseDef), atrialVolumeReference },
   );
+  const tables = restBeat(false);
   heart.referenceBeat = tables;
+  // The registered labels use the volume curve of the original valve
+  // events. Keep that transform separate from all live hemodynamics.
+  if (ar?.eroaCm2 || caseDef.hemodynamics.regurgitation.mr?.timing === 'late-systolic')
+    heart.registrationBeat = restBeat(true);
   const pulmonaryClosure = tables.timings.pulmonaryCloseS / tables.rrS;
   heart.rvReferenceEjection = { state: cycleStateAt(tables, pulmonaryClosure),
     strokeMl: -sampleTable(tables.rvVolumeChangeMl, pulmonaryClosure) };
+  // The RA volume fit was registered against the original tricuspid motion.
+  const fit = heart.registrationBeat ?? tables;
   heart.raBodyScale = sizedRightAtrialBody(caseDef, heart,
-    cycleStateAt(tables, (tables.timings.tricuspidOpenS - 0.004) / tables.rrS));
+    cycleStateAt({ ...fit, ...fit.rvRegistration }, (fit.timings.tricuspidOpenS - 0.004) / fit.rrS));
   heartLandmarks(heart);
   const endDiastole = computeHeartPose(heart, cycleStateAt(tables, 0));
   const endSystole = computeHeartPose(heart, cycleStateAt(tables, tables.timings.ejectionEndS / tables.rrS));

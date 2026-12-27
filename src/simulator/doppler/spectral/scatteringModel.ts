@@ -232,6 +232,18 @@ export function depthLimitedPulsedAcquisition(
   };
 }
 
+/** Fifth-order high-pass on the live receiver. Use reciprocal powers on
+ * the passband to keep the response bounded even with a tiny cutoff. */
+export function wallFilterPower(velocityMps: number, cutoffMps: number): number {
+  if (!(cutoffMps > 0)) return 1;
+  const v = Math.abs(velocityMps);
+  const stop = v < cutoffMps;
+  const r = stop ? v / cutoffMps : cutoffMps / v;
+  const r2 = r * r, r4 = r2 * r2;
+  const r10 = r4 * r4 * r2;
+  return (stop ? r10 : 1) / (1 + r10);
+}
+
 /**
  * Smooth 2nd-order high-pass clutter (wall) filter power response |H(v)|^2.
  * Preserves a strict stop-band below `0.8 * wallFilterMps` to suppress stationary myocardium/valve

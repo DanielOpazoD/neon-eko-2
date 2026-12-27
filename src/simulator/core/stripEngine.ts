@@ -76,6 +76,7 @@ import {
 import {
   buildSpectralRowMap,
   drawSweepMarker,
+  shadeCwScale,
   paintMmodeStripColumn,
   paintSpectralStripColumn,
   renderSpectralStripRgba,
@@ -1287,7 +1288,7 @@ export class StripEngine {
             for (let c = 0; c < 4; c++) rgba[dst + c] = this.stripRgba[src + c]!;
           }
       }
-      drawSweepMarker(rgba, W, y0, h, head);
+      drawSweepMarker(rgba, W, y0, h, head, 6);
       return {
         x: 0,
         y: y0,
@@ -1365,6 +1366,7 @@ export class StripEngine {
           gainDb,
         );
       }
+      if (acquired.modality === 'cw') shadeCwScale(rgba, W, y0, h);
       drawSweepMarker(rgba, W, y0, h, head);
       this.stepTiming.stripRasterMs += performance.now() - tRaster;
       const hprf = acquired.modality === 'pw' && Boolean(acquired.spectral.hprf);

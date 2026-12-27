@@ -5,6 +5,7 @@ import { smoothstep } from '@/core/vec3';
 import { FAST_JET_SHEAR } from '../flow-primitives/jetProfiles';
 import { APERTURE_MM } from '@/simulator/probe/transducer';
 import {
+  wallFilterPower,
   clutterFilterPowerResponse,
   depthLimitedPulsedAcquisition,
   scattererTransitTimeS,
@@ -275,7 +276,7 @@ export function synthesizeIq(
 
 const PACKET = SPECTRAL_BINS;
 /**
- * Maximum slow-time STFT window duration (s) and pulse count for pulsed Doppler.
+ * Long coherent reference packet for the quantitative ensemble (automatic traces).
  * PW captures at most 128 pulses. Padding the FFT to 256 points interpolates
  * the display grid. Only the active dwell determines frequency resolution.
  */
@@ -299,6 +300,15 @@ export function activeSamplesFor(fsHz: number, mode: 'cw' | 'pw' | 'tdi'): numbe
   const duration = tissue ? TDI_MAX_SLOW_TIME_WINDOW_S : MAX_SLOW_TIME_WINDOW_S;
   return Math.max(tissue ? TDI_MIN_ACTIVE_PULSES : MIN_ACTIVE_PULSES,
     Math.min(limit, Math.round(fsHz * duration)));
+}
+
+/** Short overlapping sub-packets for display. The reference PSD already
+ * resolves the velocity distribution, so this dwell controls grain, not the
+ * linewidth of a rigidly translating wall. Two half-overlapping windows
+ * fit the circular sample buffer even at high PRF. */
+export function displayPacketSamplesFor(fsHz: number, mode: 'pw' | 'tdi'): number {
+  const dwell = mode === 'tdi' ? 0.024 : 0.012;
+  return 2 * Math.max(6, Math.min(MAX_ACTIVE_PULSES / 2, Math.round(fsHz * dwell / 2)));
 }
 
 // 7-point midpoint quadrature of |N(0,1)|: Phi^-1((1 + (k+0.5)/7)/2).
@@ -427,7 +437,10 @@ export function accumulatePulsedSpectrum(
       // The finite PW sample volume also collects a weak return from slower peripheral blood.
       // Add one scatterer per LVOT tap and ensemble so its shift undergoes the same FFT and aliasing.
       const peripheralShare = hasV ? (p.peripheralPowerFraction ?? 0) : 0;
-      const subPower = ((1 - peripheralShare) * p.weight) / MICROSCATTERERS;
+      // A coherent clutter canceller ahead of the FFT prevents stationary
+      // myocardium from leaking through Blackman sidelobes during diastasis.
+      const motion = isTdi ? wallFilterPower(p.v, 0.32 * effectiveSettings.wallFilterMps) : 1;
+      const subPower = ((1 - peripheralShare) * motion * p.weight) / MICROSCATTERERS;
       const count = MICROSCATTERERS + (peripheralShare > 0 ? 1 : 0);
       for (let k = 0; k < count; k++) {
         if (ordinal++ % REALIZATIONS !== ensemble) continue;
@@ -497,7 +510,7 @@ export function accumulatePulsedSpectrum(
       // Exact ASE frequency-to-velocity calibration: fd = (signed / N) * PRF -> v = fd * c / (2 * f0).
       const fdHz = (signed / PACKET) * prfHz;
       const sampledVelocity = dopplerVelocityFromShiftHz(fdHz, f0Hz, 1, SPEED_OF_SOUND_MPS);
-      const wfGain = clutterFilterPowerResponse(sampledVelocity, effectiveSettings.wallFilterMps);
+      const wfGain = wallFilterPower(sampledVelocity, effectiveSettings.wallFilterMps);
       if (wfGain <= 0) continue;
       const v = effectiveSettings.invert ? -sampledVelocity : sampledVelocity;
       const b = ((vMax - v) / span) * PACKET - 0.5;
@@ -550,8 +563,11 @@ export function accumulateContinuousWaveSpectrum(
   _timeS: number,
   out: Float32Array,
   focusCm = 9,
+  /** Full-drive beam-weighted density, kept separate from the trace and audio detector. */
+  density?: Float32Array,
 ): void {
   out.fill(0);
+  density?.fill(0);
   const { vMax, vMin } = spectralRange(s);
   const dv = (vMax - vMin) / PACKET;
   if (!(dv > 0)) return;
@@ -567,23 +583,36 @@ export function accumulateContinuousWaveSpectrum(
     const tau = scattererTransitTimeS(p.v, perp, depth, p.focusCm ?? focusCm, null);
     const transit = SPEED_OF_SOUND_MPS / (4 * Math.PI * frequencyMHz * 1e6 * tau);
     const aperture = perp * (APERTURE_MM / 10) / (Math.sqrt(12) * depth);
-    const shear = perp * FAST_JET_SHEAR.growth * p.dispersion;
+    // Unresolved axial eddies also broaden a perfectly aligned jet.
+    const shear = Math.hypot(perp * FAST_JET_SHEAR.growth, 0.012 * speed) * p.dispersion;
     const sigma = Math.sqrt(resolution ** 2 + transit ** 2 + aperture ** 2 + shear ** 2);
-    if (speed + 4 * sigma < 0.8 * s.wallFilterMps) continue;
+    if (speed + 4 * sigma < 0.25 * s.wallFilterMps) continue;
     const centre = (vMax - polarity * p.v) / dv - 0.5;
     const width = sigma / dv;
     const deficit = Math.min(0.88, 1.35 * p.dispersion) * speed / dv;
     const core = 1 - (1 - cwCorePowerShare(p.dispersion)) * smoothstep(0, 1, deficit);
-    const lo = Math.max(0, Math.ceil(centre - 4 * width));
-    const hi = Math.min(PACKET - 1, Math.floor(centre + 4 * width));
     const peak = (p.weight * core) / (Math.sqrt(2 * Math.PI) * width);
+    const receive = p.cwPowerFactor ?? 1;
+    // A small fraction of scatterers in the core encounter larger
+    // velocity fluctuations. A second Gaussian of twice the width
+    // feathers the image rim without biasing the trace detector.
+    const intermittent = 0.12 * smoothstep(0.08, 0.4, p.dispersion);
+    // Sample the broad rim to 3.5 of its own standard deviations.
+    const traceRadius = 4 * width;
+    const radius = density && intermittent > 0 ? 7 * width : traceRadius;
+    const lo = Math.max(0, Math.ceil(centre - radius));
+    const hi = Math.min(PACKET - 1, Math.floor(centre + radius));
     for (let b = lo; b <= hi; b++) {
-      out[b] = out[b]! + peak * Math.exp(-0.5 * ((b - centre) / width) ** 2);
+      const broad = Math.exp(-0.125 * ((b - centre) / width) ** 2);
+      const cell = peak * broad * broad * broad * broad;
+      if (b >= centre - traceRadius && b <= centre + traceRadius) out[b] = out[b]! + cell;
+      if (density) density[b] = density[b]! + receive * (cell + intermittent * (0.5 * peak * broad - cell));
     }
     if (core === 1) continue;
-    // Radial shear layers occupy increasing volume toward slower velocities.
-    // Integrate the normalized density 0.25 + 1.5 x over each intersected
-    // velocity cell. This avoids a comb of subtones in a wide turbulent jet.
+    // Integrate two mass-normalized populations over each deficit bin x:
+    // distributed mixing (6x(1-x)) and slower entrainment (4x³). The
+    // latter gains area as the high-speed neck becomes more turbulent.
+    const entrained = 0.56 * smoothstep(0.05, 0.42, p.dispersion);
     const dir = polarity * Math.sign(p.v);
     const end = centre + dir * deficit;
     const first = Math.max(0, Math.round(Math.min(centre, end)));
@@ -593,10 +622,16 @@ export function accumulateContinuousWaveSpectrum(
       const x = dir * (b - centre);
       const l = Math.max(0, (x - 0.5) / deficit);
       const h = Math.min(1, (x + 0.5) / deficit);
-      out[b] = out[b]! + power * (h - l) * (0.25 + 0.75 * (l + h));
+      const mixing = h * h * (3 - 2 * h) - l * l * (3 - 2 * l);
+      const slow = (h * h - l * l) * (h * h + l * l);
+      const cell = power * (mixing + entrained * (slow - mixing));
+      out[b] = out[b]! + cell;
+      if (density) density[b] = density[b]! + receive * cell;
     }
   }
   for (let b = 0; b < PACKET; b++) {
-    out[b] = out[b]! * clutterFilterPowerResponse(vMax - (b + 0.5) * dv, s.wallFilterMps);
+    const v = vMax - (b + 0.5) * dv;
+    out[b] = out[b]! * clutterFilterPowerResponse(v, s.wallFilterMps);
+    if (density) density[b] = density[b]! * wallFilterPower(v, s.wallFilterMps);
   }
 }

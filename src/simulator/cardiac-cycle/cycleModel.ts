@@ -1,6 +1,7 @@
 import type { PhysiologyConfig, RhythmConfig, HemodynamicConfig } from '@/cases/schema';
+import { smoothstep } from '@/core/vec3';
 import { lvMaterialStroke, volumeSlopes } from './materialMotion';
-import { solveAnnularMotion } from './annularMotion';
+import { rvMaterialStroke, solveAnnularMotion } from './annularMotion';
 import {
   aorticPulse,
   meanPulmonaryPressureMmHg,
@@ -106,7 +107,7 @@ export function buildBeatTables(
     const tail = Math.exp(-ivr / LV_RELAXATION_TAU_S);
     return lap + ((pEs - lap) * (Math.exp(-s / LV_RELAXATION_TAU_S) - tail)) / (1 - tail);
   };
-  // Fraction of the case's orifice open at time t (decision 297). A central or prolapse jet leaks from mitral closure to
+  // Fraction of the case's orifice open at time t (decision 297). A holosystolic jet leaks from mitral closure to
   // opening through the whole orifice. A jet made by systolic anterior motion leaks only while the leaflet is drawn into
   // the outflow tract, with the late-peaking narrowing of the dynamic obstruction: through all of systole it carried 30 mL
   // (RF 42 %) for an orifice of 0.15 cm² the case calls mild, and left a forward stroke volume index of 20 mL/m².
@@ -114,8 +115,19 @@ export function buildBeatTables(
   // ventricle's own force closes it best (Schwammenthal 1994; Hung 1999): about half the orifice at mid-systole.
   const samJet = mr?.timing === 'sam';
   const functionalJet = mr?.timing === 'functional';
+  const prolapseJet = !opts.atrialVolumeReference && mr?.timing === 'late-systolic';
+  const prolapseOnsetS = 0.5 * (SYSTOLIC_CLOSURE_S + timings.ejectionStartS);
+  const lateRecruitment = (t: number) =>
+    smoothstep(0.42, 0.85, (t - timings.ejectionStartS) / et) *
+    smoothstep(0, 0.025, timings.mitralOpenS - t);
   const mrSpanS = Math.max(1e-3, timings.mitralOpenS - SYSTOLIC_CLOSURE_S);
   const orificeOpen = (t: number): number => {
+    if (prolapseJet) {
+      // The posterior scallop initially coapts. A small leak develops under
+      // isovolumic loading, reaching its reference area by peak pressure.
+      return smoothstep(prolapseOnsetS, timings.ejectionStartS + 0.25 * et, t) *
+        smoothstep(0, 0.025, timings.mitralOpenS - t);
+    }
     if (functionalJet) {
       const x = Math.min(1, Math.max(0, (t - SYSTOLIC_CLOSURE_S) / mrSpanS));
       return 1 - 0.5 * Math.sin(Math.PI * x);
@@ -134,15 +146,34 @@ export function buildBeatTables(
     mrVti = 0;
     mrEffVti = 0;
     if (!mr || mr.eroaCm2 <= 0) return;
+    let referenceVti = 0, lateVti = 0;
     for (let i = 0; i < n; i++) {
       const t = (i + 0.5) * dt;
       const f = orificeOpen(t);
-      const v = f > 0 ? Math.sqrt(Math.max(0, lvPressure(t, gradient) - lap) / 4) : 0;
+      const pressureSpeed = Math.sqrt(Math.max(0, lvPressure(t, gradient) - lap) / 4);
+      const v = prolapseJet ? pressureSpeed * smoothstep(0, 0.025, t - prolapseOnsetS)
+        : f > 0 ? pressureSpeed : 0;
+      if (prolapseJet) {
+        referenceVti += pressureSpeed * 100 * dt;
+        lateVti += lateRecruitment(t) * v * 100 * dt;
+      }
       mrFlow[i] = v * 100 * mr.eroaCm2 * f;
       mrVelocity[i] = v;
       mrVti += v * 100 * dt;
       mrEffVti += f * v * 100 * dt;
       mrVmax = Math.max(mrVmax, v);
+    }
+    // Solve the additional late opening from the case's volume load. Transfer
+    // the volume withheld during coaptation to the late billow, leaving the
+    // pressure-derived speed and area at peak velocity intact. Q(t) drives
+    // both ventricular emptying and the instantaneous vena contracta.
+    if (prolapseJet && lateVti > 0) {
+      const expansion = (referenceVti - mrEffVti) / lateVti;
+      for (let i = 0; i < n; i++) {
+        const extra = expansion * lateRecruitment((i + 0.5) * dt) * mrVelocity[i]! * 100;
+        mrFlow[i] = mrFlow[i]! + mr.eroaCm2 * extra;
+        mrEffVti += extra * dt;
+      }
     }
   };
   // first without the outflow gradient, which needs the forward flow the regurgitation leaves; then with it
@@ -153,8 +184,15 @@ export function buildBeatTables(
     if (arVmax > 0) {
       const tDia =
         t >= timings.ejectionEndS ? t - timings.ejectionEndS : t + rrS - timings.ejectionEndS; // time since AV closure
-      const inDiastole = t >= timings.ejectionEndS || t < timings.ejectionStartS;
-      const v = inDiastole ? arVmax * Math.pow(2, -tDia / ((2 * arPht) / 1000)) : 0;
+      // Build the reverse pressure gradient over IVRT and extinguish it
+      // during the next IVCT. The half-pressure clock starts at the crest
+      // and runs continuously through the R wave.
+      const rise = opts.atrialVolumeReference ? 0 : Math.min(0.018, ivr);
+      const remaining = rrS - et - tDia;
+      const gate = rise > 0
+        ? smoothstep(0, rise, tDia) * smoothstep(0, 0.022, remaining)
+        : Number(remaining > 0);
+      const v = gate * arVmax * Math.pow(2, -Math.max(0, tDia - rise) / ((2 * arPht) / 1000));
       arFlow[i] = v * 100 * ar!.eroaCm2;
       arVti += v * 100 * dt;
     }
@@ -418,6 +456,9 @@ export function buildBeatTables(
     af,
   });
 
+  // A chained beat carries its terminal preload into the next beat.
+  // A periodic beat can solve the entire displacement with both ends known.
+  const rv = af ? annular : rvMaterialStroke(timings, physiology, tricuspidFlow, tricuspidFillMl);
   return {
     n,
     timings,
@@ -431,7 +472,7 @@ export function buildBeatTables(
     endVolumeMl: v,
     endSystoleS: annular.endSystoleS,
     endLongitudinal: annular.longitudinal[n - 1] ?? 0,
-    endRvLongitudinal: annular.rvLongitudinal[n - 1] ?? 0,
+    endRvLongitudinal: rv.rvLongitudinal[n - 1] ?? 0,
     aorticFlowMlps: aorticFlow,
     aorticStenosis: stenosis,
     pulmonaryFlowMlps: pulmonaryFlow,
@@ -469,8 +510,12 @@ export function buildBeatTables(
     tricuspidPeakCmps: physiology.sPrimeTricuspidCmps,
     mitralPlane: annular.longitudinal,
     mitralPlaneVelocity: annular.longitudinalVelocity,
-    rvLongitudinal: annular.rvLongitudinal,
-    rvLongitudinalVelocity: annular.rvLongitudinalVelocity,
+    rvRegistration: {
+      rvLongitudinal: annular.rvLongitudinal,
+      rvLongitudinalVelocity: annular.rvLongitudinalVelocity,
+    },
+    rvLongitudinal: rv.rvLongitudinal,
+    rvLongitudinalVelocity: rv.rvLongitudinalVelocity,
     ivcCollapse: af?.ivcCollapse ?? null,
     ivcBreath: af?.ivcBreath,
   };

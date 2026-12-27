@@ -459,6 +459,15 @@ export function buildMitralValve(
   const tGap = Math.max(0, Math.min(1, (stroke - 0.0002) / (0.005 - 0.0002)));
   const gap = reference ? 1 : tGap * tGap * (3 - 2 * tGap);
   const centralAreaCm2 = p.prolapse === 0 && p.samSeverity === 0 ? effectiveAreaCm2 * gap : 0;
+  // The prolapse slit opens vertically across the billowing scallop. Keep
+  // its midpoint (the jet origin) fixed as the two tips separate. The CT
+  // registration keeps its original tenting and hinge tables.
+  const halfGap = p.prolapse > 0 ? effectiveAreaCm2 / (2 * 1.6 * R) : 0;
+  // Residual chordal tension restrains the free edges early, then falls
+  // as the ventricle empties. Preserve the loaded P2 belly height by
+  // offsetting its arch (0.62 / (0.62 + 0.93) of the tip displacement).
+  const chordalLoad = 0.16 * p.prolapse * (1 - contraction * contraction) * (1 - excursion);
+  const billow = 1.03 * p.prolapse + 0.4 * chordalLoad;
   const ar = dome <= 0 ? Math.max(0, Math.min(1.5, arImpingement)) : 0;
   // During partial opening a mobile leaflet sweeps an arc, retaining
   // axial reach as the radial gap falls. Limit this to the free swing
@@ -470,7 +479,7 @@ export function buildMitralValve(
   // the same displacement, including while the two leaflets coapt.
   const preload = Math.min(1, Math.max(0, contraction / 0.42));
   const mobility = Math.min(1, Math.max(0, (p.maxOpeningDeg - 55) / 15));
-  const preloadCm = registeredProfile ? 0 : 0.218 * mobility * (1 - Math.min(1, p.prolapse + p.samSeverity)) *
+  const preloadCm = registeredProfile ? 0 : chordalLoad + 0.218 * mobility * (1 - Math.min(1, p.prolapse + p.samSeverity)) *
     (1 - preload * preload * (3 - 2 * preload));
   const antAngles =
     dome > 0
@@ -535,7 +544,7 @@ export function buildMitralValve(
       D,
       saddle,
       lift,
-      0.35 - (registeredProfile ? 0.5 : 0.91) * p.prolapse,
+      0.35 - (registeredProfile ? 0.5 * p.prolapse : billow - halfGap),
       tetherAL,
       tetherPM,
       anteriorProfile,
@@ -548,7 +557,7 @@ export function buildMitralValve(
       D,
       saddle,
       lift,
-      0.35 - (reference ? 1.4 : 1.15) * p.prolapse,
+      0.35 - (registeredProfile ? (reference ? 1.4 : 1.15) * p.prolapse : billow + halfGap),
       tetherAL,
       tetherPM,
       openProfile(postAngles, p.posteriorLeafletLengthCm / 3),

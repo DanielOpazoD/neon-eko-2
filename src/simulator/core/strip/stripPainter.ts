@@ -384,6 +384,31 @@ export function renderSpectralStripRgba(
   return { vMin, vMax };
 }
 
+/**
+ * Reserve contrast for the velocity ruler over dense CW spectra. Feather
+ * into the existing 72 px ruler column, leaving the trace faintly visible
+ * under the scale. Do this on the composite only, never in the ring buffer:
+ * calipers, sweep time and the cursor keep their original x coordinates.
+ */
+export function shadeCwScale(
+  rgba: Uint8ClampedArray,
+  W: number,
+  y0: number,
+  h: number,
+): void {
+  const width = Math.min(72, Math.floor(W / 5));
+  for (let i = 0; i < width; i++) {
+    const t = Math.min(1, (2 * i) / width);
+    const gain = 1 - 0.92 * t * t * (3 - 2 * t);
+    for (let y = 0; y < h; y++) {
+      const o = ((y0 + y) * W + W - width + i) * 4;
+      rgba[o] = rgba[o]! * gain;
+      rgba[o + 1] = rgba[o + 1]! * gain;
+      rgba[o + 2] = rgba[o + 2]! * gain;
+    }
+  }
+}
+
 /** Draw the vertical green sweep-head bar and clinical dark wipe gap ahead of it over the active strip region. */
 export function drawSweepMarker(
   rgba: Uint8ClampedArray,
@@ -391,10 +416,11 @@ export function drawSweepMarker(
   y0: number,
   h: number,
   head: number,
+  gap = Math.max(6, Math.round(0.025 * W)),
 ): void {
   if (W <= 0 || h <= 0) return;
   const x = Math.min(W - 1, Math.max(0, head));
-  const wipeCols = Math.min(6, Math.max(0, W - 2));
+  const wipeCols = Math.min(gap, Math.max(0, W - 2));
   for (let y = 0; y < h; y++) {
     const row = (y0 + y) * W;
     const o = (row + x) * 4;

@@ -5,6 +5,7 @@ import { APERTURE_MM } from '@/simulator/probe/transducer';
 import type { StripTintMapChoice } from '@/simulator/renderer/postprocess/tintMap';
 import {
   clutterFilterPowerResponse,
+  wallFilterPower,
   depthLimitedPulsedAcquisition,
   transitBroadeningMps,
 } from './scatteringModel';
@@ -163,6 +164,8 @@ export function spectralRange(s: SpectralSettings): { vMin: number; vMax: number
 }
 
 export interface VelocitySample {
+  /** Relative sensitivity of the imaging aperture to this CW population. */
+  cwPowerFactor?: number;
   v: number; // axial velocity m/s (positive = toward the transducer)
   weight: number;
   dispersion: number;
@@ -592,6 +595,10 @@ interface AcquiredSpectrum {
   mode: SpectralModality;
   /** Full-drive periodogram, independent of receiver noise and of the envelope. */
   measured: Float32Array;
+  /** Full-drive CW image power before speckle, allowed to share the output buffer. */
+  density?: Float32Array;
+  /** A single periodogram or an incoherent pair of overlapping estimates. */
+  looks?: 1 | 2;
 }
 
 export function displaySpectrum(
@@ -616,47 +623,44 @@ export function displaySpectrum(
   let max = 0;
   for (let b = 0; b < SPECTRAL_BINS; b++) max = Math.max(max, expected[b] ?? 0);
   // Cap the synthetic receiver noise and legacy speckle duration.
-  // The acquired tissue signal uses the full coherent Blackman packet.
+  // Acquired flow has its own physical window and is independent of this noise clock.
   const speckleDurS = Math.min(0.032, estimateDurationS(s, frequencyMHz, activeFraction));
   const tCells = timeS / (SPECKLE_HOP_FRACTION * speckleDurS);
-  // Converter calibration compensates the split aperture's smaller
-  // collecting area (1.76 dB). It does not enter the quantitative path.
-  const displayScale = acquisition?.mode === 'cw' ? 1.5 * displayPowerScale : displayPowerScale;
+  const liveCw = acquisition?.mode === 'cw';
+  // Convert integrated CW cell energy to density at a common receiver
+  // bandwidth. Zooming in must not dim the same jet as its bins narrow.
+  const displayScale = liveCw ? Math.min(1.8, 4.5 / s.scaleMps) * displayPowerScale : displayPowerScale;
   const noise = Math.pow(10, (acquisition ? -41.5 : NOISE_DB) / 10);
-  // Long low-PRF PW Hann windows (25–32 ms, e.g. 4.2 kHz PA) inflate 1-look Exp(1) phase-vortex
-  // nulls into large black pinholes. Blend a modest duration-scaled expected floor into PW display
-  // only (keeping SpectralPacketStream.measure 1-look Hann ambiguity and quantitative `column`
-  // untouched) so vortices render as organic dark-sepia mottle rather than jet-black holes.
-  const pwPacketDurS = Math.min(0.032, estimateDurationS(s, frequencyMHz, 1));
-  const pwDurT = Math.max(0, Math.min(1, (pwPacketDurS - 0.022) / 0.008));
-  const pwVortexFloor = acquisition?.mode === 'pw' ? 0.16 * pwDurT * pwDurT * (3 - 2 * pwDurT) : 0;
-  // Long Blackman tissue packets resolve large phase nulls. Retain a
-  // small share of the ensemble at the same physical velocity.
-  const tdiDuration = Math.min(0.095, estimateDurationS(s, frequencyMHz, 1));
-  const vortexFloor = acquisition?.mode === 'tdi' ? 0.045 * tdiDuration / 0.095 : pwVortexFloor;
+  // Older single-periodogram callers still need a low-PRF bias correction.
+  // Live PW and TDI use the two measured powers with no artificial pedestal.
+  const single = acquisition && acquisition.looks !== 2 && !liveCw;
+  const dwell = single ? estimateDurationS(s, frequencyMHz, 1) : 0;
+  const correction = !single ? 0 : acquisition.mode === 'tdi'
+    ? 0.045 * Math.min(1, dwell / 0.095)
+    : 0.16 * Math.min(1, Math.max(0, (dwell - 0.022) / 0.008));
   const dir = s.invert ? -clickDirection : clickDirection;
   if (addFlowSpeckle && !acquisition) estimateSpeckleColumn(tCells, seed, 17, speckleFlow, flowSpeckleLooks);
   estimateSpeckleColumn(tCells, seed, 29, speckleNoise, 1);
   for (let b = 0; b < SPECTRAL_BINS; b++) {
     const v = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
-    const wfResp = clutterFilterPowerResponse(v, s.wallFilterMps);
+    const wfResp = acquisition ? wallFilterPower(v, s.wallFilterMps) : clutterFilterPowerResponse(v, s.wallFilterMps);
     let clickLevel = 0;
     if (click > 0 && wfResp > 0) {
       const align = dir === 0 ? 0 : Math.sign(v) * dir;
       const opp = align < 0 ? -align : 0;
-      const ampScale = 1 - 0.86 * opp;
-      const spreadScale = Math.max(0.055, DISPLAY_CLICK_SPREAD - 0.055 * opp);
-      const physSpreadMps = Math.min(
-        spreadScale * s.scaleMps,
-        DISPLAY_CLICK_MAX_SPREAD_MPS * (spreadScale / DISPLAY_CLICK_SPREAD),
-      );
+      // A CW pencil intercepts the whole leaflet and its faster tip.
+      // Use a physical bandwidth, constrained by the visible velocity span.
+      const ampScale = 1 - (liveCw ? 0.58 : 0.86) * opp;
+      const spread = liveCw ? 0.19 : DISPLAY_CLICK_SPREAD;
+      const limit = liveCw ? 0.46 : DISPLAY_CLICK_MAX_SPREAD_MPS;
+      const physSpreadMps = Math.min(spread * s.scaleMps, limit) * (1 - 0.055 * opp / spread);
       const normV = Math.abs(v) / Math.max(1e-4, physSpreadMps);
       // Super-Gaussian velocity taper keeps valve clicks crisp near the baseline and fading
       // naturally into background rather than painting uniform poles to the display edges.
       const taper = Math.exp(-0.5 * Math.pow(normV, 2.65));
       clickLevel =
         click *
-        DISPLAY_CLICK_LEVEL *
+        (acquisition ? 0.85 : DISPLAY_CLICK_LEVEL) *
         ampScale *
         wfResp *
         taper *
@@ -665,20 +669,16 @@ export function displaySpectrum(
     // A measured look carries its own speckle. Limit leakage through
     // stop-band and out-of-band cells, including the far edge of zoomed CW.
     const useMeasured = addFlowSpeckle && acquisition;
-    const reference = expected[b] ?? 0;
+    const reference = acquisition?.density ? signalPower * acquisition.density[b]! : expected[b] ?? 0;
     const rawMeasured = useMeasured
       ? Math.min(8 * reference, signalPower * acquisition.measured[b]!)
       : reference;
-    const observed =
-      useMeasured && vortexFloor > 0
-        ? (1 - vortexFloor) * rawMeasured + vortexFloor * reference
-        : rawMeasured;
-    // Give the weaker, off-axis tissue return a bounded display pedestal
-    // at the receiver knee (−23 dB max). It vanishes with the signal and
-    // scales once with transmit power. No temporal or cross-bin filling.
-    const guard = useMeasured && acquisition.mode === 'tdi' && reference > 0
-      ? 0.005 * signalPower * reference / (reference + ENVELOPE_KNEE * signalPower) : 0;
-    const flow = calibratedDisplayPower(observed * displayScale + guard);
+    const observed = (1 - correction) * rawMeasured + correction * reference;
+    // Compress tissue dynamic range at the weak end (partial wall
+    // coverage) without injecting a DC pedestal or filling spectral nulls.
+    const tissue = acquisition?.mode === 'tdi' && acquisition.looks === 2;
+    const sensitivity = tissue && signalPower > 0 ? 1 + 1.2 / (0.022 + observed / signalPower) : 1;
+    const flow = calibratedDisplayPower(observed * displayScale * sensitivity);
     let mirrorPower = 0;
     if (max > 0 && wfResp > 0 && span > 0) {
       const bMirror = Math.round(((vMax + v) / span) * SPECTRAL_BINS - 0.5);

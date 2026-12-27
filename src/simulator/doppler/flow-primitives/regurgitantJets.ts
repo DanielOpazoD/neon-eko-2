@@ -59,6 +59,17 @@ export function mrJetInitialDirection(mrJetDirRad: number): { x: number; y: numb
   return { x: 0.64 * sinT, y: -0.768375 * sinT, z: -cosT };
 }
 
+/** The slit spans a fixed fraction of the annular diameter, so gap height
+ * scales with EROA/R. Once it exceeds the leaflet-guided thickness, the
+ * wider stream has a smaller transverse kinetic-energy fraction (sin² θ).
+ * Preserve the pressure speed and the direction of the eccentric turn. */
+export function mitralJetAngle(p: FlowFieldParams, hp: HeartPose): number {
+  const area = hp.state.mrEffectiveAreaCm2 ?? 0;
+  if (!p.mrProlapseGapCm || area <= 0) return p.mrJetDirRad;
+  const guided = p.mrProlapseGapCm * hp.valves.mitral.R / area;
+  return guided >= 1 ? p.mrJetDirRad : Math.asin(Math.sin(p.mrJetDirRad) * Math.sqrt(guided));
+}
+
 /**
  * Intersection and tangential path of an eccentric MR jet on the active anatomy's
  * blood boundary at this phase. The stored radial samples register the arc to that wall.
@@ -359,8 +370,9 @@ export function mrWallJetCentre(
   nz: number;
   hitAlong: number;
 } | null {
-  if (smoothstep(0.18, 0.55, Math.abs(p.mrJetDirRad)) <= 0) return null;
-  const dir = mrJetInitialDirection(p.mrJetDirRad);
+  const angle = mitralJetAngle(p, hp);
+  if (smoothstep(0.18, 0.55, Math.abs(angle)) <= 0) return null;
+  const dir = mrJetInitialDirection(angle);
   const o = mitralRegurgitantOrigin(p, hp);
   const w = mrWallFrame(p, hp, o.x, o.y, o.z, dir);
   if (!w) return null;
@@ -600,12 +612,13 @@ export function sampleRegurgitantJets(
       const rVc = Math.sqrt(areaEff / Math.PI);
       const origin = mitralRegurgitantOrigin(p, hp);
       const { x: ox, y: oy, z: oz } = origin;
-      const dir = mrJetInitialDirection(p.mrJetDirRad);
+      const angle = mitralJetAngle(p, hp);
+      const dir = mrJetInitialDirection(angle);
       const dx = x - ox,
         dy = y - oy,
         dz = z - oz;
       const along = dx * dir.x + dy * dir.y + dz * dir.z; // initial projection into the LA
-      const ecc = smoothstep(0.18, 0.55, Math.abs(p.mrJetDirRad));
+      const ecc = smoothstep(0.18, 0.55, Math.abs(angle));
       // An eccentric jet meets the atrial wall and runs along it (Coandă, Fase C): where the free jet reaches the wall
       const wall = ecc > 0 && allowMrJet ? mrWallFrame(p, hp, ox, oy, oz, dir) : null;
       const hitAlong = wall ? wall.hitAlong : Infinity;
@@ -710,7 +723,7 @@ export function sampleRegurgitantJets(
           // Its angular spread persists for roughly one neck diameter. Unlike a
           // uniform transverse stream it has a finite Doppler spectrum at 90°.
           if (ecc > 0 && mrTurb > 0 && alongPos < 2 * diameter) {
-            const turn = Math.sin(Math.abs(p.mrJetDirRad)) * fadeOut(alongPos, 0.5 * diameter, 2 * diameter);
+            const turn = Math.sin(Math.abs(angle)) * fadeOut(alongPos, 0.5 * diameter, 2 * diameter);
             fMixWidth = Math.hypot(fMixWidth, 0.27 * turn * vBase);
           }
         }

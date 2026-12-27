@@ -87,6 +87,72 @@ export interface AnnularMotionResult {
   rvLongitudinalVelocity: Float32Array;
 }
 
+/** A velocity limb x^p·(1+p−px), with x running from either foot to the
+ * crest, has unit peak, zero slope at the crest and area 2/(2+p).
+ * Solve p from the required displacement and duration. The two limbs can
+ * have different lengths without changing the peak or total excursion. */
+function rvPulse(t: number, duration: number, crest: number, distance: number, peak: number) {
+  if (t <= 0 || distance === 0) return { position: 0, rate: 0 };
+  if (t >= duration) return { position: distance, rate: 0 };
+  const p = Math.max(0.5, 2 * (duration * peak / distance - 1));
+  const rising = t < crest;
+  const limb = rising ? crest : duration - crest;
+  const x = (rising ? t : duration - t) / limb;
+  const xp = x ** p;
+  // A short fused filling interval may require a higher peak to return
+  // the whole stroke. Derive speed and displacement from the same pulse.
+  const speed = distance * (p + 2) / (2 * duration);
+  const area = speed * limb * x * xp * (1 - p * x / (p + 2));
+  return { position: rising ? area : distance - area, rate: speed * xp * (1 + p * (1 - x)) };
+}
+
+/** The cases specify tricuspid S′ only. Approximate the two recoil
+ * speeds relative to that RV velocity, independently of the LV stroke. */
+function tricuspidRecoil(ph: PhysiologyConfig) {
+  return { early: 1.18 * ph.sPrimeTricuspidCmps, atrial: 0.88 * ph.sPrimeTricuspidCmps };
+}
+
+/** The periodic TAPSE stroke starts and stops at the pulmonary valve
+ * events. Tricuspid filling sets the E/A share of the return. A p=2
+ * pulse has smooth feet and mean speed half its peak. Allow truncation
+ * when the atrial kick or the next beat limits the available time. */
+export function rvMaterialStroke(
+  tm: CycleTimings, ph: PhysiologyConfig, inflow: Float32Array, fillMl: number,
+) {
+  const n = inflow.length, dt = tm.rrS / n;
+  const rvLongitudinal = new Float32Array(n), rvLongitudinalVelocity = new Float32Array(n);
+  const systole = tm.pulmonaryCloseS - tm.pulmonaryOpenS;
+  const split = tm.hasAWave ? tm.aStartS : tm.rrS;
+  let atrialMl = 0;
+  for (let i = Math.round(split / dt); i < n; i++) atrialMl += inflow[i]! * dt;
+  const atrial = Math.min(1, atrialMl / Math.max(fillMl, 1e-6));
+  const s = ph.sPrimeTricuspidCmps / ph.tapseCm;
+  // Keep the peak of the original sin(π·u^skew) stroke at normal S′.
+  // Weaker RV shortening loses part of that early systolic lead.
+  const lead = 0.5 - 0.5 ** (1 / RV_SYS_RAMP_SKEW);
+  const crest = systole * (0.5 - lead * Math.min(1, ph.sPrimeTricuspidCmps / 13));
+  const recoil = tricuspidRecoil(ph);
+  const e = recoil.early / ph.tapseCm, a = recoil.atrial / ph.tapseCm;
+  const de = Math.min(split - tm.tricuspidOpenS, 2 * (1 - atrial) / e);
+  const da = Math.min(tm.rrS - split, 2 * atrial / a);
+  for (let i = 0; i < n; i++) {
+    const t = (i + 0.5) * dt;
+    if (t < tm.tricuspidOpenS) {
+      const m = rvPulse(t - tm.pulmonaryOpenS, systole, crest, 1, s);
+      rvLongitudinal[i] = m.position;
+      rvLongitudinalVelocity[i] = m.rate;
+    } else {
+      const early = t < split;
+      const m = early
+        ? rvPulse(t - tm.tricuspidOpenS, de, Math.min(tm.eAccelS, de / 3), 1 - atrial, e)
+        : rvPulse(t - split, da, 0.45 * da, atrial, a);
+      rvLongitudinal[i] = (early ? 1 : atrial) - m.position;
+      rvLongitudinalVelocity[i] = -m.rate;
+    }
+  }
+  return { rvLongitudinal, rvLongitudinalVelocity };
+}
+
 /**
  * Solves mitral and tricuspid longitudinal annular displacements and velocities across one beat
  * (decisions 106, 114, 162, 245) so tissue Doppler reproduces the case's septal e′, a′ = A·e′/E,
@@ -495,9 +561,9 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     }
     const rvSysSpeed = Math.sqrt(lo * hi);
 
-    // 2. Solve RV early diastolic recoil independently (matching nominal TAPSE/MAPSE-scaled e′)
-    const rvEPrimeTarget =
-      (physiology.tapseCm / Math.max(physiology.mapseCm, 1e-6)) * physiology.ePrimeSeptalCmps;
+    // 2. Match the same RV recoil speeds as a periodic beat while allowing
+    // a chained beat's filling and terminal displacement to vary with preload.
+    const { early: rvEPrimeTarget, atrial: rvAPrimeTarget } = tricuspidRecoil(physiology);
     const peakRvRecoilCmps = (): number => {
       let peak = 0;
       for (let i = 1; i < n - 1; i++) {
@@ -547,9 +613,8 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
       solveRvEarly();
     }
 
-    // 3. Solve RV atrial recoil independently for a′ = (A/E)·e′_RV
-    if (timings.hasAWave && physiology.ePeakMps > 0) {
-      const rvAPrimeTarget = (physiology.aPeakMps * rvEPrimeTarget) / physiology.ePeakMps;
+    // 3. Solve RV atrial recoil independently.
+    if (timings.hasAWave) {
       const peakRvAtrialCmps = (): number => {
         let peak = 0;
         for (let i = 1; i < n - 1; i++) {

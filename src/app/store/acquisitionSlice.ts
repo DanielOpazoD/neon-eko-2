@@ -343,6 +343,12 @@ export function spectralCursorForView(
   const clampDepth = (r: number) => Math.max(2, Math.min(Math.max(2, depthCm - 1), r));
   const steerRad = Number.isFinite(steerDeg) ? (steerDeg * Math.PI) / 180 : 0;
   if (modality === 'pw' && viewId === 'suprasternal-arch') {
+    // Interrogate both limbs of high-volume AR just beyond the arch branches.
+    // The shallower gate retains the full duplex PRF and aligns with the local
+    // lumen axis instead of sampling the faster descending turn.
+    if (caseId && (loadCaseById(caseId).hemodynamics.regurgitation?.ar?.eroaCm2 ?? 0) >= 0.15) {
+      return { cursorThetaRad: clampTheta(0.188 - steerRad), gateDepthCm: clampDepth(8.6) };
+    }
     // Distal aortic arch / proximal descending thoracic aorta lumen in SSN across cases (avoids central wall/RPA).
     return { cursorThetaRad: clampTheta(0.22), gateDepthCm: clampDepth(9.5) };
   }
@@ -351,8 +357,11 @@ export function spectralCursorForView(
     return { cursorThetaRad: clampTheta(0.0 - steerRad), gateDepthCm: clampDepth(9.4) };
   }
   if (modality === 'pw' && viewId === 'a5c') {
-    // LVOT sample volume ~0.5 cm proximal to aortic valve on live A5C (-3.0° anatomical tilt) for LVOT VTI.
-    return { cursorThetaRad: clampTheta(-0.06 - steerRad), gateDepthCm: clampDepth(10.9) };
+    // Before the guided intercostal solution arrives, keep the normal gate
+    // 7–9 mm proximal on both canonical and framed A5C. Allow for a longer LV
+    // (apex ~2.7 cm deep, less the subannular offset) in dilated hearts.
+    const depth = caseId ? Math.max(10.6, 2 + loadCaseById(caseId).anatomy.lv.lengthEdCm) : 10.9;
+    return { cursorThetaRad: clampTheta(-0.06 - steerRad), gateDepthCm: clampDepth(depth) };
   }
   if (modality === 'pw' && viewId === 'psax-av') {
     // Pulmonary artery trunk just distal to PV in PSAX-AV for PA acceleration time / RVOT VTI.
@@ -424,8 +433,9 @@ export function spectralDefaultForView(
   const def = caseId ? loadCaseById(caseId) : null;
   if (modality === 'pw') {
     if (viewId === 'a5c' || viewId === 'a3c') {
-      // LVOT systolic ejection runs downward (~1.0–1.2 m/s): shifting baseline up (+0.45 / -1.35 m/s) avoids aliasing.
-      return { scaleMps: 0.9, baselineShiftMps: -0.45, wallFilterMps: 0.07, gainDb: 0 };
+      // Leave room below the subannular peak and its velocity spread even
+      // when duplex timing caps Nyquist at ~0.95 m/s at the guided A5C gate.
+      return { scaleMps: 0.95, baselineShiftMps: -0.55, wallFilterMps: 0.07, gainDb: 0 };
     }
     if (viewId === 'psax-av') {
       // PH RVOT runs slower (~0.5–0.65 m/s) and benefits from ±0.65 m/s framing for flying-W notch detail;
@@ -436,8 +446,9 @@ export function spectralDefaultForView(
         : { scaleMps: 0.75, baselineShiftMps: -0.35, wallFilterMps: 0.06, gainDb: 0 };
     }
     if (viewId === 'a4c') {
-      // Mitral E/A inflow runs upward (~0.8–1.2 m/s): shift baseline down (+1.30 / -0.70 m/s).
-      return { scaleMps: 1.0, baselineShiftMps: 0.3, wallFilterMps: 0.08, gainDb: 0 };
+      // Give brisk E waves room for beat variability and the deceleration skirt.
+      const briskInflow = (def?.physiology.ePeakMps ?? 0) >= 1;
+      return { scaleMps: 1.0, baselineShiftMps: briskInflow ? 0.55 : 0.3, wallFilterMps: 0.08, gainDb: 0 };
     }
     if (viewId === 'suprasternal-arch') {
       // Descending aortic systole downward (-1.2 m/s) + AR diastolic reversal upward (+0.5 m/s) -> [+0.75, -1.45 m/s].
@@ -455,11 +466,11 @@ export function spectralDefaultForView(
     const isMs = (def?.anatomy.mitral.maxOpeningDeg ?? 65) < 50;
     const hasSignificantMr = (def?.hemodynamics.regurgitation?.mr?.eroaCm2 ?? 0) >= 0.2;
     if (isMs && !hasSignificantMr) {
-      // Pure mitral stenosis: upward 2.0 m/s E-wave fills ~72% of [+2.8, -1.2 m/s] for crisp PHT tracing.
-      return { scaleMps: 2.0, baselineShiftMps: 0.8, wallFilterMps: 0.09, gainDb: 0 };
+      // Keep mitral stenosis at high vertical resolution with a margin above E.
+      return { scaleMps: 2.0, baselineShiftMps: 0.9, wallFilterMps: 0.09, gainDb: 0 };
     }
-    // MR (4.7–5.5 m/s downward) + transmitral E/A (+1.0 m/s upward) -> [+3.0, -6.0 m/s].
-    return { scaleMps: 4.5, baselineShiftMps: -1.5, wallFilterMps: 0.2, gainDb: 0 };
+    // Keep 5.5 m/s MR clear of the ECG and retain positive transmitral inflow.
+    return { scaleMps: 4.5, baselineShiftMps: -2.2, wallFilterMps: 0.2, gainDb: 0 };
   }
   if (viewId === 'rv-focused') {
     return { scaleMps: 3.5, baselineShiftMps: -1.5, wallFilterMps: 0.16, gainDb: 0 };

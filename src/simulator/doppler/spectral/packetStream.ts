@@ -1,12 +1,13 @@
 import { hash3 } from '@/core/random';
 import {
-  activeSamplesFor, blackmanWindowFor, complexFft, continuousWavePacketTiming, hannWindowFor, pulsedPacketTiming,
+  activeSamplesFor, blackmanWindowFor, complexFft, continuousWavePacketTiming, displayPacketSamplesFor, hannWindowFor, pulsedPacketTiming,
 } from './pulsedIq';
 import { SPECTRAL_BINS, type SpectralSettings } from './spectrum';
 
 const N = SPECTRAL_BINS;
 const HOP = N / 2;
 const fade = Float64Array.from({ length: N }, (_, i) => Math.sin(Math.PI * i / N));
+const cosine = Float64Array.from({ length: N }, (_, i) => Math.cos(2 * Math.PI * i / N));
 
 /**
  * A bank of independent complex Gaussian scatterers on the Doppler frequency
@@ -27,11 +28,15 @@ export class SpectralPacketStream {
   private readonly re = new Float64Array(N);
   private readonly im = new Float64Array(N);
   private readonly measured = new Float32Array(N);
+  // Distinct blood or tissue velocities come from different parts of the gate.
+  // Retain their baseband I/Q as well as the common short-window return.
+  private readonly layers = new Map<number, { i: Float64Array; q: Float64Array; end: number }>();
   private end = -Infinity;
   private key = '';
 
   reset(): void {
     this.end = -Infinity;
+    this.layers.clear();
   }
 
   /** Borrowed linear power. The caller keeps the expected column for traces and audio. */
@@ -42,30 +47,34 @@ export class SpectralPacketStream {
     frequencyMHz: number,
     timeS: number,
     seed: number,
+    looks: 1 | 2 = 1,
   ): Float32Array {
     // PW and TDI settings already contain the depth-limited Nyquist span. CW is a
     // band-selected complex receiver, not subject to the pulse travel time.
     const fs = mode !== 'cw' ? pulsedPacketTiming(s.scaleMps, frequencyMHz).prfHz
       : continuousWavePacketTiming(s.scaleMps, frequencyMHz, N).fsHz;
-    const length = activeSamplesFor(fs, mode);
+    // CW already resolves the short window at the receiver sample rate.
+    const welch = looks === 2 && mode !== 'cw';
+    const length = welch ? displayPacketSamplesFor(fs, mode) : activeSamplesFor(fs, mode);
+    const hop = welch ? length / 2 : 0;
     const { win, power } = mode === 'tdi' ? blackmanWindowFor(length) : hannWindowFor(length);
-    const key = [mode, seed, fs, s.baselineShiftMps, s.invert, s.wallFilterMps].join('|');
+    const key = [mode, seed, fs, length, hop, s.baselineShiftMps, s.invert, s.wallFilterMps].join('|');
     const { re, im, i, q, measured } = this;
     if (!Number.isFinite(timeS)) {
       measured.fill(0);
       return measured;
     }
-    const end = Math.round(timeS * fs) + Math.floor(length / 2);
-    const first = end - length;
+    const end = Math.round(timeS * fs) + Math.floor((length + hop) / 2);
+    const first = end - length - hop;
     const start = key !== this.key || !(this.end <= end) ? first : Math.max(first, this.end);
+    if (key !== this.key || end < this.end) this.layers.clear();
     this.key = key;
     this.end = end;
-    if (mode === 'tdi') {
-      // Local-stationarity approximation. The tissue IQ ensemble already
-      // includes the Blackman line shape at the packet centre. Compute the
-      // coherent unit-power STFT, then colour it by that instantaneous PSD.
-      // Windowing the moving ridge twice would lag a fast reversal by half a
-      // packet (~47 ms) and broaden even a rigid translation a second time.
+    const locallyStationary = welch || mode === 'tdi';
+    if (locallyStationary) {
+      // Window unit-power complex innovations, then colour by the instantaneous
+      // ensemble PSD. Colouring *before* a second, short convolution would
+      // broaden rigid translation twice and drag the ridge through reversals.
       for (let n = start; n < end; n++) {
         const k = n & (N - 1);
         const r = Math.sqrt(-Math.log(Math.max(1e-12, hash3(n, 0, 71, seed))));
@@ -97,19 +106,74 @@ export class SpectralPacketStream {
         }
       }
     }
-    for (let j = 0; j < length; j++) {
-      const k = (first + j) & (N - 1);
-      re[j] = win[j]! * i[k]!;
-      im[j] = win[j]! * q[k]!;
-    }
-    re.fill(0, length);
-    im.fill(0, length);
-    complexFft(re, im);
-    for (let b = 0; b < N; b++) {
-      const k = (-b) & (N - 1);
-      const local = mode === 'tdi' ? expected[b]! : 1;
-      measured[b] = local > 0 && Number.isFinite(local) ? local * (re[k]! ** 2 + im[k]! ** 2) / power : 0;
+    // Welch average in linear power. Both periodograms read the same ADC
+    // samples in their overlap, including when the sweep advances one column.
+    const count = welch ? 2 : 1;
+    for (let look = 0; look < count; look++) {
+      for (let j = 0; j < length; j++) {
+        const k = (first + look * hop + j) & (N - 1);
+        re[j] = win[j]! * i[k]!;
+        im[j] = win[j]! * q[k]!;
+      }
+      re.fill(0, length);
+      im.fill(0, length);
+      complexFft(re, im);
+      if (welch) this.addVelocityLayers(first + look * hop, win, expected, seed);
+      for (let b = 0; b < N; b++) {
+        const k = (-b) & (N - 1);
+        const local = locallyStationary ? expected[b]! : 1;
+        const p = local > 0 && Number.isFinite(local) ? local * (re[k]! ** 2 + im[k]! ** 2) : 0;
+        measured[b] = (look ? measured[b]! : 0) + p / (power * count);
+      }
     }
     return measured;
+  }
+
+  // One independently demodulated channel per resolved velocity cell (two
+  // display bins per resolution element). Evaluate its zero-frequency
+  // DFT directly. The intermediate bin hears equal power from both
+  // neighbours. Mixing the complex returns *before* taking power keeps
+  // the same two Welch looks and unit mean across the whole ridge.
+  private addVelocityLayers(start: number, win: Float64Array, expected: Float32Array, seed: number) {
+    const { re, im } = this;
+    const end = start + win.length;
+    for (let b = 0; b < N; b++) {
+      if (expected[b]! > 0) {
+        const k = (-b) & (N - 1);
+        re[k] = re[k]! * 0.6;
+        im[k] = im[k]! * 0.6;
+      }
+    }
+    for (let b = 0; b < N; b += 2) {
+      if (!(expected[b]! > 0 || expected[(b - 1) & (N - 1)]! > 0 || expected[b + 1]! > 0)) continue;
+      let row = this.layers.get(b);
+      if (!row) {
+        row = { i: new Float64Array(N), q: new Float64Array(N), end: start };
+        this.layers.set(b, row);
+      }
+      for (let n = Math.max(start, row.end); n < end; n++) {
+        const r = Math.sqrt(-Math.log(Math.max(1e-12, hash3(n, b, 77, seed))));
+        const phase = 2 * Math.PI * hash3(n, b, 78, seed);
+        row.i[n & (N - 1)] = r * Math.cos(phase);
+        row.q[n & (N - 1)] = r * Math.sin(phase);
+      }
+      row.end = Math.max(row.end, end);
+      let x = 0, y = 0;
+      for (let j = 0; j < win.length; j++) {
+        const k = (start + j) & (N - 1);
+        x += row.i[k]! * win[j]!;
+        y += row.q[k]! * win[j]!;
+      }
+      for (let offset = -1; offset <= 1; offset++) {
+        const k = (-b - offset) & (N - 1);
+        const weight = offset ? 0.8 * Math.SQRT1_2 : 0.8;
+        // Restore the phase of the FFT frame, whose time origin advances
+        // at every hop. Otherwise every other pulse can interfere destructively.
+        const angle = (k * start) & (N - 1);
+        const cos = cosine[angle]!, sin = cosine[(angle - N / 4) & (N - 1)]!;
+        re[k] = re[k]! + weight * (x * cos - y * sin);
+        im[k] = im[k]! + weight * (x * sin + y * cos);
+      }
+    }
   }
 }

@@ -3,6 +3,7 @@ import { heartDirToTorso, heartToTorso } from '../anatomy/heartModel';
 import { Structure } from '../anatomy/tissue';
 import type { CineFrame } from '../core/cineBuffer';
 import {
+  mitralJetAngle,
   mrJetInitialDirection,
   mitralRegurgitantOrigin,
 } from '../doppler/flow-primitives/regurgitantJets';
@@ -26,7 +27,7 @@ export function visibleMitralNeck(
     area = hp.state.mrEffectiveAreaCm2 ?? 0;
   if (!f.colorVel || !(area > 0) || !(f.flow.mrEroCm2 > 0)) return null;
   const centre = mitralRegurgitantOrigin(f.flow, hp),
-    dir = mrJetInitialDirection(f.flow.mrJetDirRad);
+    dir = mrJetInitialDirection(mitralJetAngle(f.flow, hp));
   return visibleJetNeck(f, sector, color, centre, dir, area, MITRAL_NECK_BLOOD);
 }
 const MITRAL_NECK_BLOOD = [Structure.LaCavity, Structure.LvCavity];

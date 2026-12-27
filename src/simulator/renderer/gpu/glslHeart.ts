@@ -796,10 +796,24 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float dFreeRa = smax(dEllRa, ra.y - 0.8 * rar.y * boR * aspectR - y, 0.6);
     // decision 367: the lateral wall rises from the lateral tricuspid hinge (the ring shortens about its septal edge)
     float tvLat = TVS_CX - TVS_R - mix(RA_LATERAL_HINGE_REF_CM, RA_LATERAL_HINGE_CM, LA_FREE_WALL_CURVE);
-    float shoulderR = fineAtria ? domeFreedom * atrialShoulderOffset((czR - z) / rzR, zBotR - z) : 0.0;
-    float dLatR = max(laLateralWallSdf(-freeX, y, zBotR - z, (czR - z) / rzR, -ra.x, -tvLat + shoulderR, TV_CY - 0.35 * LA_FREE_WALL_CURVE, RA_LATERAL_WALL_HOLD, RA_LATERAL_WALL_TOP, 0.0), czR - RA_LATERAL_WALL_TOP * rzR - z);
-    dFreeRa = smin(dFreeRa, dLatR, laLateralWallBlend(zBotR - z));
+    float wLatR = (czR - z) / rzR;
+    float yArcR = TVS_CY - 0.35 * LA_FREE_WALL_CURVE;
+    float shoulderR = fineAtria ? domeFreedom * atrialShoulderOffset(wLatR, zBotR - z) : 0.0;
+    float dLatR = max(laLateralWallSdf(-freeX, y, zBotR - z, wLatR, -ra.x, -tvLat + shoulderR, yArcR, RA_LATERAL_WALL_HOLD, RA_LATERAL_WALL_TOP, 0.0), czR - RA_LATERAL_WALL_TOP * rzR - z);
+    float blendR = laLateralWallBlend(zBotR - z);
+    float bodyR = dFreeRa;
+    dFreeRa = smin(bodyR, dLatR, blendR);
     raBody = dFreeRa;
+    // Mirror the exterior normal projection on the tricuspid return.
+    float arcDistance = LA_LATERAL_WALL_HALF_AP_CM - abs(y - yArcR);
+    if (fineAtria && !effAnalytic && dFreeRa > 0.0 && arcDistance > 0.0 && dLatR < bodyR + blendR) {
+      float span = RA_LATERAL_WALL_TOP - RA_LATERAL_WALL_HOLD;
+      float u = clamp((wLatR - RA_LATERAL_WALL_HOLD) / span, 0.0, 1.0);
+      float side = smoothstep(0.0, LA_LATERAL_WALL_ROUND_CM, arcDistance);
+      float share = min(1.0, 0.5 + (bodyR - dLatR) / (2.0 * blendR));
+      float slope = 6.0 * u * (1.0 - u) * (ra.x - tvLat) * side * share / (span * rzR);
+      raBody = dFreeRa / sqrt(1.0 + slope * slope);
+    }
     // decision 218
     vec3 amFrom = ra + vec3(RA_ANTEROMEDIAL_FROM_X, RA_ANTEROMEDIAL_FROM_Y, RA_ANTEROMEDIAL_FROM_Z);
     vec3 amTo = vec3(AV_CX + RA_ANTEROMEDIAL_TO_X, AV_CY + RA_ANTEROMEDIAL_TO_Y, AV_CZ + zAnn * ROOT_EXCURSION + RA_ANTEROMEDIAL_TO_Z);
@@ -872,7 +886,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float rVeinDist = rightVeinDistance(p, la, lr, bo, veinZ, veinR, compression);
     float rightVeinClear = min(RA_RIGHT_VEIN_CLEARANCE_CM - rVeinDist, (fo - FOSSA_REACH) * 0.6);
     dFreeRa = smax(dFreeRa, rightVeinClear, 0.2);
-    float dFreeRaWall = LA_FREE_WALL_CURVE < 0.5 ? dFreeRa : smax(min(dFreeRaNoSleeve, raSleeveWall), rightVeinClear, 0.2);
+    float dFreeRaWall = LA_FREE_WALL_CURVE < 0.5 ? dFreeRa : smax(min(min(dFreeRaNoSleeve, raBody), raSleeveWall), rightVeinClear, 0.2);
     // decision 222
     float sepLaClearRaw = clamp((dLaBody - 0.05) / 0.35, 0.0, 1.0);
     float sepLaClear = sepLaClearRaw * sepLaClearRaw * (3.0 - 2.0 * sepLaClearRaw);

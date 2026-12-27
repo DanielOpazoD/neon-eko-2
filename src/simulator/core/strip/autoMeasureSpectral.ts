@@ -750,6 +750,35 @@ export function autoMeasureTrVmax(
 }
 
 /**
+ * For a well-resolved exponential descent, fit log pressure over at
+ * least two observed half-lives. This averages the few velocity bins of spectral
+ * broadening that otherwise move a single half-height crossing. Use only
+ * acquired samples and their timestamps. Short, interrupted or non-
+ * exponential limbs keep the measured crossing.
+ */
+function fittedHalfPressureTime(
+  speeds: readonly number[], peak: number, end: number, time: (index: number) => number,
+): number | undefined {
+  const start = time(peak), vmax = speeds[peak]!;
+  let n = 0, t = 0, p = 0, tt = 0, tp = 0, pp = 0;
+  for (let i = peak; i <= end; i++) {
+    const v = speeds[i]!;
+    if (v < 0.3 * vmax) break;
+    const x = time(i) - start, y = 2 * Math.log(v / vmax);
+    n++;
+    t += x;
+    p += y;
+    tt += x * x;
+    tp += x * y;
+    pp += y * y;
+  }
+  if (n < 12 || speeds[peak + n - 1]! > 0.5 * vmax) return;
+  const variance = n * tt - t * t, covariance = n * tp - t * p;
+  const r2 = covariance ** 2 / (variance * (n * pp - p * p));
+  if (covariance < 0 && r2 >= 0.99) return -Math.LN2 * variance / covariance;
+}
+
+/**
  * Pure strip-signal detector for diastolic Aortic Regurgitation Vmax and Pressure Half-Time (PHT IAo)
  * on CW Doppler across the aortic valve / LVOT (< 200 ms supports severe AR).
  */
@@ -944,7 +973,7 @@ export function autoMeasureArPht(
     }
 
     // Pressure difference is proportional to v². If the dense envelope actually
-    // reaches half the peak gradient, put the second caliper on that measured crossing.
+    // reaches half the peak gradient, locate the crossing before refining its time.
     // A complete, slower descent that never reaches it keeps the slope estimate above.
     if (completeLimb) {
       const half = peakAbs * Math.SQRT1_2;
@@ -954,10 +983,15 @@ export function autoMeasureArPht(
         const fraction = (hi - half) / (hi - lo);
         const start = stripSampleTime[colAt(peakIdx)]!;
         const left = stripSampleTime[colAt(i - 1)]!, right = stripSampleTime[colAt(i)]!;
-        const phtMs = 1000 * (left + fraction * (right - left) - start);
+        const observed = left + fraction * (right - left) - start;
+        const fit = fittedHalfPressureTime(signedSm, peakIdx, descEnd, k => stripSampleTime[colAt(k)]!);
+        // Require agreement with the direct crossing before refining it.
+        const useFit = fit !== undefined && Math.abs(fit - observed) < 0.1 * observed;
+        const phtMs = 1000 * (useFit ? fit : observed);
         if (phtMs >= 60 && phtMs <= 1200) {
+          const offset = useFit ? fit / traced.secondsPerColumn : i - 1 + fraction - peakIdx;
           pht = { peakXPx, peakVelocityMps: peakVel,
-            slopeXPx: wrapXPx((colAt(i - 1) + 0.5 + fraction) * traced.pixelsPerColumn, displayWidth),
+            slopeXPx: wrapXPx(peakXPx + offset * traced.pixelsPerColumn, displayWidth),
             slopeVelocityMps: sign * half, phtMs, dtMs: phtMs / (1 - Math.SQRT1_2) };
         }
         break;

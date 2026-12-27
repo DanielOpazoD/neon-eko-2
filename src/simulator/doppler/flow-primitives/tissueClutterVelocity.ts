@@ -156,12 +156,23 @@ function tissueVelocityInto(m: TissueMotion, x: number, y: number, z: number, st
     return hingeVelocity(m, x, y, structure, out);
   out.vx = m.swingRate / 100;
   out.vy = 0;
-  if (RV_TISSUE.has(structure)) {
-    const level = longitudinalLevel(z, a.tvCenter.z + m.b.rv, a.rvApexFrac * heart.lv.lengthCm);
+  // The vestibule and basal RV share the same moving tricuspid rim.
+  // With the septal edge fixed, a material fraction f across the annulus
+  // has x = xSeptal − 2·f·R(t). Recover f before differentiating x so a
+  // gate straddling the hinge sees one transverse velocity on both sides.
+  const rightAtrium = structure === Structure.RaWall;
+  const aboveRing = rightAtrium
+    ? Math.min(1, Math.max(0, (m.rvAnnulus - RA_VESTIBULE_CM - z) / (2 * a.raR.z - RA_VESTIBULE_CM)))
+    : 0;
+  if (RV_TISSUE.has(structure) || rightAtrium) {
     const lateral = Math.min(1, Math.max(0, (a.tvCenter.x + a.tvR - x) / (2 * a.tvR * (1 - m.tvShort))));
+    const level = rightAtrium ? aboveRing
+      : longitudinalLevel(z, a.tvCenter.z + m.b.rv, a.rvApexFrac * heart.lv.lengthCm);
     out.vx += 2 * a.tvR * m.tvRate * lateral * (1 - level) / 100;
-    out.vz = m.rvBasal * (1 - level) / 100;
-    return;
+    if (!rightAtrium) {
+      out.vz = m.rvBasal * (1 - level) / 100;
+      return;
+    }
   }
 
   const level = longitudinalLevel(z, m.annulus, heart.lv.lengthCm);
@@ -175,10 +186,9 @@ function tissueVelocityInto(m: TissueMotion, x: number, y: number, z: number, st
     out.vz = v * (1 - (1 - LA_ROOF_DESCENT_SHARE) * above) / 100;
     return;
   }
-  if (structure === Structure.RaWall) {
+  if (rightAtrium) {
     const free = Math.min(1, Math.max(0, (a.tvCenter.x + 0.5 * a.tvR - x) / a.tvR));
-    const above = Math.min(1, Math.max(0, (m.rvAnnulus - RA_VESTIBULE_CM - z) / (2 * a.raR.z - RA_VESTIBULE_CM)));
-    const ring = m.rvBasal * (1 - (1 - RA_ROOF_DESCENT_SHARE) * above);
+    const ring = m.rvBasal * (1 - (1 - RA_ROOF_DESCENT_SHARE) * aboveRing);
     out.vz = (free * ring + (1 - free) * v * (1 - level)) / 100;
     return;
   }

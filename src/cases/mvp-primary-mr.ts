@@ -8,7 +8,7 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
   title: 'Prolapso mitral con insuficiencia mitral primaria severa',
   seed: 808,
   history:
-    'Paciente sintética de 52 años con soplo holosistólico apical y disnea progresiva. Sin datos reales de paciente.',
+    'Paciente sintética de 52 años con soplo apical de intensidad creciente en la segunda mitad de la sístole y disnea progresiva. Sin datos reales de paciente.',
   demographics: { ageYears: 52, sexForReference: 'female', heightCm: 165, weightKg: 62 },
   bodyHabitus: {
     chestWallThicknessCm: 2.0,
@@ -61,7 +61,7 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
     avEffectiveAreaCm2: 3.0,
     trPresent: true,
     lvotPeakGradientMmHg: 0,
-    regurgitation: { mr: { eroaCm2: 0.45, jetDirectionDeg: -35 } },
+    regurgitation: { mr: { eroaCm2: 0.45, jetDirectionDeg: -35, timing: 'late-systolic' } },
   },
   flowPrimitives: [
     ...normalExcellentCase.flowPrimitives,
@@ -97,7 +97,7 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
     },
   ],
   impressionTruth: [
-    'Prolapso de la valva posterior mitral con insuficiencia mitral primaria excéntrica (dirigida anteromedialmente) severa: ORE ≈ 0,45 cm², volumen regurgitante ≈ 78 mL y fracción regurgitante ≈ 65 % (umbrales de severidad 0,40 cm², 60 mL y 50 %), con inversión sistólica del flujo venoso pulmonar.',
+    'Prolapso de la valva posterior mitral con IM primaria excéntrica (anteromedial) severa de predominio telesistólico, ORE ≈ 0,45 cm² al pico de velocidad, volumen regurgitante ≈ 78 mL y fracción regurgitante ≈ 65 % (umbrales 0,40 cm², 60 mL y 50 %), con inversión sistólica del flujo venoso pulmonar.',
     'Ventrículo izquierdo dilatado con hipertrofia excéntrica por sobrecarga crónica de volumen (IMVI ≈ 102 g/m²), aún sin disfunción (FEVI ≈ 67 %, DTSVI ≈ 3,6 cm; umbrales ≤ 60 % y ≥ 4,0 cm); aurícula izquierda severamente dilatada.',
     'Presión sistólica pulmonar levemente elevada; presión de llenado indeterminada (con IM severa el tamaño de la AI no la refleja).',
   ],

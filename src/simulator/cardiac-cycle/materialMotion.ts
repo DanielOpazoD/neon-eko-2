@@ -177,10 +177,15 @@ export function isovolumicMotion(t: number, tm: CycleTimings, referenceCmps: num
     : (rv ? tm.pulmonaryOpenS : tm.ejectionStartS) - 0.002;
   if (t <= start || t >= end || end - start < (rv ? 0.014 : 0.016))
     return { position: 0, rate: 0 };
-  const amplitude = relax ? -Math.min(2.8, (rv ? 0.21 : 0.255) * referenceCmps)
-    : Math.min(rv ? 4.5 : 4.02, (rv ? 0.35 : 0.366) * referenceCmps);
+  // Pressure transients persist even with slow longitudinal recoil. A
+  // residual speed plus a contractile component keeps both lobes visible.
+  // Normalize by max |sin(2u) sin(u)^(p−2)| at sin²(u)=(p−1)/p.
+  const reference = referenceCmps / (rv ? 13 : 11);
+  const peak = relax ? -Math.min(2.6, 1.8 + 0.8 * reference)
+    : Math.min(4, 0.95 + 3.05 * reference);
   const u = Math.PI * (t - start) / (end - start);
   const exponent = rv ? 3 : 2.72;
+  const amplitude = peak * Math.sqrt(exponent) / (2 * (1 - 1 / exponent) ** ((exponent - 1) / 2));
   return {
     position: 2 * amplitude * (end - start) * Math.sin(u) ** exponent / (Math.PI * exponent),
     rate: amplitude * Math.sin(2 * u) * Math.sin(u) ** (exponent - 2),
