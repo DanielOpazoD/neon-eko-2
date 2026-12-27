@@ -237,7 +237,7 @@ test('36 · Vivid Vel-Var preserves sign and monotonic hue from DC to Nyquist on
 
 test('36 · moving valve throats contain connected blood and directed flow before any Color processing', t => {
   const cases = [
-    ['mvp-primary-mr', 'MVP', [0.18, 0.24, 0.25, 0.38]],
+    ['mvp-primary-mr', 'MVP', [0.22, 0.24, 0.25, 0.26, 0.28, 0.30, 0.34, 0.38]],
     ['hfref-severe-mr', 'MR', [0.16, 0.22, 0.28]],
     ['mitral-stenosis-severe', 'MS', [0.61, 0.64, 0.67]],
     ['aortic-regurgitation-severe', 'AR', [0.55, 0.61, 0.8]],
@@ -259,9 +259,17 @@ test('36 · moving valve throats contain connected blood and directed flow befor
       MS: tables.mitralFlowMlps, AS: tables.aorticFlowMlps, AR: tables.arFlowMlps,
     }[kind];
     const sweep: number[] = [];
+    if (kind === 'MVP') {
+      // P2 is still coapted at the former early reference frame.
+      assert.equal(sampleTable(active, 0.18), 0);
+      assert.equal(sampleTable(tables.mrVelocityMps, 0.18), 0);
+    }
     for (let i = 0; i < tables.n; i++) {
       const phase = (i + 0.5) / tables.n;
       if (sampleTable(active, phase) > 1) sweep.push(phase);
+      // Sample the shorter prolapse window at all native phases AND
+      // their midpoints, including both partially recruited shoulders.
+      if (kind === 'MVP' && sampleTable(active, i / tables.n) > 1) sweep.push(i / tables.n);
     }
     assert.ok(sweep.length >= (kind === 'AS' ? 170 : 200));
     for (const phase of [...phases, ...sweep]) {

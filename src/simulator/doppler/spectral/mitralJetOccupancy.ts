@@ -3,6 +3,7 @@ import type { HeartPose } from '@/simulator/anatomy/heartModel';
 import { Structure } from '@/simulator/anatomy/tissue';
 import type { FlowFieldParams, FlowSample } from '../flow-primitives/flowField';
 import { mitralRegurgitantOrigin } from '../flow-primitives/regurgitantJets';
+import { cwOverlapWidthSq, sliceHalfWidthCm } from './scatteringModel';
 
 /**
  * Fraction of the eccentric MR core intercepted by CW below the resolution of a
@@ -15,6 +16,8 @@ export function cwMitralJetOccupancy(
   structure: Structure,
   hz: number,
   flow: FlowSample,
+  depthCm: number,
+  focusCm: number,
 ): number {
   const area = hp.state.mrEffectiveAreaCm2 ?? 0;
   if (
@@ -30,5 +33,9 @@ export function cwMitralJetOccupancy(
   // that slow return and the ventricular convergence upstream of the tips.
   const venous = Math.abs(p.pulmonaryVeins.sMps);
   const jetShare = venous > 0 ? smoothstep(venous, 2 * venous, -flow.vz) : 1;
-  return 1 - jetShare * (1 - Math.min(1, area / p.mrEroCm2));
+  // Weight the instantaneous neck against the local split-aperture
+  // footprint. Normalizing to a future maximum orifice could erase the
+  // leading edge even when it already filled most of the pencil.
+  const footprint = Math.PI * Math.sqrt(cwOverlapWidthSq(depthCm, focusCm)) * sliceHalfWidthCm(depthCm);
+  return 1 - jetShare * footprint / (area + footprint);
 }

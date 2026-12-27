@@ -89,15 +89,27 @@ function recoilProfile(tm: CycleTimings, ph: PhysiologyConfig, plane: AnnularMot
   }
   const eRise = Math.min(de / 2, tm.eAccelS, onset - tm.mitralOpenS);
   const aRise = 0.4 * da;
+  // A slow recoil can stretch the falling limb several times longer
+  // than the upstroke. Increase curvature near its crest by subtracting
+  // c·u²(1−u)³ from the normalized velocity. Its integral is c/60.
+  // On a parabolic limb the normalized drop's derivative divided by u
+  // is 2 + c·(1−u)²(2−5u), with positive minimum 2 − 0.16c for c ≤ 6.
+  const curve = Math.min(6, Math.max(0, ((de - eRise) / Math.max(1e-6, eRise)) ** 2 - 4));
+  // Spend available diastasis first, then solve the shared trough for
+  // the missing area when E′ runs into A′.
+  de = Math.min(split - tm.mitralOpenS, eRise + (de - eRise) / (1 - curve / 40));
   const full = early * de + atrial * da;
   const junction = de - eRise + aRise;
-  const trough = Math.min(0.8 * Math.min(early, atrial), Math.max(0, 3 - 2 * full) / junction);
+  const loss = curve * (de - eRise) / 60;
+  const trough = Math.min(0.8 * Math.min(early, atrial),
+    Math.max(0, 3 - 2 * full + 3 * loss * early) / (junction + 3 * loss));
+  const target = 1 + loss * (early - trough);
   // A custom RR may be too short to deliver MAPSE at the declared speeds.
-  // Bound the exponent, deriving both position and rate from the same area.
-  const power = Math.min(6, (1 - trough * junction) / Math.max(1e-6, full - 1));
-  const integral = (power * full + trough * junction) / (power + 1);
-  const eArea = (power * early * de + trough * (de - eRise)) / (power + 1);
-  return { split, early, atrial, de, da, eRise, aRise, trough, power, integral, eArea };
+  // Limit flattening on fused beats and normalize both position and rate.
+  const power = Math.min(2.4, (target - trough * junction) / Math.max(1e-6, full - target));
+  const integral = (power * full + trough * junction) / (power + 1) - loss * (early - trough);
+  const eArea = (power * early * de + trough * (de - eRise)) / (power + 1) - loss * (early - trough);
+  return { split, early, atrial, de, da, eRise, aRise, trough, power, integral, eArea, curve };
 }
 
 function lvRecoil(t: number, tm: CycleTimings, r: ReturnType<typeof recoilProfile>) {
@@ -109,8 +121,13 @@ function lvRecoil(t: number, tm: CycleTimings, r: ReturnType<typeof recoilProfil
   const peak = e ? r.early : r.atrial;
   const base = rising === e ? 0 : r.trough;
   const u = Math.min(1, Math.abs(elapsed - rise) / span);
-  const drop = (peak - base) * u ** r.power;
-  const area = span * u * (peak - drop / (r.power + 1));
+  let drop = (peak - base) * u ** r.power;
+  let area = span * u * (peak - drop / (r.power + 1));
+  if (e && !rising && r.curve) {
+    const knee = (peak - base) * r.curve * u * u;
+    drop += knee * (1 - u) ** 3;
+    area -= span * knee * u * (1 / 3 - u * (3 / 4 - u * (3 / 5 - u / 6)));
+  }
   const crest = (e ? 0 : r.eArea) + rise * (r.power * peak + (e ? 0 : r.trough)) / (r.power + 1);
   return {
     position: 1 - (rising ? crest - area : crest + area) / r.integral,
@@ -172,9 +189,12 @@ export function lvMaterialStroke(
 export function isovolumicMotion(t: number, tm: CycleTimings, referenceCmps: number, rv: boolean) {
   const close = rv ? tm.pulmonaryCloseS : tm.ejectionEndS;
   const relax = t > close;
-  const start = relax ? close + 0.004 : 0.004;
-  const end = relax ? (rv ? tm.tricuspidOpenS : tm.mitralOpenS) - 0.006
-    : (rv ? tm.pulmonaryOpenS : tm.ejectionStartS) - 0.002;
+  const start = (relax ? close : 0) + 0.002;
+  // Keep the LV relaxation margin. Allow the RV free wall to move
+  // closer to tricuspid opening so its last lobe joins early recoil.
+  const opening = relax ? (rv ? tm.tricuspidOpenS : tm.mitralOpenS)
+    : (rv ? tm.pulmonaryOpenS : tm.ejectionStartS);
+  const end = opening - (relax && !rv ? 0.006 : 0.002);
   if (t <= start || t >= end || end - start < (rv ? 0.014 : 0.016))
     return { position: 0, rate: 0 };
   // Pressure transients persist even with slow longitudinal recoil. A
@@ -184,7 +204,8 @@ export function isovolumicMotion(t: number, tm: CycleTimings, referenceCmps: num
   const peak = relax ? -Math.min(2.6, 1.8 + 0.8 * reference)
     : Math.min(4, 0.95 + 3.05 * reference);
   const u = Math.PI * (t - start) / (end - start);
-  const exponent = rv ? 3 : 2.72;
+  // The broader RV transient keeps its peak speed and zero net area.
+  const exponent = rv ? 2.4 : 2.72;
   const amplitude = peak * Math.sqrt(exponent) / (2 * (1 - 1 / exponent) ** ((exponent - 1) / 2));
   return {
     position: 2 * amplitude * (end - start) * Math.sin(u) ** exponent / (Math.PI * exponent),

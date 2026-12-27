@@ -29,6 +29,8 @@ export interface BeatTables extends ReturnType<typeof lvMaterialStroke> {
   /** Acceleration time (s) of the right ventricular ejection. */
   pulmonaryAccelerationS: number;
   mitralFlowMlps: Float32Array; // Q_mv(φ) ≥ 0 during filling
+  /** PW/CW orifice velocity times the solved area, for the same jet propagation and E/A fusion. */
+  mitralSpectralMlps: Float32Array;
   /** Q_tv(φ) ≥ 0: tricuspid inflow, with its own early wave and effective flow area. */
   tricuspidFlowMlps: Float32Array;
   /** Tricuspid filling over the beat (mL): subtract quantified TR before chaining pulmonary forward ejection. */

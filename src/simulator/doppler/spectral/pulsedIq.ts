@@ -3,6 +3,7 @@ import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import { hash3 } from '@/core/random';
 import { smoothstep } from '@/core/vec3';
 import { FAST_JET_SHEAR } from '../flow-primitives/jetProfiles';
+import { spreadTissuePower } from './tdiGate';
 import { APERTURE_MM } from '@/simulator/probe/transducer';
 import {
   wallFilterPower,
@@ -306,7 +307,10 @@ export function activeSamplesFor(fsHz: number, mode: 'cw' | 'pw' | 'tdi'): numbe
  * resolves the velocity distribution, so this dwell controls grain, not the
  * linewidth of a rigidly translating wall. Two half-overlapping windows
  * fit the circular sample buffer even at high PRF. */
-export function displayPacketSamplesFor(fsHz: number, mode: 'pw' | 'tdi'): number {
+export function displayPacketSamplesFor(fsHz: number, mode: 'pw' | 'tdi' | 'cw'): number {
+  // Continuous sampling allows a longer Hann support. L + L/2 must
+  // still fit in one ring, including at the highest CW sampling rate.
+  if (mode === 'cw') return 2 * Math.min(Math.floor(PACKET / 3), Math.max(6, Math.round(fsHz * 0.004)));
   const dwell = mode === 'tdi' ? 0.024 : 0.012;
   return 2 * Math.max(6, Math.min(MAX_ACTIVE_PULSES / 2, Math.round(fsHz * dwell / 2)));
 }
@@ -324,12 +328,7 @@ const TDI_SYMM_QUANTILES = tissueOffsets.map(q => q / rms);
 const MICROSCATTERERS = HALF_NORMAL_QUANTILES.length;
 const re = new Float64Array(PACKET),
   im = new Float64Array(PACKET);
-// Potential-core share tapers smoothly from mildly disturbed flow (disp ~ 0.04) down to heavy
-// post-stenotic / regurgitant turbulence (disp >= 0.42), keeping the outer peak rim crisp and
-// auto-traceable while routing ~76% of turbulent backscatter into the physical shear-entrainment fill.
-function cwCorePowerShare(dispersion: number): number {
-  return 1 - 0.6 * smoothstep(0.04, 0.16, dispersion) - 0.16 * smoothstep(0.04, 0.42, dispersion);
-}
+const tissuePower = new Float64Array(PACKET);
 const tonePool: IqTone[] = [];
 const hannCache = new Map<number, { win: Float64Array; power: number }>();
 const blackmanCache = new Map<number, { win: Float64Array; power: number }>();
@@ -380,6 +379,7 @@ export function accumulatePulsedSpectrum(
   gateDepthCm?: number,
   focusCm = 9,
   isTdi = false,
+  shearMps = 0,
 ): void {
   const { prfHz, effectiveScaleMps } = pulsedPacketTiming(
     s.scaleMps,
@@ -391,6 +391,7 @@ export function accumulatePulsedSpectrum(
   );
   const activePulses = activeSamplesFor(prfHz, isTdi ? 'tdi' : 'pw');
   const activeDurationS = activePulses / prfHz;
+  const inverseHalfDwell = 2 / activeDurationS;
   const chirpLimit = 1.73 * SPEED_OF_SOUND_MPS / (2e6 * frequencyMHz * activeDurationS ** 2);
   const { win, power: activeWinPower } = isTdi
     ? blackmanWindowFor(activePulses)
@@ -407,6 +408,12 @@ export function accumulatePulsedSpectrum(
   // (Parseval). Synthesize each tone once in its own group instead of eight
   // times with reversed signs. This is the expectation, not a measurement.
   const packetSeed = seed | 0;
+  // A Blackman lobe straddles several FFT cells even for a static target.
+  // Bound its frequency by motion over the central part of the packet,
+  // including fast reversals. The central 36% of dwell contains about
+  // 87% of the Blackman packet's power.
+  let tissueSpeed = 0;
+  if (isTdi) tissuePower.fill(0);
   for (let ensemble = 0; ensemble < REALIZATIONS; ensemble++) {
     let ordinal = 0;
     let toneCount = 0;
@@ -427,6 +434,8 @@ export function accumulatePulsedSpectrum(
         ? Math.sign(rawAccel) * Math.sqrt(chirpLimit * Math.abs(rawAccel))
         : rawAccel;
       const absV = Math.abs(p.v);
+      if (isTdi && ensemble === 0) tissueSpeed = Math.max(tissueSpeed,
+        absV + 2 * (p.tissueSigmaMps ?? 0) + 0.18 * activeDurationS * Math.abs(baseAccel));
       const signV = Math.sign(p.v);
       const hasV = absV > 0.05;
       // Laminar plug flow (low dispersion <= 0.06) keeps erythrocytes tightly clustered near modal
@@ -437,10 +446,7 @@ export function accumulatePulsedSpectrum(
       // The finite PW sample volume also collects a weak return from slower peripheral blood.
       // Add one scatterer per LVOT tap and ensemble so its shift undergoes the same FFT and aliasing.
       const peripheralShare = hasV ? (p.peripheralPowerFraction ?? 0) : 0;
-      // A coherent clutter canceller ahead of the FFT prevents stationary
-      // myocardium from leaking through Blackman sidelobes during diastasis.
-      const motion = isTdi ? wallFilterPower(p.v, 0.32 * effectiveSettings.wallFilterMps) : 1;
-      const subPower = ((1 - peripheralShare) * motion * p.weight) / MICROSCATTERERS;
+      const subPower = ((1 - peripheralShare) * p.weight) / MICROSCATTERERS;
       const count = MICROSCATTERERS + (peripheralShare > 0 ? 1 : 0);
       for (let k = 0; k < count; k++) {
         if (ordinal++ % REALIZATIONS !== ensemble) continue;
@@ -450,9 +456,9 @@ export function accumulatePulsedSpectrum(
           ? absV * hash3(j, k, 397, packetSeed)
           : Math.min(absV, 0.9 * p.dispersion * turbFill * absV * HALF_NORMAL_QUANTILES[k]!);
         const geometric = aperture * (hash3(j, k, 103, packetSeed) - 0.5);
-        // Myocardial TDI spreads symmetrically across transmural fiber layers (preserving exact modal
-        // e′/a′/S′ peak velocity while giving a plush commercial ribbon), whereas blood flow decelerates
-        // asymmetrically inward toward zero from boundary-layer shear.
+        // Resolve the coherent tissue population symmetrically about
+        // the gate velocity. Slower tethered fibres contribute separately
+        // after power accumulation.
         const v =
           isTdi && !peripheral
             ? p.v +
@@ -477,7 +483,14 @@ export function accumulatePulsedSpectrum(
         slot.phaseRad = 2 * Math.PI * hash3(j, k, 211, packetSeed);
         slot.transitTimeS = tau;
         slot.transitCenterFrac = 0.25 + 0.5 * hash3(j, k, 307, packetSeed);
-        slot.accelMps2 = baseAccel * accelScale;
+        // At valve opening a local slope extrapolated over the entire
+        // packet can invent a retrograde jet. Bound that chirp at zero
+        // unless the gate actually sampled a reversal. Each population
+        // still contributes its own signed velocity.
+        const accel = baseAccel * accelScale;
+        slot.accelMps2 = p.unidirectional
+          ? Math.sign(accel) * Math.min(Math.abs(accel), Math.abs(v) * inverseHalfDwell)
+          : accel;
         toneCount++;
       }
     }
@@ -505,18 +518,31 @@ export function accumulatePulsedSpectrum(
     complexFft(re, im);
     const f0Hz = frequencyMHz * 1e6;
     const normDenom = activePulses * activeWinPower;
+    if (isTdi) {
+      for (let k = 0; k < PACKET; k++) tissuePower[k] = tissuePower[k]! + re[k]! ** 2 + im[k]! ** 2;
+      if (ensemble + 1 < REALIZATIONS) continue;
+      if (shearMps > 0) {
+        // Slow modulation of fibre dispersion across beats, independent
+        // of frame rate and of the bulk material trajectory.
+        const shear = shearMps * (1 + 0.12 * Math.sin(2 * Math.PI * timeS / 4 + packetSeed));
+        spreadTissuePower(tissuePower, re, shear * PACKET / span);
+      }
+    }
     for (let k = 0; k < PACKET; k++) {
       const signed = k < PACKET / 2 ? k : k - PACKET;
       // Exact ASE frequency-to-velocity calibration: fd = (signed / N) * PRF -> v = fd * c / (2 * f0).
       const fdHz = (signed / PACKET) * prfHz;
       const sampledVelocity = dopplerVelocityFromShiftHz(fdHz, f0Hz, 1, SPEED_OF_SOUND_MPS);
-      const wfGain = wallFilterPower(sampledVelocity, effectiveSettings.wallFilterMps);
+      const wfGain = isTdi
+        ? tissueWallPower(Math.min(Math.abs(sampledVelocity), tissueSpeed), effectiveSettings.wallFilterMps)
+        : wallFilterPower(sampledVelocity, effectiveSettings.wallFilterMps);
       if (wfGain <= 0) continue;
       const v = effectiveSettings.invert ? -sampledVelocity : sampledVelocity;
       const b = ((vMax - v) / span) * PACKET - 0.5;
       const floor = Math.floor(b),
         frac = b - floor;
-      const power = ((re[k]! ** 2 + im[k]! ** 2) * wfGain) / normDenom;
+      const raw = isTdi ? (shearMps > 0 ? re[k]! : tissuePower[k]!) : re[k]! ** 2 + im[k]! ** 2;
+      const power = raw * wfGain / normDenom;
       // Baseline is a circular display shift only; it cannot change the wall filter's physical stop band.
       const b0 = ((floor % PACKET) + PACKET) % PACKET,
         b1 = (b0 + 1) % PACKET;
@@ -524,6 +550,13 @@ export function accumulatePulsedSpectrum(
       out[b1] = out[b1]! + power * frac;
     }
   }
+}
+
+/** Third-order roll-off keeps low-speed myocardium visible during reversal. */
+function tissueWallPower(speed: number, cutoff: number) {
+  if (!(cutoff > 0)) return 1;
+  const q = (speed / cutoff) ** 2;
+  return q * q * q / (1 + q * q * q);
 }
 
 /**
@@ -543,12 +576,23 @@ export function continuousWavePacketTiming(
   return { fsHz, vNyqMps: safeVNyq, durationS: fftSize / fsHz };
 }
 
+// Integrated velocity deficit of a shear layer. The mixing population
+// peaks at half deficit (Beta(4,4)). Entrained blood peaks at 5/7
+// (Beta(6,3)). Both have unit mass and feather at *both* ends, so wide
+// angular spreads don't paint a step at the slow edge of the jet.
+function deficitCdf(x: number, entrained: number): number {
+  const x2 = x * x;
+  const mixing = 35 + x * (-84 + x * (70 - 20 * x));
+  const slow = x2 * (28 + x * (-48 + 21 * x));
+  return x2 * x2 * (mixing + entrained * (slow - mixing));
+}
+
 /**
  * Expected CW periodogram, in integrated power per displayed velocity bin.
  * The cross terms of independent scatterers vanish in expectation. Integrate
  * the projected cores and the unresolved shear layer directly instead of
  * freezing an eight-realization Monte Carlo draw (and its chance nulls) into
- * the envelope. The single-look complex measurement is made separately.
+ * the envelope. The overlapping complex measurements are made separately.
  *
  * The receiver downconverts the displayed band before decimation. A source
  * outside it contributes only the part of its distribution inside the band.
@@ -565,9 +609,12 @@ export function accumulateContinuousWaveSpectrum(
   focusCm = 9,
   /** Full-drive beam-weighted density, kept separate from the trace and audio detector. */
   density?: Float32Array,
+  /** Zero-net transfer from coherent to mixed power before clutter rejection. */
+  exchange?: Float32Array,
 ): void {
   out.fill(0);
   density?.fill(0);
+  exchange?.fill(0);
   const { vMax, vMin } = spectralRange(s);
   const dv = (vMax - vMin) / PACKET;
   if (!(dv > 0)) return;
@@ -589,10 +636,26 @@ export function accumulateContinuousWaveSpectrum(
     if (speed + 4 * sigma < 0.25 * s.wallFilterMps) continue;
     const centre = (vMax - polarity * p.v) / dv - 0.5;
     const width = sigma / dv;
-    const deficit = Math.min(0.88, 1.35 * p.dispersion) * speed / dv;
-    const core = 1 - (1 - cwCorePowerShare(p.dispersion)) * smoothstep(0, 1, deficit);
+    // The flow solver supplies the radial velocity contrast at this depth.
+    // Combine it with axial dispersion and transit across the pencil. A
+    // laminar sample stays a plug, even if observed obliquely.
+    const contrast = (p.mixingWidthMps ?? 0) / Math.max(0.1, speed);
+    const spread = Math.hypot(p.dispersion, 0.65 * contrast);
+    const disturbed = smoothstep(0.04, 0.16, spread);
+    const oblique = perp / Math.max(0.1, speed + perp);
+    const deficit = (0.78 + 0.19 * smoothstep(0.1, 0.55, spread + oblique)) *
+      smoothstep(0.03, 0.27, spread) * speed / dv;
+    // Retain a resolved high-speed population even when the surrounding
+    // shear layer is fully developed. This is the vena-contracta return.
+    const core = 1 - (0.60 * disturbed + 0.16 * smoothstep(0.04, 0.42, spread)) *
+      smoothstep(0, 1, deficit);
     const peak = (p.weight * core) / (Math.sqrt(2 * Math.PI) * width);
     const receive = p.cwPowerFactor ?? 1;
+    // The trace follows the coherent edge. On the image, transverse
+    // mixing redistributes part of its power into the broad population.
+    // Retain the near-axis neck where there is little radial contrast.
+    const mixed = 0.45 * smoothstep(0, 0.23, contrast) * disturbed * smoothstep(0, 1, deficit);
+    const transfer = 0.5 * mixed * (1 - mixed);
     // A small fraction of scatterers in the core encounter larger
     // velocity fluctuations. A second Gaussian of twice the width
     // feathers the image rim without biasing the trace detector.
@@ -606,32 +669,43 @@ export function accumulateContinuousWaveSpectrum(
       const broad = Math.exp(-0.125 * ((b - centre) / width) ** 2);
       const cell = peak * broad * broad * broad * broad;
       if (b >= centre - traceRadius && b <= centre + traceRadius) out[b] = out[b]! + cell;
-      if (density) density[b] = density[b]! + receive * (cell + intermittent * (0.5 * peak * broad - cell));
+      if (density) {
+        const image = receive * (cell + intermittent * (0.5 * peak * broad - cell));
+        density[b] = density[b]! + (1 - mixed) * image;
+        if (exchange) exchange[b] = exchange[b]! - transfer * image;
+      }
     }
     if (core === 1) continue;
-    // Integrate two mass-normalized populations over each deficit bin x:
-    // distributed mixing (6x(1-x)) and slower entrainment (4x³). The
-    // latter gains area as the high-speed neck becomes more turbulent.
-    const entrained = 0.56 * smoothstep(0.05, 0.42, p.dispersion);
+    const entrained = smoothstep(0.08, 0.81, contrast + oblique + 0.23 * spread);
     const dir = polarity * Math.sign(p.v);
     const end = centre + dir * deficit;
     const first = Math.max(0, Math.round(Math.min(centre, end)));
     const last = Math.min(PACKET - 1, Math.round(Math.max(centre, end)));
+    if (last < first) continue;
     const power = p.weight * (1 - core);
-    for (let b = first; b <= last; b++) {
-      const x = dir * (b - centre);
-      const l = Math.max(0, (x - 0.5) / deficit);
-      const h = Math.min(1, (x + 0.5) / deficit);
-      const mixing = h * h * (3 - 2 * h) - l * l * (3 - 2 * l);
-      const slow = (h * h - l * l) * (h * h + l * l);
-      const cell = power * (mixing + entrained * (slow - mixing));
-      out[b] = out[b]! + cell;
-      if (density) density[b] = density[b]! + receive * cell;
+    const imagePower = receive * (power + p.weight * core * mixed);
+    const transferPower = receive * p.weight * core * transfer;
+    // Walk from fast to slow, evaluating each shared bin edge only once.
+    let b = dir > 0 ? first : last;
+    let x = dir * (b - centre) - 0.5;
+    let previous = deficitCdf(Math.max(0, x / deficit), entrained);
+    for (let j = first; j <= last; j++, b += dir) {
+      x += 1;
+      const cumulative = deficitCdf(Math.min(1, x / deficit), entrained);
+      const share = cumulative - previous;
+      previous = cumulative;
+      out[b] = out[b]! + power * share;
+      if (density) density[b] = density[b]! + imagePower * share;
+      if (exchange) exchange[b] = exchange[b]! + transferPower * share;
     }
   }
   for (let b = 0; b < PACKET; b++) {
     const v = vMax - (b + 0.5) * dv;
     out[b] = out[b]! * clutterFilterPowerResponse(v, s.wallFilterMps);
-    if (density) density[b] = density[b]! * wallFilterPower(v, s.wallFilterMps);
+    if (density) {
+      const filter = wallFilterPower(v, s.wallFilterMps);
+      density[b] = density[b]! * filter;
+      if (exchange) exchange[b] = exchange[b]! * filter;
+    }
   }
 }

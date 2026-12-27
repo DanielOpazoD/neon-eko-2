@@ -5,7 +5,7 @@ import { classifyHeart } from '@/simulator/anatomy/classify';
 import { makeSample, Tissue } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CineFrame } from '@/simulator/core/cineBuffer';
-import { RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
+import { cwOverlapWidthSq, RAYLEIGH_REF_MHZ } from '@/simulator/doppler/spectral/scatteringModel';
 import { relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import { sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
 import type { AutoDopplerTargetResult } from './autoDopplerTarget';
@@ -32,6 +32,13 @@ export function mitralCwCursor(frame: CineFrame): AutoDopplerTargetResult {
   const origin = torsoToHeart(hf, beam.origin);
   const tissue = makeSample();
   const blood = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+  // During prolapse the widening jet can swing across a ray which looks
+  // clear when the valve is open. Check it at maximum regurgitant flow.
+  const q = tables.mrFlowMlps;
+  const peak = flow.mrProlapseGapCm ? q.indexOf(Math.max(...q)) : -1;
+  const latePhase = (peak + 0.5) / q.length;
+  const latePose = peak >= 0 && q[peak]! > 1
+    ? computeHeartPose(scene.heart, cycleStateAt(tables, latePhase, flow.flowPeaks)) : null;
   let best = -Infinity,
     thetaRad = centre,
     overlapping = false;
@@ -66,7 +73,28 @@ export function mitralCwCursor(frame: CineFrame): AutoDopplerTargetResult {
       overlapping = true;
       continue;
     }
-    const score = filling - regurgitation - 0.003 * Math.abs(i);
+    let reverse = 0;
+    if (latePose) {
+      const lateral = add(scale(beam.forward, -Math.sin(theta)), scale(beam.lateral, Math.cos(theta)));
+      const lx = dot(lateral, hf.ex), ly = dot(lateral, hf.ey), lz = dot(lateral, hf.ez);
+      for (let r = depth; r <= Math.min(spec.depthCm, depth + 4); r += 0.2) {
+        if (received(r) <= 0) break;
+        // Include both lateral taps of the split-aperture CW pencil.
+        const w = 0.55 * Math.sqrt(cwOverlapWidthSq(r, depth));
+        for (const u of [-w, 0, w]) {
+          const x = origin.x + r * ray.dx + u * lx;
+          const y = origin.y + r * ray.dy + u * ly;
+          const z = origin.z + r * ray.dz + u * lz;
+          if (!classifyHeart(scene.heart, latePose, x, y, z, tissue) || tissue.tissue !== Tissue.Blood) continue;
+          sampleFlow(flow, tables, latePose, latePhase, x, y, z, blood, tissue.structure);
+          if (blood.present) reverse = Math.max(reverse, blood.vx * ray.dx + blood.vy * ray.dy + blood.vz * ray.dz);
+        }
+      }
+    }
+    // Prefer a filling line without a dominant reverse envelope, giving
+    // up at most 5% of the inflow score. MR has its own dedicated aim.
+    const penalty = 0.05 * Math.min(filling, Math.max(0, reverse - filling));
+    const score = filling - regurgitation - 0.003 * Math.abs(i) - penalty;
     if (score > best) {
       best = score;
       thetaRad = theta;

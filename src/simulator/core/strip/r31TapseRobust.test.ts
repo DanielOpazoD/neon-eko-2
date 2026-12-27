@@ -77,7 +77,7 @@ function makeTwoBeatStrip(
   };
   fillBeat(0, 1.0, beat1);
   fillBeat(beatCols, 2.0, beat2);
-  return { grey, samples, cols, depth, ed, phases, times, head: beatCols * 2 + 2 };
+  return { ridge, grey, samples, cols, depth, ed, phases, times, head: beatCols * 2 + 2 };
 }
 
 function measureTapseWhenReady(core: SimulatorCore, dtS = 0.05, maxExtraSteps = 14) {
@@ -97,6 +97,23 @@ function measureTapseWhenReady(core: SimulatorCore, dtS = 0.05, maxExtraSteps = 
 }
 
 describe('R31.1 · Robust TAPSE targeting & multi-beat trajectory scoring', () => {
+  it('keeps both calipers on a dim moving hinge when a brighter echo appears at ES', () => {
+    const beat = { excursion: 1.6, esAmp: 24 };
+    const { ridge, grey, samples, cols, depth, ed, phases, times, head } = makeTwoBeatStrip(beat, beat);
+    const guide = Object.assign((t: number) => ridge(t % 1, beat.excursion), { offsetCm: () => 0.48 });
+    for (let i = 0; i < head; i++) {
+      if (phases[i]! < 0.38 || phases[i]! > 0.46) continue;
+      const reflector = guide(times[i]!) + 0.09 + 0.28;
+      for (let j = 0; j < samples; j++) {
+        grey[j * cols + i]! += 200 * bump((j + 0.5) * depth / samples, reflector, 0.09);
+      }
+    }
+    const m = autoMeasureTapse(grey, samples, cols, cols, head, depth, ed, phases, times, MARKS, 'm-mode', guide);
+    assert.ok(m.ok && m.target === 'tapse');
+    assert.ok(Math.abs(m.tapseCm - beat.excursion) < 0.1, String(m.tapseCm));
+    assert.ok(m.review?.needsReview);
+  });
+
   it('contains zero groundTruth references and rejects invalid depthCm cleanly', () => {
     for (const rel of [
       'src/simulator/core/strip/autoMeasureTapse.ts',

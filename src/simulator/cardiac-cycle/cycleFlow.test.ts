@@ -154,6 +154,30 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
     }
   });
 
+  it('ejects forward early during prolapse and accounts for both outlets in each LV volume step', () => {
+    const c = loadCaseById('mvp-primary-mr');
+    for (const n of [256, 512, 1024]) {
+      const t = buildBeatTables(60 / c.rhythm.heartRateBpm, c.physiology, c.rhythm, c.hemodynamics, {
+        n, outflow: caseOutflow(c),
+      });
+      const dt = t.rrS / n;
+      const { ejectionStartS: start, ejectionEndS: end } = t.timings;
+      let forward = 0, earlyForward = 0, regurgitant = 0;
+      for (let i = 0; i < n; i++) {
+        const time = (i + 0.5) * dt;
+        const q = t.aorticFlowMlps[i]!;
+        assert.ok(q >= 0 && (q === 0 || (time > start && time < end)));
+        forward += q * dt;
+        if (time < start + (end - start) / 3) earlyForward += q * dt;
+        regurgitant += t.mrFlowMlps[i]! * dt;
+        if (time < t.timings.mitralOpenS)
+          assert.ok(Math.abs(t.lvVolumeMl[i]! + forward + regurgitant - t.edvMl) < 0.001);
+      }
+      assert.ok(earlyForward > 0.6 * forward && earlyForward < forward);
+      assert.ok(Math.abs(forward + regurgitant - t.strokeVolumeMl) < 0.001);
+    }
+  });
+
   it('produces faithful healthy A4C transmitral E/A curves at the mitral leaflet tips without systolic bleed', () => {
     const c = loadCaseById('normal-excellent-window');
     const inp = baseInput();
@@ -224,6 +248,20 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
     const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
 
     const sample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+    // Probe a native bin on the early downslope. The spectral ray sees
+    // the rounded velocity while the volume solver keeps the original Q.
+    const bin = Math.floor((tm.mitralOpenS + tm.eAccelS + 0.01) * tables.n / tables.rrS);
+    const phase = (bin + 0.5) / tables.n;
+    const elapsed = phase * tables.rrS - tm.mitralOpenS;
+    const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+    const ray = { dx: 0, dy: 0, dz: -1, mitral: 0, aorticRegurgitation: 0 };
+    sampleFlow(flow, tables, pose, phase, flow.mvCenter.x + pose.swingX, flow.mvCenter.y,
+      pose.zAnn + 1.2, sample, undefined, ray);
+    const bulk = tables.mitralFlowMlps[bin]! / (100 * tables.mvEffectiveAreaCm2);
+    const peak = c.physiology.ePeakMps;
+    assert.ok(Math.abs(bulk - peak * (1 - (elapsed - tm.eAccelS) / tm.eDecelS) ** 1.06) < 1e-6);
+    assert.ok(Math.abs(ray.mitral - peak * eWaveShape(elapsed, tm.eAccelS, tm.eDecelS)) < 1e-6);
+    assert.ok(ray.mitral > bulk);
     let peakE = 0;
     let peakA = 0;
     let maxSystolicAbs = 0;
@@ -568,8 +606,12 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       'HOCM CW Vmax must be gain-invariant',
     );
 
-    // 3. Primary MR (A4C): holosystolic high-velocity regurgitant jet, gain-invariant
-    const mrCore = new SimulatorCore(loadCaseById('mvp-primary-mr'), baseInput());
+    // 3. Hold the anatomy and pressure fixed and compare a holosystolic
+    // orifice with the shorter late-systolic leak of the prolapse case.
+    const prolapse = loadCaseById('mvp-primary-mr');
+    const holo = structuredClone(prolapse);
+    holo.hemodynamics.regurgitation.mr!.timing = 'holosystolic';
+    const mrCore = new SimulatorCore(holo, baseInput());
     const mrLow = sampleCwBeat(mrCore, 'a4c', -3, 6.5, -8, 50);
     const mrHigh = sampleCwBeat(mrCore, 'a4c', -3, 6.5, 8, 50);
     mrCore.dispose();
@@ -581,6 +623,13 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       Math.abs(mrHigh.summary.vmaxMps - mrLow.summary.vmaxMps) < 0.05,
       'Primary MR CW Vmax must be gain-invariant',
     );
+    const lateCore = new SimulatorCore(prolapse, baseInput());
+    const lateLow = sampleCwBeat(lateCore, 'a4c', -3, 6.5, -8, 50);
+    const lateHigh = sampleCwBeat(lateCore, 'a4c', -3, 6.5, 8, 50);
+    lateCore.dispose();
+    assert.ok(lateLow.summary.vmaxMps >= 4.4 && lateLow.tPeakMs > mrLow.tPeakMs);
+    assert.ok(lateLow.summary.vtiCm > 90 && lateLow.summary.vtiCm < 0.8 * mrLow.summary.vtiCm);
+    assert.ok(Math.abs(lateHigh.summary.vmaxMps - lateLow.summary.vmaxMps) < 0.05);
   });
 
   it('reproduces clinically accurate, gain-invariant TDI mitral and tricuspid annular velocities across normal and HFrEF', () => {

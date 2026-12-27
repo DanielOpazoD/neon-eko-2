@@ -343,7 +343,18 @@ test('29B · eccentric prolapse MR gains intensity late while HFrEF MR stays hol
       }
       return sum / count;
     };
-    const early = brightness(0, 1 / 3), late = brightness(2 / 3, 1);
+    // Prolapse starts well into ejection. Preserve the original contrast
+    // range over the active jet and require a darker first third over the
+    // whole ejection, including the interval with intact coaptation.
+    const { mrFlowMlps } = core.models.tables;
+    const first = (mrFlowMlps.findIndex(q => q > 1) + 0.5) / mrFlowMlps.length;
+    const start = Math.max(0, (first * rrS - t.ejectionStartS) / (t.ejectionEndS - t.ejectionStartS));
+    if (id === 'mvp-primary-mr') {
+      assert.ok(start >= 0.22 && start < 1 / 3);
+      assert.ok(brightness(0, 1 / 3) < 0.25 * brightness(2 / 3, 1));
+    }
+    const third = (1 - start) / 3;
+    const early = brightness(start, start + third), late = brightness(1 - third, 1);
     assert.ok(late > 0.35);
     return early / late;
   });
@@ -411,6 +422,17 @@ test('29C · smooth RMS-width autoTrace avoids E-wave deceleration sawtooth chat
   assert.ok(outNaNTime.every((v) => v === 0));
   const recovered = stream.measure(new Float32Array(N).fill(0.1), 'pw', s, 2.5, 0.15, 19);
   assert.ok(recovered.every((v) => Number.isFinite(v)) && Math.max(...recovered) > 0.01);
+
+  const cw = spectralDefaultsFor('cw');
+  const density = new Float32Array(N).fill(0.1), exchange = new Float32Array(N).fill(0.02);
+  const acquire = (timeS: number) => stream.acquireCw(density, cw, 2.5, timeS, 19, 0, exchange);
+  for (const invalid of [NaN, Infinity, -Infinity]) {
+    const packet = acquire(invalid);
+    assert.ok(packet.density.every(v => v === 0) && packet.measured.every(v => v === 0));
+    const next = acquire(0.2);
+    assert.ok(next.density.every(v => Number.isFinite(v) && v > 0));
+    assert.ok(next.measured.every(Number.isFinite) && Math.max(...next.measured) > 0.01);
+  }
 
   // 4. Low-PRF PW vortex floor scales linearly (1x signalPower, never signalPower²), and duplex
   // high-PRF PW (>= 0.90 m/s, activeFraction = 0.72) stays pure 1-look STFT.

@@ -209,8 +209,8 @@ export function buildFlowParams(
     inflowWaveCmps,
   );
   // In prolapse the case specifies the PISA area at peak pressure. The
-  // late opening can exceed it. Use the actual maximum for jet sampling
-  // and for the filling fraction of a CW receive cell.
+  // late opening can exceed it. Keep that maximum for jet sampling.
+  // CW occupancy is resolved locally against the receive footprint.
   const mr = c.hemodynamics.regurgitation.mr;
   let mrEroCm2 = mr?.eroaCm2 ?? 0;
   if (mr?.timing === 'late-systolic') {
@@ -611,7 +611,7 @@ export function sampleFlow(
     const msDomeShiftY = p.mvAreaCm2 < 2.2 ? 0.38 * smoothstep(2.2, 1.3, p.mvAreaCm2) : 0;
     inflowJet(
       tables,
-      tables.mitralFlowMlps,
+      ray ? tables.mitralSpectralMlps : tables.mitralFlowMlps,
       phase,
       p.inflowWaveCmps,
       x - p.mvCenter.x,
@@ -650,6 +650,7 @@ export function sampleFlow(
         out,
         p.mvAreaCm2,
         p.heart.physiology.aPeakMps,
+        p.lvotAreaCm2,
       );
     }
   }

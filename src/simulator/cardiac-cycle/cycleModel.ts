@@ -17,6 +17,7 @@ import {
   aWaveShape,
   computeCycleTimings,
   ejectionShape,
+  eWaveFlowShape,
   eWaveShape,
 } from './timing';
 
@@ -77,8 +78,8 @@ export function buildBeatTables(
   const arFlow = new Float32Array(n);
   const mr = hemo.regurgitation.mr;
   const ar = hemo.regurgitation.ar;
-  // Peak AR velocity occurs immediately after aortic valve closure (dicrotic-notch aortic pressure
-  // minus early-diastolic LV pressure), then decays exponentially at the case's pressure half-time.
+  // Peak AR velocity develops during relaxation after aortic closure, then
+  // decays exponentially at the case's pressure half-time.
   const arDrivingMmHg =
     hemo.diastolicBpMmHg + 0.35 * (hemo.systolicBpMmHg - hemo.diastolicBpMmHg) - 12;
   const arVmax = ar && ar.eroaCm2 > 0 ? Math.sqrt(Math.max(1, arDrivingMmHg) / 4) : 0;
@@ -116,17 +117,19 @@ export function buildBeatTables(
   const samJet = mr?.timing === 'sam';
   const functionalJet = mr?.timing === 'functional';
   const prolapseJet = !opts.atrialVolumeReference && mr?.timing === 'late-systolic';
-  const prolapseOnsetS = 0.5 * (SYSTOLIC_CLOSURE_S + timings.ejectionStartS);
+  // The P2 scallop still coapts during IVCT and the first part of ejection.
+  // Separate the initial slit from the later, much larger billowing orifice.
+  // Express both relative to ejection, so their timing follows the beat.
+  const prolapseOnsetS = timings.ejectionStartS + 0.22 * et;
+  const prolapseOpening = (t: number) =>
+    smoothstep(prolapseOnsetS, timings.ejectionStartS + 0.35 * et, t);
   const lateRecruitment = (t: number) =>
-    smoothstep(0.42, 0.85, (t - timings.ejectionStartS) / et) *
+    smoothstep(0.65, 0.91, (t - timings.ejectionStartS) / et) *
     smoothstep(0, 0.025, timings.mitralOpenS - t);
   const mrSpanS = Math.max(1e-3, timings.mitralOpenS - SYSTOLIC_CLOSURE_S);
   const orificeOpen = (t: number): number => {
     if (prolapseJet) {
-      // The posterior scallop initially coapts. A small leak develops under
-      // isovolumic loading, reaching its reference area by peak pressure.
-      return smoothstep(prolapseOnsetS, timings.ejectionStartS + 0.25 * et, t) *
-        smoothstep(0, 0.025, timings.mitralOpenS - t);
+      return prolapseOpening(t) * smoothstep(0, 0.025, timings.mitralOpenS - t);
     }
     if (functionalJet) {
       const x = Math.min(1, Math.max(0, (t - SYSTOLIC_CLOSURE_S) / mrSpanS));
@@ -151,7 +154,14 @@ export function buildBeatTables(
       const t = (i + 0.5) * dt;
       const f = orificeOpen(t);
       const pressureSpeed = Math.sqrt(Math.max(0, lvPressure(t, gradient) - lap) / 4);
-      const v = prolapseJet ? pressureSpeed * smoothstep(0, 0.025, t - prolapseOnsetS)
+      // Pressure sets an upper bound on jet speed. In the prolapsing valve
+      // the first narrow slit dissipates part of that head. The developed
+      // jet reaches Bernoulli speed as the scallop loses leaflet support.
+      const v = prolapseJet
+        ? pressureSpeed * (
+            0.64 * smoothstep(prolapseOnsetS, timings.ejectionStartS + 0.30 * et, t) +
+            0.36 * smoothstep(prolapseOnsetS, timings.ejectionStartS + 0.65 * et, t)
+          )
         : f > 0 ? pressureSpeed : 0;
       if (prolapseJet) {
         referenceVti += pressureSpeed * 100 * dt;
@@ -187,17 +197,18 @@ export function buildBeatTables(
       // Build the reverse pressure gradient over IVRT and extinguish it
       // during the next IVCT. The half-pressure clock starts at the crest
       // and runs continuously through the R wave.
-      const rise = opts.atrialVolumeReference ? 0 : Math.min(0.018, ivr);
+      const rise = opts.atrialVolumeReference ? 0 : Math.min(LV_RELAXATION_TAU_S, 0.6 * ivr);
       const remaining = rrS - et - tDia;
       const gate = rise > 0
-        ? smoothstep(0, rise, tDia) * smoothstep(0, 0.022, remaining)
+        ? Math.sin(Math.PI / 2 * Math.min(1, tDia / rise)) * smoothstep(0, 0.022, remaining)
         : Number(remaining > 0);
       const v = gate * arVmax * Math.pow(2, -Math.max(0, tDia - rise) / ((2 * arPht) / 1000));
       arFlow[i] = v * 100 * ar!.eroaCm2;
       arVti += v * 100 * dt;
     }
   }
-  // All consumers use the same ejection profile, normalized to the case's forward stroke volume.
+  // Use the nominal forward pulse for the pressure gradient that sets the
+  // regurgitant load. A late leak redistributes the remaining stroke below.
   const stenosis = aorticStenosisSeverity(hemo.avEffectiveAreaCm2);
   const aorticShape = (u: number) => ejectionShape(u, stenosis, hemo.aorticPeakEjectionFraction);
   let shapeInt = 0;
@@ -269,9 +280,9 @@ export function buildBeatTables(
   // The end of atrial contraction closes the valve: an E wave still running then decays with the second half of the A
   // wave and nothing enters after it (decision 101). Cut only by the next beat, it kept entering through the last 10 ms of
   // the beat (0.33 m/s in tamponade) and the flow and the leaflets stopped at once with the R wave.
-  const eAt = (t: number): number => {
+  const eAt = (t: number, shape = eWaveFlowShape): number => {
     if (t <= timings.mitralOpenS) return 0;
-    const e = eCm * eWaveShape(t - timings.mitralOpenS, timings.eAccelS, timings.eDecelS);
+    const e = eCm * shape(t - timings.mitralOpenS, timings.eAccelS, timings.eDecelS);
     if (!timings.hasAWave || t <= timings.aStartS + aDur / 2) return e;
     return e * aShapeAt(t);
   };
@@ -317,6 +328,7 @@ export function buildBeatTables(
   const tricuspidEFactor = af?.tricuspidEFactor ?? 1;
   const tr = tricuspidRegurgitation(hemo, timings, rrS, n);
   const mvVelocity = new Float32Array(n); // cm/s
+  const mitralSpectral = new Float32Array(n);
   const tvVelocity = new Float32Array(n); // cm/s, with its own inflow area
   let velIntegralCm = 0; // cm (VTI of mitral inflow)
   let tvIntegralCm = 0;
@@ -332,6 +344,7 @@ export function buildBeatTables(
     const atrial = aScale * aCm * aShapeAt(t);
     const v = eAt(t) * mitralEFactor + atrial;
     mvVelocity[i] = v;
+    mitralSpectral[i] = eAt(t, eWaveShape) * mitralEFactor + atrial;
     tvVelocity[i] = (eAt(t + tvLead) * tricuspidEFactor + atrial) * tvVelocityScale;
     velIntegralCm += v * dt;
     tvIntegralCm += tvVelocity[i]! * dt;
@@ -413,8 +426,26 @@ export function buildBeatTables(
       peakArea = Math.max(peakArea, pvAreaFraction[i]!);
     }
     mitralFlow[i] = (mvVelocity[i] ?? 0) * mvArea * scaleMv;
+    mitralSpectral[i] = mitralSpectral[i]! * mvArea * scaleMv;
     tricuspidFlow[i] = (tvVelocity[i] ?? 0) * tvArea;
     tricuspidFillMl += tricuspidFlow[i]! * dt;
+  }
+  if (prolapseJet && rvolMr > 0) {
+    // Before P2 loses coaptation the aorta is the only outlet. For nominal
+    // cumulative ejection F, let the remaining forward fraction be (1-F)^k.
+    // k = total / forward restores the full initial ejection slope, then
+    // tapers forward flow as MR recruits. Difference the cumulative volumes
+    // so the bins deliver exactly one forward stroke without changing MR.
+    const nominalMl = aorticFlow.reduce((sum, q) => sum + q * dt, 0);
+    const k = 1 + rvolMr / sv;
+    let ejectedMl = 0, remainingMl = sv;
+    for (let i = 0; i < n; i++) {
+      if (aorticFlow[i]! <= 0) continue;
+      ejectedMl += aorticFlow[i]! * dt;
+      const nextMl = sv * (1 - ejectedMl / nominalMl) ** k;
+      aorticFlow[i] = (remainingMl - nextMl) / dt;
+      remainingMl = nextMl;
+    }
   }
   // Normalize pulmonary discretization to the requested forward volume; no hidden RV closing correction.
   const pvSampledMl = pulmonaryFlow.reduce((sum, q) => sum + q * dt, 0);
@@ -497,6 +528,7 @@ export function buildBeatTables(
     pvAreaFraction,
     pulmonaryAccelerationS,
     mitralFlowMlps: mitralFlow,
+    mitralSpectralMlps: mitralSpectral,
     tricuspidFlowMlps: tricuspidFlow,
     tricuspidFillMl,
     tvEffectiveAreaCm2: tvArea,

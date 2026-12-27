@@ -63,6 +63,8 @@ interface RenderedColorView {
 
 const renderer = new ProceduralSliceRenderer();
 const SPEC = CALIBRATED_SPEC;
+// Eccentric P2 jet at the developed, leaflet-guided part of the crescendo.
+const PROLAPSE_PHASE = 0.30;
 
 function renderCanonicalColor(
   caseId: string,
@@ -145,8 +147,8 @@ test('R25 #1: PLAX Color ROI box preserves 0.68 m/s Nyquist, covers 100% of LA &
   const acq = pulsedAcquisition(box.boxRMaxCm, 2.5, DEFAULT_COLOR.scaleMps);
   assert.equal(acq.scaleMps, 0.68, `PLAX boxRMaxCm=${box.boxRMaxCm} must preserve 0.68 m/s Nyquist`);
 
-  // MVP primary MR PLAX @0.22: 100% LA coverage and strong anterior-wall eccentric Coanda jet (>= 900 px)
-  const mvp = renderCanonicalColor('mvp-primary-mr', 'plax', 0.22);
+  // MVP primary MR PLAX during prolapse: 100% LA coverage and strong anterior-wall eccentric Coanda jet (>= 900 px)
+  const mvp = renderCanonicalColor('mvp-primary-mr', 'plax', PROLAPSE_PHASE);
   const dr = SPEC.depthCm / SPEC.samples;
   const half = SPEC.sectorRad / 2;
   let laTotal = 0;
@@ -228,7 +230,8 @@ test('R25 #2a: MR Gaussian elevational slice closes canonical A4C gap and preser
     { caseId: 'mvp-primary-mr', maxLaGapCm: 0.15, minLvPisaPx: 80, minLaJetPx: 1000, requireContinuous: true },
     { caseId: 'hfref-severe-mr', maxLaGapCm: 0.25, minLvPisaPx: 0, minLaJetPx: 400, requireContinuous: false },
   ] as const) {
-    const view = renderCanonicalColor(cfg.caseId, 'a4c', 0.22);
+    const phase = cfg.caseId === 'mvp-primary-mr' ? PROLAPSE_PHASE : 0.22;
+    const view = renderCanonicalColor(cfg.caseId, 'a4c', phase);
     const hb = new HeartFrameBeam(view.models.heart, view.beam, SPEC);
     const orig = mitralRegurgitantOrigin(view.flow, view.scene.heartPose);
 
@@ -238,7 +241,7 @@ test('R25 #2a: MR Gaussian elevational slice closes canonical A4C gap and preser
     const raw = new Float32Array(nBox * 4);
     const disp = new Float32Array(nBox);
     const vPerp = new Float32Array(nBox);
-    const phases = new Float64Array(bnd.boxH).fill(0.22);
+    const phases = new Float64Array(bnd.boxH).fill(phase);
     sampleColorFlowBox(
       {
         frame: view.frame,
@@ -248,7 +251,7 @@ test('R25 #2a: MR Gaussian elevational slice closes canonical A4C gap and preser
         tables: view.models.tables,
         beam: view.beam,
         spec: SPEC,
-        phase: 0.22,
+        phase,
         color: view.color,
       },
       bnd,
@@ -330,7 +333,7 @@ test('R25 #2a: No focus-mr LA over-inflation, no psax-mv axial MR bleed, and str
     const foc = renderCanonicalColor(
       'mvp-primary-mr',
       'a4c',
-      0.22,
+      PROLAPSE_PHASE,
       (base, m, fl) => focusMitralRegurgitation(base, m.heart, m.thorax, m.tables, fl),
     );
     const hb = new HeartFrameBeam(foc.models.heart, foc.beam, SPEC, foc.color);
@@ -351,7 +354,7 @@ test('R25 #2a: No focus-mr LA over-inflation, no psax-mv axial MR bleed, and str
           foc.flow,
           foc.models.tables,
           foc.scene.heartPose,
-          0.22,
+          PROLAPSE_PHASE,
           hb.ox + hb.dx * r,
           hb.oy + hb.dy * r,
           hb.oz + hb.dz * r,
@@ -450,7 +453,7 @@ test('R25 #2a: No focus-mr LA over-inflation, no psax-mv axial MR bleed, and str
       flow,
     );
     const beam0 = beamFrameFromPose(poseFromControl(m.thorax, ctrl));
-    const phase = 0.22;
+    const phase = caseId === 'mvp-primary-mr' ? PROLAPSE_PHASE : 0.22;
     const hp = computeHeartPose(m.heart, cycleStateAt(m.tables, phase, flow.flowPeaks));
     const scene: Scene = { heart: m.heart, thorax: m.thorax, heartPose: hp, physics: scenePhysicsFor(c, DEFAULT_ACQUISITION) };
     const orig = mitralRegurgitantOrigin(flow, hp);

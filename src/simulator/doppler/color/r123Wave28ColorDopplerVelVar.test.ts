@@ -285,7 +285,7 @@ test('28B/C · laminar +1.02 vN aliases without false variance, broadband lag ha
 
 test('28C/D · turbulent Coanda MR spans seven hue bands, with no myocardial or valve writes', () => {
   const spec = polarSpecFor({ ...DEFAULT_ACQUISITION, depthCm: 16, sectorDeg: 80 }, 'high');
-  const { vel, variance, frame } = renderCanonicalColor('mvp-primary-mr', 'plax', 0.19, undefined, { scaleMps: nyquist }, spec);
+  const { vel, variance, frame } = renderCanonicalColor('mvp-primary-mr', 'plax', 0.30, undefined, { scaleMps: nyquist }, spec);
   const rgb: [number, number, number] = [0, 0, 0];
   // Classify by relative channel intensity, independent of gray blending or display gain.
   const hist = new Uint32Array(7); // red, amber, yellow, emerald, cyan, azure, blue

@@ -31,6 +31,7 @@ import {
 import {
   DEFAULT_SPECTRAL,
   SPECTRAL_MODE_DEFAULTS,
+  TR_CW_SETUP,
   spectralVelocitySetup,
   type SpectralModality,
   type SpectralVelocitySetup,
@@ -472,10 +473,7 @@ export function spectralDefaultForView(
   // CW framing
   if (viewId === 'a4c') {
     const valve = a4cValve ?? defaultA4cCwValveForCase(caseId);
-    if (valve === 'tricuspid') {
-      // TR jet downward (-2.3 to -4.2 m/s) + tricuspid E/A upward (+0.6 m/s) -> [+2.0, -5.0 m/s].
-      return { scaleMps: 3.5, baselineShiftMps: -1.5, wallFilterMps: 0.16, gainDb: 0 };
-    }
+    if (valve === 'tricuspid') return TR_CW_SETUP;
     const isMs = (def?.anatomy.mitral.maxOpeningDeg ?? 65) < 50;
     const hasSignificantMr = (def?.hemodynamics.regurgitation?.mr?.eroaCm2 ?? 0) >= 0.2;
     if (isMs && !hasSignificantMr) {
@@ -485,9 +483,7 @@ export function spectralDefaultForView(
     // Keep 5.5 m/s MR clear of the ECG and retain positive transmitral inflow.
     return { scaleMps: 4.5, baselineShiftMps: -2.2, wallFilterMps: 0.2, gainDb: 0 };
   }
-  if (viewId === 'rv-focused') {
-    return { scaleMps: 3.5, baselineShiftMps: -1.5, wallFilterMps: 0.16, gainDb: 0 };
-  }
+  if (viewId === 'rv-focused') return TR_CW_SETUP;
   if (viewId === 'a5c' || viewId === 'a3c') {
     const hasSignificantAr = (def?.hemodynamics.regurgitation?.ar?.eroaCm2 ?? 0) >= 0.15;
     const hasSignificantAs = (def?.hemodynamics.avEffectiveAreaCm2 ?? 3) < 1.5;

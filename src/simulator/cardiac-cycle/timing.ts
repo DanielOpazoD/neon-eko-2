@@ -124,20 +124,32 @@ export function aorticStenosisSeverity(effectiveAreaCm2: number): number {
  * followed by a crisp near-linear deceleration matching true deceleration time (DT) without
  * artificial convex bulging.
  */
-export function eWaveShape(tS: number, accelS: number, decelS: number): number {
+export function eWaveFlowShape(tS: number, accelS: number, decelS: number): number {
   if (tS <= 0) return 0;
   if (tS < accelS) {
     return Math.pow(Math.sin((Math.PI / 2) * (tS / accelS)), 1.25);
   }
   const d = (tS - accelS) / decelS;
-  if (d >= 1) return 0;
-  // Crisp near-linear deceleration with faint physiological concavity near baseline equilibration
-  return Math.pow(1 - d, 1.06);
+  return d >= 1 ? 0 : Math.pow(1 - d, 1.06);
+}
+
+/** Spectral E velocity. Even an area-neutral correction changes the discrete
+ * filling integral, so keep it out of the chamber and venous flow tables. */
+export function eWaveShape(tS: number, accelS: number, decelS: number): number {
+  if (tS >= accelS + decelS) return 0;
+  const fall = eWaveFlowShape(tS, accelS, decelS);
+  if (tS <= accelS) return fall;
+  const d = (tS - accelS) / decelS;
+  // Round the summit over the first part of deceleration. The correction
+  // cancels the initial slope, rejoins with zero slope, and has zero area
+  // (∫₀¹ u(1−u)³(1−3u) du = 0), preserving the VTI and the late DT line.
+  const u = (tS - accelS) / Math.min(accelS, 0.5 * decelS);
+  return u >= 1 ? fall : fall + 1.06 * d * (1 - u) ** 3 * (1 - 3 * u);
 }
 
 /**
- * Normalized atrial contraction (A-wave) shape on u∈[0,1]: slightly peaked triangular-bell
- * contour preserving exact peak unity at u = 0.5 for E/A fusion continuity.
+ * Normalized atrial contraction (A-wave) on u∈[0,1]. The raised sine
+ * already has zero slope at both endpoints and at its unit summit (u = 0.5).
  */
 export function aWaveShape(u: number): number {
   if (u <= 0 || u >= 1) return 0;
