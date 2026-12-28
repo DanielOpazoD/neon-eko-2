@@ -730,40 +730,11 @@ void main() {
       vec4 d11 = texelFetch(uColor, ivec2(cs1, cl1), 0);
       ivec2 nearest = ivec2(fs >= 0.5 ? cs1 : s0, fl >= 0.5 ? cl1 : l0);
       // The CPU has the rounded display byte for grey and the original
-      // polar grey on tinted or antialiased pixels. Sample before leaflet interpolation.
+      // polar grey on tinted or antialiased pixels.
       float lum = g;
       if (uTintMap != 0 || covQ < 31u) lum = mix(mix(v00, v10, fl), mix(v01, v11, fl), fs);
       else lum = floor(lum + 0.5);
       int material = colorTissue(nearest);
-      bool partial = false;
-      // Same finite axial footprint as overlayColorField. Test both sides
-      // of the leaflet; never extend a one-sided return across tissue.
-      if (material == ${Tissue.Valve}) {
-        int a = nearest.x - 1, b = nearest.x + 1;
-        float dr = rt.x / (float(s0) + fs + 0.5);
-        while (a >= 0 && nearest.x - a < 8 && colorTissue(ivec2(a, nearest.y)) == ${Tissue.Valve}) a--;
-        while (b < uSamples && b - nearest.x < 8 && colorTissue(ivec2(b, nearest.y)) == ${Tissue.Valve}) b++;
-        if (a >= 0 && b < uSamples &&
-            colorTissue(ivec2(a, nearest.y)) == ${Tissue.Blood} &&
-            colorTissue(ivec2(b, nearest.y)) == ${Tissue.Blood}) {
-          vec4 da = texelFetch(uColor, ivec2(a, nearest.y), 0);
-          vec4 db = texelFetch(uColor, ivec2(b, nearest.y), 0);
-          float span = float(b - a - 1) * dr;
-          bool broad = span <= COLOR_PARTIAL_LEAFLET_CM && max(da.b, db.b) >= 0.22;
-          float dcAngle = -3.141592653589793 * uColorMap.z / max(1e-3, uColorMap.x);
-          vec2 dc = vec2(cos(dcAngle), sin(dcAngle));
-          bool coherentFlow = span <= COLOR_CONVERGENCE_LEAFLET_CM &&
-            max(dot(da.rg, dc), dot(db.rg, dc)) < 0.0 && dot(da.rg, db.rg) > 0.5;
-          if (min(da.a, db.a) >= 0.5 && (broad || coherentFlow)) {
-            float t = (float(s0 - a) + fs) / float(b - a);
-            d00 = vec4(da.rgb, min(1.0, da.a));
-            d01 = vec4(db.rgb, min(1.0, db.a));
-            fl = 0.0;
-            fs = t;
-            partial = true;
-          }
-        }
-      }
       float v00 = step(0.5, d00.a);
       float v10 = step(0.5, d10.a);
       float v01 = step(0.5, d01.a);
@@ -798,15 +769,22 @@ void main() {
         float occupied = wSum * powAlpha;
         float velAlpha = mix(velAlphaRaw, 1.0, smoothstep(0.18, 0.45, vari));
         velAlpha = mix(velAlphaRaw, velAlpha, occupied);
-        if (partial) {
-          tissuePrio = 0.85 * velAlpha * powAlpha;
-        } else if (material == ${Tissue.Blood}) {
-          float fraction =
-            (colorTissue(ivec2(s0, l0)) == ${Tissue.Blood} ? (1.0 - fl) * (1.0 - fs) : 0.0) +
-            (colorTissue(ivec2(s0, cl1)) == ${Tissue.Blood} ? fl * (1.0 - fs) : 0.0) +
-            (colorTissue(ivec2(cs1, l0)) == ${Tissue.Blood} ? (1.0 - fl) * fs : 0.0) +
-            (colorTissue(ivec2(cs1, cl1)) == ${Tissue.Blood} ? fl * fs : 0.0);
-          float support = min(1.0, fraction * 1.5) * powAlpha * velAlpha;
+        float bloodFraction = 1.0;
+        if (material == ${Tissue.Blood}) {
+          int t00 = colorTissue(ivec2(s0, l0)), t10 = colorTissue(ivec2(s0, cl1));
+          int t01 = colorTissue(ivec2(cs1, l0)), t11 = colorTissue(ivec2(cs1, cl1));
+          bloodFraction =
+            (t00 == ${Tissue.Blood} ? (1.0 - fl) * (1.0 - fs) : 0.0) +
+            (t10 == ${Tissue.Blood} ? fl * (1.0 - fs) : 0.0) +
+            (t01 == ${Tissue.Blood} ? (1.0 - fl) * fs : 0.0) +
+            (t11 == ${Tissue.Blood} ? fl * fs : 0.0);
+          bool slit = (v00 * v11 > 0.0 && t00 == ${Tissue.Blood} && t11 == ${Tissue.Blood} && t10 == ${Tissue.Valve} && t01 == ${Tissue.Valve})
+            || (v10 * v01 > 0.0 && t10 == ${Tissue.Blood} && t01 == ${Tissue.Blood} && t00 == ${Tissue.Valve} && t11 == ${Tissue.Valve});
+          if (slit) {
+            edgeAlpha = 1.0;
+            bloodFraction = 1.0;
+          }
+          float support = min(1.0, bloodFraction * 1.5) * powAlpha * velAlpha;
           tissuePrio += (1.0 - tissuePrio) * support;
         } else {
           if (texelFetch(uColor, nearest, 0).a <= 1.0) breakthrough = 0.0;
@@ -821,7 +799,10 @@ void main() {
         if (material == ${Tissue.Blood}) {
           float halo = smoothstep(COLOR_TISSUE_PRIO_HI, 185.0, lum);
           alpha += (1.0 - alpha) * 0.9 * halo * smoothstep(0.06, 0.56, alpha);
-          alpha *= wSum;
+          float boxDistance = min(min(rt.x - uBox.x, uBox.y - rt.x),
+            rt.x * min(rt.y - uBox.z, uBox.w - rt.y));
+          float bloodArea = bloodFraction * bloodFraction;
+          alpha *= wSum * smoothstep(0.0, 0.10, boxDistance) * (0.2 + 0.8 * bloodArea * bloodArea);
         }
         rgb = floor(colorMap(v, scale, vari, uColorMap.y > 0.5, baseline, uColorPalette) * (alpha * edgeCov) + rgb * (1.0 - alpha) + 0.5);
       }

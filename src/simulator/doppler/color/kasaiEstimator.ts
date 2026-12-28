@@ -130,6 +130,12 @@ export function colorPacketStrength2d(
 export const LAMINAR_DECORRELATION =
   1 - Math.exp(-(TRANSIT_JITTER_RAD ** 2)) / (1 + NOISE_POWER);
 
+/** Signed velocity measured from the complex lag. Undefined phase at
+ * exact cancellation carries no signed velocity. Also used in pass D2. */
+export function colorLagVelocity(re: number, im: number, scale: number): number {
+  return scale * (Math.abs(re) + Math.abs(im) > 1e-12 ? Math.atan2(im, re) : 0) / Math.PI;
+}
+
 /** Equivalent RMS velocity spread in Nyquist units, after dividing out the
  * system's own lag-one decorrelation. σᵥ / vN = √(−2 log ρ) / π.
  */
@@ -220,6 +226,9 @@ export const COLOR_PSF_GRID_FLOOR = 0.70710678;
 export const COLOR_GATE_RANGE_CM = 2 * COLOR_PSF_SIGMA_R_CM;
 export const COLOR_GATE_ANGLE_RAD = 2 * COLOR_PSF_SIGMA_L_SLOPE;
 export const COLOR_GATE_PHASE_RAD = 0.145;
+/** The transmit packet is shared down a beam, independently of adjacent
+ * firings. Its residual phase error decorrelates over two range gates. */
+export const COLOR_LINE_PHASE_RAD = 0.090;
 /** Fraction of broad mixing power returned to the coherent population and
  * reduction of common transit jitter when the axial jet is resolved. */
 export const COLOR_GATE_CORE_RECOVERY = 0.31;
@@ -233,6 +242,20 @@ export const COLOR_GATE_MIX_SPREAD = 0.53;
  * back to the first pulse, in cm, before sampling its stochastic field. */
 export function colorGateTravelCm(frequencyMHz: number): number {
   return (COLOR_PACKET - 1) * SPEED_OF_SOUND_MPS / (8e4 * Math.max(0.1, frequencyMHz));
+}
+
+/**
+ * Retain the central receive gate in the complex autocorrelation PSF.
+ * A short axial pulse resolves some of the central gate even for a
+ * coherent tone. Prefer its lag when the surrounding phases cancel.
+ */
+export function colorLocalLook(coherence: number): number {
+  return 0.055 + 0.13 * (1 - smoothstep(0.2, 0.65, coherence));
+}
+
+/** Common advected phase and the residual within one transmit line (D1). */
+export function colorPacketPhaseOffset(speed: number, gate: number, line: number): number {
+  return Math.max(-1, Math.min(1, speed * 1.5)) * (COLOR_GATE_PHASE_RAD * gate + COLOR_LINE_PHASE_RAD * line);
 }
 
 /** Optional polar acquisition geometry enabling the physical depth/steering-aware Color PSF. */
@@ -758,7 +781,8 @@ export function kasaiEstimate(
       if (gated) {
         const gateRange = ((si + 0.5) * drCm + speed * gateTravel) / COLOR_GATE_RANGE_CM;
         const offset = gateDraw(gateLine, gateRange, baseStream + 44, seed);
-        phi += COLOR_GATE_PHASE_RAD * Math.max(-1, Math.min(1, speed * 1.5)) * offset;
+        const line = gateDraw(li, gateRange * 0.5, baseStream + 46, seed);
+        phi += colorPacketPhaseOffset(speed, offset, line);
       }
       const turbulent = width * INV_SQRT2;
       const baseJitter = isClutter ? CLUTTER_JITTER_RAD : colorTransitJitterRad(v, scale);
@@ -985,7 +1009,7 @@ export function kasaiEstimate(
       // broadband jet. Combine both lags and incident energy with the same
       // weight so that coherence remains normalized. No extra noise source.
       if (usePhysicalPsf && cls >= 0.75 && s0 > 0) {
-        const local = w * 0.15 * (1 - smoothstep(0.2, 0.65, Math.hypot(sr, sii) / s0));
+        const local = w * colorLocalLook(Math.hypot(sr, sii) / s0);
         s0 += local * r0[g]!;
         received += local * inputPower[g]!;
         sr += local * r1r[g]!;
@@ -996,7 +1020,7 @@ export function kasaiEstimate(
       if (p0 <= 0) continue;
       const m1r = sr / w;
       const m1i = sii / w;
-      velocity[g] = (scale * (Math.abs(m1r) + Math.abs(m1i) > 1e-12 ? Math.atan2(m1i, m1r) : 0)) / Math.PI;
+      velocity[g] = colorLagVelocity(m1r, m1i, scale);
       // A bright moving wall can exceed the blood gate on stopband leakage alone.
       // Require appreciable retained energy before admitting a tissue flash.
       const retained = Math.min(1, s0 / Math.max(1e-8, received));

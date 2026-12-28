@@ -108,7 +108,9 @@ const WALL_STEP_CM = 0.5;
 // Anterior P2 leakage turns towards the septal wall as the free shear layer
 // entrains blood. Use a transverse slope in the annular plane, perpendicular
 // to the launch axis, so distance projected on that axis stays unchanged.
-const SEPTAL_TURN = 0.5;
+// Limit the turn to ~17° in the annular plane. A 1:2 slope carried
+// the core too far medially before the wall took over at the aortic ridge.
+const SEPTAL_TURN = 0.3;
 const TURN_START_CM = 0.5;
 const TURN_END_CM = 1.5;
 const TURN_CENTRE_CM = (TURN_START_CM + TURN_END_CM) / 2;
@@ -643,6 +645,7 @@ export function sampleRegurgitantJets(
       const areaEff = Math.min(p.mrEroCm2, q / vj / 100);
       // True orifice radius: 2·rVc equals the circular-equivalent vena contracta width
       const rVc = Math.sqrt(areaEff / Math.PI);
+      const neckScale = 0.84;
       const origin = mitralRegurgitantOrigin(p, hp);
       const { x: ox, y: oy, z: oz } = origin;
       const angle = mitralJetAngle(p, hp);
@@ -655,6 +658,9 @@ export function sampleRegurgitantJets(
       // An eccentric jet meets the atrial wall and runs along it (Coandă, Fase C): where the free jet reaches the wall
       const wall = ecc > 0 && allowMrJet ? mrWallFrame(p, hp, ox, oy, oz, dir) : null;
       const hitAlong = wall ? wall.hitAlong : Infinity;
+      // Use the same decay on either side of impact. Confinement along the
+      // anteromedial wall delays dilution by about one wall-jet stand-off.
+      const decayStart = wall && dir.x < 0 ? 3.8 : 3.6;
       const mrTurb = p.turbulence['mr-jet'] ?? 0.3;
       let fvx = 0,
         fvy = 0,
@@ -689,7 +695,7 @@ export function sampleRegurgitantJets(
         const baseSlope = ecc < 0.25 ? 0.33 - 0.05 * (ecc / 0.25) : 0.28;
         const spreadSlope = baseSlope * (1 - 0.055 * Math.min(4, expandAlong));
         const coandaBroaden = 1 + 0.26 * ecc * (wall ? 0 : 1) * smoothstep(1.2, 3.5, alongPos);
-        const baseRHalf = 0.84 * (rVc + expandAlong * spreadSlope) * coandaBroaden;
+        const baseRHalf = neckScale * (rVc + expandAlong * spreadSlope) * coandaBroaden;
         // Shear-layer eddy modulation strictly gated past along > 0.45 cm so VC neck stays 100% invariant.
         const shearRamp = smoothstep(0.45, 1.4, alongPos);
         const distalPinch = 1 - 0.16 * smoothstep(3.6, 5.6, alongPos);
@@ -705,18 +711,18 @@ export function sampleRegurgitantJets(
           const prof = jetProfile(rho, rHalf, expandAlong, FAST_JET_SHEAR);
           const wallFade = wall ? fadeOut(alongPos, hitAlong - 0.25, hitAlong + 0.45) : 1;
           const centreDecay = freeJetCentreline(alongPos, 2 * rVc) * wallFade;
-          const centreSpeed = vj * centreDecay * fadeOut(alongPos, 3.6, 5.6);
+          const centreSpeed = vj * centreDecay * fadeOut(alongPos, decayStart, 5.6);
           // Parabolic rounded distal plume taper (outer flank fades ahead of axis, zero flat horizontal cutoff)
           const rPar = Math.min(1, rhoNorm);
           const alongEff = alongPos + 1.3 * shearRamp * rPar * rPar;
-          const decay = centreDecay * fadeOut(alongEff, 3.6, 5.6);
+          const decay = centreDecay * fadeOut(alongEff, decayStart, 5.6);
           const vBase = vj * prof * decay;
           let v = vBase;
+          const shearLayer = shearRamp > 0 ? smoothstep(0.92, 0.55, prof) : 0;
           // Off-center shear-layer eddy modulation breaks Nyquist zebra bands while keeping the potential core
           // and Bernoulli peak (v <= centreSpeed <= vj) strictly uninflated.
           if (shearRamp > 0 && rhoNorm > 0.05) {
             const offCore = smoothstep(0.05, 0.35, rhoNorm);
-            const shearLayer = smoothstep(0.92, 0.55, prof);
             if (shearLayer > 0) {
               const eddyV = jetVelocityEddy(along, phase, phi, rhoNorm);
               const mod =
@@ -730,6 +736,15 @@ export function sampleRegurgitantJets(
           let txRaw = dir.x * hSlope - dir.y * slope;
           let tyRaw = dir.y * hSlope + dir.x * slope;
           let tzRaw = dir.z - 0.14 * roll;
+          // The turning P2 jet draws slower blood inward across its shear layer.
+          // Bound the inward slope by the jet's radial spread and weight it by
+          // the speed deficit. The core and wall impact stay on the same arc.
+          if (turn > 0 && shearLayer > 0 && rho > 0) {
+            const entrainment = neckScale * spreadSlope * shearRamp * shearLayer * (1 - prof) / rho;
+            txRaw -= rx * entrainment;
+            tyRaw -= ry * entrainment;
+            tzRaw -= rz * entrainment;
+          }
           // Central MR LA-roof impingement fanning (strictly deep in LA past along > 2.0 cm so VC, PISA,
           // and CW centerline stay 100% untouched): outer streamlines deflect radially along the posterior LA roof.
           if (!wall && ecc < 0.25 && along > 2.0 && rho > 0.12) {
@@ -749,7 +764,7 @@ export function sampleRegurgitantJets(
           // Laminar core inside the vena contracta, ramping smoothly into turbulent variance distally
           const neckBlend = smoothstep(0.15, 0.7, along);
           const baseTurb = mrTurb * (0.35 + 0.65 * neckBlend);
-          fDisp = baseTurb + 0.22 * neckBlend * Math.min(1, rho / Math.max(0.08, rHalf / 0.84));
+          fDisp = baseTurb + 0.22 * neckBlend * Math.min(1, rho / Math.max(0.08, rHalf / neckScale));
           // Developing shear-layer spectral broadening (mirroring AR): computed from unmodulated mean speed vBase
           const diameter = 2 * rVc;
           const shear = smoothstep(0, 2 * diameter, expandAlong);
@@ -770,13 +785,13 @@ export function sampleRegurgitantJets(
       if (wall && dz <= 0) {
         // the wall jet: along the atrial wall past the impact, thin off the wall and spreading along it
         const rImpact =
-          0.84 *
+          neckScale *
           (rVc +
             Math.max(0, wall.hitAlong - 0.35) *
               0.28 *
               (1 - 0.055 * Math.min(4, Math.max(0, wall.hitAlong - 0.35))));
         const vImpact =
-          vj * freeJetCentreline(wall.hitAlong, 2 * rVc) * fadeOut(wall.hitAlong, 3.6, 5.6);
+          vj * freeJetCentreline(wall.hitAlong, 2 * rVc) * fadeOut(wall.hitAlong, decayStart, 5.6);
         const w = sampleMrWallJet(wall, x, y, z, vImpact, rImpact);
         if (w > 0) {
           // In the attached sheet the wall turns momentum even when the continuation
@@ -822,7 +837,7 @@ export function sampleRegurgitantJets(
           // Convergence normal to the coaptation plane can only carry the normal
           // component of a tilted jet, particularly under anterior leaflet drag.
           sampleInlet(out, dx, dy, dz, 0, 0, 1, dz, Math.hypot(dx, dy), q, -dir.z * vj, rVc, rMax,
-            mitralInletWeight(hp, origin, dx, dy, dz), 0.84, !!p.mrProlapseGapCm && oz < hp.zAnn);
+            mitralInletWeight(hp, origin, dx, dy, dz), neckScale, !!p.mrProlapseGapCm && oz < hp.zAnn);
         }
       }
     }
@@ -865,7 +880,7 @@ export function sampleRegurgitantJets(
         // Shear-layer eddy modulation gated past along > 0.45 cm (gentler outer radius wave on AR so
         // mitral-tip AR dodge stays faithful); distal radius pinch gated past 4.3 cm to preserve momentum <= 4 cm.
         const shearRamp = smoothstep(0.45, 1.4, along);
-        const tipPinch = 1 - 0.12 * smoothstep(4.3, 5.9, along);
+        const tipPinch = 1 - 0.26 * smoothstep(4.3, 5.9, along);
         let phi = 0;
         let radiusScale = tipPinch;
         if (shearRamp > 0) {
@@ -900,8 +915,12 @@ export function sampleRegurgitantJets(
           // Beyond the momentum-matched section the dilute outer stream is
           // entrained first. Give every streamline a smooth decay from 4 cm;
           // shifting its station instead concentrated the loss in 4 mm.
-          const mixingEnd = 5.9 - 1.15 * rPar * rPar;
-          const taper = fadeOut(along, 4.0, mixingEnd);
+          // Lose the entrained layer over a longer distance than the
+          // original abrupt outer cutoff. Dissipate residual momentum
+          // progressively rather than ending on a single cross-section.
+          const mixingEnd = 5.9 - 0.90 * rPar * rPar;
+          const decay = fadeOut(along, 4.0, mixingEnd);
+          const taper = decay * Math.sqrt(decay);
           const core = jetProfile(sampledRadius, neckHalf, 0, FAST_JET_SHEAR);
           const coreEnergy = (1 - mixing) * core * core * areaJacobian;
           // The entrained flow approaches a momentum-matched Gaussian as the
@@ -919,7 +938,8 @@ export function sampleRegurgitantJets(
           const mixedEnergy = developingEnergy + gaussianEnergy;
           const vBase = vj * Math.sqrt(coreEnergy + mixedEnergy) * taper;
           if (vBase <= 0) return;
-          const centreTaper = fadeOut(along, 4.0, 5.9);
+          const centreDecay = fadeOut(along, 4.0, 5.9);
+          const centreTaper = centreDecay * Math.sqrt(centreDecay);
           const centreSpeed =
             vj * Math.sqrt(1 - mixing + mixing * (developingWeight + mixedWeight)) * centreTaper;
           let v = vBase;

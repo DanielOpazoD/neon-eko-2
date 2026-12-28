@@ -75,7 +75,7 @@ export const COLOR_MAP = {
    * GE Vivid E95 crimson/gold/emerald/cobalt autocorrelation mosaics (draining neon yellow-cyan glare).
    */
   VARIANCE_MIN: 0.24,
-  VARIANCE_GAIN: 2.02,
+  VARIANCE_GAIN: 2.14,
   VARIANCE_GREEN: 188,
   VARIANCE_FADE: 0.56,
   /** Vivid only. DC and green onset are fractions of the signed Nyquist span. */
@@ -174,11 +174,6 @@ export const COLOR_DARK_LUM_HI = 56;
  */
 export const COLOR_TISSUE_PRIO_LO = 76;
 export const COLOR_TISSUE_PRIO_HI = 146;
-/** Maximum axial thickness of a leaflet unresolved within one Color packet. */
-export const COLOR_PARTIAL_LEAFLET_CM = 0.21;
-/** Two phase-aligned returns can resolve convergence through a thickened
- * tip within two axial gate lengths. Exclude extended oblique leaflet runs. */
-export const COLOR_CONVERGENCE_LEAFLET_CM = 0.27;
 /** Resolve only mixed phasors within 16 µrad of the Nyquist seam.
  * Leave a resolved positive lag on the warm side, even very close to π. */
 export const COLOR_WRAP_EPS_RAD = 2 ** -16;
@@ -191,7 +186,7 @@ export const COLOR_WRAP_EPS_RAD = 2 ** -16;
  */
 export const COLOR_EDGE_W_LO = 0.14;
 export const COLOR_EDGE_W_HI = 0.92;
-export const COLOR_VEL_ALPHA_BASE = 0.34;
+export const COLOR_VEL_ALPHA_BASE = 0.26;
 export const COLOR_VEL_ALPHA_LO = 0.12;
 export const COLOR_VEL_ALPHA_HI = 0.56;
 
@@ -298,8 +293,6 @@ export function colorMapDefinesGlsl(): string {
     `#define COLOR_DARK_CHROMA_BOOST ${glslFloat(COLOR_DARK_CHROMA_BOOST)}`,
     `#define COLOR_DARK_LUM_LO ${glslFloat(COLOR_DARK_LUM_LO)}`,
     `#define COLOR_DARK_LUM_HI ${glslFloat(COLOR_DARK_LUM_HI)}`,
-    `#define COLOR_PARTIAL_LEAFLET_CM ${glslFloat(COLOR_PARTIAL_LEAFLET_CM)}`,
-    `#define COLOR_CONVERGENCE_LEAFLET_CM ${glslFloat(COLOR_CONVERGENCE_LEAFLET_CM)}`,
     `#define COLOR_WRAP_EPS_RAD ${glslFloat(COLOR_WRAP_EPS_RAD)}`,
     `#define COLOR_TISSUE_PRIO_LO ${glslFloat(COLOR_TISSUE_PRIO_LO)}`,
     `#define COLOR_TISSUE_PRIO_HI ${glslFloat(COLOR_TISSUE_PRIO_HI)}`,

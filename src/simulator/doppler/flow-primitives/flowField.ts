@@ -1,5 +1,5 @@
 import { rootBend } from '@/simulator/anatomy/classify/root';
-import { sampleAorticNetwork } from './aorticNetwork';
+import { aorticVelocityProfile, sampleAorticNetwork } from './aorticNetwork';
 import {
   pulmonaryRegurgitationVelocityMps,
   samplePulmonaryRegurgitation,
@@ -397,7 +397,7 @@ export function sampleTrFlow(
   // spectral sampler sizes the same trace core (0.16 cm).
   const trEro = p.trEroCm2 ?? 0;
   const isTraceTr = trEro <= 0;
-  const { x: ox, y: oy, z: oz } = trRegurgitantOrigin(p, hp);
+  const { x: ox, y: oy, z: oz, annZ } = trRegurgitantOrigin(p, hp);
   const dx = x - ox;
   const dy = y - oy;
   const dz = z - oz;
@@ -418,8 +418,11 @@ export function sampleTrFlow(
   // Functional TR in a dilated annulus entrains atrial blood preferentially
   // across the septal-to-lateral span. Keep trace jets and the neck compact.
   const dilated = smoothstep(0.15, 0.3, trEro) * smoothstep(1.6, 2.2, p.tvR);
-  const maxReach = isTraceTr ? 1.6 : 5.0;
-  const fadeStart = isTraceTr ? 0.7 : 3.8;
+  // In functional TR apical tenting moves the orifice into the ventricle.
+  // Preserve the distal reach measured from the annulus in a dilated RA.
+  const tent = dilated * Math.max(0, oz - annZ - 0.3);
+  const maxReach = isTraceTr ? 1.6 : 5.0 + tent;
+  const fadeStart = isTraceTr ? 0.7 : 3.8 + 0.6 * tent;
 
   if (dzj >= 0 && dzj < maxReach && allowTrJet) {
     // The proximal high-speed core sets the CW axis. Broaden and bend the
@@ -427,8 +430,16 @@ export function sampleTrFlow(
     const spread = dilated * smoothstep(0.95, 2.65, dzj);
     const septalBend = isTraceTr ? 0 : trEro >= 0.2 ? 0.065 + 0.04 * spread : 0.035;
     const bendProgress = smoothstep(0.35, 2.4, dzj);
-    const centerX = ox + septalBend * bendProgress * Math.max(0, dzj - 0.35);
-    const lateral = 1 + 0.93 * spread;
+    // The receiving plume realigns toward the middle of a dilated atrium.
+    // Carry the derivative of this turn into the velocity direction below.
+    const u = Math.min(1, Math.max(0, (dzj - 2.4) / 2.1));
+    const turn = dilated * u * u * (3 - 2 * u);
+    const bend = septalBend * bendProgress * (1 - turn);
+    const centerX = ox + bend * Math.max(0, dzj - 0.35);
+    // The initial flattened sheet relaxes as it mixes. Keeping the full
+    // aspect ratio all the way to the roof drives its edge into the septum.
+    const sheet = spread * (1 - 0.5 * turn);
+    const lateral = 1 + 0.93 * sheet;
     const anterior = 1 + 0.25 * dilated * smoothstep(1.4, 2.8, dzj);
     const rhoJet = Math.hypot((x - centerX) / lateral, dy / anterior);
     const expandAlong = isTraceTr ? dzj : Math.max(0, dzj - 0.35);
@@ -447,7 +458,7 @@ export function sampleTrFlow(
       // jet. Both modes have zero circumferential mean and repeat each beat.
       const roll = 0.08 * Math.sin(8.4 * dzj - 6 * Math.PI * phase + 3 * phi)
         + 0.045 * Math.cos(13.6 * dzj - 10 * Math.PI * phase - 5 * phi);
-      rHalf *= 1 + shearRamp * (0.16 * jetRadiusEddy(dzj, phase, phi) + spread * roll);
+      rHalf *= 1 + shearRamp * (0.16 * jetRadiusEddy(dzj, phase, phi) + sheet * roll);
     }
     if (rhoJet < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
       const rhoNorm = rhoJet / Math.max(0.08, rHalf);
@@ -473,7 +484,7 @@ export function sampleTrFlow(
             v = Math.min(centreSpeed, vBase * mod);
           }
         }
-        const tx = septalBend * bendProgress;
+        const tx = bend - septalBend * (dzj - 0.35) * dilated * 6 * u * (1 - u) / 2.1;
         const tz = -Math.sqrt(Math.max(0, 1 - tx * tx));
         out.vx += tx * v;
         out.vz += tz * v;
@@ -662,11 +673,13 @@ export function sampleFlow(
       qy = dyAv - ax.y * tAv - p.avBend.y * bend,
       qz = dzAv - ax.z * tAv - p.avBend.z * bend;
     const apexZ = cz - (p.heart.lv.lengthCm - 0.3);
-    const entryLength = hasStenoticJet ? 1.9 : 3.8;
-    if (!hasStenoticJet && tAv < -1.25 && tAv > LVOT_ENTRANCE_T - entryLength) {
+    const entryLength = 3.8;
+    const turnStart = p.lvotObstruction?.dynamic ? -1.6 : hasStenoticJet ? -0.8 : -1.25;
+    if (tAv < turnStart && tAv > LVOT_ENTRANCE_T - entryLength) {
       // Follow the same bend in space as in velocity. Extending the straight
       // AV axis backwards would put the entrance through the mitral inflow.
-      const turn = smoothstep(-1.25, -2.85, tAv);
+      // In SAM preserve the calibrated proximal PW disk at -1.55 cm.
+      const turn = smoothstep(turnStart, p.avAreaCm2 < 2 ? -2.4 : -2.85, tAv);
       const apexProjection = p.avCenter.x * ax.x + p.avCenter.y * ax.y + apexZ * ax.z;
       const apexStation = tAv / apexProjection;
       qx += turn * (ax.x * tAv - p.avCenter.x * apexStation);
@@ -725,7 +738,7 @@ export function sampleFlow(
         const dynamic = p.lvotObstruction?.dynamic;
         // Flat run to 1.25 cm below the valve: annular descent carries the valve toward a fixed
         // apical PW gate, which sits ~1.1 cm below it at peak ejection and must still read Q/A.
-        const widening = hasStenoticJet ? 0.3 : 0.18;
+        const widening = hasStenoticJet ? 0.26 : 0.18;
         const taper = 1 + widening * Math.max(0, up - (dynamic ? 0.75 : 0.45));
         const rUp = rLvot * taper;
         const rHalfUp = 0.78 * rUp;
@@ -739,7 +752,7 @@ export function sampleFlow(
           const blend = dynamic ? smoothstep(0, 0.35, up) : 0;
           const radius = rUp * Math.sqrt(1 - localNarrowing);
           const proximalProfile = blend ? (7 / 6) * (1 - Math.min(1, rho / radius) ** 12) : 0;
-          const fadeStart = hasStenoticJet ? (dynamic ? 0.9 : 0.55) : 1.1;
+          const fadeStart = 1.1;
           const v = (vEntrance / (taper * taper)) *
             (entranceProfile + blend * (proximalProfile - entranceProfile)) *
             fadeOut(up, fadeStart, entryLength);
@@ -781,11 +794,12 @@ export function sampleFlow(
         area = lvotAreaNow + (p.avAreaCm2 - lvotAreaNow) * uValve;
         R = lvotRNow + (avOrifR - lvotRNow) * uValve;
       } else if (!isStenotic) {
-        // Normal aortic valve & sinuses of Valsalva: exact avAreaCm2 through the leaflet tips (t = 0.2..0.70 cm),
-        // then smooth deceleration into the wider aortic sinuses and ascending lumen.
+        // A patent valve retains its effective area through the open tips.
         const avOrifR = Math.sqrt(p.avAreaCm2 / Math.PI) * 1.15;
         const rAsc = p.avR * 1.28;
-        const uRec = smoothstep(0.7, 2.05, tAv);
+        // Momentum keeps the emerging stream narrower than the sinus.
+        // Recover its cross section gradually through the STJ.
+        const uRec = smoothstep(0.8, 2.6, tAv);
         area = p.avAreaCm2 + (areaAsc - p.avAreaCm2) * uRec;
         R = avOrifR + (rAsc - avOrifR) * uRec;
       } else {
@@ -831,9 +845,19 @@ export function sampleFlow(
           isStenotic && tAv > 0
             ? 1
             : 1 / (1 + (p.lvotObstruction ? 0.45 : 0.78) * rNorm * rNorm);
-        const vTract = reach
-          ? v * radialCore * jetProfile(rho, rHalf, sShear, shear) * fadeOut(tAv, 3.8, 5.4)
-          : 0;
+        let profile = reach ? radialCore * jetProfile(rho, rHalf, sShear, shear) : 0;
+        if (!hasStenoticJet && tAv < 0.2) {
+          // Flatten the incoming profile in the unobstructed muscular
+          // conduit. Leave centreline Q/A and the open orifice unchanged.
+          const blunt = 1 - Math.min(1, rNorm) ** 8;
+          profile += smoothstep(-0.8, -0.55, tAv) * fadeOut(tAv, -0.1, 0.2) * (blunt - profile);
+        } else if (!hasStenoticJet && tAv > 0.8) {
+          // By the STJ, use the same unit-mean profile as the vessel network.
+          // Multiplying the emerging jet's shear by the recovered area loss
+          // all the way to the junction underestimates the off-axis flux.
+          profile += smoothstep(0.8, 2, tAv) * (aorticVelocityProfile(rNorm) - profile);
+        }
+        const vTract = v * profile * fadeOut(tAv, 3.8, 5.4);
         // Post-stenotic sinus shear-layer entrainment plume around the narrow vena contracta core
         // (fills both canonical and -4.25° anatomical A5C aortic sinuses with turbulent mosaic while
         // staying strictly slower than the centerline jet so CW Vmax/VTI at rho = 0 remains 100% invariant).
@@ -958,7 +982,7 @@ export function sampleFlow(
           );
         }
         if (asSev > 0.05 && tAv > 0.02) {
-          const asShear = smoothstep(0.02, 0.38, tAv) * fadeOut(tAv, 3.0, 4.8);
+          const asShear = smoothstep(0.02, 0.38, tAv) * fadeOut(tAv, 3.5, 5.2);
           const vAsPeak = qao / p.avAreaCm2 / 100;
           const vAsTaper = smoothstep(0.02, 0.25, vOut / Math.max(0.5, vAsPeak));
           rootMixWidth = Math.max(
@@ -1027,13 +1051,17 @@ export function sampleFlow(
       tables.rrS > 0 && Number.isFinite(tables.rrS)
         ? Math.min(INFLOW_TAIL_FADE_MAX_S, 0.35 * tvDiastoleS) / tables.rrS
         : 0;
+    // The annulus translates medially as it descends. Keep the atrial
+    // funnel, filling core and vortex concentric with the moving opening.
+    const dxTv = x - hp.valves.tv.cx;
+    const dyTv = y - hp.valves.tv.cy;
     inflowJet(
       tables,
       tables.tricuspidFlowMlps,
       phase,
       p.inflowWaveCmps,
-      x - p.tvCenter.x,
-      y - p.tvCenter.y,
+      dxTv,
+      dyTv,
       zrTv,
       p.tvR * 1.05,
       p.tvAreaCm2,
@@ -1046,12 +1074,10 @@ export function sampleFlow(
       sampleRvDiastolicVortex(
         tables,
         phase,
-        x,
-        y,
-        z,
-        p.tvCenter.z + hp.tvZ,
+        dxTv,
+        dyTv,
+        zrTv,
         Math.max(4.5, hp.lengthNow * 0.82),
-        p.tvCenter,
         p.tvAreaCm2,
         out,
       );

@@ -91,6 +91,19 @@ export function colorSpatialMix(smoothing: number, laminarFactor: number): numbe
 }
 
 /**
+ * Recover gate-to-gate differences lost to the finite PSF only where
+ * neighboring spectra confirm broadening. A solitary high variance
+ * return in laminar flow is still smoothed down.
+ */
+export function colorTurbulentVariance(
+  center: number, average: number, local: number, smoothing: number, coherence: number,
+): number {
+  const confirmed = smoothstep(0.18, 0.45, local);
+  return clamp01(center + (average - center) * smoothing * (0.3 - 0.85 * confirmed) +
+    smoothing * ST_TURB_VAR_BOOST * confirmed * (1 - coherence));
+}
+
+/**
  * Smooth power confidence in [0, 1] spanning from the temporal hysteresis decay floor up to strong
  * laminar/turbulent flow, so fading boundary pixels dissolve smoothly instead of popping on/off.
  */
@@ -399,6 +412,7 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
       const targetClass = powC <= 0 ? 1 : centerClass;
 
       let nCount = 0;
+      let diagonals = 0;
       let nGeomW = 0;
       let nPowSum = 0;
       let nVarPowSum = 0;
@@ -424,6 +438,8 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
           const wGeom = wl * (dk === 0 ? 2 : 1);
           const wp = wGeom * pw;
           nCount++;
+          // Bits 0..3 correspond to (-,-), (-,+), (+,-), (+,+).
+          if (dl && dk) diagonals |= 1 << (dl + (dk + 1) / 2 + 1);
           nGeomW += wGeom;
           nPowSum += wp;
           nVarPowSum += wp * varBuf[h]!;
@@ -539,11 +555,7 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
         varLamBase *
         (1 - sm * ST_LAMINAR_VAR_CLEANUP * laminarFactor * clamp01(1 - varSmooth / 0.42));
 
-      const turbConfirm = smoothstep(0.18, 0.45, varLocal);
-      const varTurb = clamp01(
-        varC + (varSmooth - varC) * sm * 0.3 +
-          sm * ST_TURB_VAR_BOOST * turbConfirm * (1 - spatialCoherence),
-      );
+      const varTurb = colorTurbulentVariance(varC, varSmooth, varLocal, sm, spatialCoherence);
       const varOut = varTurb + (varLaminarClean - varTurb) * laminarFactor;
 
       const powSmooth = bGeomW > 1e-6 ? bPow / bGeomW : powC;
@@ -551,8 +563,14 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
       // A partially occupied resolution cell cannot return a full-power
       // ensemble. Use the same-class support before renormalizing the PSF.
       // Limit only display power, keeping temporal history unchanged.
-      const support = smoothstep(5, 12, nGeomW);
-      const powOut = Math.min(isClutter ? 1 : 0.22 + 0.78 * support * support,
+      const support = smoothstep(5.5, 12, nGeomW);
+      // Two opposite diagonal samples can resolve a thin oblique blood
+      // channel. Retain its measured central power even when neither
+      // neighboring line has full axial coverage. No invalid gate is filled.
+      // The axial and lateral neighbors have weight two, corners one,
+      // so nGeomW - nCount counts the occupied orthogonal neighbors.
+      const through = nGeomW - nCount <= 2 && ((diagonals & 9) === 9 || (diagonals & 6) === 6);
+      const powOut = Math.min(isClutter || through ? 1 : 0.22 + 0.78 * support * support,
         clamp01(powC + (powSmooth - powC) * powMix));
 
       p.dstVel[idx] = aliasVelocity(baseline + invPiScale * outAngle, scale, baseline);
