@@ -173,7 +173,7 @@ export function lvApicalTaper(az: number, level: number, radialScale: number): n
   // Preserve the balance of the shoulder and cone on each meridian.
   const apical = apicalBundleWeight(az);
   const lateral = Math.cos(az - 0.42);
-  return radialScale * w * w * ((0.20 + 0.22 * apical * lateral * lateral) * u - 0.038 * Math.cos(az + 0.57));
+  return radialScale * w * w * (((0.20 + 0.15 * smoothstep(0.66, 0.86, level)) + 0.22 * apical * lateral * lateral) * u - 0.038 * Math.cos(az + 0.57));
 }
 
 /** Per-frame polar table of the cavity surface. */

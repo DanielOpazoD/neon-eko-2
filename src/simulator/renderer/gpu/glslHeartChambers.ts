@@ -143,7 +143,7 @@ float lvApicalTaper(float az, float level, float radialScale) {
   float w = max(0.0, 1.0 - u * u);
   float apical = apicalBundleWeight(az);
   float lateral = cos(az - 0.42);
-  return radialScale * w * w * ((0.20 + 0.22 * apical * lateral * lateral) * u - 0.038 * cos(az + 0.57));
+  return radialScale * w * w * (((0.20 + 0.15 * smoothstep(0.66, 0.86, level)) + 0.22 * apical * lateral * lateral) * u - 0.038 * cos(az + 0.57));
 }
 // src/simulator/anatomy/lvShape.ts: lvProfileGExact
 float lvProfileG(float zeta) {
@@ -891,7 +891,7 @@ vec3 rvSurfaceNormal(vec3 p, float side, vec3 fallback) {
     float az = fastAtan2(q.y, q.x);
     float d = rvWallFields(q, az, rvc, off, inflow, outflow, rvotB);
     float field = side > 0.0 ? d : -rvEndocardium(q, az, rvc, d);
-    g += v * (ridge ? max(field, d - rvFreeWallNow(RV_FW, CONTRACTION)) : field);
+    g += v * (ridge ? -smin(-field, rvFreeWallNow(RV_FW, CONTRACTION) - d, 0.04) : field);
   }
   return surfaceUnit(g, fallback);
 }

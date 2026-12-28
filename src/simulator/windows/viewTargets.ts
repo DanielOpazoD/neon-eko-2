@@ -363,7 +363,12 @@ function apicalExit(thorax: ThoraxModel, apex: Vec3, out: Vec3): { u: number; v:
  * on-axis point hides at most 5 % more: in the normal case the probe line now runs 1.5° from the axis instead of 15°.
  */
 export function apicalSkinPoint(heart: HeartModel, thorax: ThoraxModel): ApicalWindow {
-  return canonicalSolution(heart, thorax, 'apical-window', () => solveApicalSkinPoint(heart, thorax));
+  // Select the footprint with the respiratory lung border. The extra
+  // clearance around a dilated apex should expose the lateral wall without
+  // moving the probe and its mitral inflow plane farther laterally.
+  return canonicalSolution(heart, thorax, 'apical-window', () =>
+    solveApicalSkinPoint(heart, thorax.apicalNotchCm ? { ...thorax, apicalNotchCm: 0 } : thorax),
+  );
 }
 function solveApicalSkinPoint(heart: HeartModel, thorax: ThoraxModel): ApicalWindow {
   const { apex, dir } = apicalAxis(heart);
@@ -922,6 +927,13 @@ export function canonicalPlane(
     : view.target;
   let rightH = view.planeRight;
   let downH = view.planeDown;
+  if (view.id === 'rv-focused') {
+    // Turn about 2° toward the tricuspid hinge in an uncompressed RV.
+    // Fade that correction as the inflow shifts, stopping at the declared plane.
+    const compression = Math.max(heart.anatomy.rv.septalFlattening, heart.anatomy.pericardium.tamponade);
+    const correction = Math.max(0, 0.04 - 0.3 * compression);
+    if (correction > 0) rightH = normalize(v3(rightH.x, rightH.y + correction * rightH.x, rightH.z));
+  }
   if (view.id === 'psax-av') {
     // The short axis of the great vessels is the section perpendicular to the aortic root, cut at the coaptation of the
     // closed cusps: that is what makes the valve a circle with the Y of its commissures. The declared plane stood 32.9°

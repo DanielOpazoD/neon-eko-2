@@ -2,7 +2,7 @@ import { wavenumberRadPerCm } from '../acoustic/scatterers';
 import { bloodDrift, sceneSpeckleClock, SPECKLE_MODES } from '../acoustic/speckleTime';
 import { classifyChambers } from '@/simulator/anatomy/classify';
 import { MITRAL_JUNCTION_SAMPLES, mitralJunctionRadii } from '@/simulator/anatomy/mitralJunction';
-import { CHORD_SEGMENTS, CHORD_STRIDE } from '@/simulator/anatomy/chordae';
+import { CHORD_SEGMENTS, CHORD_STRIDE, PAP_AXIS_COUNT, PAP_AXIS_STRIDE } from '@/simulator/anatomy/chordae';
 import { AORTIC_EXTENSION_SEGMENTS } from '@/simulator/anatomy/aorticExtension';
 import type { HeartModel, HeartPose } from '@/simulator/anatomy/heartModel';
 import { heartAnchors } from '@/simulator/anatomy/heartModel';
@@ -291,6 +291,7 @@ const SCALARS = [
   'MVL_T',
   'MVL_OPEN',
   'MVL_FAN_TENSION',
+  'MVL_DOME_TENSION',
   'MVL_AXIAL_ARC',
   'MVL_PRELOAD',
   'MVL_OVERHANG',
@@ -329,6 +330,7 @@ const SCALARS = [
   'TH_RIB2Y',
   'TH_RIBSLOPE',
   'TH_LUNGSHIFT',
+  'TH_APICAL_NOTCH',
   'TH_ABD',
   'TH_DIAPH',
   'TH_DIAPH_DY',
@@ -352,7 +354,7 @@ const ARRAYS: [string, number][] = [
   ['SEG_AMP', 18],
   ['LV_PROF_R', LV_PROF_BINS],
   ['LV_PROF_S', LV_PROF_BINS],
-  ['PAPS', 16],
+  ['PAPS', PAP_AXIS_COUNT * PAP_AXIS_STRIDE],
   ['RVPAP', 8],
   ['PV_SEGS', 36],
   ['PV_W', 9],
@@ -703,6 +705,7 @@ export function packScene(
   // The Hermite law, fitted leaflets and papillary branches are evaluated once per pose.
   set('MVL_OPEN', mv.open);
   set('MVL_FAN_TENSION', mv.fanTension);
+  set('MVL_DOME_TENSION', mv.domeTension);
   set('MVL_AXIAL_ARC', mv.axialArc);
   set('MVL_PRELOAD', mv.preloadCm);
   set('MVL_OVERHANG', mv.overhang);
@@ -778,6 +781,7 @@ export function packScene(
   set('TH_RIB2Y', thorax.rib2Y);
   set('TH_RIBSLOPE', thorax.ribSlope);
   set('TH_LUNGSHIFT', thorax.lungShiftCm);
+  set('TH_APICAL_NOTCH', thorax.apicalNotchCm);
   set('TH_ABD', thorax.abdomenSlope);
   set('TH_DIAPH', thorax.diaphragmRiseCm);
   set('TH_DIAPH_DY', thorax.diaphragmTravelCm);

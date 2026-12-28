@@ -19,7 +19,7 @@ import {
 
 /** Transition width and residual coherent return at the fitted fat support. */
 export const FAT_SUPPORT_ECHO_BLEND_CM = 0.22;
-export const FAT_SUPPORT_ECHO_MIN = 0.18;
+export const FAT_SUPPORT_ECHO_MIN = 0.195;
 /** The lateral right extent, fitted elevation and depth that bound the cardiophrenic transition. */
 export const RIGHT_PLEURAL_SUPPORT = {
   lateralRampCm: 0.65,

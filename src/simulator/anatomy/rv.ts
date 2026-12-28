@@ -489,6 +489,14 @@ export function rvStrandPair(az: number, f: number, pitch: number, count: number
   return rvStrand(k, d, f) + rvStrand(k + 1 === n ? 0 : k + 1, d - 1, f);
 }
 
+/** A rounded muscle bundle with finite width. Integer winding counts in
+ * the calling chart keep each crest continuous across the angular seam. */
+export function rvBundle(phase: number): number {
+  const u = 2.75 * (phase - Math.floor(phase + 0.5));
+  const h = Math.max(0, 1 - u * u);
+  return h * h;
+}
+
 /** RV relief in cm at end-diastolic height mz. Keep the inflow smooth. */
 export function rvTrabecularDepth(mz: number, lengthCm: number, az: number): number {
   const f = mz / Math.max(1, lengthCm);
@@ -501,7 +509,16 @@ export function rvTrabecularDepth(mz: number, lengthCm: number, az: number): num
   // A broader, more longitudinal family fans into the apical free wall.
   const fan = rvStrandPair(az + 0.91, f, -2.8, 11);
   const apical = smoothstep(0.57, 0.69, f) * apicalBundleWeight(az);
-  return w * (0.014 + 0.26 * a + 0.196 * b + apical * (0.12 * a * b + 0.10 * fan - 0.08 * a - 0.06 * b));
+  const base = 0.014 + 0.26 * a + 0.196 * b + apical * (0.12 * a * b + 0.10 * fan - 0.08 * a - 0.06 * b);
+  // The broad, longitudinal ridges used to merge into a thick smooth
+  // sleeve in the inflow plane. Separate them with blood-filled recesses.
+  // Branching oblique bundles follow the same shortening material chart
+  // and replace part of the old sleeve rather than adding a second layer.
+  const angle = az * 0.15915494309189535;
+  const transverse = rvBundle(9 * angle + 11.8 * (f - 0.64) + 0.18 * a + 0.45);
+  const oblique = rvBundle(14 * angle - 8.3 * (f - 0.62) - 0.13 * b + 0.27);
+  const mesh = (0.335 + 0.08 * b) * transverse + (0.18 + 0.08 * fan) * oblique;
+  return w * (base + smoothstep(0.49, 0.67, f) * (0.89 - 0.77 * apicalBundleWeight(az)) * (mesh - 0.78 * base));
 }
 
 /** Compensate the loss of trabecular volume during shortening. The smooth

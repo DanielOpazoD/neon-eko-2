@@ -1,7 +1,48 @@
 import { mitralLeafletPoint, type MitralValve } from './mitralValve';
 import { skirtTip, type SkirtDesc } from './valveSkirt';
 
-export const CHORD_SEGMENTS = 19;
+export const REGISTERED_SEGMENTS = 19;
+export const CHORD_SEGMENTS = REGISTERED_SEGMENTS + 13; // one bit per segment, including the sign bit
+/** Main columns followed by their five tapering secondary heads. */
+export const PAP_AXIS_COUNT = 7;
+export const PAP_AXIS_STRIDE = 8;
+const AL_ANT = 16, AL_POST = 24, PM_CENTRAL = 32, PM_MEDIAL = 40, PM_POST = 48;
+
+/** Split off the terminal portions of the moving AL and PM bellies. Each
+ * secondary axis starts *inside* its own column and ends on the same
+ * material point that carries its chordae. The angular spread contracts
+ * with the ventricle, following regional motion even under asymmetric load. */
+export function branchPapillaryHeads(paps: Float64Array, open: number, septalShift: number): void {
+  // The secondary fascicles spread under early inflow, then gather
+  // back on the trunk as their chordae take the closing load. A pressure-
+  // loaded septum leaves proportionately less room for lateral spread.
+  const spread = open * open * (3 - 2 * open);
+  const room = 1 - 0.78 * Math.min(1, septalShift);
+  const splay = room * (0.10 + 0.90 * spread);
+  function head(i: number, parent: number, turn: number, radius: number, rise: number, size: number) {
+    const x = paps[parent + 3]!, y = paps[parent + 4]!;
+    const c = radius * Math.cos(turn), s = radius * Math.sin(turn);
+    // The shared A2/P2 origin crosses the groove between the PM heads.
+    // Keep a muscular cuff there even when the pressure-loaded bed tapers.
+    const r = Math.max(i === PM_CENTRAL ? 0.13 : 0, paps[parent + 7]! * size * (0.43 + 0.57 * room));
+    for (let k = 0; k < 3; k++) {
+      paps[i + k] = 0.68 * paps[parent + k]! + 0.32 * paps[parent + k + 3]!;
+    }
+    paps[i + 3] = x + splay * (x * c - y * s - x);
+    paps[i + 4] = y + splay * (x * s + y * c - y);
+    paps[i + 5] = paps[parent + 5]! + rise * (paps[parent + 2]! - paps[parent + 5]!);
+    paps[i + 6] = 1.26 * r;
+    paps[i + 7] = r;
+  }
+  // Redistribute the muscle cross-section between core and daughters.
+  paps[6] = paps[6]! * 0.88;
+  paps[14] = paps[14]! * 0.9;
+  head(AL_ANT, 0, 0.62, 1.02, 0.36, 0.46);
+  head(AL_POST, 0, -0.48, 1.16, 0.29, 0.51);
+  head(PM_CENTRAL, 8, 0.54, 0.62, 0.24, 0.65);
+  head(PM_MEDIAL, 8, -1.33, 0.56, 0.25, 0.60);
+  head(PM_POST, 8, -0.38, 0.82, 0.17, 0.51);
+}
 export const CHORD_STRIDE = 7; // papillary end xyz, leaflet end xyz, radius (cm)
 /** Search support only. At the mitral apparatus this spans over three
  * harmonic lens sigmas. The capsule and its Doppler label retain their true radius. */
@@ -20,7 +61,7 @@ export function buildChordae(
   lvCavityAt?: (x: number, y: number, z: number) => number,
   muralOriginZ?: number,
 ) {
-  const segments = new Float64Array(CHORD_SEGMENTS * CHORD_STRIDE);
+  const segments = new Float64Array((mv.registeredProfile ? REGISTERED_SEGMENTS : CHORD_SEGMENTS) * CHORD_STRIDE);
   const bounds = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
   let offset = 0;
   function segment(start: ArrayLike<number>, end: ArrayLike<number>, radius: number) {
@@ -38,7 +79,7 @@ export function buildChordae(
   const a = [0, 0, 0], b = [0, 0, 0], fork = [0, 0, 0], stem = [0, 0, 0];
   function bifurcate(
     pap: ArrayLike<number>, fused: number, live: boolean, first = a, second = b,
-    share = 0.5, fan?: 'pm-anterior' | 'al-posterior',
+    share = 0.5, fan?: 'pm-anterior' | 'al-posterior', calibre = 1,
   ) {
     // In the restricted rheumatic apparatus the thicker common trunk extends
     // farther toward the leaflets and its separate distal branches are shorter.
@@ -59,7 +100,7 @@ export function buildChordae(
     // radius. Preserve the deeper strut and conserve the combined area
     // at the fork as the two branches thicken under fusion.
     const taper = live && fan === 'pm-anterior' ? 0.019 * (1 - fused) : 0;
-    const r1 = 0.038 + 0.016 * fused - taper, r2 = 0.042 + 0.016 * fused;
+    const r1 = calibre * (0.038 + 0.016 * fused - taper), r2 = calibre * (0.042 + 0.016 * fused);
     segment(pap, fork, live ? Math.hypot(r1, r2) : 0.052 + 0.025 * fused);
     segment(fork, first, r1);
     segment(fork, second, r2);
@@ -149,5 +190,25 @@ export function buildChordae(
   skirtTip(tv, tv.zones[0]!, -0.50, a);
   skirtTip(tv, tv.zones[0]!, 0.40, b);
   bifurcate(rvPap.subarray(3), 0, false);
+  if (!mv.registeredProfile) {
+    // Secondary fans spread across the rough zone and fork toward the
+    // marginal insertions. Even a central cut now follows the two A2/P2
+    // strands to a shared, oblique head, distinct from the mural cord.
+    const root = (i: number) => paps.subarray(i + 3, i + 6);
+    const calibre = 0.24 + 0.62 * mv.fanTension;
+    const pair = (i: number, leaf: 0 | 1, q: number, q2: number, along: number) => {
+      mitralLeafletPoint(mv, leaf, q, 1, a);
+      mitralLeafletPoint(mv, leaf, q2, along, b);
+      bifurcate(root(i), restriction, true, a, b, 0.5, undefined, calibre);
+    };
+    mitralLeafletPoint(mv, 0, 0.035, 1, a);
+    mitralLeafletPoint(mv, 1, -0.21, 1, b);
+    bifurcate(root(PM_CENTRAL), restriction, true, a, b, 0.5, undefined, calibre);
+    pair(PM_MEDIAL, 0, 0.73, 0.66, 0.82);
+    pair(AL_ANT, 0, -0.54, -0.49, 0.80);
+    pair(AL_POST, 1, -0.79, -0.69, 0.85);
+    mitralLeafletPoint(mv, 1, 0.49, 1, a);
+    segment(root(PM_POST), a, 0.044 * calibre + 0.012 * restriction);
+  }
   return { segments, bounds };
 }

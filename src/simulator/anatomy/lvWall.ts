@@ -215,7 +215,7 @@ export function lvTrabecularRelief(
   // papillary roots to the apical cone, so a fork crossing a ray in
   // systolic twist cannot dominate the radial motion of the compact wall.
   const apical = smoothstep(2 / 3, 0.76, levelFrac) * apicalBundleWeight(az);
-  const w = smoothstep(0.54, 0.70, levelFrac) * (1 - smoothstep(0.85, 0.98, levelFrac));
+  const w = smoothstep(0.54, 0.70, levelFrac) * (1 - smoothstep(0.895, 0.98, levelFrac));
   const ridges =
     0.23 * lvCrest(az + 0.09 - 0.14 * (mz + 3.4), (mz + 2.94) / 1.69, 3.2) +
     0.19 * lvCrest(az + 2.75 + 0.23 * (mz + 3.4), (mz + 3.19) / 1.37, 4.6) +
@@ -234,7 +234,25 @@ export function lvTrabecularRelief(
     0.23 * lvCrest(az + 0.20 + 0.55 * (mz + 1.4), (mz + 1.49) / 1.08, 5.8) +
     0.27 * lvCrest(az - 1.07 - 0.51 * (mz + 1.0), (mz + 1.10) / 1.02, 4.8) +
     0.24 * lvCrest(az - 3.07 - 0.43 * (mz + 1.8), (mz + 1.82) / 1.26, 5.2);
-  return w * ((1 + 0.12 * apical) * ridges + apical * forks + 0.105 * coarseCentered);
+  // Oblique bridges between papillary roots and the distal trabecular
+  // network. Short crossing bundles leave different recesses along each
+  // meridian. Their axial spacing scales with the ED length, while the
+  // primary longitudinal bundles keep their absolute lengths in cm.
+  const h = (levelFrac - 0.68) * 8.0;
+  const bridges =
+    0.22 * lvCrest(az + 0.10 + 0.36 * (h + 0.72), (h + 0.72) / 1.33, 3.9) +
+    0.14 * lvCrest(az - 1.16 - 0.44 * (h + 0.45), (h + 0.45) / 1.26, 3.5) +
+    0.30 * lvCrest(az + 2.12 - 0.34 * (h + 0.85), (h + 0.85) / 1.02, 3.9) +
+    0.27 * lvCrest(az - 3.19 - 0.32 * (h + 0.28), (h + 0.28) / 1.18, 3.3) +
+    0.31 * lvCrest(az + 1.08 + 0.41 * (h + 0.08), (h + 0.08) / 1.15, 3.9) +
+    0.18 * lvCrest(az - 2.10 + 0.47 * (h - 0.23), (h - 0.23) / 1.20, 4.2);
+  const braid = smoothstep(0.465, 0.57, levelFrac) * bridges;
+  const distal =
+    0.41 * lvCrest(az - 3.18 + 0.43 * (h - 0.76), (h - 0.85) / 1.13, 3.8) +
+    0.31 * lvCrest(az + 2.18 - 0.12 * (h - 1.16), (h - 1.22) / 1.22, 2.85) +
+    0.34 * lvCrest(az - 1.03 + 0.28 * h, (h - 0.15) / 1.02, 3.7) +
+    0.36 * lvCrest(az + 0.05 - 0.30 * (h + 0.10), (h - 0.12) / 1.24, 4.0);
+  return 1.14 * braid + w * (smoothstep(0.65, 0.74, levelFrac) * distal + (1.0 + 0.27 * apical) * ridges + 1.12 * apical * forks + 0.145 * coarseCentered);
 }
 
 /** Spread the mural end of each cone along its wall. The free tip

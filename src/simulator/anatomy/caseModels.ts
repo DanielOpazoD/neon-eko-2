@@ -63,6 +63,12 @@ export function buildCaseModels(caseDef: CaseDefinition, patient: PatientState):
     thorax.posturalColumnShiftCm,
     thorax.laDilationColumnShiftCm,
   );
+  // In lateral decubitus an enlarged apex displaces the lingula. The
+  // notch otherwise occludes the anterolateral wall of a dilated LV.
+  // Keep the displacement fixed over the beat and independent of the
+  // patient's inspiratory lung shift and the right pleural reflection.
+  if (patient.position === 'left-lateral')
+    thorax.apicalNotchCm = Math.min(1.2, Math.max(0, 2.4 * (heart.lv.rMax - 3)));
   heart.iasBowBiasCm = iasBowBiasFromCase(caseDef.anatomy, caseDef.hemodynamics);
   heart.csRadiusCm = csRadiusFromRap(caseDef.hemodynamics.rapMmHg);
   // the descending aorta pulses as much as the patient's age lets it (decision 272)

@@ -511,6 +511,16 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     xFace + (m.atrialVolumeReference ? RA_LA_MIN_CM : Math.min(tIas, RA_LA_MIN_CM)) * holdShare - x,
   );
   const faceKeep = rootClearFaceLine > 0 ? xFace - x : -1e3;
+  // Trade some posterolateral fullness for an anterior shoulder where
+  // the LA would otherwise end behind the outflow tract. Preserve the
+  // mitral hinge, septal face, effusion compression and calibration fit.
+  const antNeed = m.atrialVolumeReference
+    ? 0
+    : Math.min(1, Math.max(0, (A.avCenter.y + 0.22 - (la.y + lr.y)) / 0.5)) * domeFreedom;
+  // Keep the existing ostial funnel where the appendage opens into
+  // the vestibule. Let the shoulder expand fully beyond its lumen.
+  const vestibule = hp.laBooster * antNeed * shape * smoothstep(-LAA_OSTIUM_BLEND_CM, 0, dAppSmooth);
+  const recoilLa = vestibule * (0.18 - 0.20 * (1.0 - bo)) * smoothstep(0.0, 0.8, hLatLa);
   const wLatLa = (czL - z) / rzL;
   const shelfT = Math.min(1, Math.max(0, (hLatLa - 0.08) / 0.62));
   const shelfRise = m.atrialVolumeReference ? 1 : shelfT * shelfT * (3 - 2 * shelfT);
@@ -521,43 +531,38 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
       hLatLa + (LA_WALL_CM - laWallT),
       wLatLa,
       la.x,
-      mvA.cx + mvA.R + LA_LATERAL_HINGE_CM * shelfRise +
+      mvA.cx + mvA.R + LA_LATERAL_HINGE_CM * shelfRise - 0.7 * recoilLa * smoothstep(0.1, 1.2, -y) +
         shoulderShare * domeFreedom * atrialShoulderOffset(wLatLa, hLatLa),
-      mvA.cy + LA_LATERAL_WALL_AHEAD_CM,
+      mvA.cy + LA_LATERAL_WALL_AHEAD_CM + recoilLa,
       LA_LATERAL_WALL_HOLD + 0.09 * shape * span,
       LA_LATERAL_WALL_TOP,
       LA_LATERAL_WALL_FRONT_CM +
-        (m.atrialVolumeReference ? 0 : LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom),
+        (m.atrialVolumeReference ? 0 : LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom) - recoilLa,
     ),
     czL - LA_LATERAL_WALL_TOP * rzL - z,
   );
-  // Dedicated anterolateral para-aortic LA vestibule (lateral to the aortic root, x > 0.5, y > 0.5):
-  // opens a realistic LA chamber in outflow-aligned A5C (+8.5° & +4.25°) whenever the non-dilated LA
-  // body stops short of the aortic root plane (antNeed > 0), fading to zero on severely dilated LAs
-  // (HFrEF/MS) and under severe pericardial effusion compression (minimal on MVP). Unioned after
-  // posterior `dome`/`tPost` clipping so quadratic posterior-dome falloff does not chop its anterior
-  // roof, while keeping strict aortic-root clearance, vertical roof/hinge bounds, and zero effect on
-  // PLAX/A4C/A2C-LAA/Coandă.
+  // The anterolateral chamber wraps around the sinus wall. Tether its
+  // centre to the anterior mitral hinge as the reservoir empties, so it
+  // stays in continuity with the body during ejection. Keep the actual
+  // sinuses and ascending aorta clear, including at maximum root motion.
   let dAntLa = 1e3;
-  const antNeed = m.atrialVolumeReference
-    ? 0
-    : Math.min(1, Math.max(0, (A.avCenter.y + 0.22 - (la.y + lr.y)) / 0.5)) * domeFreedom;
   if (antNeed > 0.05) {
     const antBo = Math.min(1.06, Math.max(0.45, bo));
-    const antCx = mvA.cx + mvA.R + 0.34;
-    const antRx = (Math.min(0.46, Math.max(0.42, 0.23 * lr.x)) + 0.38 * antNeed * shape) * antBo;
+    const antCx = mvA.cx + mvA.R + 0.34 - 0.26 * vestibule;
+    const antRx = (Math.min(0.46, Math.max(0.42, 0.23 * lr.x)) + 0.76 * vestibule) * antBo;
     const antBackY = Math.min(
       la.y + lr.y * Math.min(1, bo) + 0.12,
       Math.min(la.y + lr.y - 0.05, A.avCenter.y - 0.65),
     );
     const antSpanY = Math.max(0, A.avCenter.y + 0.25 - antBackY) * domeFreedom;
-    const antRy = Math.min(0.54, 0.5 * antSpanY) * antBo;
-    const antCy = antBackY + antRy;
-    const antCz = czL + 0.12 * rzL;
-    const antRz = Math.min(0.84, 0.45 * rzL) + 0.48 * antNeed * shape;
+    const antRy = (Math.min(0.54, 0.5 * antSpanY) + 0.21 * vestibule) * antBo;
+    // Let the 1 cm anterior reach recoil with atrial contraction too.
+    const antCy = antBackY + antRy + vestibule * (hp.laBooster - antBackY - antRy);
+    const antCz = czL + (0.12 - 0.08 * vestibule) * rzL;
+    const antRz = Math.min(0.84, 0.45 * rzL) + 0.70 * vestibule;
     dAntLa = smax(
       sdEllipsoid(x, y, z, antCx, antCy, antCz, antRx, antRy, antRz),
-      Math.max(z - (c.zHinge - 0.45), czL - (0.26 + 0.30 * antNeed * shape) * rzL - z),
+      Math.max(z - (c.zHinge - 0.45), czL - (0.26 + 0.50 * vestibule) * rzL - z),
       0.16,
     );
     const dRootAntClear = Math.max(
@@ -584,7 +589,11 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     (effAnalytic
       ? compression * Math.max(postBlend + (1.1 - Math.min(1.1, postBlend)) * shoulder, postBlend)
       : 1.1 * compression * shoulder);
-  const dBodyPost = smin(smin(dFreeLa, dPost, 0.6), dLatWall, lateralBlend);
+  // The posterior reservoir takes up less of the chamber as the
+  // vestibule opens. Right-sided loading already lifts its dome.
+  const transfer = vestibule * (0.135 + 0.09 * (1.0 - bo) + (0.05 * overload - 0.025) * hp.state.contraction) * smoothstep(0.5, 1.25, -y)
+    * smoothstep(0.55, 1.15, hLatLa) * smoothstep(1.5, 1.8, x - xFace);
+  const dBodyPost = smin(smin(dFreeLa, dPost, 0.6), dLatWall, lateralBlend) + transfer;
   const cornerK = effAnalytic ? 0.45 * compression * postW : m.atrialVolumeReference ? 0 : 0.12;
   const dBodyCorner = cornerK > 0 ? smin(dBodyPost, dCorner, cornerK) : Math.min(dBodyPost, dCorner);
   const dLaPreRoof = Math.min(dBodyCorner, dFossaLa, dFlat);
@@ -857,7 +866,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     out.sdf = face < 0 ? -depth : depth - (query === Surface.Column ? raWallHere : raaWallT);
     return false;
   }
-  const dSvc = svcDistance(A, x, y, z);
+  const svc = svcDistance(A, x, y, z);
   const dIvc = ivcDistance(A, hp.ivcWallCollapse, x, y, z, Boolean(m.atrialVolumeReference), m.calibratingChambers);
   // where the atrium borders the septal crest it takes the thickness the crest gave up (decision 223)
   if (c.crestLoss > 0) {
@@ -915,8 +924,9 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   c.raSleeve = dSleeve;
   const dFreeRaNoSleeve = dFreeRa;
   dFreeRa = Math.min(dFreeRa, dSleeve);
+  const rVeinDist = rightVeinDistance(c, x, y, z);
   const rightVeinClear = Math.min(
-    RA_RIGHT_VEIN_CLEARANCE_CM - rightVeinDistance(c, x, y, z),
+    RA_RIGHT_VEIN_CLEARANCE_CM - rVeinDist,
     (fo - FOSSA_REACH) * 0.6,
   );
   dFreeRa = smax(dFreeRa, rightVeinClear, 0.2);
@@ -978,7 +988,8 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     (relL < 0.5 || z < A.avCenter.z - 0.4);
   // Where the caval mouth replaces the right atrial body at the roof,
   // carry the muscular rim up to that junction while it still abuts LA.
-  const atCavalRim = fine && dSvc < RA_WALL_CM && z >= cavalRoof;
+  // Terminate the rim at the right pulmonary vein sleeve.
+  const atCavalRim = fine && svc < RA_WALL_CM && z >= cavalRoof && rVeinDist > 0;
   const iasLaAllowed = nearLaBody && (m.atrialVolumeReference || raNearForIas || nearRoot || atCavalRim);
   const inSeptum = x <= xFace && x >= xFace - tIas && (iasLaAllowed || nearRaSept);
   const dRaWithRaa = m.atrialVolumeReference ? dR : smin(dR, dRaa, 0.22);
@@ -1023,7 +1034,16 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const tGapR = m.atrialVolumeReference
     ? 0
     : Math.min(1, Math.max(0, (gapR - LA_SEPTAL_FLAT_CM) / LA_SEPTAL_TAPER_CM));
-  const medGrad = 1 + 12 * tGapR * (1 - tGapR);
+  let medGrad = 1 + 12 * tGapR * (1 - tGapR);
+  // Near the caval roof the elliptical chord also shortens steeply.
+  // Bound the change in the medial face over the inner 1.2 mm of the
+  // rim so it never collapses to a subpixel membrane beside the septum.
+  if (fine && wR < -0.55 && gapR > LA_SEPTAL_FLAT_CM) {
+    const wIn = wR + 0.12 * smoothstep(0.55, 0.82, -wR) / rzR;
+    const gapIn = xRaGapRef - (ra.x + rr.x * boR * Math.sqrt(Math.max(0, 1 - uR * uR - wIn * wIn)));
+    const innerFace = xRaFace - laMedialFaceOffset(gapIn, LA_SEPTAL_FLAT_CM);
+    medGrad = Math.max(medGrad, (dMedRa - (x - innerFace)) / raWallHere);
+  }
   const raSepTouchWall =
     !m.atrialVolumeReference && !effAnalytic && raSepTouch > 0 ? raSepTouch * 0.45 : raSepTouch;
   const dFlatRaWall = Math.max(dMedRa / medGrad, ra.x - x, dCrossRa, raSepTouchWall, rightVeinClear);
@@ -1046,7 +1066,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   if (fine) {
     c.raBody = Math.max(c.raBody - 0.16, smin(c.raBody, dIvc, 0.32));
     c.raBody = smin(c.raBody, c.raColumn, vestibuleBlend);
-    c.raBody = Math.max(c.raBody - 0.16, smin(c.raBody, dSvc, 0.32));
+    c.raBody = Math.max(c.raBody - 0.16, smin(c.raBody, svc, 0.32));
   }
   if (query === Surface.Epicardium) return false;
   const flatRaWall =
@@ -1061,6 +1081,10 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dRaWall = fine
     ? Math.max(dRaAppendageWall - 0.16, smin(dRaAppendageWall, dIvc, 0.32))
     : dRaAppendageWall;
+  // The posterior caval orifice is bounded anteriorly by the atrial
+  // rim and laterally by the right atrial wall beside the caval bend.
+  const cavalRim = smax(y - ra.y + 0.66, Math.min(A.svcM.x - x - 0.54, svc + 0.4), 0.18);
+  const dSvc = fine ? Math.max(svc, smin(cavalRim, raWallHere - dRaWall, 0.08)) : svc;
   if (query === Surface.Right) {
     out.sdf = face < 0 ? -dRaWall : dRaWall - raWallHere;
     return false;
