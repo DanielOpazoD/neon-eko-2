@@ -179,6 +179,12 @@ export function rootRadiusAt(p: RootProfile, t: number, phi: number): number {
 export function aorticWallOffsetCm(
   avR: number, sinusR: number, count: number, t: number, phi: number,
 ): number {
+  // Blend the ventricular inlet into the narrower outflow tract. Keep
+  // both the radius and slope fixed at the 5 mm LVOT caliper station.
+  if (t < -LVOT_TAPER_CM) {
+    const u = Math.min(1, (-t - LVOT_TAPER_CM) / (1.6 - LVOT_TAPER_CM));
+    return 0.12 * avR * u * u * (3 - 2 * u);
+  }
   if (t < 0) {
     const rise = (Math.PI / 2) * (sinusR - avR) / ROOT_SINUS_T;
     const span = Math.min(0.24, 0.14 * avR / Math.max(1e-6, rise));

@@ -215,8 +215,11 @@ export function lvProjectionGain(incidence: number, longAxisCos: number, septal:
   const grazing = 1 - smoothstep(0.02, 0.64, incidence);
   const longitudinal = smoothstep(0.6, 0.95, Math.abs(longAxisCos));
   const compact = smoothstep(0, 0.32, u) * (1 - smoothstep(0.68, 1, u));
-  return 1 - grazing * (0.14 + longitudinal * (0.26 - 0.40 * septal)) +
-    (0.26 + 0.14 * septal) * longitudinal * compact;
+  // A transverse beam resolves the narrow crest before the sheet fills
+  // its footprint. A longitudinal beam integrates the bundle along its length.
+  const edge = (1.0 - longitudinal) * (1.0 - smoothstep(0.0, 0.17, u));
+  return (1.0 - 0.40 * edge) * (1 - grazing * (0.14 + longitudinal * (0.26 - 0.40 * septal)) +
+    (0.26 + 0.14 * septal) * longitudinal * compact);
 }
 
 /** Additional loss across grazing sheets. The lateral path grows from apex
@@ -232,14 +235,14 @@ export function lvLocalTransmission(
   // A thicker compact wall lengthens the grazing path away from the apex.
   // Use the diastolic wall/radius ratio so this weight stays fixed over a beat.
   const compact = smoothstep(0.24, 0.33, relativeThickness);
-  const spread = 0.18 - (0.415 + 0.105 * compact) * smoothstep(0.23, 0.46, fromApex);
+  const spread = 0.18 - (-0.12 + 0.45 * compact) * smoothstep(0.23, 0.46, fromApex);
   const inner = 1 - smoothstep(0.04, 0.42, u);
   const endo = inner * (1 - smoothstep(0.25, 0.59, patch));
   // Trabecular facets retain a return at grazing incidence near the apex
   // and occupy a larger share of the inner layer in a thin, dilated LV.
   const trab = inner * (1 - compact * smoothstep(0.4, 0.6, fromApex));
   return (1 + spread * lateral * axial * grazing) * (1 - 0.22 * grazing * endo) *
-    (1 + 0.42 * trab * axial * grazing);
+    (1 + (0.42 + 2.35 * (1 - compact)) * trab * axial * grazing);
 }
 
 /** Weak, discontinuous microfacets in the first endocardial layer. Use the
@@ -741,7 +744,7 @@ export const SEC_LAA_BOOST = 1.15;
 /** Stasis increases away from the inflow. The column of slow blood
  * occupying the resolution cell narrows again at the ventricular tip. */
 export function secVentricularGain(lvApex: number): number {
-  const filling = 0.2 + 0.8 * Math.max(0, Math.min(1, lvApex / 0.75));
+  const filling = 0.2 + 0.8 * Math.max(0, Math.min(1, lvApex / 0.70));
   return filling * (1 - 0.45 * smoothstep(0.48, 0.87, lvApex));
 }
 
@@ -1927,6 +1930,37 @@ export function pleuralApertureEcho(
   const spread = 0.25 * entryCm * entryCm * oblique * (1 - Math.max(0, Math.min(1, coherence)));
   const overlap = Math.exp(-1.8 * walk - 1.2 * rough - spread);
   return pleuralMultiple(rCm + shift, entryCm, pathT * overlap, coherence);
+}
+
+/** At grazing incidence the footprint extends along the chest wall and
+ * cardiophrenic fat before its centre reaches air. The superior mediastinal
+ * sleeve also receives off-axis scatter from its lateral pleural reflections.
+ * Restrict this path to the extracardiac structures bounding those recesses. */
+export function pleuralSupport(structure: number, grazing: number): number {
+  if (structure === Structure.SuperiorMediastinum) return 0.9;
+  return structure === Structure.ChestWall || structure === Structure.PericardialFat ||
+    structure === Structure.Diaphragm ? grazing : 0;
+}
+
+/** Delayed diffuse pressure, before coupling and receive directivity.
+ * As the beam diverges, a widening footprint collects unresolved returns.
+ * Adjacent interfaces contribute a shorter path (half the displayed range
+ * in soft tissue). Cap both by the measured pressure to retain shadows.
+ * These are effective scattering weights for the simulated aperture. */
+export function pleuralRecessPressure(
+  rCm: number, t: number, modulation: number, fAtten: number, coverage: number, notchCm: number,
+): number {
+  const soft = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * fAtten * rCm);
+  // On strong paths the resolved pleural multiples already carry the
+  // late energy. Avoid counting it a second time as diffuse scatter.
+  const weak = 1 - smoothstep(0.006, 0.016, t);
+  // A displaced lingula leaves a shorter air column. Redistribute
+  // multiple scattering toward shorter delays as the notch widens.
+  const displaced = smoothstep(0, 1, notchCm);
+  const late = (0.0035 + 0.0045 * displaced +
+    (0.032 - 0.012 * displaced) * smoothstep(10.5, 14.5, rCm)) * soft * weak;
+  const adjacent = (0.0027 - 0.0004 * displaced) * coverage * Math.sqrt(soft);
+  return Math.min(Math.max(0, t), (late + adjacent) * (0.25 + modulation));
 }
 
 /** Weak, diffuse off-axis reverberation behind oblique pleura. Use the

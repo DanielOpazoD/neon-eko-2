@@ -262,8 +262,21 @@ export function anchors(m: HeartModel): Anchors {
   const svcUp = normalize(dirH(v3(...svcJuncTorso)));
   const svcReach =
     1 / Math.hypot(svcUp.x / raRx, svcUp.y / raRy, svcUp.z / raRz) - SVC_JUNCTION_INSET_CM;
-  const svcA = add(raCenter, scale(svcUp, svcReach));
-  const svcM = add(svcA, scale(normalize(dirH(v3(...svcEntryTorso))), SVC_ENTRY_CM));
+  const svcRoot = add(raCenter, scale(svcUp, svcReach));
+  const svcElbow = add(svcRoot, scale(normalize(dirH(v3(...svcEntryTorso))), SVC_ENTRY_CM));
+  const live = !m.atrialVolumeReference && !m.calibratingChambers;
+  // The superior cava joins the posterior wall and then rises behind
+  // the caval rim. A dilated RA carries its elbow posteriorly. Displace
+  // the bend laterally as the sac fills to clear the right pulmonary veins.
+  // Keep the registered superior endpoint and CT/calibration chart.
+  const stretch = Math.max(0, raRy - 1.95);
+  const shift = Math.min(1, a.pericardium.effusionCm);
+  const svcA = live
+    ? add(svcRoot, v3(-0.45 + 0.3 * shift, -1.10 + 0.25 * shift, 0.27 - 0.2 * shift))
+    : svcRoot;
+  const svcM = live
+    ? add(svcElbow, v3(-0.16 - 1.75 * shift, -0.92 - stretch - 0.1 * shift, 0.86 - stretch - 0.7 * shift))
+    : svcElbow;
   const raaU = normalize(dirH(v3(...RAA_BASE_TORSO)));
   const raaBase = add(
     raCenter,
@@ -382,7 +395,7 @@ export function anchors(m: HeartModel): Anchors {
     svcA,
     raaBase,
     svcM,
-    svcB: add(svcM, scale(tSup, 4.2 - SVC_ENTRY_CM)),
+    svcB: add(svcElbow, scale(tSup, 4.2 - SVC_ENTRY_CM)),
     svcR: m.atrialVolumeReference ? 0.9 : 0.76,
     ivcA,
     ivcB: add(ivcA, scale(ivcDir, 5.0)),

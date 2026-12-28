@@ -2,7 +2,8 @@ import type { CycleState } from '@/simulator/cardiac-cycle/cycleModel';
 import { smoothstep } from '@/core/vec3';
 import { classifyHeart } from './classify';
 import { computeHeartPose } from './heartPose';
-import { torsoToHeart } from './heartFrame';
+import { heartToTorso, torsoToHeart } from './heartFrame';
+import { anchorsCached } from './anchors';
 import type { HeartModel, HeartPose } from './heartModel';
 import { makeSample, Structure } from './tissue';
 import {
@@ -173,11 +174,23 @@ export function fitDiaphragmMap(
   const x0 = Math.round(rest.reduce((a, c) => a + c.x, 0) / rest.length) - N / 2;
   const z0 = Math.round(rest.reduce((a, c) => a + c.z, 0) / rest.length) - N / 2;
   const h = new Float32Array(N * N).fill(DIAPHRAGM_MAP_NONE_CM);
+  // Bridge the posterior shoulder of the caval hiatus with the central
+  // tendon. The descending vein is excluded from the fit, so without
+  // this gentler fall the dome drops steeply at the last RA column.
+  // Extend the shallow slope as the heart settles posteriorly. Fit
+  // once in torso coordinates for the shared CPU/GPU height map.
+  const support = 0.85 + 0.20 * smoothstep(0, 1, -(heart.posturalColumnShiftCm ?? 0));
+  const hiatus = heartToTorso(heart.frame, anchorsCached(heart).ivcA);
   for (let i = 0; i < N; i++)
     for (let j = 0; j < N; j++) {
+      const posterior = hiatus.z - (z0 + j);
+      const tendon = contacts.has(Structure.RaWall)
+        ? (1 - smoothstep(0.8, 2.4, Math.abs(x0 + i - hiatus.x))) *
+          smoothstep(0.2, 1.6, posterior) * (1 - smoothstep(3.2, 4.9, posterior))
+        : 0;
       let best = DIAPHRAGM_MAP_NONE_CM;
       for (const c of rest)
-        best = Math.max(best, c.y - DIAPHRAGM_FALL * Math.hypot(x0 + i - c.x, z0 + j - c.z));
+        best = Math.max(best, c.y - (DIAPHRAGM_FALL - support * tendon) * Math.hypot(x0 + i - c.x, z0 + j - c.z));
       h[j * N + i] = best;
     }
   return { x0, z0, h };

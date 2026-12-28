@@ -78,6 +78,8 @@ export interface MitralValve {
   open: number;
   /** Fraction of slack taken up between the commissures during filling. */
   fanTension: number;
+  /** Coupled displacement of the two margins under rheumatic fusion. */
+  domeTension: number;
   /** Extra axial travel of a mobile leaflet swinging through partial opening. */
   axialArc: number;
   /** Apical tether (cm) as a mobile apparatus follows the filling ventricle. */
@@ -584,6 +586,10 @@ export function buildMitralValve(
     // A tethered apparatus can reach its own peak excursion without
     // unfolding the lateral scallops as far as a freely mobile valve.
     fanTension: registeredProfile ? 0 : (1 - fixed) * mobility * smoothstep(0.55, 0.88, excursion),
+    // As the LV expands and the papillary origins separate, the fused
+    // margins return toward the annular axis during E–F descent.
+    domeTension: registeredProfile ? 0 : Math.min(1, dome / rheumaticDomingFactor(32))
+      * excursion / 0.58 * smoothstep(0.4, 0.8, contraction),
     axialArc,
     preloadCm,
     overhang,
@@ -751,6 +757,28 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
       : posteriorLoad * c * c;
     poly[i * 2 + 1] = czClosed * (1 - zOpen) + (oz * cr - oa * sr) * zOpen +
       load * CLOSED_DEPTH[i]!;
+  }
+  // Tension at the rough zone draws the free edge inward. The belly bows
+  // around its strut, while the commissural hinges remain continuous.
+  if (mv.fanTension > 0) {
+    const fan = Math.abs(q);
+    const pull = mv.fanTension * (1 - smoothstep(0.69, 0.95, fan));
+    const lateral = smoothstep(0.20, 0.72, fan);
+    poly[2] = poly[2]! + pull * (leaflet === 0 ? 0.08 - 0.10 * lateral : 0.015 - 0.08 * lateral);
+    poly[4] = poly[4]! + pull * (leaflet === 0 ? 0.26 * lateral : 0.09 + 0.10 * lateral);
+  }
+  // In rheumatic disease the restricted posterior scallop follows the
+  // anterior dome towards the outflow. The handles have opposite local
+  // axes. Restrain both fused tips relative to the bowing bellies so
+  // the early opening stays in the inflow path. P2 shortens centrally.
+  if (mv.domeTension > 0) {
+    const fan = Math.abs(q);
+    const pull = mv.domeTension * (1 - smoothstep(0.62, 0.98, fan));
+    const central = 1 - smoothstep(0.25, 0.60, fan);
+    poly[0] = poly[0]! + pull * (leaflet === 0 ? -0.06 : 0.06);
+    poly[2] = poly[2]! + pull * (leaflet === 0 ? -0.11 : 0.13 + 0.05 * central);
+    poly[4] = poly[4]! + pull * (leaflet === 0 ? -0.07 : 0.03 + 0.07 * central);
+    if (leaflet === 1) poly[5] = poly[5]! + mv.domeTension * (-0.09 + 0.12 * smoothstep(0, 0.16, fan));
   }
   if (leaflet === 0 && mv.overhang > 0) {
     // Carry the belly to the coaptation line before the loaded margin

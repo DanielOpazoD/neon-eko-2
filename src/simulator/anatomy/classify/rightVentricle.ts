@@ -15,9 +15,10 @@ function pulmonarySurface(q: ClassifyCtx, side: number): number {
   return side * pulmonaryTrunkDistance(q.A, q.hp.pvZ, q.x, q.y, q.z);
 }
 
-/** RV free-wall thickness now: thickens with the contraction. */
+/** Thicken just the compact layer (4 → 5 mm normal, 7 → 8.75 mm in PH).
+ * Endocardial trabeculae and the external sac have their own boundaries. */
 export function rvFreeWallNow(freeWallCm: number, contraction: number): number {
-  return freeWallCm * (1 + 0.35 * contraction);
+  return freeWallCm * (1 + 0.25 * contraction);
 }
 
 /**
@@ -161,7 +162,9 @@ function setRvRidgeNormal(c: ClassifyCtx, fw: number): void {
     q.y = c.y + (i >= 2 && i < 4 ? sign * 0.001 : 0);
     q.z = c.z + (i >= 4 ? sign * 0.001 : 0);
     const inner = rvSurface(q, -1);
-    const value = sign * Math.max(inner, q.rvSdf[0]! - fw);
+    // Round the medial-axis switch deep inside coarse bundles. This
+    // leaves both zero surfaces fixed and avoids a step in the normal.
+    const value = -sign * smin(-inner, fw - q.rvSdf[0]!, 0.04);
     if (i < 2) nx += value;
     else if (i < 4) ny += value;
     else nz += value;
@@ -301,7 +304,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
     setSample(
       out,
       rvTrab ? Tissue.Myocardium : Tissue.Blood,
-      rvTrab ? (fine ? -Math.min(endo, fw - dCavRv) : -fw) : endo,
+      rvTrab ? (fine ? -smin(endo, fw - dCavRv, 0.04) : -fw) : endo,
       x / rr,
       y / rr,
       0,

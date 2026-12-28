@@ -28,6 +28,7 @@ export interface ThoraxModel {
   rib2Y: number;
   ribSlope: number;
   lungShiftCm: number; // extra medial shift of the left lung border (inspiration, hyperinflation)
+  apicalNotchCm: number; // outward displacement by the dilated LV at end diastole
   heartOffset: Vec3; // torso-frame displacement of the heart due to position/respiration
   /** How fast the abdominal wall recedes below the costal margin (cm per cm; relaxed abdomen recedes less). */
   abdomenSlope: number;
@@ -215,6 +216,7 @@ export function createThoraxModel(
     rib2Y: 5.2,
     ribSlope: 0.15,
     lungShiftCm: lungShift,
+    apicalNotchCm: 0,
     heartOffset,
     abdomenSlope,
     diaphragmRiseCm: diaphragmRise,
@@ -333,7 +335,7 @@ export function skinNormal(t: ThoraxModel, x: number, y: number): Vec3 {
 /** Left lung medial border (cardiac notch) as a function of y; x beyond it is lung. */
 export function leftLungBorderX(t: ThoraxModel, y: number): number {
   const base = 2.4 + Math.max(0, 3.5 - y) * 0.75;
-  return Math.min(9.0, Math.max(2.0, base)) - t.lungShiftCm;
+  return Math.min(9.0, Math.max(2.0, base)) - t.lungShiftCm + t.apicalNotchCm * smoothstep(0, 3, 2 - y);
 }
 export function rightLungBorderX(t: ThoraxModel): number {
   return -1.8 + t.lungShiftCm * 0.3;
@@ -654,12 +656,13 @@ export function posteriorMediastinumDistance(x: number, y: number, z: number): n
  */
 export function superiorMediastinumDistance(x: number, y: number, z: number): number {
   const u = Math.min(1, Math.max(0, (y - 4.2) / 1.8));
-  // Allow room for the supra-aortic branches above the atrial roof.
-  // The anterior neck widens between the clavicles, leaving the deep
-  // lateral pleural reflection behind the arch in its original position.
-  const neck = smoothstep(7.1, 10, y) * smoothstep(-12.1, -11.7, z);
+  // Widen around the branch origins above the aortopulmonary window.
+  // Carry the clavicular fat into the posterior reflection gradually,
+  // retaining the narrow paraoesophageal sleeve below the arch.
+  const arch = smoothstep(5.3, 6.5, y) * smoothstep(2.8, 4.4, -z);
+  const neck = smoothstep(7.1, 10, y) * smoothstep(-15.5, -10.2, z);
   const shoulder = smoothstep(5.5, 7, y) * (1 - smoothstep(-0.6, 1.2, x));
-  const halfWidth = (1.8 + 1.05 * neck + 1.35 * shoulder) * u * u * (3 - 2 * u);
+  const halfWidth = (1.8 + 0.65 * arch + 1.05 * neck + 1.35 * shoulder) * u * u * (3 - 2 * u);
   let superior = 1;
   if (halfWidth > 0.05) {
     const sx = (x - 1.2) / halfWidth;
@@ -667,7 +670,10 @@ export function superiorMediastinumDistance(x: number, y: number, z: number): nu
     const sz = (z + 5.8) / (z < -5.8 ? postZ + neck : 4.8 + 0.45 * shoulder);
     superior = sx * sx + sz * sz - 1;
   }
-  const v = Math.min(1, Math.max(0, (y - 2.2) / 1.2));
+  // The posterior reflection rises above the atrial dome before the
+  // periaortic bridge reaches the descending limb.
+  const rise = 0.8 * smoothstep(9, 11, -z);
+  const v = Math.min(1, Math.max(0, (y - 2.2 - rise) / 1.2));
   const w = Math.min(1, Math.max(0, (y - 5.4) / 0.4));
   const radius = (1.15 + 0.7 * smoothstep(4.35, 5.2, y)) *
     v * v * (3 - 2 * v) * (1 - w * w * (3 - 2 * w));

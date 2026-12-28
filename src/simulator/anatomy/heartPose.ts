@@ -1,5 +1,5 @@
 import { basalDisplacement } from './basalMotion';
-import { buildChordae } from './chordae';
+import { branchPapillaryHeads, buildChordae, PAP_AXIS_COUNT, PAP_AXIS_STRIDE } from './chordae';
 import { radiusPreservingSeptalVolume } from './septalVolume';
 import { buildAorticExtension, type AorticExtension } from './aorticExtension';
 import { cycleStateAt, type CycleState } from '@/simulator/cardiac-cycle/cycleModel';
@@ -123,7 +123,7 @@ export interface ChamberPose {
   lengthNow: number;
   radialScale: number; // rMax / rMax at ED
   longScale: number; // lengthNow / length at ED
-  /** Papillary muscles as round cones [ax,ay,az,bx,by,bz,ra,rb] × 2 (anterolateral, posteromedial), current frame. */
+  /** Papillary muscles as round cones [ax,ay,az,bx,by,bz,ra,rb] (AL and PM columns, then their secondary heads), current frame. */
   paps: Float64Array;
   /** RV anterior papillary muscle (round cone, 8 floats), current frame. */
   rvPap: Float64Array;
@@ -390,8 +390,13 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   // papillary muscles: mural muscular columns rooted inside the actual local LV wall (including
   // regional cavity offset so akinetic walls never detach their papillary muscle in systole) with
   // physiological systolic thickening; keep reference baking invariant under atrialVolumeReference.
-  const paps = new Float64Array(16);
+  const paps = new Float64Array(PAP_AXIS_COUNT * PAP_AXIS_STRIDE);
   const papAz = [A.papAzAL, A.papAzPM];
+  // A flattened septum and a dominant RV leave a smaller LV bed for
+  // both columns. Scale the core and its daughter heads together so
+  // their chordal origins stay embedded when the ventricle fills.
+  const crowding = Math.min(0.25, m.anatomy.rv.septalFlattening *
+    Math.max(0, m.anatomy.rv.basalDiameterCm / m.anatomy.lv.eddCm - 1));
   for (let i = 0; i < 2; i++) {
     const paz = papAz[i]!;
     const axis = m.atrialVolumeReference || m.calibratingChambers ? undefined : PAPILLARY_AXES[i];
@@ -434,9 +439,9 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       const active = state.contraction * Math.max(0, motionB);
       const tipFrac = (axis?.tipRadiusFrac ?? 0.56) + (pm ? 0.16 * active : 0);
       const rt = (lvCavityRadius(sh, prof, tipAz, tipZ) + regT) * tipFrac;
-      // The smaller pressure-loaded cavity leaves less room for
-      // radial bulging of the two papillary bellies.
-      const grow = m.calibratingChambers ? 0.78 + 0.10 * active : 0.735 + (0.13 - 0.12 * septalShiftCm) * active;
+      // Active shortening recovers part of the diastolic taper.
+      const grow = m.calibratingChambers ? 0.78 + 0.10 * active
+        : (0.735 + (0.13 - 0.12 * septalShiftCm) * active) * (1 - crowding * (1 - 0.6 * active));
       paps.set(
         [
           rb * Math.cos(paz),
@@ -452,6 +457,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
       );
     }
   }
+  if (!m.atrialVolumeReference && !m.calibratingChambers) branchPapillaryHeads(paps, state.mvOpen, septalShiftCm);
   // the curtain (anterior annulus) is fibrous continuity with the aortic root, which descends a little less than the
   // ventricular base: the anterior hinge follows it so the anterior leaflet stays attached to the root through the cycle.
   // Each papillary muscle whose tip lies beyond the reach of its chordae pulls the coaptation apically, measured to the

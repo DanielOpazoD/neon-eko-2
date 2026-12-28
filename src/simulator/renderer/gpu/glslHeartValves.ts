@@ -244,6 +244,22 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
     else if (i == 1) p2 = na;
     else p3 = na;
   }
+  if (MVL_FAN_TENSION > 0.0) {
+    float fan = abs(q);
+    float pull = MVL_FAN_TENSION * (1.0 - smoothstep(0.69, 0.95, fan));
+    float lateral = smoothstep(0.20, 0.72, fan);
+    p2.x += pull * (anterior ? 0.08 - 0.10 * lateral : 0.015 - 0.08 * lateral);
+    p3.x += pull * (anterior ? 0.26 * lateral : 0.09 + 0.10 * lateral);
+  }
+  if (MVL_DOME_TENSION > 0.0) {
+    float fan = abs(q);
+    float pull = MVL_DOME_TENSION * (1.0 - smoothstep(0.62, 0.98, fan));
+    float central = 1.0 - smoothstep(0.25, 0.60, fan);
+    p1.x += pull * (anterior ? -0.06 : 0.06);
+    p2.x += pull * (anterior ? -0.11 : 0.13 + 0.05 * central);
+    p3.x += pull * (anterior ? -0.07 : 0.03 + 0.07 * central);
+    if (!anterior) p3.y += MVL_DOME_TENSION * (-0.09 + 0.12 * smoothstep(0.0, 0.16, fan));
+  }
   if (anterior && MVL_OVERHANG > 0.0) {
     p2.x += MVL_OVERHANG * ((1.0 - tipOp) * (1.0 - tipOp)) * reach;
   }
@@ -517,6 +533,10 @@ float rootRadiusAt(float t, float phi) {
 }
 // src/simulator/anatomy/aorticValve.ts: aorticWallOffsetCm
 float aorticWallOffsetCm(float avR, float sinusR, float count, float t, float phi) {
+  if (t < -LVOT_TAPER_CM) {
+    float u = min(1.0, (-t - LVOT_TAPER_CM) / (1.6 - LVOT_TAPER_CM));
+    return 0.12 * avR * u * u * (3.0 - 2.0 * u);
+  }
   if (t < 0.0) {
     float rise = (PI / 2.0) * (sinusR - avR) / ROOT_SINUS_T;
     float span = min(0.24, 0.14 * avR / max(1e-6, rise));

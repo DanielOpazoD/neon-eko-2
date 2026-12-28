@@ -549,7 +549,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
     drawLungFrame(ctx, {
       entry: this.lungEntry, range: this.lungRange, echo: this.lungEntryEcho, coherence: this.lungCoh,
       path: this.lungPath, wall: this.lungWall, primaryGain: this.lungPlGain, reverbGain: this.lungRevGain,
-    }, this.lungShare, out.tissue, out.transmission, looks, this.re, this.im, undefined, kernels.coherentPeakScale);
+    }, this.lungShare, out.tissue, out.transmission, looks, this.re, this.im, undefined, kernels.coherentPeakScale, out.structure);
     // the looks are detected one by one and their envelopes averaged (compounding, decision 145)
     out.amplitude.fill(0);
     // each line's cos θ as the GPU reads it packed in float: the steered aperture's foreshortening (psf.ts formEnvelope)
@@ -1948,7 +1948,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
               const projected = leaflet && !q.extraReflect ? 0.75 + 0.25 * Math.abs(nb) : 1;
               // Independent scatterers add in power with cusp thickness.
               // The coherent interface and the parallax taper act on pressure.
-              const diffusePower = q.structure === Structure.AorticValve ? gain : gain * gain;
+              let diffusePower = q.structure === Structure.AorticValve ? gain : gain * gain;
+              // Once the leaflets separate, aligned fibres in a thin
+              // lamella add as pressure over its projected area. Keep
+              // the bulk response of apposed or mineralized leaflets.
+              if (mv) {
+                const open = smoothstep(0.15, 0.55, ctx.scene.heartPose.valves.mitral.open);
+                diffusePower *= 1 - open * softMitral * (1 - fill * projected);
+              }
               sigma *= Math.sqrt(diffusePower * fill * projected);
               specular *= gain * fill * membraneFaceGain(h * nb, rxK);
             }

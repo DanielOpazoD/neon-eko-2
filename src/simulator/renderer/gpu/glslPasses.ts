@@ -448,6 +448,10 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
         }
         float projected = leaflet && s.extra == 0.0 ? 0.75 + 0.25 * abs(nb) : 1.0;
         float diffusePower = s.structure == S_AV ? gain : gain * gain;
+        if (mv) {
+          float opening = smoothstep(0.15, 0.55, MVL_OPEN);
+          diffusePower *= 1.0 - opening * softMitralAnnulusShare(MV_CALC) * (1.0 - fill * projected);
+        }
         sigma *= sqrt(diffusePower * fill * projected);
         specular *= gain * fill * membraneFaceGain(h * nb, RX_K_CM);
       }
@@ -852,7 +856,7 @@ ${GLSL_BEAM_WINDOW_FN}
 
 // src/simulator/renderer/acoustic/acoustics.ts: secVentricularGain
 float secVentricularGain(float lvApex) {
-  float filling = 0.2 + 0.8 * clamp(lvApex / 0.75, 0.0, 1.0);
+  float filling = 0.2 + 0.8 * clamp(lvApex / 0.70, 0.0, 1.0);
   return filling * (1.0 - 0.45 * smoothstep(0.48, 0.87, lvApex));
 }
 
@@ -964,6 +968,11 @@ float lineDhzAt(int lineIdx) {
   return dot(dirL, vec3(HF_EZX, HF_EZY, HF_EZZ));
 }
 
+float pleuralGrazingAt(int li) {
+  float dz = B_FZ * P(LINE_TRIG_BASE + 2 * li) + B_LZ * P(LINE_TRIG_BASE + 2 * li + 1);
+  return 1.0 - smoothstep(0.14, 0.36, abs(dz));
+}
+
 // Same fractional impulse and delayed PSF integral as drawLungFrame.
 // A received look has a common random phase, while each pencil carries its
 // own depth, incidence and round-trip loss. Do not average ranges.
@@ -1017,14 +1026,26 @@ vec4 lungSignal(int li, int si, float r, float dr, float steerG, bool dead) {
   }
   specReturn /= weight;
   diffuse /= weight;
-  if (dead && CLUTTER > 0.0) {
+  if (dead) {
     vec4 path = texelFetch(uPleuralPath, ivec2(0, li), 0);
-    int lungEntryK = int(path.x);
-    float softR = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * F_ATTEN * r);
-    float loss = (path.w < 0.0 ? min(softR, path.y) : P(LINE_DROP_BASE + li) * softR * path.w)
-      * lungClutterDecay(r, lungEntryR, steerG);
-    diffuse += chestWallClutter(li, r) * chestWallPathSurvival(r, HARM) * loss;
-    specReturn += chestWallReverbAt(li, si, r, lungEntryK) * loss;
+    float drop = P(LINE_DROP_BASE + li);
+    float grazing = pleuralGrazingAt(li);
+    float latHz = dot(vec3(B_LX, B_LY, B_LZ), vec3(HF_EZX, HF_EZY, HF_EZZ));
+    float broad = max(smoothstep(0.7, 0.95, abs(latHz)), smoothstep(5.3, 6.5, B_OY));
+    float axis = abs(longAxisCos);
+    float recessLength = max(0.85 * smoothstep(0.5, 0.7, axis), broad * (0.5 + 0.5 * smoothstep(0.1, 0.4, axis)));
+    float aperture = (steerG + 0.4 * grazing * (1.0 - steerG)) * recessLength;
+    float tail = late + 0.3 * (1.0 - grazing) * (modulation - late);
+    diffuse += smoothstep(3.0, 4.0, lungEntryR) * smoothstep(0.05, 0.9, r - lungEntryR) * aperture * drop *
+      pleuralRecessPressure(r, path.y / drop, tail, F_ATTEN, 0.33 * grazing, TH_APICAL_NOTCH);
+    if (CLUTTER > 0.0) {
+      int lungEntryK = int(path.x);
+      float softR = exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * F_ATTEN * r);
+      float loss = (path.w < 0.0 ? min(softR, path.y) : drop * softR * path.w)
+        * lungClutterDecay(r, lungEntryR, steerG);
+      diffuse += chestWallClutter(li, r) * chestWallPathSurvival(r, HARM) * loss;
+      specReturn += chestWallReverbAt(li, si, r, lungEntryK) * loss;
+    }
   }
   return vec4(specReturn, 0.0, specReturn, 0.0) + diffuse * reverbPhasors(li, r);
 }
@@ -1312,6 +1333,17 @@ void main() {
     sigIm1 += cm * (fixedGain * (lat(cc + CLUTTER_IM_A, 2) - 0.5) + secondary.y) * PHASOR_NORM;
     sigRe2 += cm * (fixedGain * (lat(vec3(cc.x + CLUTTER_RE_A_X, cc.y, cc.z) + LOOK_SHIFT_1, 0) - 0.5) + secondary2.x) * PHASOR_NORM;
     sigIm2 += cm * (fixedGain * (lat(cc + CLUTTER_IM_A + LOOK_SHIFT_1, 2) - 0.5) + secondary2.y) * PHASOR_NORM;
+  }
+  float grazing = pleuralGrazingAt(li);
+  float coverage = pleuralSupport(stIdG, grazing);
+  if (coverage > 0.0 && r > 4.0) {
+    float side = (1.0 - 0.3 * grazing) * coverage * smoothstep(4.0, 7.0, r) * sqrt(steerG) * drop *
+      pleuralRecessPressure(r, transmission / drop, reverbMod(li, r), F_ATTEN, coverage, TH_APICAL_NOTCH);
+    vec4 sideSignal = side * reverbPhasors(li, r);
+    sigRe1 += sideSignal.x;
+    sigIm1 += sideSignal.y;
+    sigRe2 += sideSignal.z;
+    sigIm2 += sideSignal.w;
   }
   // The first sub-sample impulse can begin in the last open bin.
   if (a.z < 0.0 || (si + 1 < int(SAMPLES) && texelFetch(uPassA, ivec2(si + 1, li), 0).z != 0.0)) {

@@ -2,6 +2,7 @@ import { mmodeClutterClock } from './mmodeScatter';
 import { LATERAL_TAPS, MAX_LATERAL_RADIUS } from '../acoustic/psf';
 import { Tissue } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
+import { smoothstep } from '@/core/vec3';
 import {
   ATTEN_NP_PER_DB,
   TX_APERTURE_SPREAD,
@@ -20,6 +21,8 @@ import {
   pleuralApertureEcho,
   pleuralCoda,
   pleuralHaze,
+  pleuralRecessPressure,
+  pleuralSupport,
   contactCoupling,
   lungClutterDecay,
   REVERB_MOD_DEPTH_FREQ,
@@ -162,11 +165,16 @@ export function drawLungFrame(
   looks: number, re: Float32Array, im: Float32Array,
   pulse?: { li: number; steer: number; transmission: Float32Array },
   peakScale = ctx.line?.kernels.reference.coherentPeakScale ?? 1,
+  structures?: Uint8Array,
 ): void {
   const { dr, spec } = ctx;
   const { lines, samples } = spec;
   const dTheta = spec.sectorRad / lines;
   const drop = contactCoupling(ctx.contact);
+  // A sweep along the long axis samples a broad pleural recess, as
+  // does the cervical aperture above the arch. Elsewhere the tail
+  // shortens as the individual ray turns transverse to the heart.
+  const broad = Math.max(smoothstep(0.7, 0.95, Math.abs(ctx.latH.z)), smoothstep(5.3, 6.5, ctx.beam.origin.y));
   const kernels = ctx.line?.kernels;
   // The compounded receive band retains half the single-pulse early coda power.
   const earlyScale = pulse ? 1 : Math.SQRT1_2;
@@ -178,15 +186,31 @@ export function drawLungFrame(
     const sinT = Math.fround(Math.sin(theta));
     const cosT = Math.fround(Math.cos(theta));
     const longAxisCos = ctx.fwdH.z * cosT + ctx.latH.z * sinT;
+    const axis = Math.abs(longAxisCos);
+    const recessLength = Math.max(0.85 * smoothstep(0.5, 0.7, axis), broad * (0.5 + 0.5 * smoothstep(0.1, 0.4, axis)));
+    const dz = ctx.beam.forward.z * cosT + ctx.beam.lateral.z * sinT;
+    const grazing = 1 - smoothstep(0.14, 0.36, Math.abs(dz));
     const edge = Math.min(li, lines - 1 - li);
     const steer = pulse?.steer ?? steeringGain(sinT, ctx.steerKTx, ctx.steerKRx);
     const [, screenIm] = chestWallScreen(ctx.beam, theta, ctx.scene.thorax.chestWall, ctx.scene.physics);
     const start = pulse ? Math.max(0, rays.entry[li]! - 1) : 0;
     for (let si = start; si < samples; si++) {
       const idx = base + si;
-      if (ti[idx] === Tissue.None ||
-        (share && share[idx] === 0 && (si + 1 === samples || share[idx + 1] === 0))) continue;
+      if (ti[idx] === Tissue.None) continue;
       const r = (si + 0.5) * dr;
+      // The full receive aperture can intersect an adjacent recess even
+      // while the central ray is still in soft tissue. Keep the actual
+      // propagation and tissue labels, add only an incoherent return.
+      if (structures && r > 4) {
+        const coverage = pleuralSupport(structures[idx]!, grazing);
+        if (coverage > 0) {
+          // At grazing angles the adjacent and direct paths overlap.
+          const side = (1 - 0.3 * grazing) * coverage * smoothstep(4, 7, r) * Math.sqrt(steer) * drop *
+            pleuralRecessPressure(r, tr[idx]! / drop, reverbModulation(ctx, li, r), ctx.fAtten, coverage, ctx.scene.thorax.apicalNotchCm);
+          addReturn(ctx, li, idx, r, 0, side, looks, re, im);
+        }
+      }
+      if (share && share[idx] === 0 && (si + 1 === samples || share[idx + 1] === 0)) continue;
       const K = beamWindowHalfLines(r, spec.focusCm, dTheta, TX_APERTURE_SPREAD);
       const weights = pleuralWeights[K]!;
       const modulation = reverbModulation(ctx, li, r, mPulse);
@@ -253,6 +277,18 @@ export function drawLungFrame(
         }
       }
       const k = rays.entry[li]!;
+      if (k >= 0 && si > k) {
+        // Deep pleural recesses carry a tail beyond the first few multiples.
+        // Leave the near-field A-lines at their measured pulse delays.
+        const rp = rays.range[li]!;
+        // Transverse rays cross the recess over a shorter path. The
+        // returning field also contains stationary chest-wall scatter,
+        // except at grazing incidence where it follows the moving pleura.
+        const aperture = (steer + 0.4 * grazing * (1 - steer)) * recessLength;
+        const tail = late + 0.3 * (1 - grazing) * (modulation - late);
+        diffuse += smoothstep(3, 4, rp) * smoothstep(0.05, 0.9, r - rp) * aperture * drop *
+          pleuralRecessPressure(r, tr[base + k]! / drop, tail, ctx.fAtten, 0.33 * grazing, ctx.scene.thorax.apicalNotchCm);
+      }
       if (k >= 0 && si > k && ctx.clutter > 0) {
         const soft = Math.exp(-ATTEN_NP_PER_DB * SOFT_TISSUE_ATTEN_DB * ctx.fAtten * r);
         const wall = rays.wall[li]!;

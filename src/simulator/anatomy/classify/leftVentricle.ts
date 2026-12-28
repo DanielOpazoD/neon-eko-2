@@ -5,6 +5,7 @@ import { Structure, Tissue } from '../tissue';
 import { sdRoundCone, smax, smin } from '../sdf';
 import { lvApicalTaper, lvCavitySdf } from '../lvShape';
 import { fastAtan2, latticeNoise3 } from '@/core/noise';
+import { smoothstep } from '@/core/vec3';
 import { insideMitralOutline, mitralHingeZ, mitralInflowSdf } from '../mitralValve';
 import {
   lvReferenceTrabecularRelief,
@@ -12,6 +13,7 @@ import {
   papillaryShoulder,
   papillaryFluting,
   septalCrestFactor,
+  septalShare,
   septalShoulder,
   septalShiftAt,
   wallThicknessAt,
@@ -125,8 +127,19 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
       const az0 = (x * x + y * y > 1e-12 ? Math.atan2(y, x) : 0) - twistRad;
       const coarse = latticeNoise3(4.8 * Math.cos(az0) + 11.3, 4.8 * Math.sin(az0) + 2.9,
         mzW * 1.1 + 6.1, m.wallNoise) - 0.5;
+      // Stagger the oblique bundles away from the septal shoulder in a
+      // thin, dilated LV. Register them in ED material space so their
+      // height, spacing and systolic twist stay unchanged.
+      const bundleAz = az0 - 0.26 * (1 - smoothstep(0.24, 0.30, lv.lvpwd / lv.rMax));
       trab = lvApicalTaper(az0, levelFrac, rscWall) +
-        rscWall * lvTrabecularRelief(az0, mzW, levelFrac, coarse);
+        rscWall * lvTrabecularRelief(bundleAz, mzW, levelFrac, coarse);
+      // A disproportionately thick septum leaves less room for the
+      // crests to project into the small LV lumen. Keep the recesses,
+      // free wall and the compact septal thickness at their own depths.
+      if (trab > 0 && lv.ivsd - lv.lvpwd > 0.25) {
+        const crowding = smoothstep(0.25, 0.95, lv.ivsd - lv.lvpwd) * septalShare(az0, A.rvAzA, A.rvAzP);
+        trab *= 1 - 0.65 * crowding * smoothstep(0, 0.03 * rscWall, trab);
+      }
     } else {
       trab = lvReferenceTrabecularRelief(az, mzW, levelFrac,
         latticeNoise3(uxW * 2.6 + 11.3, uyW * 2.6 + 2.9, mzW * 1.1 + 6.1, m.wallNoise) - 0.5);
@@ -140,7 +153,7 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
   // Papillary muscles inside the cavity (smoothly filleted into the LV endocardium for organic mural shoulders)
   if (dLvBlood < 0) {
     const P = hp.paps;
-    const dPa = sdRoundCone(x, y, z, P[0]!, P[1]!, P[2]!, P[3]!, P[4]!, P[5]!, P[6]!, P[7]!);
+    let dPa = sdRoundCone(x, y, z, P[0]!, P[1]!, P[2]!, P[3]!, P[4]!, P[5]!, P[6]!, P[7]!);
     let dPm = sdRoundCone(x, y, z, P[8]!, P[9]!, P[10]!, P[11]!, P[12]!, P[13]!, P[14]!, P[15]!);
     if (fine && dPm < 0.85) {
       // A shorter daughter splays along the mural tangent. Keep the main
@@ -152,6 +165,14 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
         P[11]! + 0.54 * tx, P[12]! + 0.54 * ty, P[13]! + 0.14,
         0.86 * P[14]!, 0.91 * P[15]!);
       dPm = smin(dPm, branch, 0.09);
+    }
+    if (fine && z > P[5]! && z < P[10]!) {
+      for (let i = 16; i < P.length; i += 8) {
+        const branch = sdRoundCone(x, y, z, P[i]!, P[i + 1]!, P[i + 2]!,
+          P[i + 3]!, P[i + 4]!, P[i + 5]!, P[i + 6]!, P[i + 7]!);
+        if (i < 32) dPa = smin(dPa, branch, 0.08);
+        else dPm = smin(dPm, branch, 0.08);
+      }
     }
     // Anchor the fluting at the fixed apex when the annulus descends.
     const papZ = fine ? mzW + lv.lengthCm : z / lsc;
