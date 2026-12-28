@@ -3,6 +3,7 @@ import type { CaseDefinition } from '@/cases/schema';
 import { aseSweepDurationS } from '@/clinical/formulas';
 import { latticeNoise3, sceneLattice } from '@/core/noise';
 import { dot } from '@/core/vec3';
+import { aorticFlutterPeriodS, aorticStiffness } from '@/simulator/anatomy/aorticValve';
 import { arFlutterCycles } from '@/simulator/anatomy/mitralValve';
 import type { HeartModel } from '@/simulator/anatomy/heartModel';
 import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
@@ -878,20 +879,23 @@ export class StripEngine {
     const breathing = inp.patient.respiration === 'free-breathing';
     const z = ctx.heart.frame.ez;
     const apical = !amm && dot(beam.forward, z) * Math.cos(theta) + dot(beam.lateral, z) * Math.sin(theta) < -APICAL_BEAM_COS;
+    const mobileCusps = aorticStiffness(ctx.heart.anatomy.aorticValve.cuspThicknessCm) < 1;
     const due = times.map(timeS => {
       const m = ctx.moment(timeS);
       const tm = m.tables.timings;
       const t = m.phase * m.tables.rrS;
       const et = tm.ejectionEndS - tm.ejectionStartS;
       const flutterCycles = (ctx.heart.aorticClosureOpening ?? 0) > 0.15 && t >= tm.mitralOpenS
-        ? arFlutterCycles(m.tables.rrS) : 0;
+        ? arFlutterCycles(m.tables.rrS, m.beatIndex) : 0;
       const notch = ctx.heart.anatomy.mitral.samSeverity >= 0.4 &&
         t > tm.ejectionStartS + 0.43 * et && t < tm.ejectionStartS + 0.86 * et;
       return {
         timeS,
         apical,
         flutterCycles,
-        vibrationPeriodS: flutterCycles ? m.tables.rrS / flutterCycles : notch ? et / 11 : undefined,
+        vibrationPeriodS: flutterCycles ? m.tables.rrS / flutterCycles : undefined,
+        cuspPeriodS: mobileCusps && t > tm.ejectionStartS && t < tm.ejectionEndS
+          ? aorticFlutterPeriodS(et, notch) : undefined,
         respiration: inp.patient.respiration,
         phase: m.phase,
         rrS: m.rrS,
@@ -1008,11 +1012,12 @@ export class StripEngine {
       : null;
     // the colour M-mode line keeps its power headroom: the console's power is applied per column (writeCmmColumn)
     const pleura = amm || cmm ? -1 : this.lineTi.indexOf(Tissue.Lung);
+    const aortic = this.lineSt.includes(Structure.AorticRoot) || this.lineSt.includes(Structure.AorticValve);
     const line: CmmLine = {
       amp: this.lineAmp.slice(),
+      aortic,
       leftValve: this.lineSt.includes(Structure.MitralAnterior) || this.lineSt.includes(Structure.MitralPosterior) ||
-        this.lineSt.includes(Structure.MitralAnnulus) || this.lineSt.includes(Structure.AorticRoot) ||
-        this.lineSt.includes(Structure.AorticValve),
+        this.lineSt.includes(Structure.MitralAnnulus) || aortic,
       codaStart: pleura < 0 ? S : pleura,
       velocity: cmmData ? cmmData.velocity : null,
       sigmaV: cmmData ? cmmData.sigmaV : null,

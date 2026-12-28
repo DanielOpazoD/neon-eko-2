@@ -467,6 +467,18 @@ float aorticOutwardNodule(float frac, float phi, float cuspCount, float aq) {
   return min(1.0, env * max(max(m1, m2), max(m3, commBoss)) * crag * relief);
 }
 
+// src/simulator/anatomy/aorticValve.ts: aorticBellyOffsetCm
+float aorticBellyOffsetCm(float bow, float phi) {
+  int quarter = 12868;
+  // Wrap the angular index before narrowing it to a signed integer.
+  int phase = int(mod(abs(floor(phi * 8192.0) - AV_PHI0 * 8192.0), 4.0 * float(quarter)));
+  int angle = min(phase, 4 * quarter - phase);
+  int x = (min(angle, 2 * quarter - angle) * 32768 + quarter / 2) / quarter;
+  int x2 = (x * x + 16384) >> 15;
+  int weight = (32768 - x2) * (32768 - ((7373 * x2 + 16384) >> 15));
+  return bow * ((angle > quarter ? -1.0 : 1.0) * float(weight >> 7) / 8388608.0);
+}
+
 // src/simulator/anatomy/aorticValve.ts: aorticOpenCuspRadius
 float aorticOpenCuspRadius(float wallR, float hangR, float aq, float count, float stiff) {
   float a = min(1.0, abs(aq));
@@ -615,6 +627,7 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
   float best = 1e9, bestFrac = 0.0, bestSignedOut = 0.0;
   vec2 bestN = vec2(0.0, 1.0);
   vec2 a = vec2(0.0), lastRest = vec2(0.0);
+  float bend = AVC_BOW_CM != 0.0 ? aorticBellyOffsetCm(AVC_BOW_CM, phi) : 0.0;
   for (int i = 0; i < 4; i++) {
     float rn = i == 0 ? 1.0 : (i == 1 ? AV_LATERAL_PROFILE_RADIUS : (i == 2 ? 0.29 : 0.0));
     float tMid = (AVC_EH - AVC_CH) * (1.0 - rn) - AVC_SAG * sin(PI * rn) * (1.0 - aq);
@@ -627,6 +640,7 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     float hangR = AV_R * (1.0 - (1.0 - AV_OPEN_EDGE_FRACTION) * fo);
     float ro = aorticOpenCuspRadius(wallR, hangR, aq, CUSP_COUNT, stiff);
     float rb = rc + (ro - rc) * AVC_OPEN;
+    if (i == 1 || i == 2) rb += bend;
     if (sOpen > 0.0 && i == 2) rb = rb + (min(rb, tipR + 0.005) - rb) * (0.95 * sOpen);
     if (sOpen > 0.0 && i == 1) rb = rb + (min(rb, tipR + 0.14) - rb) * (0.62 * sOpen);
     if (rimOff != 0.0 && i >= 1) rb = max(0.05, rb + rimOff * min(1.0, fo * 1.25));

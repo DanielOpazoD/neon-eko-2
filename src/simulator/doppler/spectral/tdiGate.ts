@@ -25,8 +25,9 @@ function axisCells(count: number, span: number, sigma: number) {
 }
 
 const axial = axisCells(4, 1.4, 0.3);
-const lateral = axisCells(3, 2, 0.5);
-const elevation = axisCells(2, 1.8, 0.5);
+export const TDI_LATERAL_SPAN = 2, TDI_ELEVATION_SPAN = 1.8;
+const lateral = axisCells(3, TDI_LATERAL_SPAN, 0.5);
+const elevation = axisCells(2, TDI_ELEVATION_SPAN, 0.5);
 export const TDI_CELLS = axial.flatMap(r => lateral.flatMap(u => elevation.map(v => ({
   r, u, v, weight: r.weight * u.weight * v.weight,
 }))));
@@ -56,32 +57,47 @@ export function tdiCellSigmaMps(
   return Math.hypot(gradient.r * cell.r.sd, gradient.u * cell.u.sd, gradient.v * cell.v.sd);
 }
 
-/** Mix the incoherent fibre population into the linear power spectrum,
- * before the wall filter. A triangular distribution with half-width
- * √6 σ has second moment σ² around the mode. Keep 82% in the coherent
- * band and split the diffuse wings 70:30 toward slower tethered fibres.
- * Wrap at Nyquist to conserve total power. */
+/** Model unresolved differences in shortening and activation within
+ * a gate. The axial contribution grows with the sampled length, then
+ * saturates as multiple independently tethered bundles enter the gate.
+ * The resolved gradient has already been included in tdiCellSigmaMps. */
+export function tdiFibreVariance(axial: number, transverse: number, acceleration: number, lengthCm: number) {
+  const shortening = (0.21 * lengthCm * axial) ** 2 / (0.5 ** 2 + lengthCm ** 2);
+  return shortening + (0.1 * transverse) ** 2 + (0.0025 * acceleration) ** 2;
+}
+
+/** Mix tethered fibres into linear power before the wall filter. A
+ * triangular kernel with slow:fast widths 3:1 has second moment
+ * (3²−3+1)·w²/6 about its mode. Normalize the sampled kernel, including
+ * the centre once, and wrap both tails at Nyquist. */
 export function spreadTissuePower(src: Float64Array, dst: Float64Array, sigmaBins: number) {
   const n = src.length;
-  const width = Math.min(n / 2, Math.sqrt(6) * sigmaBins);
-  if (!(width > 1)) {
+  const fast = Math.min(n / 6, Math.sqrt(6 / 7) * sigmaBins);
+  const slow = 3 * fast;
+  if (!(slow > 1)) {
     dst.set(src);
     return;
   }
-  const last = Math.ceil(width) - 1;
-  // Half of the normalized discrete triangle, including half its centre.
-  const area = (last + 0.5) * width - last * (last + 1) / 2;
-  dst.fill(0);
+  const mass = (width: number) => {
+    const last = Math.ceil(width) - 1;
+    return last * (1 - (last + 1) / (2 * width));
+  };
+  const diffuse = 0.26;
+  const scale = diffuse / (1 + mass(slow) + mass(fast));
+  // DC and Nyquist have no preferred direction. Share their wings
+  // equally, preserving conjugate symmetry for a stationary target.
   for (let k = 0; k < n; k++) {
-    const p = src[k]!;
-    const half = 0.09 * p / area;
-    dst[k] = dst[k]! + 0.82 * p + half * width;
-    const skew = k === 0 || k === n / 2 ? 0 : k < n / 2 ? 0.4 : -0.4;
-    for (let j = 1; j <= last; j++) {
-      const left = (k - j) & (n - 1);
-      const right = (k + j) & (n - 1);
-      dst[left] = dst[left]! + (1 + skew) * half * (width - j);
-      dst[right] = dst[right]! + (1 - skew) * half * (width - j);
+    dst[k] = (1 - diffuse + scale) * src[k]!;
+  }
+  for (let j = 1; j < slow; j++) {
+    const inner = scale * (1 - j / slow);
+    const outer = scale * Math.max(0, 1 - j / fast);
+    for (let k = 0; k < n; k++) {
+      const offset = k < n / 2 ? j : -j;
+      const left = (k - offset) & (n - 1), right = (k + offset) & (n - 1);
+      const ambiguous = k === 0 || k === n / 2;
+      dst[left] = dst[left]! + src[k]! * (ambiguous ? (inner + outer) / 2 : inner);
+      dst[right] = dst[right]! + src[k]! * (ambiguous ? (inner + outer) / 2 : outer);
     }
   }
 }

@@ -522,6 +522,7 @@ export function buildBeatTables(
     endLongitudinal: annular.longitudinal[n - 1] ?? 0,
     endRvLongitudinal: rv.rvLongitudinal[n - 1] ?? 0,
     aorticFlowMlps: aorticFlow,
+    aorticFlowSlopes: volumeSlopes(aorticFlow, rrS, !!af),
     aorticStenosis: stenosis,
     mitralStenosis: isStenoticMv ? 1 - smoothstep(1.1, 2.2, mvArea) : 0,
     pulmonaryFlowMlps: pulmonaryFlow,

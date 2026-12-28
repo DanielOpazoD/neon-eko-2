@@ -92,6 +92,8 @@ export interface LineContext {
     quadrature?: 5 | 9;
     /** Optional CMM pencil transmission at the fundamental, independent of the grayscale band. */
     dopplerTransmission?: Float32Array;
+    /** Lateral tricuspid insertion resolved across the apical aperture. */
+    lateralHinge?: { depthCm: number; occupancy: number };
     /** Beam axes (along, across in the scan plane, elevation) in torso and heart coordinates, 3 × 3 flattened. */
     torsoAxes: number[];
     heartAxes: number[];

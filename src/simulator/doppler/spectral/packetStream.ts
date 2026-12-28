@@ -37,6 +37,8 @@ export class SpectralPacketStream {
   private readonly measured = new Float32Array(N);
   readonly cwExchange = new Float32Array(N);
   private readonly cwDensity = new Float32Array(N);
+  private readonly pwOverlap = new Float32Array(N);
+  private lastPwS = -Infinity;
   // Distinct blood or tissue velocities come from different parts of the gate.
   // Retain their baseband I/Q as well as the common short-window return.
   private readonly layers = new Map<number, { i: Float64Array; q: Float64Array; end: number }>();
@@ -45,7 +47,46 @@ export class SpectralPacketStream {
 
   reset(): void {
     this.end = -Infinity;
+    this.lastPwS = -Infinity;
     this.layers.clear();
+  }
+
+  /** The short PW window hears several adjacent FFT bins. In a sheared
+   * pulmonary gate the slow, rapidly changing peripheral blood contributes
+   * less coherent power. Repartition the power in the receiver, retaining
+   * the long-window estimate for the trace, audio and alias detection. */
+  acquirePw(mean: Float32Array, s: SpectralSettings, frequencyMHz: number, timeS: number,
+    seed: number, peak: number) {
+    const elapsed = timeS - this.lastPwS;
+    const shear = peak > 0.1 && Number.isFinite(peak) && Number.isFinite(timeS);
+    this.lastPwS = shear ? timeS : -Infinity;
+    if (!shear) return { measured: this.measure(mean, 'pw', s, frequencyMHz, timeS, seed, 2) };
+    const overlap = elapsed > 0 && elapsed < 0.012 ? Math.exp(-elapsed / 0.005) : 0;
+    const dv = 2 * s.scaleMps / N;
+    let total = 0, received = 0;
+    for (let b = 0; b < N; b++) {
+      const v = s.baselineShiftMps + s.scaleMps - (b + 0.5) * dv;
+      const ratio = Math.min(1, Math.abs(v) / peak);
+      const energy = mean[b]! > 0 && Number.isFinite(mean[b]) ? mean[b]! : 0;
+      const power = energy * (0.06 + 0.94 * ratio ** 3);
+      total += energy;
+      received += power;
+      this.re[b] = power;
+    }
+    const norm = received > 0 ? total / received : 0;
+    for (let b = 0; b < N; b++) {
+      const density = (6 * this.re[b]! + 4 * (this.re[(b - 1) & (N - 1)]! +
+        this.re[(b + 1) & (N - 1)]!) + this.re[(b - 2) & (N - 1)]! + this.re[(b + 2) & (N - 1)]!) / 16;
+      this.pwOverlap[b] = overlap * this.pwOverlap[b]! + (1 - overlap) * norm * density;
+    }
+    const measured = this.measure(this.pwOverlap, 'pw', s, frequencyMHz, timeS, seed, 2);
+    // Compound neighbouring velocity cells after detection. A local
+    // cancellation in both short looks should not punch a hole through
+    // the whole resolution element. Preserve power across the PW wrap.
+    this.re.set(measured);
+    for (let b = 0; b < N; b++) measured[b] = 0.76 * this.re[b]! +
+      0.12 * (this.re[(b - 1) & (N - 1)]! + this.re[(b + 1) & (N - 1)]!);
+    return { density: this.pwOverlap, measured };
   }
 
   /** Fresh and phase-cached rays both measure the current pair of overlapping looks. */
@@ -156,7 +197,7 @@ export class SpectralPacketStream {
       complexFft(re, im);
       // The CW receiver already samples most of an FFT per look. Only
       // short pulsed gates need additional velocity resolution channels.
-      if (welch && mode !== 'cw') this.addVelocityLayers(first + look * hop, win, expected, seed);
+      if (welch && mode !== 'cw') this.addVelocityLayers(first + look * hop, win, expected, seed, mode === 'pw');
       for (let b = 0; b < N; b++) {
         const k = (-b) & (N - 1);
         const local = locallyStationary ? expected[b]! : 1;
@@ -172,14 +213,19 @@ export class SpectralPacketStream {
   // DFT directly. The intermediate bin hears equal power from both
   // neighbours. Mixing the complex returns *before* taking power keeps
   // the same two Welch looks and unit mean across the whole ridge.
-  private addVelocityLayers(start: number, win: Float64Array, expected: Float32Array, seed: number) {
+  private addVelocityLayers(start: number, win: Float64Array, expected: Float32Array, seed: number, blood: boolean) {
     const { re, im } = this;
     const end = start + win.length;
+    // In a low-PRF blood gate the short Hann window correlates many
+    // displayed bins. Give resolved velocities independent phase, with
+    // unit total power across the common and local complex channels.
+    const common = blood ? Math.min(0.6, win.length / N) : 0.6;
+    const local = Math.sqrt(1 - common * common);
     for (let b = 0; b < N; b++) {
       if (expected[b]! > 0) {
         const k = (-b) & (N - 1);
-        re[k] = re[k]! * 0.6;
-        im[k] = im[k]! * 0.6;
+        re[k] = re[k]! * common;
+        im[k] = im[k]! * common;
       }
     }
     for (let b = 0; b < N; b += 2) {
@@ -204,7 +250,7 @@ export class SpectralPacketStream {
       }
       for (let offset = -1; offset <= 1; offset++) {
         const k = (-b - offset) & (N - 1);
-        const weight = offset ? 0.8 * Math.SQRT1_2 : 0.8;
+        const weight = offset ? local * Math.SQRT1_2 : local;
         // Restore the phase of the FFT frame, whose time origin advances
         // at every hop. Otherwise every other pulse can interfere destructively.
         const angle = (k * start) & (N - 1);

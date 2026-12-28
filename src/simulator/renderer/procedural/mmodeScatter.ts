@@ -5,6 +5,7 @@ import type { BeamFrame } from '@/simulator/probe/pose';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { latticeNoise3 } from '@/core/noise';
+import { smoothstep } from '@/core/vec3';
 import {
   filteredScattererPower,
   formEnvelopeLine,
@@ -201,6 +202,13 @@ export function synthesizeMmodeLine(
   }
 
   const refPower = filteredScattererPower(kernels.axial, dr, LINE_LATTICE_PATH);
+  // The parietal sac itself is tethered. As the heart swings, the fluid
+  // path to that fixed reflector changes and the received phases drift.
+  const outerSac = ctx.scene?.heartPose.effusion ? st.lastIndexOf(Structure.PericardialEffusion) + 1 : 0;
+  let fluidStart = outerSac;
+  while (fluidStart && st[fluidStart - 1] === Structure.PericardialEffusion) fluidStart--;
+  const throughFluid = outerSac && ti[outerSac] === Tissue.Pericardium
+    ? smoothstep(0.3, 1.6, (outerSac - fluidStart) * dr) : 0;
   for (let a = 0; a < samples; ) {
     let b = a + 1;
     while (b < samples && st[b] === st[a] && ti[b] === ti[a]) b++;
@@ -242,6 +250,10 @@ export function synthesizeMmodeLine(
       const uc = isStatic ? along[i]! : (i + 0.5 - centre) * dr;
       let dy = 0;
       let dz = 0;
+      if (throughFluid && a === outerSac) {
+        dy = throughFluid * (driftY + 0.46 * shearY);
+        dz = throughFluid * (driftZ + 0.46 * shearZ);
+      }
       if (a1 !== 0 && !isProtectedEdge && (!material || pulseOnly)) {
         if (isStatic) {
           const depthPhase = uc * 4.6;
@@ -334,6 +346,41 @@ export function synthesizeMmodeLine(
       im[i] = im[i]! + sg * zi;
     }
     a = b;
+  }
+  // Resolve the loss of coherent return behind a strongly reflecting
+  // lateral annular bundle and behind the fluid–sac boundary. Apply it
+  // to the complex field (including pleural echoes) before the axial PSF.
+  const hinge = ctx.line?.lateralHinge;
+  if (hinge || throughFluid) {
+    const start = Math.min(hinge ? Math.floor(hinge.depthCm / dr) : samples, throughFluid ? outerSac : samples);
+    for (let i = start; i < samples; i++) {
+      const r = (i + 0.5) * dr;
+      let pressure = 1;
+      if (hinge) {
+        const d = r - hinge.depthCm;
+        const spread = 1 / (1 + (d / 1.65) ** 2);
+        pressure *= Math.exp(-2.8 * hinge.occupancy * spread * smoothstep(0.09, 0.34, d));
+      }
+      if (throughFluid && i >= outerSac) {
+        const distal = smoothstep(0.06, 0.23, r - outerSac * dr);
+        pressure *= Math.exp(-throughFluid * (0.75 + 0.85 * distal));
+      }
+      re[i] = re[i]! * pressure;
+      im[i] = im[i]! * pressure;
+    }
+  }
+  if (throughFluid) {
+    // A slower path through the effusion delays the posterior return.
+    // Model 2% excess travel time, proportional to the changing fluid
+    // column. Shift complex pressure before the axial PSF, leaving the
+    // anatomic coordinates and the leading fluid interface undisturbed.
+    const delay = 0.02 * throughFluid * (outerSac - fluidStart);
+    const whole = Math.floor(delay), mix = delay - whole;
+    for (let i = samples - 1; i >= outerSac; i--) {
+      const j = i - whole;
+      re[i] = re[j]! + mix * (re[j - 1]! - re[j]!);
+      im[i] = im[j]! + mix * (im[j - 1]! - im[j]!);
+    }
   }
   formEnvelopeLine(re, im, samples, kernels, amp, bufs.tmpRe, bufs.tmpIm);
 }

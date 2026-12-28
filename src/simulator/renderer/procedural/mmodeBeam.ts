@@ -9,7 +9,7 @@ import { latticeNoise3 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
 import {
   ELEVATION_SIGMA_PER_HALF_WIDTH, HARMONIC_ELEVATION_WIDTH_SCALE, membraneFaceGain,
-  membraneOccupancy, membraneSigma, sheetCdf, sliceHalfWidthCm,
+  membraneOccupancy, membraneSigma, mineralAttenNp, sheetCdf, sliceHalfWidthCm,
 } from '../acoustic/acoustics';
 import { effectiveBeamWidthBoost, lateralFwhmMm } from '../acoustic/psf';
 import { wavenumberRadPerCm } from '../acoustic/scatterers';
@@ -44,7 +44,7 @@ function aperture(lateral: number, elevation: number) {
     dl: 2.5 / lateral, de: extent / elevation,
   };
 }
-const nominal = aperture(2, 1), root = aperture(2, 2), reference = aperture(4, 2);
+const nominal = aperture(2, 1), root = aperture(2, 2), mineralized = aperture(3, 2), reference = aperture(4, 2);
 
 /** Effective fibre bundle widths in the lateral AV groove (cm). The
  * attachment fans radially but remains axially narrower than one pulse. */
@@ -105,13 +105,33 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
       hingeWeight += weight;
       hingeDepth += weight * depth;
     }
-    if (hingeWeight) hingeDepth /= hingeWeight;
+    if (hingeWeight) {
+      hingeDepth /= hingeWeight;
+      ctx.line!.lateralHinge = { depthCm: hingeDepth, occupancy: apical * Math.sqrt(Math.min(1, hingeWeight)) };
+    }
   }
   // Concentrate the 2 mm fibrous attachment into the axial bundle.
   // Its unresolved patches contribute power in proportion to occupancy.
   const hingePeak = apical * (0.20 / TV_FIBRE_SIGMA_CM) * TISSUE_PROPS[Tissue.Fibrous]!.specular *
     (ctx.line!.kernels.reference.coherentPeakScale ?? 1) * Math.sqrt(Math.min(1, hingeWeight));
   const mv = hp.valves.mitral;
+  // Fused mitral tips can skim just one side of the pencil. March each
+  // subray's mineral loss before averaging received power across the
+  // aperture, so a glancing plaque cannot switch off the whole far field.
+  const fused = heart.anatomy.mitral.maxOpeningDeg < 52 && heart.anatomy.mitral.calcification > 0;
+  const mitralGrid = order === 9 ? reference : fused ? mineralized : nominal;
+  const calcified = heart.anatomy.aorticValve.calcification > 0;
+  const rootGrid = order === 9 ? reference : calcified ? mineralized : root;
+  const closed = 1 - smoothstep(0, 0.30, hp.valves.aortic.open);
+  // At the root most of the dense calcified plate fills the coherent
+  // beam. The remaining marginal rays graze the edge of its shadow.
+  const bundle = (count: number, share: number) => ({
+    rays: new Float64Array(count).fill(1), power: 1, share,
+  });
+  const mitralPath = fused ? bundle(mitralGrid.taps.length, 1) : undefined;
+  const rootPath = calcified ? bundle(rootGrid.taps.length, 0.18) : undefined;
+  const mineralNp = fused || calcified ? mineralAttenNp(dr, ctx.fAtten) : 0;
+  const drag = smoothstep(0.1, 0.9, mv.samBlend);
   const av = c.A.avCenter;
   // An axial block is at most the classifier's sheet margin long. Scout
   // across the aperture before resolving all its 0.2 mm depth samples.
@@ -160,14 +180,17 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
     }
     // A cusp can cross the elevation aperture twice near a commissure.
     // Sample both intermediate heights in the root lumen as well as on
-    // the leaflet, keeping the central ray and lateral pitch unchanged.
+    // the leaflet. Resolve small deposits with a finer lateral pitch.
     const inRoot = s.structure === Structure.AorticRoot || s.structure === Structure.AorticValve;
-    const grid = order === 9 ? reference : inRoot ? root : nominal;
+    const grid = inRoot ? rootGrid : mitralGrid;
     const dl = grid.dl * sigmaL, de = grid.de * sigmaE;
     let re = 0, im = 0, fill = 0, mineral = 0, calcium = 0;
     let leftSheet = false;
     let coherent = 0, mitralRe = 0, mitralIm = 0;
-    for (const tap of grid.taps) {
+    const path = inRoot ? rootPath : mitralPath;
+    const entering = path?.power ?? 1;
+    for (let i = 0; i < grid.taps.length; i++) {
+      const tap = grid.taps[i]!;
       const u = tap.u * sigmaL, v = tap.v * sigmaE;
       let hit: TissueSample;
       if (u === 0 && v === 0) {
@@ -197,17 +220,36 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
       const area = tap.w * occupied;
       if (area <= 0) continue;
       fill += area;
-      mineral += area * hit.mineralFraction;
+      if (path && hit.mineralFraction > 0 && (inRoot ? hit.structure === Structure.AorticValve : mitral)) {
+        const { rays } = path;
+        const remaining = rays[i]! * Math.exp(-2 * mineralNp * occupied * hit.mineralFraction);
+        path.power += tap.w * (remaining - rays[i]!);
+        rays[i] = remaining;
+        mineral += (1 - path.share) * area * hit.mineralFraction;
+      } else mineral += area * hit.mineralFraction;
       const aortic = hit.structure === Structure.AorticValve;
       const plaque = aortic && hit.mineralFraction > 0;
       let receive = 1, rough = 0;
       if (mitral) {
         leftSheet = true;
         receive = tap.mitral;
+        if (drag && hit.structure === Structure.MitralPosterior) {
+          // The separated posterior scallop is seen nearly end-on under
+          // SAM. Reject tangential sidelobes, keeping its resolved faces.
+          receive *= 1 - drag * (1 - tap.receive * (0.36 + 0.64 * nb * nb));
+        }
+        if (fused) {
+          // Thick, fibrous leaflets expose two distinct faces. Their
+          // interior has little diffuse signal even when mineralized.
+          const face = Math.exp(-0.5 * (gap * f / 0.055) ** 2);
+          receive *= (0.16 + 1.65 * tap.receive) * (0.045 + 1.8 * face);
+        }
       } else if (aortic) {
         leftSheet = true;
         if (plaque) {
-          receive = 1.15;
+          // Resolve the stroma and mineral interfaces through the receive
+          // aperture. Keep the full transmit aperture for shadowing.
+          receive = 0.55 + 2.7 * tap.receive;
           rough = 0.24;
         } else {
           // The central tap uses the primary classifier, so its root
@@ -224,7 +266,12 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
           const centre = Math.max(0, Math.min(1, (0.19 - radius) / 0.10));
           rough = 0.90 * rim + 0.30 * centre;
           const angular = Math.min(1, hp.valves.aortic.open * 2 + rim + centre + 1.6 * nb * nb);
-          receive = angular * Math.min(1.6, 2.5 * tap.receive + rim * Math.sqrt(tap.receive));
+          // The flanks of an apposed pocket are specular. A tangential
+          // return leaking in through the lateral lobes otherwise leaves
+          // a second, diffuse trace in front of the closure line.
+          const pocket = smoothstep(0.12, 0.24, radius) * (1 - smoothstep(0.84, 0.97, radius));
+          receive = angular * Math.min(1.6, 2.5 * tap.receive + rim * Math.sqrt(tap.receive))
+            * (1 - 0.96 * closed * pocket * (1 - nb * nb));
         }
       } else if (hit.structure === Structure.TricuspidValve) {
         receive = tap.receive * nb * nb;
@@ -249,7 +296,7 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
       // exposed boundary and at the collagen sheet inside the deposit,
       // attenuating through the entire mineral column between them.
       const depth = plaque ? Math.min(-gap, Math.abs(gap + h / 2)) : 0;
-      const skin = plaque ? Math.exp(-0.5 * (depth / (0.034 * 2.5 / f)) ** 2) : 1;
+      const skin = plaque ? Math.exp(-0.5 * (depth / (0.021 * 2.5 / f)) ** 2) : 1;
       // Microfacets broaden the angular response of a calcific surface.
       // Their specular strength follows local mineral load rather than the
       // bulk thickness (which would fill the whole volume with white).
@@ -287,7 +334,9 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
     result.re = hinge + coherent + (re + mitralRe * scale) * gain;
     result.im = (im + mitralIm * scale) * gain;
     result.fill = fill;
-    result.mineral = mineral;
+    result.mineral = path && path.power < entering
+      ? mineral + path.share * Math.log(Math.max(1e-12, entering) / Math.max(1e-12, path.power)) / (2 * mineralNp)
+      : mineral;
     result.calcium = calcium;
     return result;
   };

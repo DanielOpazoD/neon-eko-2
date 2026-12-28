@@ -1,4 +1,4 @@
-import { annularKinematics, type lvMaterialStroke } from './materialMotion';
+import { annularKinematics, materialSpline, type lvMaterialStroke } from './materialMotion';
 import { smoothstep } from '@/core/vec3';
 import { measureFlowPeaks, type FlowPeaks } from './flowPeaks';
 import { respiratoryDepth } from './respiration';
@@ -22,6 +22,7 @@ export interface BeatTables extends ReturnType<typeof lvMaterialStroke> {
   /** Thickened leaflet shoulders must separate before the first filling packet. */
   mitralStenosis?: number;
   aorticFlowMlps: Float32Array; // Q_ao(φ) ≥ 0 during ejection
+  aorticFlowSlopes: Float32Array; // monotone tangents for leaflet motion only
   /** Q_pv(φ) ≥ 0: right ventricular ejection, with the case's pulmonary acceleration time (decision 105). */
   pulmonaryFlowMlps: Float32Array;
   /** Relative area opening of the pulmonary valve, with its own response to wave reflection. */
@@ -367,21 +368,29 @@ function inflowOpening(
 /** Rapid pressure-driven deployment, followed by small elastic recoil as
  * forward flow falls. Ejection times and peak EOA come from the same beat,
  * but the cusp displacement is not the square root of the instantaneous jet. */
-function cuspOpening(tables: BeatTables, t: number, relativeFlow: number): number {
+function cuspOpening(tables: BeatTables, phase: number, peakFlow: number): number {
   const tm = tables.timings;
+  const t = phase * tables.rrS;
   const edge = Math.min(t - tm.ejectionStartS, tm.ejectionEndS - t);
-  const q = Math.max(0, Math.min(1, relativeFlow));
-  // The free margin deploys slightly faster than it recoils. Retain the
-  // peak-flow area while allowing gradual inward motion as flow decays.
-  const deploy = smoothstep(0, 0.021, t - tm.ejectionStartS);
-  const recoil = smoothstep(0, 0.022, tm.ejectionEndS - t);
-  const mobile = q > 0 ? deploy * recoil * (0.94 + 0.06 * q) : 0;
+  if (edge <= -0.021) return 0;
+  // Continuous speed at the flow knots, including the peak. The measured
+  // jet and stroke integral still use the original table unchanged.
+  const flow = materialSpline(tables.aorticFlowMlps, tables.aorticFlowSlopes, tables.rrS, phase);
+  const q = Math.max(0, Math.min(1, flow.position / peakFlow));
+  // The pressure impulse moves most of the leaflet within 20 ms. The
+  // compliant belly follows more slowly, especially on the return limb.
+  // Taper both responses to zero speed at the valve events. Gating on
+  // the first nonzero flow-table bin introduced a step at low flow.
+  const fromOpen = t - tm.ejectionStartS, toClose = tm.ejectionEndS - t;
+  const deploy = 0.91 * smoothstep(0, 0.020, fromOpen) + 0.09 * smoothstep(0, 0.052, fromOpen);
+  const recoil = 0.95 * smoothstep(0, 0.022, toClose) + 0.05 * smoothstep(0, 0.075, toClose);
+  const mobile = deploy * recoil * (0.965 + 0.035 * q);
   // Rigid cusps deploy gradually against the rising transvalvular gradient.
   const restriction = tables.aorticStenosis ?? 0;
   // The calcified free margins have finite overlap. Allow their pressure
   // driven separation and recoil to straddle the start and end of flow.
   // Peak excursion and the ejection integral are unchanged.
-  const takeUp = 0.58 * smoothstep(-0.014, 0.001, edge);
+  const takeUp = 0.58 * smoothstep(-0.021, 0.001, edge);
   const lift = Math.sqrt(q);
   // Blend across the take-up point without a corner in the stenotic slit.
   const width = Math.min(0.08, takeUp, lift);
@@ -432,7 +441,7 @@ export function cycleStateAt(
     atrial = Math.sin((Math.PI * (t - tm.aStartS)) / (tm.aEndS - tm.aStartS));
   const atrialHold = tm.hasAWave && (t >= tm.aEndS || t < tm.ejectionStartS) ? 1 : 0;
   const mvOpen = inflowOpening(tables, p, qmvMax);
-  const avOpen = cuspOpening(tables, t, qao / qaoMax);
+  const avOpen = cuspOpening(tables, p, qaoMax);
   const tvOpen = inflowOpening(tables, p, qtvMax, tables.tricuspidFlowMlps, 'tricuspid');
   const pvOpen = Math.sqrt(sampleTable(tables.pvAreaFraction, p));
   // Central finite difference over ±4 ms (half a ~120 Hz acoustic dwell), normalized against 14 s⁻¹ full-stroke snap speed
@@ -443,8 +452,8 @@ export function cycleStateAt(
   const normSnap = (a: number, b: number): number => Math.min(1, Math.abs(a - b) / (2 * snapDt * 14));
   const mvSnap = normSnap(inflowOpening(tables, pPlus, qmvMax), inflowOpening(tables, pMinus, qmvMax));
   const avSnap = normSnap(
-    cuspOpening(tables, pPlus * tables.rrS, sampleTable(tables.aorticFlowMlps, pPlus) / qaoMax),
-    cuspOpening(tables, pMinus * tables.rrS, sampleTable(tables.aorticFlowMlps, pMinus) / qaoMax),
+    cuspOpening(tables, pPlus, qaoMax),
+    cuspOpening(tables, pMinus, qaoMax),
   );
   const tvSnap = normSnap(
     inflowOpening(tables, pPlus, qtvMax, tables.tricuspidFlowMlps, 'tricuspid'),

@@ -656,21 +656,24 @@ export function accumulateContinuousWaveSpectrum(
     // Retain the near-axis neck where there is little radial contrast.
     const mixed = 0.45 * smoothstep(0, 0.23, contrast) * disturbed * smoothstep(0, 1, deficit);
     const transfer = 0.5 * mixed * (1 - mixed);
-    // A small fraction of scatterers in the core encounter larger
-    // velocity fluctuations. A second Gaussian of twice the width
-    // feathers the image rim without biasing the trace detector.
-    const intermittent = 0.12 * smoothstep(0.08, 0.4, p.dispersion);
+    // An intermittent shear layer surrounds even the near-axial neck.
+    // Its unresolved velocity fluctuations grow with local jet speed.
+    // Keep the total return and the coherent trace detector unchanged.
+    const intermittent = 0.27 * smoothstep(0.04, 0.24, spread) * smoothstep(0.4, 1.4, speed);
+    const skirt = density && intermittent > 0 ? Math.hypot(2 * width, 0.018 * speed / dv) : 0;
+    const broadPeak = skirt ? peak * (width / skirt) : 0;
     // Sample the broad rim to 3.5 of its own standard deviations.
     const traceRadius = 4 * width;
-    const radius = density && intermittent > 0 ? 7 * width : traceRadius;
+    const radius = skirt ? 3.5 * skirt : traceRadius;
     const lo = Math.max(0, Math.ceil(centre - radius));
     const hi = Math.min(PACKET - 1, Math.floor(centre + radius));
     for (let b = lo; b <= hi; b++) {
-      const broad = Math.exp(-0.125 * ((b - centre) / width) ** 2);
-      const cell = peak * broad * broad * broad * broad;
+      const offset = b - centre;
+      const cell = peak * Math.exp(-0.5 * (offset / width) ** 2);
       if (b >= centre - traceRadius && b <= centre + traceRadius) out[b] = out[b]! + cell;
       if (density) {
-        const image = receive * (cell + intermittent * (0.5 * peak * broad - cell));
+        const broad = skirt ? broadPeak * Math.exp(-0.5 * (offset / skirt) ** 2) : 0;
+        const image = receive * (cell + intermittent * (broad - cell));
         density[b] = density[b]! + (1 - mixed) * image;
         if (exchange) exchange[b] = exchange[b]! - transfer * image;
       }

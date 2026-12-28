@@ -10,7 +10,10 @@ import { DUPLEX_BMODE_SHARE } from '@/simulator/renderer/pulseTiming';
 import { dopplerSignalPowerGain } from '../acousticOutputModes';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
 import type { StripCtx } from '../stripEngine';
-import { cwReceiveRangeCm, sampleSpectralColumn, spectralFocusCm, type TdiLabelCache } from './spectralSampler';
+import { CwSite } from './outflowQuality';
+import {
+  cwReceiveRangeCm, sampleSpectralColumn, spectralAcquisitionFactors, spectralFocusCm, type TdiLabelCache,
+} from './spectralSampler';
 
 /**
  * How finely the per-bin propagation caches tell breathing thoraxes apart (cm): half the step the central ray is marched
@@ -22,6 +25,7 @@ import { cwReceiveRangeCm, sampleSpectralColumn, spectralFocusCm, type TdiLabelC
 const BREATHING_KEY_CM = PATH_STEP_CM / 2;
 
 interface CwRawBin {
+  beatScale: number;
   range: readonly [number, number];
   origins: Float32Array;
   rawColumn: Float32Array;
@@ -30,6 +34,18 @@ interface CwRawBin {
   clickPoints: number[];
   clickPowers: number[];
   rayHeartDir: { x: number; y: number; z: number };
+}
+
+/** Redistribute integrated cell power about zero velocity without wrapping
+ * the CW band. Always read the original ray so repeated beats cannot blur it. */
+function shiftCwPower(source: Float32Array, out: Float32Array, ratio: number, zero: number) {
+  out.fill(0);
+  for (let b = 0; b < SPECTRAL_BINS; b++) {
+    const x = zero + (b - zero) * ratio;
+    const lo = Math.floor(x), fraction = x - lo;
+    if (lo >= 0 && lo < SPECTRAL_BINS) out[lo] = out[lo]! + source[b]! * (1 - fraction);
+    if (lo >= -1 && lo + 1 < SPECTRAL_BINS) out[lo + 1] = out[lo + 1]! + source[b]! * fraction;
+  }
 }
 
 /**
@@ -121,8 +137,9 @@ export class SpectralRayCache {
       this.rayAccessBins[rayBin] = received;
     }
 
-    let cwBin = 0;
+    let cwBin = 0, beatScale = 1;
     if (isCw) {
+      beatScale = spectralAcquisitionFactors(timeS, phase, moment.tables.rrS, inp.patient.respiration).left;
       const cwKey = `${rayKey}|${cwReceiveRangeCm(spec).toFixed(2)}|${spectralFocusCm(inp, spec).toFixed(2)}|${inp.spectral.scaleMps}|${inp.spectral.baselineShiftMps}|${inp.spectral.wallFilterMps}|${inp.spectral.invert ? 1 : 0}`;
       if (this.cwRawKey !== cwKey) {
         this.cwRawKey = cwKey;
@@ -131,7 +148,22 @@ export class SpectralRayCache {
       cwBin = Math.floor((((phase % 1) + 1) % 1) * 192) % 192;
       const cached = this.cwRawBins[cwBin];
       if (cached) {
-        this.colScratch.set(cached.rawColumn);
+        // Respiratory changes renew the beat tables. Stable poses share
+        // the same ray quadrature, with only the small common drift.
+        let { density, exchange, origins, range } = cached;
+        const ratio = beatScale / cached.beatScale;
+        if (ratio === 1) this.colScratch.set(cached.rawColumn);
+        else {
+          const zero = 0.5 * SPECTRAL_BINS * (1 + inp.spectral.baselineShiftMps / inp.spectral.scaleMps) - 0.5;
+          density = this.dispScratch;
+          exchange = this.packets.cwExchange;
+          shiftCwPower(cached.rawColumn, this.colScratch, ratio, zero);
+          shiftCwPower(cached.density, density, ratio, zero);
+          shiftCwPower(cached.exchange, exchange, ratio, zero);
+          origins = cached.origins.slice();
+          for (let i = 0; i < CwSite.MitralOpenPhase; i++) origins[i] = origins[i]! * ratio;
+          range = [cached.range[0] * ratio, cached.range[1] * ratio];
+        }
         const tClicks = performance.now();
         const clickSig = cached.clickPoints.length
           ? valveClickSignal(
@@ -144,7 +176,7 @@ export class SpectralRayCache {
               cached.clickPowers,
               colDtS,
             )
-          : { weight: 0, instantWeight: 0, direction: 0 };
+          : { weight: 0, instantWeight: 0, cwDisplayWeight: 0, direction: 0 };
         stepTiming.valveClicksMs += performance.now() - tClicks;
         const tPres = performance.now();
         // the console's Doppler power on every echo of the column, not on the receiver noise (decision 361). The
@@ -157,7 +189,7 @@ export class SpectralRayCache {
           ctx.caseDef.seed,
           inp.settings.frequencyMHz,
           1 - DUPLEX_BMODE_SHARE,
-          clickSig.weight,
+          clickSig.cwDisplayWeight,
           this.dispScratch,
           timeS,
           true,
@@ -167,16 +199,16 @@ export class SpectralRayCache {
           txPower,
           clickSig.instantWeight,
           2,
-          this.packets.acquireCw(cached.density, inp.spectral, inp.settings.frequencyMHz,
-            timeS, ctx.caseDef.seed, inp.cursorThetaRad, cached.exchange),
+          this.packets.acquireCw(density, inp.spectral, inp.settings.frequencyMHz,
+            timeS, ctx.caseDef.seed, inp.cursorThetaRad, exchange),
         );
         stepTiming.spectrumPresentMs += performance.now() - tPres;
         stepTiming.columns += 1;
         return {
           column: this.colScratch,
           display: this.dispScratch,
-          origins: cached.origins,
-          range: cached.range,
+          origins,
+          range,
           clickWeight: clickSig.weight,
         };
       }
@@ -210,6 +242,7 @@ export class SpectralRayCache {
           ? {
               onRawCw: (rawColumn, clickPoints, clickPowers, rayHeartDir, origins, range, density, exchange) => {
                 this.cwRawBins[cwBin] = {
+                  beatScale,
                   rawColumn: rawColumn.slice(),
                   density: density.slice(),
                   exchange: exchange.slice(),

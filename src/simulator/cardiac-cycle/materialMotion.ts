@@ -123,6 +123,14 @@ function lvRecoil(t: number, tm: CycleTimings, r: ReturnType<typeof recoilProfil
   const u = Math.min(1, Math.abs(elapsed - rise) / span);
   let drop = (peak - base) * u ** r.power;
   let area = span * u * (peak - drop / (r.power + 1));
+  // Spread the recoil crest into its shoulders without moving the peak
+  // or the E′/A′ split. The added area u^(p+1)·(1−u²)³ vanishes at both
+  // ends. A prolonged early limb already has its own curvature correction.
+  if (!e || !r.curve) {
+    const shoulder = 0.58 * drop * (1 - u * u) ** 2;
+    area += span * shoulder * u * (1 - u * u) / (r.power + 1);
+    drop -= shoulder * (1 - u * u * (r.power + 7) / (r.power + 1));
+  }
   if (e && !rising && r.curve) {
     const knee = (peak - base) * r.curve * u * u;
     drop += knee * (1 - u) ** 3;
@@ -200,16 +208,19 @@ export function isovolumicMotion(t: number, tm: CycleTimings, referenceCmps: num
   // Pressure transients persist even with slow longitudinal recoil. A
   // residual speed plus a contractile component keeps both lobes visible.
   // Normalize by max |sin(2u) sin(u)^(p−2)| at sin²(u)=(p−1)/p.
-  const reference = referenceCmps / (rv ? 13 : 11);
-  const peak = relax ? -Math.min(2.6, 1.8 + 0.8 * reference)
-    : Math.min(4, 0.95 + 3.05 * reference);
-  const u = Math.PI * (t - start) / (end - start);
-  // The broader RV transient keeps its peak speed and zero net area.
-  const exponent = rv ? 2.4 : 2.72;
+  const reference = Math.min(1, referenceCmps / (rv ? 13 : 11));
+  const peak = relax ? -(1.85 + 0.65 * reference) : 0.94 + 2.85 * reference;
+  // Brisk shortening leads the pressure reversal. Slow recoil delays
+  // it and widens the initial lobe. Warp the displacement and include
+  // the chain rule in the velocity so both lobes still cancel exactly.
+  const x = (t - start) / (end - start);
+  const skew = (relax ? -0.32 : 0.36) * (reference - 0.68);
+  const u = Math.PI * (x + skew * x * (1 - x));
+  const exponent = (rv ? 2.12 : 2.24) + 0.28 * (1 - reference);
   const amplitude = peak * Math.sqrt(exponent) / (2 * (1 - 1 / exponent) ** ((exponent - 1) / 2));
   return {
     position: 2 * amplitude * (end - start) * Math.sin(u) ** exponent / (Math.PI * exponent),
-    rate: amplitude * Math.sin(2 * u) * Math.sin(u) ** (exponent - 2),
+    rate: amplitude * Math.sin(2 * u) * Math.sin(u) ** (exponent - 2) * (1 + skew * (1 - 2 * x)),
   };
 }
 
