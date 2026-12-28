@@ -111,13 +111,10 @@ export function samplePulmonaryVeins(
       dz = z - ez;
     const along = dx * ux + dy * uy + dz * uz;
     if (i === 0) {
-      // RUPV: keep distal hilar flow along (ux, uy, uz), but at the ostium entering the LA roof
-      // (along >= L - 0.6 through 1.45 cm into the roof) smoothly turn the inflow plume centerline
-      // and direction toward the LA-roof / septal inflow axis (0, 0, +1) inside the A4C plane (y ≈ la.y).
+      // The RUPV turns around the septum into the reservoir. The flow
+      // through the mouth retains part of the posterior component.
+      const mouthX = 0.18, mouthY = 0.36 * uy;
       let wTube = 0;
-      let fxTube = ux,
-        fyTube = uy,
-        fzTube = uz;
       if (along >= 0 && along <= L) {
         const qx = dx - ux * along,
           qy = dy - uy * along,
@@ -126,28 +123,21 @@ export function samplePulmonaryVeins(
         const rTube = PV_RADIUS - 0.02;
         if (rhoTube < jetReach(0.84 * rTube, 0)) {
           wTube = jetProfile(rhoTube, 0.84 * rTube, 0) * smoothstep(0, 0.4, along);
-          const turn = smoothstep(L - 0.6, L - 0.05, along);
-          if (turn > 0) {
-            const tx = ux * (1 - turn),
-              ty = uy * (1 - turn),
-              tz = uz * (1 - turn) + turn;
-            const tn = Math.hypot(tx, ty, tz);
-            fxTube = tx / tn;
-            fyTube = ty / tn;
-            fzTube = tz / tn;
-          }
         }
       }
       let wPlume = 0;
       const sZ = z - oz;
       if (sZ >= -0.35 && sZ <= 1.45) {
         const sOut = Math.max(0, sZ);
-        const cx = ox + 0.12 * smoothstep(0, 0.7, sOut);
-        const cy = oy + (la.y - oy) * smoothstep(0, 0.55, sOut);
+        const cx = ox + mouthX * sOut;
+        const cy = oy + mouthY * sOut;
         const rhoPlume = Math.hypot(x - cx, y - cy);
-        const rPlume = PV_RADIUS - 0.02 + sOut * 0.55;
+        const rPlume = PV_RADIUS - 0.02 + Math.max(0, sOut - PV_OSTIUM_FLARE_CM) * 0.55;
         if (rhoPlume < jetReach(0.84 * rPlume, sOut)) {
-          const coreDecay = 1 / (1 + Math.max(0, sOut - 0.55) / 0.85);
+          // Preserve the ostial flux as the right superior vein opens into
+          // the atrium. A full-strength expanding column overstates the
+          // systolic return in a transverse cut just beyond the sleeve.
+          const coreDecay = ((PV_RADIUS - 0.02) / rPlume) ** 2;
           wPlume =
             jetProfile(rhoPlume, 0.84 * rPlume, sOut) *
             coreDecay *
@@ -156,14 +146,14 @@ export function samplePulmonaryVeins(
         }
       }
       if (wPlume <= 0 && wTube <= 0) continue;
-      if (wPlume >= wTube) {
-        out.vz += vAlong * wPlume;
-      } else {
-        const v = vAlong * wTube;
-        out.vx += fxTube * v;
-        out.vy += fyTube * v;
-        out.vz += fzTube * v;
-      }
+      const turn = smoothstep(-0.8, -0.12, sZ);
+      const tx = ux * (1 - turn) + mouthX * turn,
+        ty = uy * (1 - turn) + mouthY * turn,
+        tz = uz * (1 - turn) + turn;
+      const v = vAlong * Math.max(wTube, wPlume) / Math.hypot(tx, ty, tz);
+      out.vx += tx * v;
+      out.vy += ty * v;
+      out.vz += tz * v;
       out.dispersion = Math.max(out.dispersion, disp);
       out.present = 1;
       continue;

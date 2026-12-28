@@ -15,14 +15,12 @@ import type { PolarFrame } from '@/simulator/renderer/types';
 import { LUT_EDGE_COV_MAX, type ScanLut } from '@/simulator/renderer/scanConvert';
 import {
   COLOR_BLEND,
-  COLOR_CONVERGENCE_LEAFLET_CM,
   COLOR_DARK_CHROMA_BOOST,
   COLOR_DARK_LUM_HI,
   COLOR_DARK_LUM_LO,
   COLOR_EDGE_W_HI,
   COLOR_EDGE_W_LO,
   COLOR_PALETTE_DEFAULT,
-  COLOR_PARTIAL_LEAFLET_CM,
   COLOR_TISSUE_PRIO_HI,
   COLOR_TISSUE_PRIO_LO,
   COLOR_VEL_ALPHA_BASE,
@@ -186,8 +184,11 @@ export function colorBoxForView(
   const widening = rvBasalDiameterCm === undefined
     ? Math.atan2(Math.max(0, depthCm - 16) * 0.5, 10)
     : Math.atan2(Math.max(0, rvBasalDiameterCm - 3.4), 7);
-  const right = viewId === 'rv-focused' ? widening / 2 : 0;
-  const left = viewId === 'a4c' ? widening : right;
+  // Wider PLAX sectors include the ascending aorta past the STJ.
+  // Keep the standard 80° rays and track the physical edge on steering.
+  const right = viewId === 'plax' ? Math.max(0, sectorRad / 2 - 40 * Math.PI / 180)
+    : viewId === 'rv-focused' ? widening / 2 : 0;
+  const left = viewId === 'a4c' ? widening : viewId === 'rv-focused' ? right : 0;
   let boxThetaMinRad = Math.max(-half, Math.min(half - 0.12, base.boxThetaMinRad - shift - left));
   let boxThetaMaxRad = Math.min(half, Math.max(-half + 0.12, base.boxThetaMaxRad - shift + right));
   if (boxThetaMaxRad - boxThetaMinRad < 0.24) {
@@ -246,6 +247,18 @@ export function colorCellVolumeRatio(depthCm: number): number {
 
 export function colorBloodPower(relTrans: number, depthCm: number): number {
   return Math.min(1, relTrans * relTrans * colorCellVolumeRatio(depthCm));
+}
+
+/**
+ * Processing gain of an eight-pulse coherent receive aperture. Only a resolved
+ * narrow blood spectrum can build up coherently across pulses. Limit recovery
+ * to the unsaturated fraction of the cell and apply the path shadow gate first.
+ * This is a 2D receiver calibration, before directivity and the power control.
+ */
+export function colorEnsemblePower(echo: number, v: number, sigma: number): number {
+  const narrow = 1 - smoothstep(0.10, 0.14, sigma / Math.max(0.01, Math.abs(v)));
+  const gain = (COLOR_PACKET - 1) * narrow;
+  return echo * (1 + gain) / (1 + gain * echo);
 }
 
 /**
@@ -310,6 +323,15 @@ export interface ColorField {
   scaleMps: number;
   baselineShiftMps: number;
   invert: boolean;
+}
+
+/**
+ * The deferred flow upload and its three diagnostic planes store float32.
+ * Project the same inputs on the direct path so replaying a swept box
+ * cannot change the estimated width by an additional rounding step.
+ */
+export function colorGateWidthMps(v: number, disp: number, perp: number, depth: number, mixing = 0): number {
+  return colorSpectralWidthMps(Math.fround(v), Math.fround(disp), Math.fround(perp), depth, Math.fround(mixing));
 }
 
 /** Hemodynamic and wall velocities at one receive cell, before packet estimation. */
@@ -474,8 +496,9 @@ export function computeColorField(
       if (isBlood && tmp.present) {
         const vSigned = s.invert ? -tmp.v : tmp.v;
         cellV[g] = vSigned;
-        cellSigmaV[g] = colorSpectralWidthMps(vSigned, tmp.disp, tmp.vPerp ?? 0, r, tmp.mixingWidthMps);
-        cellRel[g] = colorBloodPower(relTrans, r) * depthSnr * steerPow * powerAt;
+        cellSigmaV[g] = colorGateWidthMps(vSigned, tmp.disp, tmp.vPerp ?? 0, r, tmp.mixingWidthMps);
+        const echo = colorBloodPower(relTrans, r);
+        cellRel[g] = colorEnsemblePower(echo, cellV[g]!, cellSigmaV[g]!) * depthSnr * steerPow * powerAt;
         bloodMask[g] = 1;
         cellClass[g] = 1;
       } else if (isClutterTissue && Math.abs(tmp.vWall ?? 0) > 1e-4) {
@@ -705,8 +728,7 @@ export function overlayColorField(
     const v01 = vel[i0 + ds]!;
     const v11 = vel[i0 + dl + ds]!;
     const near = lut.li[p]! * S + lut.si[p]!;
-    const leaflet = tissue?.[near] === Tissue.Valve;
-    if (!leaflet && v00 !== v00 && v10 !== v10 && v01 !== v01 && v11 !== v11) continue;
+    if (v00 !== v00 && v10 !== v10 && v01 !== v01 && v11 !== v11) continue;
 
     // The GPU uses the same ten-bit weights as the B-mode scan converter.
     const fl = Math.floor((lut.wl[p] ?? 0) * 1024) / 1024;
@@ -758,39 +780,6 @@ export function overlayColorField(
       btAcc += w11 * breakthroughAt(i0 + dl + ds);
       wSum += w11;
     }
-    // A leaflet can share an axial sample volume with moving blood.
-    // At a restricted inlet two coherent, fast flanks can still be laminar.
-    // Never cross a wall, calcium, shadow gap, or a second layer of tissue.
-    let partial = false;
-    if (leaflet && tissue) {
-      const s = near % S;
-      const dr = r / (s0 + fs + 0.5);
-      let a = near - 1, b = near + 1;
-      const first = near - s, end = first + S;
-      while (a >= first && tissue[a] === Tissue.Valve && near - a < 8) a--;
-      while (b < end && tissue[b] === Tissue.Valve && b - near < 8) b++;
-      if (a >= first && b < end &&
-          tissue[a] === Tissue.Blood && tissue[b] === Tissue.Blood &&
-          Number.isFinite(vel[a]) && Number.isFinite(vel[b])) {
-        const span = (b - a - 1) * dr;
-        const broad = span <= COLOR_PARTIAL_LEAFLET_CM && Math.max(variance[a]!, variance[b]!) >= 0.22;
-        const coherent = span <= COLOR_CONVERGENCE_LEAFLET_CM &&
-          Math.max(Math.cos(vel[a]! * kPhi), Math.cos(vel[b]! * kPhi)) < 0 &&
-          Math.cos((vel[a]! - vel[b]!) * kPhi) > 0.5;
-        if (broad || coherent) {
-          const t = (s0 + fs - (a - first)) / (b - a);
-          const pa = (sgn * vel[a]! - baseline) * kPhi;
-          const pb = (sgn * vel[b]! - baseline) * kPhi;
-          re = (1 - t) * Math.cos(pa) + t * Math.cos(pb);
-          im = (1 - t) * Math.sin(pa) + t * Math.sin(pb);
-          varAcc = (1 - t) * variance[a]! + t * variance[b]!;
-          powAcc = (1 - t) * powAlphaAt(a) + t * powAlphaAt(b);
-          btAcc = 0;
-          wSum = 1;
-          partial = true;
-        }
-      }
-    }
     if (wSum <= COLOR_EDGE_W_LO) continue;
 
     // Match aliasVelocity's half-open interval when two wrapped gates
@@ -808,7 +797,7 @@ export function overlayColorField(
       1,
       Math.max(0, (wSum - COLOR_EDGE_W_LO) / (COLOR_EDGE_W_HI - COLOR_EDGE_W_LO)),
     );
-    const edgeAlpha = edgeT * edgeT * (3 - 2 * edgeT);
+    let edgeAlpha = edgeT * edgeT * (3 - 2 * edgeT);
     const r0 = rgba[o] ?? 0;
     const g0 = rgba[o + 1] ?? 0;
     const b0 = rgba[o + 2] ?? 0;
@@ -834,6 +823,7 @@ export function overlayColorField(
       1,
       Math.max(0, (lum - COLOR_TISSUE_PRIO_LO) / (COLOR_TISSUE_PRIO_HI - COLOR_TISSUE_PRIO_LO)),
     );
+    let bloodFraction = 1;
     let tissuePrio = 1 - tpU * tpU * (3 - 2 * tpU);
     // Gentle low-velocity opacity feathering on laminar margins while protecting turbulent mosaic zero-crossings
     const velU = Math.min(
@@ -850,15 +840,23 @@ export function overlayColorField(
     if (tissue) {
       // Registered blood fraction is independent of color validity. A bright
       // specular echo can cross the lumen, a dark wall is still a wall.
-      if (partial) {
-        tissuePrio = 0.85 * velAlpha * powAlpha;
-      } else if (tissue[near] === Tissue.Blood) {
-        const fraction =
-          (tissue[i0] === Tissue.Blood ? w00 : 0) +
-          (tissue[i0 + dl] === Tissue.Blood ? w10 : 0) +
-          (tissue[i0 + ds] === Tissue.Blood ? w01 : 0) +
-          (tissue[i0 + dl + ds] === Tissue.Blood ? w11 : 0);
-        const support = Math.min(1, fraction * 1.5) * powAlpha * velAlpha;
+      if (tissue[near] === Tissue.Blood) {
+        const t00 = tissue[i0], t10 = tissue[i0 + dl], t01 = tissue[i0 + ds], t11 = tissue[i0 + dl + ds];
+        bloodFraction =
+          (t00 === Tissue.Blood ? w00 : 0) + (t10 === Tissue.Blood ? w10 : 0) +
+          (t01 === Tissue.Blood ? w01 : 0) + (t11 === Tissue.Blood ? w11 : 0);
+        // A narrow oblique orifice can leave only two opposite blood
+        // samples. If both were detected, their combined area is the
+        // coverage. Do not charge the valve's area again as missing flow.
+        const slit = (v00 === v00 && v11 === v11 && t00 === Tissue.Blood && t11 === Tissue.Blood &&
+          t10 === Tissue.Valve && t01 === Tissue.Valve) ||
+          (v10 === v10 && v01 === v01 && t10 === Tissue.Blood && t01 === Tissue.Blood &&
+          t00 === Tissue.Valve && t11 === Tissue.Valve);
+        if (slit) {
+          edgeAlpha = 1;
+          bloodFraction = 1;
+        }
+        const support = Math.min(1, bloodFraction * 1.5) * powAlpha * velAlpha;
         tissuePrio += (1 - tissuePrio) * support;
       } else {
         // Only an independently detected flash at this gate can break through.
@@ -886,7 +884,13 @@ export function overlayColorField(
       // Preserve chroma only at independently detected blood returns.
       const halo = smoothstep(COLOR_TISSUE_PRIO_HI, 185, lum);
       alpha += (1 - alpha) * 0.9 * halo * smoothstep(0.06, 0.56, alpha);
-      alpha *= wSum;
+      // Apodize the last millimetre inside the acquired box and suppress
+      // abrupt cutoffs at an oblique blood/tissue interface. No color is
+      // extrapolated beyond the measured range or the last insonated ray.
+      const boxDistance = Math.min(r - c.boxRMinCm, c.boxRMaxCm - r,
+        r * Math.min(th - c.boxThetaMinRad, c.boxThetaMaxRad - th));
+      const bloodArea = bloodFraction * bloodFraction;
+      alpha *= wSum * smoothstep(0, 0.10, boxDistance) * (0.2 + 0.8 * bloodArea * bloodArea);
     }
     // Premultiplied AA composition over black: edgeCov * (alpha * C + (1 - alpha) * B) = (alpha * edgeCov) * C + (1 - alpha) * (edgeCov * B)
     const colorBlend = alpha * edgeCov;

@@ -71,9 +71,18 @@ const SHEAR_GROWTH = 0.25;
  * Shear layer of a regurgitant or stenotic jet: ~1.1 mm wide at its orifice, feathering organically downstream.
  */
 export const FAST_JET_SHEAR = { orifice: 0.11, growth: 0.085 } as const;
-/** Stenotic AV inflow shear: sharp vena contracta at calcified tips, feathering organically downstream into the LV. */
+/** Stenotic mitral inflow shear beyond the restricted leaflet tips. */
 const MS_INFLOW_SHEAR = { orifice: 0.14, growth: 0.23 } as const;
 const ANNULAR_SPEED_FRACTION = 0.76;
+const MS_GATE_RADIUS_CM = 0.32;
+
+// The receive volume straddles the annulus. Blood accelerates through the
+// throat even where d(Q/A)/dz of the atrial hemisphere alone reaches zero.
+function throatSpread(speed: number, re: number, zr: number): number {
+  return speed * (1 / ANNULAR_SPEED_FRACTION - 1) * Math.min(1, 2 * MS_GATE_RADIUS_CM / re) *
+    fadeOut(Math.abs(zr), 0.25, 0.5);
+}
+
 export const SLOW_SHEAR = { orifice: SHEAR_ORIFICE_CM, growth: SHEAR_GROWTH } as const;
 export type Shear = { orifice: number; growth: number };
 
@@ -163,8 +172,8 @@ export function lvotApexBlend(stationCm: number, radial: number): number {
  */
 export function openTractApexBlend(stationCm: number, radial: number): number {
   const turn = fadeOut(stationCm, -0.85, 0.28);
-  const delayed = 0.7 * smoothstep(0, 0.13, radial) * fadeOut(stationCm, 0.45, 1.6);
-  return (turn + delayed * (1 - turn)) * fadeOut(radial, 0.5, 0.8);
+  const delayed = 0.46 * smoothstep(0, 0.13, radial) * fadeOut(stationCm, 0.65, 2.55);
+  return (turn + delayed * (1 - turn)) * fadeOut(radial, 0.76, 0.85);
 }
 /** Longitudinal extent of the dynamic SAM convergence. Upstream the open conduit
  * carries stroke volume; at the obstruction its effective area sets the CW peak. */
@@ -313,7 +322,9 @@ export function inflowJet(
     // turn axially and match the downstream profile without a point sink.
     const msWeight = isStenoticAv ? smoothstep(2.2, 1.3, areaCm2) : 0;
     if (msWeight > 0) {
-      const radial = smoothstep(0, re, up);
+      // Outside a thin turning layer the shell speed follows Q/(2πd²).
+      // Its direction turns more gradually toward the finite inlet.
+      const radial = smoothstep(0, 0.3 * re, up);
       // Q matches both the annular disk at reduced speed and the hemisphere
       // one effective radius upstream (area 2πre²). Interpolate area, so
       // axial speed rises continuously as the stream contracts.
@@ -323,18 +334,19 @@ export function inflowJet(
         fadeOut(d, 1.45, FUNNEL_FADE_TO_CM) * convergenceWeight(rho, up, r, 0.15, 0.45);
       const disk = peak * jetProfile(rho, re * Math.sqrt(areaRatio), up, MS_INFLOW_SHEAR);
       const speed = msWeight * (disk + radial * (hemi - disk));
-      const normal = up + r * fadeOut(up, re, r);
+      const normal = up + 1.5 * r * fadeOut(up, 1.6 * re, 1.4 * r);
       if (speed > 0.01) {
         const gain = speed / Math.hypot(rho * radial, normal);
         out.vx -= dx * radial * gain;
         out.vy -= dy * radial * gain;
         out.vz += normal * gain;
-        // The unresolved acceleration across a 3.2 mm receive volume
+        // The unresolved acceleration across the receive volume
         // broadens the lag even for laminar flow. Use |dv/du| from Q/A(u)
         // near the disk, leaving the outer PISA hemisphere coherent.
         // This keeps moving blood detectable through a full phase wrap.
         const gradient = speed * 2 * (2 - 1 / ANNULAR_SPEED_FRACTION) * up / (areaRatio * re * re);
-        const width = Math.min(0.32, re) * gradient * fadeOut(up, 0.55 * re, 1.4 * re);
+        const width = Math.hypot(throatSpread(speed, re, zr),
+          Math.min(MS_GATE_RADIUS_CM, re) * gradient * fadeOut(up, 0.5 * re, 1.05 * re));
         out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, width);
         out.dispersion = Math.max(out.dispersion, Math.min(turbulence, 0.08));
         out.present = 1;
@@ -346,8 +358,7 @@ export function inflowJet(
     const radialCore = 1 / (1 + 0.48 * rNorm * rNorm);
     // Streamlines approach a finite disk, not a point sink. A broad
     // unobstructed annulus collects flow from a wider atrial cross section.
-    const openMitral = mitral && !isStenoticAv;
-    const dEff = openMitral
+    const dEff = !isStenoticAv
       ? Math.hypot(0.52 * rho, 0.79 * re + 0.56 * up)
       : Math.hypot(0.72 * rho, 0.79 * re + up);
     const baseMag =
@@ -372,12 +383,15 @@ export function inflowJet(
   // Sculpted transmitral/tricuspid filling flame: accelerates physiologically from the wider annulus (0.76x at
   // zr = 0) to full orifice speed at the leaflet tips (zr >= 0.65 cm), preserving exact E/A/DT/VTI/Vp at the
   // leaflet-tip PW sampling plane while rounding off outer margins smoothly.
-  // Develop a free shear layer downstream of the tips. Restriction
-  // limits entrainment; the distal flame contracts beyond the Vp stations.
-  const tipU = isStenoticAv ? smoothstep(5.75, 7.1, zr) : 0;
+  // A restricted inlet limits entrainment. Let the initial spread saturate
+  // in the basal LV and contract gently toward the apex while retaining
+  // the central column through the 4 cm propagation measurement.
+  const tipU = isStenoticAv ? smoothstep(5.3, 7.5, zr) : 0;
   const downstream = Math.min(2.5, Math.max(0, zr - INFLOW_CORE_CM));
   const annulusAccel = ANNULAR_SPEED_FRACTION + (1 - ANNULAR_SPEED_FRACTION) * smoothstep(0, 0.65, zr);
-  const baseRHalf = (isStenoticAv ? re / Math.sqrt(annulusAccel) : re) + 0.16 * downstream;
+  const baseRHalf = isStenoticAv
+    ? re / Math.sqrt(annulusAccel) + 0.31 * smoothstep(0.65, 2.3, zr)
+    : re + 0.16 * downstream;
   // Limit the roll-up to the free shear layer, preserving the propagating
   // inner column even when the interrogating ray is slightly eccentric.
   const rim = smoothstep(0.55, 0.95, rho / baseRHalf);
@@ -391,14 +405,14 @@ export function inflowJet(
     // mode displaces opposing flanks in the same direction, avoiding rings.
     eddy = edge * (0.65 * Math.sin(2.4 * zr - 2 * beat + phi) +
       0.35 * Math.cos(3.8 * zr - 3 * beat - 2 * phi + 0.8));
-    const narrowing = isStenoticAv ? 0.16 * edge * fadeOut(zr, 3.8, 5.2) : 0;
+    const narrowing = isStenoticAv ? 0.12 * smoothstep(1.8, 2.8, zr) * edge * fadeOut(zr, 3.35, 5.2) : 0;
     rHalf *= 1 - narrowing + (isStenoticAv ? 0.18 * fadeOut(zr, 3.9, 5.2) : 0.1) * eddy;
   }
   // The stenotic jet is confined between the leaflets until it reaches tip speed.
   // Growing its free shear layer from the annulus attenuated an off-axis tip sample
   // more than the downstream jet, advancing the 50% propagation contour in CMM.
-  const development = isStenoticAv ? smoothstep(0.65, INFLOW_CORE_CM + 1.2, zr) : 1;
-  const shearS = zr * development * (1 - 0.62 * tipU);
+  const development = isStenoticAv ? smoothstep(0.65, INFLOW_CORE_CM + 0.3, zr) : 1;
+  const shearS = (isStenoticAv ? Math.min(zr, 2.05) : zr) * development * (1 - 0.62 * tipU);
   const jetShear = isStenoticAv ? MS_INFLOW_SHEAR : SLOW_SHEAR;
   if (rho >= jetReach(rHalf, shearS, jetShear)) return;
   const q = inflowFlow(tables, phase, Math.hypot(zr, rho), waveCmps, table, maxFadePhase);
@@ -409,7 +423,7 @@ export function inflowJet(
   // Off-axis laminar-to-turbulent roll-off past the stenotic leaflet tips (strictly = 1.00 on centerline rho = 0,
   // preserving PW E/A/PHT, CW mean gradient, CMM Vp, and distal flame width while softening cylindrical borders).
   const msCoreFall = isStenoticAv
-    ? 0.72 * smoothstep(INFLOW_CORE_CM * 0.6, INFLOW_CORE_CM + 2.2, zr)
+    ? 0.55 * smoothstep(INFLOW_CORE_CM * 0.6, INFLOW_CORE_CM + 2.2, zr)
     : 0;
   // A developed mixing layer rounds the plug core toward a quadratic profile,
   // without changing the centreline velocity or enlarging the distal rim.
@@ -418,8 +432,11 @@ export function inflowJet(
     : mitral
       ? 1 / (1 + distalTaper * rNorm2 * (rNorm2 * (1 - rim) + rim * (1 + 0.6 * smoothstep(2, 5, zr))))
       : 1 / (1 + distalTaper * rNorm2 * rNorm2);
-  out.vz +=
-    (q / areaCm2 / 100) * annulusAccel * radialCore * jetProfile(rho, rHalf, shearS, jetShear) * axial(zr);
+  const profile = jetProfile(rho, rHalf, shearS, jetShear);
+  const speed = (q / areaCm2 / 100) * annulusAccel * radialCore * profile * axial(zr);
+  out.vz += speed;
+  if (isStenoticAv && zr < 0.5)
+    out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, throatSpread(speed, re, zr));
   // Subtle transmitral/tricuspid vortex-ring roll-up during E deceleration stays well inside the laminar
   // regime so healthy leaflets never trigger false green variance turbulence.
   let decelShear = 0;
@@ -438,8 +455,12 @@ export function inflowJet(
   const turbNow =
     Math.min(turbulence, 0.08) + Math.max(0, turbulence - 0.08) * smoothstep(0.35, 0.95, zr);
   out.dispersion = Math.max(out.dispersion, turbNow + decelShear + 0.05 * Math.min(1, rho / r));
-  if (isStenoticAv && zr > 0.6 && turbulence > 0.14) {
-    const msMix = (0.22 + 0.11 * eddy) * smoothstep(0.6, 1.5, zr) * Math.min(1, rNorm) * (q / areaCm2 / 100);
+  if (isStenoticAv && zr > 0.35 && turbulence > 0.14) {
+    // Couple spectral broadening to the fraction of jet blood in the
+    // receiving volume. A constant width out to jetReach gives stationary
+    // blood the full variance of the shear layer well past its outer edge.
+    const msMix = (0.38 + 0.04 * eddy) * smoothstep(0.35, 0.95, zr) *
+      (0.55 + 0.45 * Math.min(1, rNorm)) * (q / areaCm2 / 100) * smoothstep(0.16, 0.46, profile);
     out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, msMix);
   }
   out.present = 1;
@@ -638,16 +659,13 @@ export function sampleLvDiastolicVortex(
 export function sampleRvDiastolicVortex(
   tables: BeatTables,
   phase: number,
-  x: number,
-  y: number,
-  z: number,
-  tvAnnZ: number,
+  dx: number,
+  dy: number,
+  zr: number,
   rvLengthCm: number,
-  tvCenter: { x: number; y: number; z: number },
   tvAreaCm2: number,
   out: FlowSample,
 ): void {
-  const zr = z - tvAnnZ;
   if (zr < 0.25 || zr > rvLengthCm - 0.35) return;
 
   const rr = tables.rrS;
@@ -658,8 +676,6 @@ export function sampleRvDiastolicVortex(
   const { strength, travel } = lvVortexState(tables.timings, rr, t, 0.35, tvOpenS);
   if (strength < 0.04) return;
 
-  const dx = x - tvCenter.x;
-  const dy = y - tvCenter.y;
   const rho = Math.hypot(dx, dy);
   const re = Math.sqrt(Math.max(1.2, tvAreaCm2) / Math.PI);
   // Strictly clear of the central tricuspid inflow jet core (preserves TV PW E/A exact)

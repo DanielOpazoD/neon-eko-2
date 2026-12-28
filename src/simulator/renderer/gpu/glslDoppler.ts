@@ -20,6 +20,7 @@ import {
   COLOR_GATE_JITTER_RELIEF,
   COLOR_GATE_MIX_SPREAD,
   COLOR_GATE_PHASE_RAD,
+  COLOR_LINE_PHASE_RAD,
   COLOR_GATE_RANGE_CM,
   COLOR_GATE_SHEAR_SPREAD,
   COLOR_PACKET,
@@ -82,6 +83,7 @@ export function dopplerDefinesGlsl(): string {
     `#define COLOR_PACKET ${COLOR_PACKET}`,
     `#define COLOR_GATE_ANGLE_RAD ${glslFloat(COLOR_GATE_ANGLE_RAD)}`,
     `#define COLOR_GATE_RANGE_CM ${glslFloat(COLOR_GATE_RANGE_CM)}`,
+    `#define COLOR_LINE_PHASE_RAD ${glslFloat(COLOR_LINE_PHASE_RAD)}`,
     `#define COLOR_GATE_PHASE_RAD ${glslFloat(COLOR_GATE_PHASE_RAD)}`,
     `#define COLOR_GATE_CORE_RECOVERY ${glslFloat(COLOR_GATE_CORE_RECOVERY)}`,
     `#define COLOR_GATE_JITTER_RELIEF ${glslFloat(COLOR_GATE_JITTER_RELIEF)}`,
@@ -199,6 +201,18 @@ float colorCellVolumeRatio(float depthCm) {
 // src/simulator/doppler/color/colorDoppler.ts: colorBloodPower
 float colorBloodPower(float relTrans, float depthCm) {
   return min(1.0, relTrans * relTrans * colorCellVolumeRatio(depthCm));
+}
+
+// src/simulator/doppler/color/kasaiEstimator.ts: colorPacketPhaseOffset
+float colorPacketPhaseOffset(float speed, float gate, float line) {
+  return clamp(speed * 1.5, -1.0, 1.0) * (COLOR_GATE_PHASE_RAD * gate + COLOR_LINE_PHASE_RAD * line);
+}
+
+// src/simulator/doppler/color/colorDoppler.ts: colorEnsemblePower
+float colorEnsemblePower(float echo, float v, float sigma) {
+  float narrow = 1.0 - smoothstep(0.10, 0.14, sigma / max(0.01, abs(v)));
+  float gain = float(COLOR_PACKET - 1) * narrow;
+  return echo * (1.0 + gain) / (1.0 + gain * echo);
 }
 
 // src/simulator/doppler/color/colorDoppler.ts: colorPowerRefDepthCm
@@ -385,7 +399,7 @@ void main() {
     -max(0.0, rCm - COLOR_DEPTH_SNR_KNEE_CM) * COLOR_DEPTH_SNR_DB_PER_CM * (uAttenFreqMHz / 2.5) * 0.1
   );
   float clutterPow = (tId == T_VALVE) ? VALVE_CLUTTER_RATIO_POW : CLUTTER_BLOOD_RATIO_POW;
-  float rel = useBlood ? colorBloodPower(relTrans, rCm) * depthSnr : min(1.0, relTrans * relTrans) * depthSnr * clutterPow;
+  float rel = useBlood ? colorEnsemblePower(colorBloodPower(relTrans, rCm), v, sigmaV) * depthSnr : min(1.0, relTrans * relTrans) * depthSnr * clutterPow;
   // the packets are sent and heard by the steered elements: power falls with the square of the two-way directivity
   float steer = steeringGain(packetSin(-0.5 * uSectorRad + uSectorRad * (float(li) + 0.5) / float(uLines)), uSteerK, uSteerK);
   rel *= steer * steer;
@@ -412,7 +426,8 @@ void main() {
   if (useBlood) {
     float gateRange = (rr + speed * uGateTravelCm) / COLOR_GATE_RANGE_CM;
     float offset = gateDraw(theta / COLOR_GATE_ANGLE_RAD, gateRange, baseStream + 44u);
-    phi += COLOR_GATE_PHASE_RAD * clamp(speed * 1.5, -1.0, 1.0) * offset;
+    float line = gateDraw(float(li), gateRange * 0.5, baseStream + 46u);
+    phi += colorPacketPhaseOffset(speed, offset, line);
   }
   float turbulent = (PI * sigmaV) / scale * INV_SQRT2;
   float speedFrac = min(1.25, abs(v) / scale);
@@ -613,6 +628,16 @@ float safeAtan2(float y, float x) {
   return (abs(x) + abs(y) > 1e-12) ? atan(y, x) : 0.0;
 }
 
+// src/simulator/doppler/color/kasaiEstimator.ts: colorLagVelocity
+float colorLagVelocity(float re, float im, float scale) {
+  return scale * safeAtan2(im, re) / PI;
+}
+
+// src/simulator/doppler/color/kasaiEstimator.ts: colorLocalLook
+float colorLocalLook(float coherence) {
+  return 0.055 + 0.13 * (1.0 - smoothstep(0.2, 0.65, coherence));
+}
+
 // src/simulator/doppler/color/kasaiEstimator.ts: colorClutterPass
 float colorClutterPass(float retained, float trendShare) {
   return 1.0 - trendShare * (1.0 - smoothstep(0.27, 0.4, retained));
@@ -722,7 +747,7 @@ void main() {
   }
   // Same local look in decorrelated blood as kasaiEstimate.
   if (!isClutter && sumR0 > 0.0) {
-    float local = wSum * 0.15 * (1.0 - smoothstep(0.2, 0.65, length(vec2(sumR1r, sumR1i)) / sumR0));
+    float local = wSum * colorLocalLook(length(vec2(sumR1r, sumR1i)) / sumR0);
     sumR0 += local * center.r;
     sumInputPower += local * abs(center.a);
     sumR1r += local * center.g;
@@ -734,7 +759,7 @@ void main() {
     if (R0 > 0.0) {
       float R1r = sumR1r / wSum;
       float R1i = sumR1i / wSum;
-      vEstimate = (scale * safeAtan2(R1i, R1r)) / PI;
+      vEstimate = colorLagVelocity(R1r, R1i, scale);
       float retained = min(1.0, sumR0 / max(1e-8, sumInputPower));
       float clutterPass = isClutter ? colorClutterPass(retained, uTrendShare) : 1.0;
       float rawPow = max(0.0, R0 - NOISE_POWER) * clutterPass;
@@ -867,6 +892,13 @@ float colorSpatialMix(float smoothing, float laminarFactor) {
   return smoothing * (ST_SPATIAL_TURB_MIX + (ST_SPATIAL_LAMINAR_MIX - ST_SPATIAL_TURB_MIX) * weight);
 }
 
+// src/simulator/doppler/color/spatiotemporalFilter.ts: colorTurbulentVariance
+float colorTurbulentVariance(float center, float average, float local, float smoothing, float coherence) {
+  float confirmed = smoothstep(0.18, 0.45, local);
+  return clamp(center + (average - center) * smoothing * (0.3 - 0.85 * confirmed) +
+    smoothing * ST_TURB_VAR_BOOST * confirmed * (1.0 - coherence), 0.0, 1.0);
+}
+
 float encodeDisplayAlpha(float powVal, bool isClutter) {
   float bt = isClutter
     ? smoothstep(0.25, 0.90, powVal)
@@ -919,6 +951,7 @@ void main() {
 
   float targetClass = (c.a <= 0.0) ? 1.0 : centerClass;
   int nCount = 0;
+  int diagonals = 0;
   float nGeomW = 0.0;
   float nPowSum = 0.0;
   float nVarPowSum = 0.0;
@@ -939,6 +972,7 @@ void main() {
       float wGeom = wl * ((ds == 0) ? 2.0 : 1.0);
       float wp = wGeom * tap.a;
       nCount++;
+      if (dl != 0 && ds != 0) diagonals |= 1 << (dl + (ds + 1) / 2 + 1);
       nGeomW += wGeom;
       nPowSum += wp;
       nVarPowSum += wp * tap.b;
@@ -1031,19 +1065,14 @@ void main() {
   float varLaminarClean =
     varLamBase * (1.0 - sm * ST_LAMINAR_VAR_CLEANUP * laminarFactor * clamp(1.0 - varSmooth / 0.42, 0.0, 1.0));
 
-  float turbConfirm = smoothstep(0.18, 0.45, varLocal);
-  float varTurb = clamp(
-    c.b + (varSmooth - c.b) * sm * 0.3 +
-      sm * ST_TURB_VAR_BOOST * turbConfirm * (1.0 - spatialCoherence),
-    0.0,
-    1.0
-  );
+  float varTurb = colorTurbulentVariance(c.b, varSmooth, varLocal, sm, spatialCoherence);
   float varOut = mix(varTurb, varLaminarClean, laminarFactor);
 
   float powSmooth = bGeomW > 1e-6 ? (bPow / bGeomW) : c.a;
   float powMix = sm * (0.25 + 0.45 * laminarFactor);
-  float support = smoothstep(5.0, 12.0, nGeomW);
-  float powOut = min(isClutter ? 1.0 : 0.22 + 0.78 * support * support,
+  float support = smoothstep(5.5, 12.0, nGeomW);
+  bool through = nGeomW - float(nCount) <= 2.0 && ((diagonals & 9) == 9 || (diagonals & 6) == 6);
+  float powOut = min(isClutter || through ? 1.0 : 0.22 + 0.78 * support * support,
     clamp(mix(c.a, powSmooth, powMix), 0.0, 1.0));
 
   outDisplay = vec4(outPh, varOut, encodeDisplayAlpha(powOut, isClutter));

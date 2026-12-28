@@ -1,4 +1,4 @@
-import type { Vec3 } from '@/core/vec3';
+import { smoothstep, type Vec3 } from '@/core/vec3';
 import type { HeartModel, HeartPose } from '@/simulator/anatomy/heartModel';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { sampleTable, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
@@ -29,12 +29,14 @@ import {
 import {
   inMitralPocket,
   mitralInletWeight,
+  mitralJetAngle,
   mitralRegurgitantOrigin,
+  mrJetInitialDirection,
 } from '@/simulator/doppler/flow-primitives/regurgitantJets';
 import {
   allocColorField,
   colorBloomSamples,
-  colorSpectralWidthMps,
+  colorGateWidthMps,
   computeColorField,
   type ColorField,
   type ColorVelocitySample,
@@ -459,6 +461,54 @@ function integrateMrElevationSlice(
     fs.mixingWidthMps = bestMix > 0 ? bestMix : undefined;
     fs.present = 1;
   }
+
+  // When the circular-equivalent throat misses the slice, a lateral end
+  // of the actual slit can still lie inside it. Include that finite-aperture
+  // return at the same station as the core. Never sample a tissue gate.
+  if (!hasMrOrifice || flow.mrJetDirRad > 0 || Math.abs(dz0) >= 0.8 || d2 >= 3 || inlet <= 0) return;
+  const radius = Math.sqrt(mrQ / (100 * mrV * Math.PI));
+  const offset = Math.abs(dx0 * hb.nhx + dy0 * hb.nhy + dz0 * hb.nhz);
+  if (offset <= radius) return;
+  const mv = hp.valves.mitral;
+  const dir = mrJetInitialDirection(mitralJetAngle(flow, hp));
+  const s = Math.max(0, dz0 / dir.z);
+  const dx = dx0 - dir.x * s, dy = dy0 - dir.y * s;
+  const h = dx * hb.nhx + dy * hb.nhy;
+  const along = mv.uy * hb.nhx - mv.ux * hb.nhy;
+  // Closest point on the projected intercommissural axis. Match the
+  // half-span in mitralValve and the quadratic term of coaptV(u).
+  const span = 0.48 * mv.R;
+  const u = Math.max(-span, Math.min(span, (dx * mv.uy - dy * mv.ux - along * h) /
+    Math.max(0.05, 1 - along * along)));
+  const shoulder = u * u / (span * span);
+  const arch = 0.31 * u * u / mv.R;
+  const rx = dx - mv.uy * u - mv.ux * arch, ry = dy + mv.ux * u - mv.uy * arch;
+  const off = rx * hb.nhx + ry * hb.nhy;
+  const dist2 = Math.max(0, rx * rx + ry * ry - off * off);
+  const sigma = eStepLv * 0.6;
+  // A parabolic slit of area A has peak half-width 3A/(8·span).
+  // The unresolved throat contributes in proportion to its width.
+  const fraction = Math.min(1, 3 * Math.PI * radius / (8 * span));
+  const w = Math.exp(-0.5 * (off * off / (sigma * sigma) + dist2 / (0.17 * 0.17))) *
+    (1 - 0.5 * shoulder) * (1 - smoothstep(0.32, 0.8, Math.abs(dz0))) *
+    smoothstep(radius, 2 * radius, offset) * inlet * fraction;
+  const current = fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz;
+  if (w * mrV <= 0.03 || w * w * mrV * mrV <= current) return;
+  tmp.vx = tmp.vy = tmp.vz = tmp.dispersion = tmp.mixingWidthMps = tmp.present = 0;
+  // A central P2 prolapse fades towards the commissures. Register the
+  // projected gate to the same distance from the local free edge.
+  const station = dz0 - Math.max(0, hp.zAnn - orig.z) * shoulder;
+  const core = Math.max(0, station / dir.z);
+  sampleRegurgitantJets(flow, tables, hp, phase, orig.x + dir.x * core, orig.y + dir.y * core, orig.z + station, tmp,
+    FLOW_MASK_MR_JET | FLOW_MASK_MR_PISA);
+  const speed = w * Math.hypot(tmp.vx, tmp.vy, tmp.vz);
+  if (speed * speed <= current) return;
+  fs.vx = tmp.vx * w;
+  fs.vy = tmp.vy * w;
+  fs.vz = tmp.vz * w;
+  fs.dispersion = Math.min(0.08, tmp.dispersion);
+  fs.mixingWidthMps = Math.hypot(w * (tmp.mixingWidthMps ?? 0), 0.18 * speed);
+  fs.present = 1;
 }
 
 /**
@@ -929,7 +979,7 @@ export function sampleColorFlowBox(
           const vSq = fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz;
           const vPerp = Math.sqrt(Math.max(0, vSq - vAxial * vAxial));
           out[o] = vAxial;
-          out[o + 1] = colorSpectralWidthMps(vAxial, fs.dispersion, vPerp, r, fs.mixingWidthMps);
+          out[o + 1] = colorGateWidthMps(vAxial, fs.dispersion, vPerp, r, fs.mixingWidthMps);
           out[o + 2] = 1;
           if (extra) {
             extra.disp[g] = fs.dispersion;

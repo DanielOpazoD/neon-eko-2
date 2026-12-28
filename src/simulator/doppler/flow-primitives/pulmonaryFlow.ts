@@ -130,7 +130,17 @@ function accumulateSegment(
   if (dNorm >= 1) return;
 
   const rNorm = rho / rEff;
-  const prof = pulmonaryVelocityProfile(rNorm, ACC.blunting) * axialFade;
+  // The muscular inlet has a broad moving shear layer. Let it flatten
+  // toward the pulmonary annulus. Both profiles have unit disk average.
+  const developing = segment === 'inlet' ? 1 : segment === 'outlet' ? 1 - smoothstep(0, 0.6, u) : 0;
+  const plug = pulmonaryVelocityProfile(rNorm, ACC.blunting);
+  const lateral = outlet ? (px - ux * t) / rLum : 0;
+  // Carry more momentum around the outside of the bend. The odd lateral
+  // term integrates to zero on each disk and fades before the annulus.
+  const skew = segment === 'inlet' ? 1 - 0.7 * lateral * (1 - smoothstep(0.55, 0.95, u)) : 1;
+  const prof = developing > 0
+    ? (plug + developing * ((9 / 8) * (1 - rNorm ** 16) - plug)) * axialFade * skew
+    : plug;
   if (prof <= 0) return;
 
   const areaCm2 = Math.PI * rEff * rEff;
@@ -152,7 +162,11 @@ function accumulateSegment(
     // Ejection is directed at the pulmonary valve across the broad
     // infundibulum. Retain the moving tract's bend, aligning fully at
     // the annulus. This rotation is independent of the insonation beam.
-    const turn = segment === 'inlet' ? 0.875 : 0.875 + 0.125 * smoothstep(0, L, t);
+    // Inner-bend streamlines on the septal side stay tangent to the
+    // muscular tract longer than the flow along the outer radius.
+    const inner = smoothstep(-0.12, 0.33, lateral);
+    const turn = (segment === 'inlet' ? 0.875 : 0.875 + 0.125 * smoothstep(0, L, t))
+      * (1 - developing * inner);
     ux += turn * (outlet.x - ux);
     uy += turn * (outlet.y - uy);
     uz += turn * (outlet.z - uz);
