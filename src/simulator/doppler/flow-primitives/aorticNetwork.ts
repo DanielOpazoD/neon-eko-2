@@ -1,6 +1,7 @@
 import type { Vec3 } from '@/core/vec3';
 import { smoothstep } from '@/core/vec3';
-import { AORTIC_BRANCH_SUBSEGS } from '@/simulator/anatomy/aorticArch';
+import { AORTIC_BRANCH_SUBSEGS, buildAorticArch, type AorticArchGeometry } from '@/simulator/anatomy/aorticArch';
+import { anchorsCached } from '@/simulator/anatomy/anchors';
 import {
   AORTIC_ARCH_SEGMENTS_END,
   AORTIC_EXTENSION_SEGMENTS,
@@ -8,6 +9,7 @@ import {
 } from '@/simulator/anatomy/aorticExtension';
 import { heartToTorso, torsoToHeart } from '@/simulator/anatomy/heartFrame';
 import { computeHeartPose, type HeartModel, type HeartPose } from '@/simulator/anatomy/heartModel';
+import { heartSwingX } from '@/simulator/anatomy/heartPose';
 import {
   vascularTubeDistance,
   type TubeDistance,
@@ -59,8 +61,7 @@ export function vascularEdgeVolume(e: Edge, u = 1): number {
 }
 type AorticContinuation = (pose: HeartPose) => AorticExtension;
 
-function edgesAt(heart: HeartModel, thorax: ThoraxModel, hp: HeartPose, continuation?: AorticContinuation): Edge[] {
-  const g = (continuation?.(hp) ?? hp.aorta).geometry;
+function edgesAt(heart: HeartModel, thorax: ThoraxModel, g: AorticArchGeometry, pressure: number): Edge[] {
   const edges: Edge[] = [];
   for (const path of [g.arch, ...g.branches])
     for (let i = 1; i < path.length; i++) edges.push([path[i - 1]!, path[i]!]);
@@ -70,7 +71,7 @@ function edgesAt(heart: HeartModel, thorax: ThoraxModel, hp: HeartPose, continua
     end,
     {
       p: torsoToHeart(heart.frame, { x: DESC_AORTA_X, y: diaphragmY(thorax, DESC_AORTA_X, z), z }),
-      radiusCm: DESC_AORTA_R * descAortaScale(thorax, hp.state.aorticPressure),
+      radiusCm: DESC_AORTA_R * descAortaScale(thorax, pressure),
     },
   ]);
   return edges;
@@ -106,9 +107,21 @@ export function buildAorticNetwork(
   const lo = Math.max(0, p - h),
     hi = Math.min(1 - 1e-8, p + h),
     dtS = (hi - lo) * tables.rrS;
-  const edges = edgesAt(heart, thorax, hp, continuation),
-    before = edgesAt(heart, thorax, computeHeartPose(heart, cycleStateAt(tables, lo)), continuation),
-    after = edgesAt(heart, thorax, computeHeartPose(heart, cycleStateAt(tables, hi)), continuation);
+  const poseEdges = (pose: HeartPose) =>
+    edgesAt(heart, thorax, (continuation?.(pose) ?? pose.aorta).geometry, pose.state.aorticPressure);
+  const adjacentEdges = (phase: number) => {
+    const state = cycleStateAt(tables, phase);
+    if (continuation || heart.atrialVolumeReference || heart.calibratingChambers)
+      return poseEdges(computeHeartPose(heart, state));
+    // The arch uses the fixed root profile, annular translation, swing and
+    // pressure. Its two derivative samples need no leaflet fit or tissue mesh.
+    const arch = buildAorticArch(heart, {
+      state, valves: hp.valves, zAnn: heart.physiology.mapseCm * state.longitudinal,
+      swingX: heartSwingX(heart, state.phase),
+    }, DESC_AORTA_R * descAortaScale(heart, state.aorticPressure), anchorsCached(heart));
+    return edgesAt(heart, thorax, arch, state.aorticPressure);
+  };
+  const edges = poseEdges(hp), before = adjacentEdges(lo), after = adjacentEdges(hi);
   const storageMlps = Float64Array.from(
     edges,
     (_, i) => (vascularEdgeVolume(after[i]!) - vascularEdgeVolume(before[i]!)) / dtS,

@@ -82,6 +82,7 @@ const PR_FLAGSHIP_TESTS = [
   'src/simulator/core/r131Wave36ColorDopplerPaConservation.test.ts',
   'src/simulator/anatomy/r127Wave32AnatomyWeakViews.test.ts',
   'src/simulator/doppler/spectral/r130Wave35SpectralClinicalRealism.test.ts',
+  'src/simulator/core/r138Wave43MmodeKinematicsSpectralPolish.test.ts',
   'src/simulator/core/r137Wave42ColorDopplerCoandaPackets.test.ts',
   'src/simulator/ai/r73AbDeepPolishReport.test.ts',
   'src/simulator/renderer/gpu/cpuGpuParity.test.ts',

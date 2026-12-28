@@ -31,6 +31,7 @@ import {
 import {
   DEFAULT_SPECTRAL,
   SPECTRAL_MODE_DEFAULTS,
+  spectralDefaultsFor,
   TR_CW_SETUP,
   spectralVelocitySetup,
   type SpectralModality,
@@ -480,6 +481,9 @@ export function spectralDefaultForView(
       // Keep mitral stenosis at high vertical resolution with a margin above E.
       return { scaleMps: 2.0, baselineShiftMps: 0.9, wallFilterMps: 0.09, gainDb: 0 };
     }
+    // Leave additional headroom for the late eccentric prolapse jet.
+    if (caseId === 'mvp-primary-mr')
+      return { scaleMps: 5, baselineShiftMps: -2.5, wallFilterMps: 0.2, gainDb: 0 };
     // Keep 5.5 m/s MR clear of the ECG and retain positive transmitral inflow.
     return { scaleMps: 4.5, baselineShiftMps: -2.2, wallFilterMps: 0.2, gainDb: 0 };
   }
@@ -744,7 +748,13 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.mode === 'exam'
             ? SPECTRAL_MODE_DEFAULTS[to]
             : spectralDefaultForView(to, resolvedViewId, s.caseId, a4cCwValve);
-        out.spectral = { ...s.spectral, ...(memory ?? freshDefault) };
+        // A fresh TDI sample spans 5 mm. Keep a manually resized myocardial
+        // gate independent of the narrower PW blood sample and vice versa.
+        out.spectral = {
+          ...s.spectral,
+          gateLengthCm: spectralDefaultsFor(to).gateLengthCm,
+          ...(memory ?? freshDefault),
+        };
       }
       // A preset can precede its first frame. After a manual move or reset only
       // a matching frame identifies the view, even if the IVC breath continues.

@@ -156,7 +156,7 @@ export function buildStripCtx(a: BuildStripCtxArgs): StripCtx {
             // Spectral synthesis can share the 256-bin table. Fast leaflet and annular
             // motion in M-mode needs the true sub-bin phase, even across an R wave.
             const heartPose = a.input.modality === 'm-mode' || a.input.modality === 'cmm'
-              ? computeHeartPose(bc.heart, cycleStateAt(bc.tables, beat.phase, bc.flow.flowPeaks))
+              ? computeHeartPose(bc.heart, cycleStateAt(bc.tables, beat.phase, bc.flow.flowPeaks), beat.beatIndex)
               : a.poseCache.at(bc, beat.phase);
             cachedScene = a.sceneAt(bc.heart, heartPose, bc.thorax, timeS);
           }

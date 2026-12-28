@@ -754,7 +754,7 @@ export class SimulatorCore {
   /** The scene of the frames now: the current beat's heart at `phase`. */
   private scene(phase: number): Scene {
     const state = cycleStateAt(this.tables, phase, this.flow.flowPeaks);
-    return this.sceneAt(this.heart, computeHeartPose(this.heart, state), this.thorax, this.timeS);
+    return this.sceneAt(this.heart, computeHeartPose(this.heart, state, this.clock.current.beatIndex), this.thorax, this.timeS);
   }
 
   private sceneAt(
@@ -1340,6 +1340,7 @@ export class SimulatorCore {
     return computeHeartPose(
       this.heart,
       cycleStateAt(this.tables, this.clock.current.phase, this.flow.flowPeaks),
+      this.clock.current.beatIndex,
     );
   }
 }

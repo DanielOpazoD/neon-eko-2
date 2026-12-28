@@ -47,6 +47,8 @@ export interface MmodeLine {
   amp: Float32Array;
   /** The pencil intersected a left leaflet, its hinge or the aortic root. */
   leftValve?: boolean;
+  /** Only a pencil through the root needs the fast cusp sampling clock. */
+  aortic?: boolean;
   /** First sample of the reverberant coda behind the pleural surface. */
   codaStart?: number;
   /** Axial blood flow velocity on the frame samples (m/s, + toward the probe, NaN without flow or behind a shadow); colour M-mode only. */
@@ -70,6 +72,7 @@ export interface MmodeInstant {
   apical?: boolean;
   /** Shortest period of any fast motion active at this acquisition time. */
   vibrationPeriodS?: number;
+  cuspPeriodS?: number;
   flutterCycles?: number;
   phase: number;
   rrS?: number;
@@ -102,7 +105,7 @@ export function mmodeMotionCm(
   const dz = Math.abs(b.zAnn - a.zAnn);
   let d = Math.max(
     Math.hypot(tb.cx - tb.R - (ta.cx - ta.R), tb.cy - ta.cy, b.tvZ - a.tvZ),
-    dz * ROOT_EXCURSION + Math.hypot(cb.r - ca.r, cb.t - ca.t),
+    dz * ROOT_EXCURSION + Math.hypot(cb.r - ca.r, cb.t - ca.t) + Math.abs(vb.aortic.bowCm - va.aortic.bowCm),
     dz + Math.abs(b.rMax - a.rMax) + Math.abs(b.septalShiftCm - a.septalShiftCm),
     ivcRadiusCm * Math.abs(b.ivcWallCollapse - a.ivcWallCollapse),
     2.0 * Math.abs(b.rvCollapse - a.rvCollapse),
@@ -301,6 +304,7 @@ export class MmodePulseCache {
     if (relPhase <= 1e-4) return { lo: a.line, hi: a.line, t: 0, span: 1 };
     if (dPhase - relPhase <= 1e-4) return { lo: b.line, hi: b.line, t: 0, span: 1 };
     if (instant.vibrationPeriodS && dPhase * rrS > 0.25 * instant.vibrationPeriodS) return null;
+    if ((a.line.aortic || b.line.aortic) && instant.cuspPeriodS && dPhase * rrS > 0.25 * instant.cuspPeriodS) return null;
     // Even on an exhausted tick two annular positions separated by more
     // than one axial pulse would form two peaks after envelope blending.
     const pulse = 2 * this.beatLimitCm;
@@ -352,6 +356,8 @@ export class MmodePulseCache {
         let path = 0, prev = start;
         for (let k = i; k < due.length; k++) {
           const next = due[k]!;
+          if (left.line.aortic && next.timeS - start.timeS >
+              0.25 * Math.min(start.cuspPeriodS ?? Infinity, next.cuspPeriodS ?? Infinity)) break;
           if (next.timeS <= prev.timeS || !sameInterval(start, next, overBudget ? 0.024 : MMODE_MAX_BRACKET_S)) break;
           if (!overBudget || left.line.leftValve) {
             // A flutter reversal can have equal endpoints despite a large excursion.

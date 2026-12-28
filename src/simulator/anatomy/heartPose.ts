@@ -19,6 +19,7 @@ import {
 } from './lvShape';
 import {
   AORTIC_ROOT_WALL_CM,
+  aorticBendCm,
   buildAorticValve,
   hocmAorticNotch,
   rootRadiusAt,
@@ -254,9 +255,13 @@ export function ivcCardiacPulse(phase: number, collapsePct: number): number {
   return compliance * (0.115 * xDip + 0.085 * yDip);
 }
 
-export function computeHeartPose(m: HeartModel, state: CycleState): HeartPose {
-  const pose = computeChamberPose(m, state);
+export function computeHeartPose(m: HeartModel, state: CycleState, beatIndex = 0): HeartPose {
+  const pose = computeChamberPose(m, state, beatIndex);
   return { ...pose, aorta: buildAorticExtension(m, pose) };
+}
+
+export function heartSwingX(m: HeartModel, phase: number): number {
+  return m.anatomy.pericardium.tamponade * HEART_SWING_CM * Math.sin(TWO_PI * phase);
 }
 
 /** Cavity radius (cm) of the volume over the length, every wall normal: V = π·ratio·R0²·L·∫g² over the bullet profile. */
@@ -346,7 +351,7 @@ export function ventricularShell(
   return { zAnn, lengthNow, rMax, prof, thickK, radialScale, longScale, septalShiftCm };
 }
 
-export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPose {
+export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex = 0): ChamberPose {
   if (m.atrialVolumeReference && m.registrationBeat && state.registration)
     state = cycleStateAt(m.registrationBeat, state.phase);
   if ((m.atrialVolumeReference || m.calibratingChambers) && state.registration)
@@ -470,7 +475,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
   const arBase = m.atrialVolumeReference
     ? 0
     : Math.min(1, Math.max(0, ((m.aorticClosureOpening ?? 0) - 0.15) / 0.2));
-  const arImpingement = arBase + arLeafletFlutter(arBase, open, state.phase, state.rrS);
+  const arImpingement = arBase + arLeafletFlutter(arBase, open, state.phase, state.rrS, beatIndex);
   const ringContraction = state.material?.ringContraction ?? state.contraction;
   const mr = m.referenceBeat?.regurgitation;
   const mitral = buildMitralValve(
@@ -761,6 +766,8 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     cusps,
     closureOpening + avOpenRaw * (1 - avNotch) * (m.aorticOpening - closureOpening),
     m.anatomy.aorticValve.cuspThicknessCm,
+    m.atrialVolumeReference ? 0 : aorticBendCm(state.ejectionProgress ?? 0, state.timeInBeatS,
+      avNotch, m.anatomy.aorticValve.cuspThicknessCm),
   );
   // pulmonary valve: three cusps hinged at the outflow–trunk junction on the trunk axis, opening with RV ejection
   const pvSegs = new Float64Array(36);
@@ -898,7 +905,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState): ChamberPos
     effusion: m.anatomy.pericardium.effusionCm,
     rvCollapse,
     raCollapse: tamp * raCollapseWindow(state, Boolean(m.atrialVolumeReference)),
-    swingX: tamp * HEART_SWING_CM * Math.sin(TWO_PI * state.phase),
+    swingX: heartSwingX(m, state.phase),
     septalShiftCm,
     valves,
   };

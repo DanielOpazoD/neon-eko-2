@@ -55,6 +55,8 @@ export interface ValveClickSignal {
   weight: number;
   /** Exact instantaneous Gaussian click weight at `timeInBeatS` (keeps measurement envelope un-broadened). */
   instantWeight: number;
+  /** Time-resolved CW receiver power, separate from audio and the trace detector. */
+  cwDisplayWeight: number;
   /** Velocity bandwidth of the leaflet portion intersecting a pulsed gate. */
   pwSpreadMps: number;
   /**
@@ -133,6 +135,7 @@ export function valveClickSignal(
   ];
   let weight = 0;
   let instantWeight = 0;
+  let cwDisplayWeight = 0;
   let dirAccum = 0;
   let pwSpread = 0;
   for (const v of valves) {
@@ -174,6 +177,11 @@ export function valveClickSignal(
         ? inTime
         : Math.max(clickTime(timeInBeatS, v.times[0], rr, 0, 0), clickTime(timeInBeatS, v.times[1], rr, 0, 0));
     if (instInTime >= 1e-3) instantWeight += near * instInTime * v.calcBoost;
+    // A full column peak is appropriate for detecting a strike. The
+    // displayed impulse decays continuously about the actual valve event.
+    // Allow for finite sweep resolution even when it falls between columns.
+    const sigma = Math.max(0.00135, Math.min(0.006, 0.62 * colDtS));
+    cwDisplayWeight += near * v.calcBoost * instInTime ** ((CLICK_SIGMA_S / sigma) ** 2);
     if (rayHeartDir) {
       const axisDotRay = v.a[0] * rayHeartDir.x + v.a[1] * rayHeartDir.y + v.a[2] * rayHeartDir.z;
       const openSign = (openW - closeW) / Math.max(1e-6, openW + closeW);
@@ -182,7 +190,7 @@ export function valveClickSignal(
     }
   }
   const direction = weight > 1e-6 ? Math.max(-1, Math.min(1, dirAccum / weight)) : 0;
-  return { weight, instantWeight, direction, pwSpreadMps: weight > 0 ? pwSpread / weight : 0 };
+  return { weight, instantWeight, cwDisplayWeight, direction, pwSpreadMps: weight > 0 ? pwSpread / weight : 0 };
 }
 
 /**

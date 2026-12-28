@@ -270,6 +270,7 @@ const SCALARS = [
   'CUSP_COUNT',
   'CUSP_T',
   'AVC_OPEN',
+  'AVC_BOW_CM',
   'AVC_EH',
   'AVC_CH',
   'AVC_HCOMM',
@@ -682,6 +683,7 @@ export function packScene(
   set('CUSP_COUNT', V.cuspCount);
   set('CUSP_T', V.aortic.thickness);
   set('AVC_OPEN', V.aortic.open);
+  set('AVC_BOW_CM', V.aortic.bowCm);
   set('AVC_EH', V.aortic.eH);
   set('AVC_CH', V.aortic.cH);
   set('AVC_HCOMM', V.aortic.hComm);

@@ -17,6 +17,7 @@
  */
 import type { AnatomyConfig } from '@/cases/schema';
 import { acousticCos, acousticSin } from '@/core/acousticTrig';
+import { smoothstep } from '@/core/vec3';
 import { calcificRelief } from './valveMineral';
 
 /** Aortic root levels along its axis from the annulus (cm): widest sinus, sinotubular waist, start of the tubular ascending aorta. */
@@ -213,10 +214,12 @@ export interface AorticValve {
   sag: number;
   /** Opening 0 (closed) … 1 (profiles along the sinus wall): the cycle's opening times the case's peak (aorticOpeningForEoa). */
   open: number;
+  /** Signed transverse displacement of the mobile cusp bellies (cm). */
+  bowCm: number;
   thickness: number;
 }
 
-export function buildAorticValve(count: number, open: number, thickness: number): AorticValve {
+export function buildAorticValve(count: number, open: number, thickness: number, bowCm = 0): AorticValve {
   return {
     count,
     eH: AV_EFFECTIVE_HEIGHT,
@@ -224,6 +227,7 @@ export function buildAorticValve(count: number, open: number, thickness: number)
     hComm: AV_COMMISSURE_HEIGHT,
     sag: AV_BELLY_SAG,
     open: Math.max(0, Math.min(1, open)),
+    bowCm,
     thickness,
   };
 }
@@ -248,13 +252,48 @@ export function hocmAorticNotch(
     return 0;
   }
   const samScale = Math.min(1, (samSeverity - 0.4) / 0.3);
-  const rise = Math.min(1, (ejectionProgress - 0.43) / 0.14);
-  const fall = 1 - Math.min(1, Math.max(0, (ejectionProgress - 0.65) / 0.21));
-  const env = rise * rise * (3 - 2 * rise) * fall * fall * (3 - 2 * fall);
-  // Fine cusp vibration rides only on the obstructed portion of ejection.
-  // Its envelope and first derivative vanish at both notch boundaries.
-  const flutter = 0.043 * Math.sin(2 * Math.PI * 11 * (ejectionProgress - 0.60));
-  return (0.52 + flutter) * samScale * env;
+  const rise = smoothstep(0.43, 0.614, ejectionProgress);
+  const fall = 1 - smoothstep(0.614, 0.86, ejectionProgress);
+  return 0.55 * samScale * rise * fall * smoothstep(0.1, 0.35, avOpen);
+}
+
+const CUSP_HZ = 31;
+const NOTCH_MULTIPLIER = 1.29;
+
+/** Shortest local period, including the maximum phase modulation rate. */
+export function aorticFlutterPeriodS(ejectionS: number, notch: boolean): number {
+  const maxHz = CUSP_HZ + 0.7 * 9 / (2 * Math.PI * ejectionS);
+  return 1 / (maxHz * (notch ? NOTCH_MULTIPLIER : 1));
+}
+
+/** In systole the cusps bend across the jet. An eccentric jet at the
+ * HOCM notch deflects the opposed bellies unequally. Use the beat clock
+ * once per pose, including for the packed WebGL scene. */
+export function aorticBendCm(u: number, seconds: number, notch: number, thickness: number): number {
+  if (!(u > 0 && u < 1)) return 0;
+  const mobile = (1 - aorticStiffness(thickness)) *
+    smoothstep(0, 0.15, u) * (1 - smoothstep(0.82, 1, u));
+  const phase = 2 * Math.PI * CUSP_HZ * seconds + 0.7 * Math.sin(9 * u);
+  // The two mobile knots sit at 1/3 and 2/3 of the span. Both
+  // receive 4f(1-f) = 8/9 of the deflection at the midpoint.
+  return (8 / 9) * mobile * (0.024 * Math.sin(phase) + notch * (0.16 + 0.069 * Math.sin(NOTCH_MULTIPLIER * phase)));
+}
+
+/** Radial component of the transverse offset at the two belly knots (cm). */
+export function aorticBellyOffsetCm(bow: number, phi: number): number {
+  // Project onto the jet axis. Integer half-turn reduction and a Q15
+  // parabolic cosine keep highp and JS on the same spatial basis without
+  // rounding the motion clock. A quarter turn spans round(8192 π/2)
+  // angular units. The correction 0.225 x² reduces the maximum error to
+  // < 0.0013 of the deflection (under 2 μm at the largest SAM notch).
+  const quarter = 12868;
+  const phase = Math.abs(Math.floor(phi * 8192) - AV_PHI0 * 8192) % (4 * quarter);
+  const angle = Math.min(phase, 4 * quarter - phase);
+  const x = Math.floor((Math.min(angle, 2 * quarter - angle) * 32768 + quarter / 2) / quarter);
+  const x2 = (x * x + 16384) >> 15;
+  const weight = (32768 - x2) * (32768 - ((7373 * x2 + 16384) >> 15));
+  // Reduce the Q30 product to the 23 stored fraction bits before scaling.
+  return bow * ((angle > quarter ? -1 : 1) * (weight >> 7) / 8388608);
 }
 
 /** Coaptation band on the line to a commissure at normalized radius rn = r / wall radius: [bottom, top] heights. */
@@ -472,6 +511,9 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
   const uO = Math.min(1, o / 0.35);
   const sOpen = stiff * uO * uO * (3 - 2 * uO);
   const rimOff = sOpen > 0 ? sOpen * aorticStenoticRimOffsetCm(phi, aq, av.count) : 0;
+  // Match the packed highp inputs and displacement. Neither endpoint
+  // moves, preserving the attachment and free-edge planimetry.
+  const bend = av.bowCm ? Math.fround(aorticBellyOffsetCm(Math.fround(av.bowCm), Math.fround(phi))) : 0;
   for (let i = 0; i < 4; i++) {
     const rn = RN[i]!;
     // closed: belly toward the ventricle at the cusp centre, rising to the edge of the coaptation surfaces toward the commissures
@@ -486,6 +528,7 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     const hangR = root.avR * (1 - (1 - AV_OPEN_EDGE_FRACTION) * f);
     const ro = aorticOpenCuspRadius(wallR, hangR, aq, av.count, stiff);
     let r = rc + (ro - rc) * o;
+    if (i === 1 || i === 2) r += bend;
     if (sOpen > 0 && i === 2) r = r + (Math.min(r, tipR + 0.005) - r) * (0.95 * sOpen);
     if (sOpen > 0 && i === 1) r = r + (Math.min(r, tipR + 0.14) - r) * (0.62 * sOpen);
     if (rimOff !== 0 && i >= 1) r = Math.max(0.05, r + rimOff * Math.min(1, f * 1.25));

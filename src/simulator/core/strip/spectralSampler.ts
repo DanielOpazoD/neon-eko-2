@@ -1,11 +1,14 @@
 import { SpectralPacketStream } from '@/simulator/doppler/spectral/packetStream';
-import { TDI_CELLS, tdiCellSigmaMps, tdiGateGradient } from '@/simulator/doppler/spectral/tdiGate';
+import {
+  TDI_CELLS, TDI_ELEVATION_SPAN, TDI_LATERAL_SPAN, tdiCellSigmaMps, tdiFibreVariance, tdiGateGradient,
+} from '@/simulator/doppler/spectral/tdiGate';
 import { smoothstep } from '@/core/vec3';
 import { ROOT_EXCURSION, type HeartPose } from '@/simulator/anatomy/heartModel';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
 import { SYSTOLIC_CLOSURE_S } from '@/simulator/cardiac-cycle/cycleState';
 import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
+import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
 import { PATH_STEP_CM, relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import {
   lvotNarrowing,
@@ -88,6 +91,24 @@ export function cwReceiveRangeCm(spec: PolarFrameSpec): number {
 
 /** Below this a half of the beat has no jet to align with: its measurements keep the whole-beat angle. */
 export const CW_PHASE_FLOW_MIN_MPS = 0.6;
+
+/** Intrinsic beat variation at a given respiratory depth. Expiration
+ * isolates the common drift from the inspiratory augmentation of PA/TR. */
+export function spectralBeatFactors(startS: number, respiration: StripCtx['input']['patient']['respiration']) {
+  const drift = 0.004 * Math.sin(2.7 * startS) + 0.002 * Math.sin(5.9 * startS);
+  const breath = respiration === 'free-breathing' ? respiratoryDepth(startS) : respiration === 'inspiration' ? 1 : 0;
+  return { left: 1 + drift, right: (1 + drift) * (1 + 0.03 * breath) };
+}
+
+/** Held acquisitions use the reference jet on every beat. Free breathing
+ * shares one R-wave clock across fresh columns and cached CW rays. */
+export function spectralAcquisitionFactors(
+  timeS: number, phase: number, rrS: number, respiration: StripCtx['input']['patient']['respiration'],
+) {
+  if (respiration !== 'free-breathing') return { left: 1, right: 1 };
+  const startS = Math.round((timeS - phase * rrS) * 1000) / 1000;
+  return spectralBeatFactors(startS, respiration);
+}
 
 export interface GateFlowCache {
   ejection?: GateInfo['pwEjection'];
@@ -219,8 +240,10 @@ export function sampleSpectralColumn(
     ? lvotNarrowing(obstruction.fMax, true,
       (phase * ctx.tables.rrS - ejectionStartS) / (ejectionEndS - ejectionStartS))
     : 0;
-  const trActive = isCw && ctx.flow.trVmaxMps && ctx.flow.enabled['tr-jet'] !== false &&
-    sampleTable(ctx.tables.trVelocityMps, phase) > 0.02 * ctx.flow.trVmaxMps;
+  const beat = spectralAcquisitionFactors(timeS, phase, ctx.tables.rrS, inp.patient.respiration);
+  const trFraction = isCw && ctx.flow.trVmaxMps && ctx.flow.enabled['tr-jet'] !== false
+    ? sampleTable(ctx.tables.trVelocityMps, phase) / ctx.flow.trVmaxMps : 0;
+  const trActive = trFraction > 0.02;
   const trCoreRadiusSq = ctx.flow.trEroCm2 ? ctx.flow.trEroCm2 / Math.PI : 0.16 ** 2;
   const classifyScene = sceneClassifier(scene);
   const lx = beam.lateral.x * ct - beam.forward.x * sn,
@@ -248,6 +271,7 @@ export function sampleSpectralColumn(
     );
   if (timing) timing.acousticAccessMs += performance.now() - tAcoustic;
   const samples: VelocitySample[] = [];
+  let pulmonaryPeak = 0;
   const aliasing = MODALITIES[inp.modality].aliasing;
 
   // Estimate axial blood acceleration (dv/dt) at the PW gate center for intra-packet chirp physics.
@@ -379,9 +403,7 @@ export function sampleSpectralColumn(
         // The less coherent fibres in a myocardial gate shorten at
         // different rates, with additional transverse motion and a small
         // spread in activation time. Average their variance over the gate.
-        tdi.shearEnergy += power * (
-          (0.052 * axial) ** 2 + (0.09 * vPerp) ** 2 + (0.002 * rates.acceleration) ** 2
-        );
+        tdi.shearEnergy += power * tdiFibreVariance(axial, vPerp, rates.acceleration, inp.spectral.gateLengthCm);
         samples.push({
           v: -axial,
           weight: power,
@@ -444,12 +466,31 @@ export function sampleSpectralColumn(
       return cls;
     }
     const projected = flowSample.vx * dhx + flowSample.vy * dhy + flowSample.vz * dhz;
-    const axial = isCw ? cwProjectedVelocity(
+    const axialSample = isCw ? cwProjectedVelocity(
       r, du, dv, projected,
       flowSample.vx * lhx + flowSample.vy * lhy + flowSample.vz * lhz,
       flowSample.vx * nhx + flowSample.vy * nhy + flowSample.vz * nhz,
     ) : projected;
-    const normSq = flowSample.vx * flowSample.vx + flowSample.vy * flowSample.vy + flowSample.vz * flowSample.vz;
+    const speedSq = flowSample.vx * flowSample.vx + flowSample.vy * flowSample.vy + flowSample.vz * flowSample.vz;
+    const st = tissueSample.structure;
+    const pulmonary = st === Structure.PulmonaryArtery || st === Structure.Rvot;
+    const tr = trActive && flowSample.vz < 0 && (st === Structure.RaCavity ||
+      (st === Structure.RvCavity && Math.abs(hz - trOrigin.z) < 1.2 &&
+        Math.hypot(hx - trOrigin.x - hp.swingX, hy - trOrigin.y) < 0.8));
+    let factor = pulmonary || tr ? beat.right : beat.left;
+    // At low transvalvular pressure the converging neck occupies less
+    // of the receive aperture. The slower shoulders are more apparent
+    // with oblique insonation. The central jet retains its peak velocity.
+    const obliquity = tr ? 1 - Math.min(1, axialSample ** 2 / Math.max(1e-8, speedSq)) : 0;
+    if (tr) factor *= 1 - (0.14 + 0.4 * obliquity) * (1 - smoothstep(0.40, 0.99, trFraction));
+    // During opening the outer mitral convergence field extends into
+    // the subaortic gate before the return vortex is established. Across
+    // the anterior leaflet only slow washout is present. Keep the filling
+    // core and any true AR jet, even in a gate straddling the two streams.
+    if (!isCw && diastole && st === Structure.Lvot && !diastole.mitral && !diastole.aorticRegurgitation)
+      factor /= Math.sqrt(1 + speedSq / 0.023 ** 2);
+    const axial = axialSample * factor;
+    const normSq = speedSq * factor * factor;
     if (origins && (isCw || isPrimaryGate)) {
       if (diastole && power > 1e-5) {
         const mv = diastole.mitral, ar = diastole.aorticRegurgitation;
@@ -468,7 +509,7 @@ export function sampleSpectralColumn(
       // reduced power per unit width in the split receive aperture.
       const footprintRatio = cwOverlapWidthSq(focusCm, focusCm) / cwOverlapWidthSq(r, focusCm);
       cwPowerFactor *= Math.sqrt(footprintRatio);
-      const st = tissueSample.structure;
+      if (tr) cwPowerFactor /= 1 + 4 * obliquity;
       // The remaining SAM throat area limits the volume backscattering
       // at high speed. Preserve the broad, slow upstream outflow.
       if (samLoss > 0 && axial > 0 && (st === Structure.Lvot || st === Structure.AorticRoot))
@@ -480,8 +521,10 @@ export function sampleSpectralColumn(
         const footprint = Math.PI * Math.sqrt(cwOverlapWidthSq(r, focusCm)) * sliceHalfWidthCm(r);
         const aligned = Math.abs(axial) / Math.max(1e-6, Math.sqrt(normSq));
         const share = ctx.flow.arEroCm2 / (ctx.flow.arEroCm2 + footprint);
-        occupancy *= 1 - smoothstep(0, 0.45, Math.abs(diastole.aorticRegurgitation)) *
+        const jetShare = 1 - smoothstep(0, 0.45, Math.abs(diastole.aorticRegurgitation)) *
           (1 - share * aligned * aligned);
+        occupancy *= jetShare;
+        cwPowerFactor *= Math.sqrt(jetShare);
       }
       let site: CwSite | undefined;
       if (st === Structure.AorticRoot || st === Structure.AscendingAorta) site = CwSite.Aorta;
@@ -548,9 +591,12 @@ export function sampleSpectralColumn(
       focusCm,
       gateLengthCm: gateLenOrNull,
       frequencyMHz: f0MHz,
-      accelMps2: aliasing && !isTdi && isPrimaryGate ? gateAccelMps2 : undefined,
+      accelMps2: aliasing && !isTdi && isPrimaryGate ? gateAccelMps2 * factor : undefined,
       unidirectional: aliasing && !isTdi && !gateReverses,
     });
+    if (pulmonary && !isCw && isPrimaryGate && flowSample.dispersion > 0.18) {
+      pulmonaryPeak = Math.max(pulmonaryPeak, Math.abs(axial));
+    }
     return cls;
   };
 
@@ -703,7 +749,7 @@ export function sampleSpectralColumn(
         clickPowers,
         options?.colDtS ?? 0,
       )
-    : { weight: 0, instantWeight: 0, direction: 0, pwSpreadMps: 0 };
+    : { weight: 0, instantWeight: 0, cwDisplayWeight: 0, direction: 0, pwSpreadMps: 0 };
   if (timing) timing.valveClicksMs += performance.now() - tClicks;
 
   if (aliasing) {
@@ -729,6 +775,14 @@ export function sampleSpectralColumn(
     );
     if (timing) timing.spectrumSynthMs += performance.now() - tSynth;
     const tPres = timing ? performance.now() : 0;
+    const packets = options?.packets ?? new SpectralPacketStream();
+    const acquisition = isTdi
+      ? {
+          measured: packets.measure(column, 'tdi', effectiveSpectral, f0MHz, timeS, ctx.caseDef.seed, 2),
+          tdiGateVolume: pulsedCellVolume(inp.gateDepthCm, focusCm, inp.spectral.gateLengthCm,
+            TDI_LATERAL_SPAN, TDI_ELEVATION_SPAN),
+        }
+      : packets.acquirePw(column, effectiveSpectral, f0MHz, timeS, ctx.caseDef.seed, pulmonaryPeak);
     // the display calibration of the mode stays apart from the power: presentSpectralColumn applies txPower once, to the
     // column the screen and the envelope both read, and to its click and diffuse backscatter
     presentSpectralColumn(
@@ -754,9 +808,7 @@ export function sampleSpectralColumn(
         mode: isTdi ? 'tdi' : 'pw',
         looks: 2,
         pwClickSpreadMps: clickSig.pwSpreadMps,
-        measured: (options?.packets ?? new SpectralPacketStream()).measure(
-          column, isTdi ? 'tdi' : 'pw', effectiveSpectral, f0MHz, timeS, ctx.caseDef.seed, 2,
-        ),
+        ...acquisition,
       },
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
@@ -788,7 +840,7 @@ export function sampleSpectralColumn(
       ctx.caseDef.seed,
       f0MHz,
       1 - DUPLEX_BMODE_SHARE,
-      clickSig.weight,
+      clickSig.cwDisplayWeight,
       display,
       timeS,
       true,

@@ -62,11 +62,11 @@ export const DEFAULT_SPECTRAL: SpectralSettings = {
 
 /** The spectral modes, each with its own velocity settings (decision 230). */
 export type SpectralModality = 'pw' | 'cw' | 'tdi';
-/** The settings a machine keeps per spectral mode: the velocity window, its filter and its gain. */
+/** The velocity window, filter and gain, with gate length on a recalled setup. */
 export type SpectralVelocitySetup = Pick<
   SpectralSettings,
   'scaleMps' | 'baselineShiftMps' | 'wallFilterMps' | 'gainDb'
->;
+> & { gateLengthCm?: number };
 
 /** Both apical routes, including automatic re-aiming, leave 4.8 m/s for TR. */
 export const TR_CW_SETUP: Readonly<SpectralVelocitySetup> = {
@@ -103,7 +103,11 @@ export const PW_HPRF_MAX_SCALE_MPS = 3.2;
 
 /** The complete spectral settings a mode opens with. */
 export function spectralDefaultsFor(m: SpectralModality): SpectralSettings {
-  return { ...DEFAULT_SPECTRAL, ...SPECTRAL_MODE_DEFAULTS[m] };
+  return {
+    ...DEFAULT_SPECTRAL,
+    ...SPECTRAL_MODE_DEFAULTS[m],
+    gateLengthCm: m === 'tdi' ? 0.5 : DEFAULT_SPECTRAL.gateLengthCm,
+  };
 }
 
 /**
@@ -154,6 +158,7 @@ export function spectralVelocitySetup(s: SpectralSettings): SpectralVelocitySetu
     baselineShiftMps: s.baselineShiftMps,
     wallFilterMps: s.wallFilterMps,
     gainDb: s.gainDb,
+    gateLengthCm: s.gateLengthCm,
   };
 }
 
@@ -597,11 +602,13 @@ function calibratedDisplayPower(raw: number): number {
 
 interface AcquiredSpectrum {
   mode: SpectralModality;
+  /** TDI quadrature volume relative to the same reference cell used by PW. */
+  tdiGateVolume?: number;
   /** Motion bandwidth of a leaflet intersecting the pulsed sample volume. */
   pwClickSpreadMps?: number;
   /** Full-drive periodogram, independent of receiver noise and of the envelope. */
   measured: Float32Array;
-  /** Full-drive CW image power before speckle, allowed to share the output buffer. */
+  /** Full-drive image power before speckle, allowed to share the output buffer. */
   density?: Float32Array;
   /** A single periodogram or an incoherent pair of overlapping estimates. */
   looks?: 1 | 2;
@@ -660,11 +667,11 @@ export function displaySpectrum(
       // the whole leaflet. Leave the physical audio/envelope impulse intact.
       const livePw = acquisition?.mode === 'pw';
       const ampScale = livePw ? Math.exp(-8 * opp) : 1 - (liveCw ? 0.58 : 0.86) * opp;
-      const spread = liveCw ? 0.19 : DISPLAY_CLICK_SPREAD;
+      const spread = liveCw ? 0.18 : DISPLAY_CLICK_SPREAD;
       // Keep each taper inside its own side of a shifted PW display.
       const limit = livePw
         ? Math.min(acquisition.pwClickSpreadMps ?? DISPLAY_CLICK_MAX_SPREAD_MPS, 0.23 * (v > 0 ? vMax : -vMin))
-        : liveCw ? 0.46 : DISPLAY_CLICK_MAX_SPREAD_MPS;
+        : liveCw ? 0.36 : DISPLAY_CLICK_MAX_SPREAD_MPS;
       const physSpreadMps = Math.min(spread * s.scaleMps, limit) * (1 - 0.055 * opp / spread);
       const normV = Math.abs(v) / Math.max(1e-4, physSpreadMps);
       // Super-Gaussian velocity taper keeps valve clicks crisp near the baseline and fading
@@ -672,7 +679,7 @@ export function displaySpectrum(
       const taper = Math.exp(-0.5 * Math.pow(normV, 2.65));
       clickLevel =
         click *
-        (acquisition ? 0.85 : DISPLAY_CLICK_LEVEL) *
+        (liveCw ? 0.64 : acquisition ? 0.85 : DISPLAY_CLICK_LEVEL) *
         ampScale *
         wfResp *
         taper *
@@ -833,6 +840,14 @@ export function presentSpectralColumn(
       out[b] = signalPower > 0 ? p / (1 + p / (knee * signalPower)) : 0;
     }
     fullMax /= 1 + fullMax / knee;
+  }
+  // The TDI display is calibrated to the average tissue density in the
+  // sample. The receiver hears the integrated return. Apply the same
+  // volume factor as PW once, before the fixed envelope noise floor.
+  if (acquisition?.tdiGateVolume !== undefined) {
+    const volume = acquisition.tdiGateVolume;
+    for (let b = 0; b < SPECTRAL_BINS; b++) out[b] = out[b]! * volume;
+    fullMax *= volume;
   }
   // Normalise softly against an attenuation-aware knee (ENVELOPE_KNEE) without clipping the modal peak at 0 dB,
   // and keep the display gain out of the envelope buffer (the painter applies it to the strip on the screen) so neither

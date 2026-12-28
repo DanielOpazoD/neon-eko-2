@@ -91,7 +91,7 @@ export interface AnnularMotionResult {
  * crest, has unit peak, zero slope at the crest and area 2/(2+p).
  * Solve p from the required displacement and duration. The two limbs can
  * have different lengths without changing the peak or total excursion. */
-function rvPulse(t: number, duration: number, crest: number, distance: number, peak: number) {
+function rvPulse(t: number, duration: number, crest: number, distance: number, peak: number, recoil = false) {
   if (t <= 0 || distance === 0) return { position: 0, rate: 0 };
   if (t >= duration) return { position: distance, rate: 0 };
   const p = Math.max(0.5, 2 * (duration * peak / distance - 1));
@@ -102,8 +102,15 @@ function rvPulse(t: number, duration: number, crest: number, distance: number, p
   // A short fused filling interval may require a higher peak to return
   // the whole stroke. Derive speed and displacement from the same pulse.
   const speed = distance * (p + 2) / (2 * duration);
-  const area = speed * limb * x * xp * (1 - p * x / (p + 2));
-  return { position: rising ? area : distance - area, rate: speed * xp * (1 + p * (1 - x)) };
+  // A broader recoil crest with the same peak and TAPSE. Subtract
+  // c·x^(p+1)·(1−x)³ from displacement and differentiate the same term.
+  // The recoil durations below imply p ≤ 2. Cap c at 0.66 so the
+  // foot remains monotone even if a longer limb is supplied later.
+  const u = 1 - x;
+  const shoulder = recoil ? Math.min(0.66, 0.11 * p * (p + 1)) * u * u : 0;
+  const area = speed * limb * x * xp * (1 - p * x / (p + 2) - shoulder * u);
+  const rate = speed * xp * (1 + p * u + shoulder * (3 - (4 + p) * u));
+  return { position: rising ? area : distance - area, rate };
 }
 
 /** The cases specify tricuspid S′ only. Approximate the two recoil
@@ -135,6 +142,10 @@ export function rvMaterialStroke(
   const e = recoil.early / ph.tapseCm, a = recoil.atrial / ph.tapseCm;
   const de = Math.min(split - tm.tricuspidOpenS, 2 * (1 - atrial) / e);
   const da = Math.min(tm.rrS - split, 2 * atrial / a);
+  // A brisk a′ upstroke keeps the annulus close to the volume-driven
+  // atrial kick. Move the crest within the pulse so the same analytic
+  // limbs still deliver the full return at the prescribed peak speed.
+  const atrialCrest = 0.22 * da;
   for (let i = 0; i < n; i++) {
     const t = (i + 0.5) * dt;
     if (t < tm.tricuspidOpenS) {
@@ -144,8 +155,8 @@ export function rvMaterialStroke(
     } else {
       const early = t < split;
       const m = early
-        ? rvPulse(t - tm.tricuspidOpenS, de, Math.min(tm.eAccelS, de / 3), 1 - atrial, e)
-        : rvPulse(t - split, da, 0.45 * da, atrial, a);
+        ? rvPulse(t - tm.tricuspidOpenS, de, Math.min(tm.eAccelS, de / 3), 1 - atrial, e, true)
+        : rvPulse(t - split, da, atrialCrest, atrial, a, true);
       rvLongitudinal[i] = (early ? 1 : atrial) - m.position;
       rvLongitudinalVelocity[i] = -m.rate;
     }

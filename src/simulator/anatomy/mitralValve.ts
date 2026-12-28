@@ -111,21 +111,20 @@ export const SAM_MAX_BLEND = 1.2;
 /**
  * Time course of the drag, in ejection times from aortic valve opening (`CycleState.ejectionProgress`). SAM begins with
  * the ejection, at low outflow velocity (Sherrid et al., J Am Coll Cardiol 2000;36:1344–1354), and the drag grows
- * smoothly over its first 0.45 (`SAM_DRAG_RISE`); it holds while the Doppler's dynamic obstruction (`lvotNarrowing`)
- * closes the tract from 0.25 to 0.85, and from `SAM_RELEASE_START` the leaflet returns over `SAM_RELEASE` ejection times:
+ * smoothly over its first 0.45 (`SAM_DRAG_RISE`). It begins unloading just before the Doppler's dynamic obstruction
+ * peaks at 0.85, and from `SAM_RELEASE_START` the leaflet returns over `SAM_RELEASE` ejection times:
  * as the outflow wanes it lets the leaflet go, and the valve is closed by aortic closure, when the beat tables close the
  * SAM's regurgitant orifice too (cycleModel, 'sam'). Released over 0.4 ejection times from 0.9, the anterior free edge
  * was still 29 mm from the posterior one at aortic closure and coapted 90 ms into isovolumic relaxation: the 2D and the
  * M-mode showed the valve open with no regurgitation in colour or CW, and the end-systolic LV diameter cut the leaflet.
- * The release interval stays fixed. Rounded acceleration and braking at its
- * ends spread the return over the interval, reducing peak tip velocity.
+ * Rounded acceleration and braking spread the return without delaying coaptation.
  * The drag followed the aortic opening, √(Q/Qmax), whose slope is infinite as the ejection starts: the tip moved 0.98 cm in
  * the first 1/256 of the cycle of ejection and 2.5 cm in 18 ms (1–3 m/s), a step in M-mode instead of the anterior slope
  * of SAM, and it fell back as steeply as the ejection ended.
  */
 export const SAM_DRAG_RISE = 0.45;
-export const SAM_RELEASE_START = 0.85;
-export const SAM_RELEASE = 0.15;
+export const SAM_RELEASE_START = 0.83;
+export const SAM_RELEASE = 1 - SAM_RELEASE_START;
 
 /**
  * Share of the SAM a fibre takes at fraction `q` ∈ (−1, 1) of the anterior fan: the chordae hold the commissures to the
@@ -175,13 +174,13 @@ export function samDrag(u: number, reference = false): number {
     const s = u / SAM_DRAG_RISE;
     return s * s * (3 - 2 * s);
   }
-  const r = (u - SAM_RELEASE_START) / SAM_RELEASE;
+  const r = reference ? (u - 0.85) / 0.15 : (u - SAM_RELEASE_START) / SAM_RELEASE;
   if (r <= 0) return 1;
   if (r >= 1) return 0;
   if (reference) return 1 - r * r * (3 - 2 * r);
   // Integral of a trapezoidal velocity profile. Zero slopes at both stops,
   // peak normalized speed 1 / (1 - ramp) instead of 1.5.
-  const ramp = 0.025;
+  const ramp = 0.12;
   const scale = 1 / (1 - ramp);
   if (r < ramp) return 1 - scale * r * r / (2 * ramp);
   if (r > 1 - ramp) return scale * (1 - r) * (1 - r) / (2 * ramp);
@@ -391,11 +390,13 @@ export function rheumaticOpeningCurve(open: number, dome: number, reference = fa
   return cap * ((1 - restricted) * clamped + restricted * (0.84 * early + 0.16 * full));
 }
 
-/** Whole oscillations per RR keep the terminal phase locked to the next beat. */
-export const arFlutterCycles = (rrS: number) => Math.max(1, Math.round(40 * rrS));
+/** Slight variation in jet loading, deterministic on replay. The integer
+ * carrier is also the key for reusing diastolic M-mode pulses. */
+export const arFlutterCycles = (rrS: number, beatIndex = 0) =>
+  Math.max(1, Math.round(37 * rrS) + Math.round(Math.sin(2.4 * beatIndex)));
 
 /**
- * High-frequency diastolic anterior mitral leaflet fluttering (~40 Hz, strictly beat-periodic)
+ * High-frequency diastolic anterior mitral leaflet fluttering (~37 Hz)
  * produced by a severe aortic regurgitant jet impinging on the open AML (`arImpingement > 0`,
  * `mvOpen > 0.15`). Bounded well below `LEAFLET_MAX_MPS = 0.6 m/s` and zero in systole,
  * non-AR cases, and Rodero CT.
@@ -405,18 +406,18 @@ export function arLeafletFlutter(
   mvOpen: number,
   phase: number,
   rrS: number,
+  beatIndex = 0,
 ): number {
   if (!(arImpingement > 0) || !(mvOpen > 0.15)) return 0;
   const t = Math.min(1, (mvOpen - 0.15) / 0.25);
   const openEnv = t * t * (3 - 2 * t);
-  const k = arFlutterCycles(rrS);
-  // Slow modulation of the jet load varies the flutter interval and amplitude.
-  // Integer sidebands keep the velocity as well as the position beat-periodic.
+  const k = arFlutterCycles(rrS, beatIndex);
+  // The jet-loaded free edge continues to vibrate during diastasis.
+  // Keep the carrier nearly sinusoidal and vary the sideband phase with it.
   const turn = 2 * Math.PI * phase;
-  const angle = k * turn + 0.36 * Math.sin(3 * turn) + 0.14 * Math.sin(7 * turn);
-  const wave = (0.90 + 0.10 * Math.sin(5 * turn)) *
-    (0.88 * Math.sin(angle) - 0.14 * Math.sin(2 * angle));
-  return 0.38 * arImpingement * openEnv * wave;
+  const angle = k * turn + 0.62 * Math.sin(3 * turn + k) + 0.16 * Math.sin(7 * turn);
+  const wave = (0.90 + 0.10 * Math.sin(5 * turn)) * Math.sin(angle);
+  return (0.44 - 0.14 * mvOpen) * arImpingement * openEnv * wave;
 }
 
 export function buildMitralValve(
@@ -561,7 +562,8 @@ export function buildMitralValve(
     // Fused tips stop first. The remaining compliant belly bows under
     // early inflow pressure and recoils as the E wave decelerates. Keep
     // the orifice and the calibrated hinge tangent fixed.
-    anteriorProfile[2] = anteriorProfile[2]! - 0.095 * dome * open * open;
+    const recoil = smoothstep(0.77, 0.95, open);
+    anteriorProfile[2] = anteriorProfile[2]! - dome * (0.035 * open * open + 0.06 * recoil);
   }
   const postAngles =
     dome > 0
