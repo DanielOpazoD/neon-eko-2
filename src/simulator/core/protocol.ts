@@ -105,6 +105,8 @@ export interface SimInput {
   } | null;
   /** True when the UI actively displays LV segment overlays/maps (otherwise GPU only reads segments on analysis frames). */
   needSegments?: boolean;
+  /** Request the selected beat's anatomy for frozen 3D review. Disabled in blind exams. */
+  needFrozenHeart?: boolean;
   /** True when the main thread needs the per-sample polar structure map (cut map, review mode, measurement tools, frozen). */
   needStructure?: boolean;
   /**
@@ -238,6 +240,8 @@ export interface GateInfo {
 }
 
 export interface SimOutput {
+  /** Exact deformation inputs of the selected cine frame, including irregular beats and IVC collapse. */
+  frozenHeartState?: import('../cardiac-cycle/cycleState').CycleState;
   /** Frozen colour image, in pixels of its displayed sector. */
   mitralNeck?: import('../measurements/mitralVenaContracta').MitralNeck | null;
   aorticNeck?: import('../measurements/mitralVenaContracta').MitralNeck | null;

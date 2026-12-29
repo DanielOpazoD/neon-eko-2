@@ -2,6 +2,8 @@ import { LVOT_GATE_LENGTH_CM } from '@/simulator/doppler/lvotSection';
 
 import { loadCaseById } from '@/cases';
 import { displayedUltrasound } from '@/app/measurementEvidence';
+import { frameOfSession } from '@/app/store/helpers';
+import { patientKey, probeKey } from '@/simulator/core/acquisitionKeys';
 import { sameAcquisitionPose, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { OBLIQUE_A2C } from '@/simulator/measurements/simpsonPlane';
 import { compareLvotCuts, type LvotCut } from '@/simulator/measurements/lvotSweep';
@@ -481,10 +483,13 @@ export async function runAutoLvotGate(
   ejectionCine = false,
   upstream = false,
   selected?: Extract<AutoLvotGateResult, { ok: true }>,
+  current = () => true,
+  signal?: AbortSignal,
 ): Promise<AutoLvotGateResult> {
+  const start = useSimStore.getState();
   const res = selected
     ? { kind: 'autoLvotGate' as const, result: selected }
-    : await frameBus.request({ kind: 'autoLvotGate', ejectionCine, upstream });
+    : await frameBus.request({ kind: 'autoLvotGate', ejectionCine, upstream }, signal);
   if (!res || res.kind !== 'autoLvotGate') {
     return {
       ok: false,
@@ -494,11 +499,12 @@ export async function runAutoLvotGate(
   }
   if (res.result.ok) {
     const st = useSimStore.getState();
-    st.setCursor(res.result.thetaRad, res.result.rCm);
-    if (st.modality !== 'pw') st.setModality('pw');
-    else if (st.frozen) st.toggleFreeze();
-    if (ejectionCine)
-      useSimStore.getState().setSpectral({ gateLengthCm: LVOT_GATE_LENGTH_CM, hprf: false });
+    if (!current() || signal?.aborted || !sameTargetFrame(start, !!signal))
+      return { ok: false, reason: 'no-frame', message: 'La adquisición cambió durante el posicionamiento del cursor.' };
+    st.setModality('pw', {
+      cursorThetaRad: res.result.thetaRad, gateDepthCm: res.result.rCm,
+      spectral: ejectionCine ? { gateLengthCm: LVOT_GATE_LENGTH_CM, hprf: false } : undefined,
+    });
     // Shift the PW velocity window downward (`baselineShiftMps = -0.25`, raising the zero line)
     // so negative apical LVOT ejection (~1.0–1.2 m/s away from probe) clears Nyquist without aliasing.
     // Mirror the shift direction when the spectrum is inverted so headroom stays on the ejection side.
@@ -517,6 +523,23 @@ export async function runAutoLvotGate(
   return res.result;
 }
 
+/** A polar coordinate computed on another plane or before a sector change is no longer usable. */
+function sameTargetFrame(start: ReturnType<typeof useSimStore.getState>, guided: boolean): boolean {
+  const s = useSimStore.getState();
+  if (guided) {
+    const a = useHudStore.getState().hud?.acquisition;
+    if (!a || !frameOfSession(a, start) || a.modality !== start.modality ||
+        probeKey(a.probe) !== probeKey(start.probe) || patientKey(a.patient) !== patientKey(start.patient) ||
+        a.settings.depthCm !== start.settings.depthCm || a.settings.sectorDeg !== start.settings.sectorDeg)
+      return false;
+  }
+  return s.mode !== 'exam' && s.mode === start.mode && s.sessionEpoch === start.sessionEpoch &&
+    s.caseId === start.caseId && s.anatomy === start.anatomy && patientKey(s.patient) === patientKey(start.patient) &&
+    s.modality === start.modality && s.frozen === start.frozen && s.cineOffset === start.cineOffset &&
+    !s.presetAnim && probeKey(s.probe) === probeKey(start.probe) &&
+    s.settings.sectorDeg === start.settings.sectorDeg && s.settings.depthCm === start.settings.depthCm;
+}
+
 /**
  * Wait for any active probe preset glide animation to finish and for the HUD's acquired frame to
  * reflect the settled probe pose (bounded timeout), preventing mid-glide stale-frame targeting.
@@ -528,13 +551,13 @@ async function awaitPresetAnimAndProbeSync(initial: {
   sessionEpoch: number;
   mode: string;
   frozen: boolean;
-}): Promise<boolean> {
+}, signal?: AbortSignal): Promise<boolean> {
   const initialAnim = useSimStore.getState().presetAnim;
   if (initialAnim === null) return true;
   const aborted = () => {
     const s = useSimStore.getState();
     return (
-      s.caseId !== initial.caseId ||
+      signal?.aborted || s.caseId !== initial.caseId ||
       s.sessionEpoch !== initial.sessionEpoch ||
       s.mode !== initial.mode ||
       (!initial.frozen && s.frozen)
@@ -563,6 +586,7 @@ async function awaitPresetAnimAndProbeSync(initial: {
       finished = true;
       unsubSim();
       unsubHud();
+      signal?.removeEventListener('abort', check);
       clearTimeout(deadline);
       resolve(ok);
     };
@@ -572,7 +596,8 @@ async function awaitPresetAnimAndProbeSync(initial: {
     };
     const unsubSim = useSimStore.subscribe(check);
     const unsubHud = useHudStore.subscribe(check);
-    const deadline = setTimeout(() => done(!aborted()), timeoutMs);
+    const deadline = setTimeout(() => done(!aborted() && settled()), timeoutMs);
+    signal?.addEventListener('abort', check, { once: true });
     check();
   });
 }
@@ -586,6 +611,8 @@ export async function runAutoDopplerTarget(
   target: DopplerTargetId,
   ejectionCine = false,
   forAr = false,
+  current = () => true,
+  signal?: AbortSignal,
 ): Promise<AutoDopplerTargetResult> {
   const s0 = useSimStore.getState();
   const snap = {
@@ -597,14 +624,14 @@ export async function runAutoDopplerTarget(
   const contextValid = () => {
     const cur = useSimStore.getState();
     return (
-      cur.caseId === snap.caseId &&
+      current() && !signal?.aborted && cur.caseId === snap.caseId &&
       cur.sessionEpoch === snap.sessionEpoch &&
       cur.mode === snap.mode &&
       (snap.frozen || !cur.frozen)
     );
   };
   if (s0.presetAnim !== null) {
-    const ready = await awaitPresetAnimAndProbeSync(snap);
+    const ready = await awaitPresetAnimAndProbeSync(snap, signal);
     if (!ready || !contextValid()) {
       return {
         ok: false,
@@ -614,8 +641,9 @@ export async function runAutoDopplerTarget(
       };
     }
   }
-  const res = await frameBus.request({ kind: 'autoDopplerTarget', target, ejectionCine, forAr });
-  if (!contextValid()) {
+  const start = useSimStore.getState();
+  const res = await frameBus.request({ kind: 'autoDopplerTarget', target, ejectionCine, forAr }, signal);
+  if (!contextValid() || !sameTargetFrame(start, !!signal)) {
     return {
       ok: false,
       target,
@@ -634,9 +662,7 @@ export async function runAutoDopplerTarget(
   if (res.result.ok) {
     const r = res.result;
     const st = useSimStore.getState();
-    st.setCursor(r.thetaRad, r.rCm);
-    if (st.modality !== r.modality) st.setModality(r.modality);
-    else if (st.frozen) st.toggleFreeze();
+    st.setModality(r.modality, { cursorThetaRad: r.thetaRad, gateDepthCm: r.rCm });
     if (r.recommendedBaselineShiftMps !== undefined && isSpectralModality(r.modality)) {
       const after = useSimStore.getState();
       const maxShift = Math.round(after.spectral.scaleMps * 80) / 100;
@@ -892,6 +918,11 @@ export async function runAutoStripMeasure(
 
   await freezeAndAwaitStripSync(st);
 
+  const capture = useHudStore.getState().hud;
+  if (!capture?.frozen || !useSimStore.getState().frozen || capture.acquisition?.modality !== acquiredMod ||
+      capture.acquisition.caseId !== st.caseId || capture.acquisition.sessionEpoch !== st.sessionEpoch ||
+      capture.acquisition.stripAcquisitionId !== capture.strip.acquisitionId || (opts?.current && !opts.current()))
+    return { ok: false, target, reason: 'incomplete-beat', message: 'La adquisición cambió al congelar la tira.' };
   const res = await frameBus.request({ kind: 'autoMeasureStrip', target, checkScale:true });
   if (!res || res.kind !== 'autoMeasureStrip') {
     return {
@@ -916,12 +947,16 @@ export async function runAutoStripMeasure(
     }
     return res.result;
   }
-  if (useSimStore.getState().sessionEpoch !== st.sessionEpoch || (opts?.current && !opts.current()) ||
-      ((target === 'mitral-mean-gradient' || target === 'mitral-pht' || target === 'tr-vmax' || target === 'lvot-peak-velocity' || target === 'ar-pht') && initialHud?.acquisition && useHudStore.getState().hud?.acquisition?.stripAcquisitionId !== initialHud.acquisition.stripAcquisitionId)) {
+  const hud = useHudStore.getState().hud;
+  const live = useSimStore.getState();
+  if (live.sessionEpoch !== st.sessionEpoch || live.caseId !== st.caseId || live.mode !== st.mode ||
+      !live.frozen || !hud?.frozen || hud.frameId !== capture.frameId ||
+      hud.strip.acquisitionId !== capture.strip.acquisitionId || hud.strip.headTimeS !== capture.strip.headTimeS ||
+      (opts?.current && !opts.current()) ||
+      (initialHud?.acquisition && hud.acquisition?.stripAcquisitionId !== initialHud.acquisition.stripAcquisitionId)) {
     return {ok:false, target, reason:'incomplete-beat', message:'La adquisición cambió durante la medición.'};
   }
 
-  const hud = useHudStore.getState().hud;
   const expectedKind = target === 'tapse' ? 'm-mode' : 'spectral';
   if (!hud || hud.strip.kind !== expectedKind) {
     return {

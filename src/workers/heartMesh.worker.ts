@@ -1,7 +1,9 @@
 import type { AnatomyChoice } from '@/simulator/core/protocol';
+import { breathingHeart, thoraxAtTime } from '@/simulator/core/coreSceneBuilder';
+import type { CycleState } from '@/simulator/cardiac-cycle/cycleState';
 import type { CaseDefinition } from '@/cases/schema';
 import { buildHeartFrame, computeHeartPose, type HeartModel } from '@/simulator/anatomy/heartModel';
-import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { buildHeartMeshes, type MeshGroup } from '@/simulator/anatomy/heartMesh';
 import {
@@ -39,9 +41,20 @@ export interface UpdatePatientRequest {
   caseDef: CaseDefinition;
   patient: PatientState;
 }
-export type HeartMeshWorkerRequest = MeshRequest | UpdatePatientRequest;
+/** One selected cine frame, independent of the evenly spaced live cache. */
+export interface FrozenMeshRequest {
+  kind: 'frozen';
+  caseId: string;
+  frameId: number;
+  patient: PatientState;
+  timeS: number;
+  beatIndex: number;
+  state: CycleState;
+}
+export type HeartMeshWorkerRequest = MeshRequest | UpdatePatientRequest | FrozenMeshRequest;
 /** The worker could not build the surfaces: the navigator keeps its ghost and says why. */
 export interface MeshError {
+  frozenFrameId?: number;
   caseId: string;
   error: string;
 }
@@ -107,6 +120,8 @@ export interface WindowMark {
 }
 
 export interface MeshReply {
+  /** Set only on a one-off frozen mesh. Never round it into a live phase slot. */
+  frozenFrameId?: number;
   caseId: string;
   /** Index into the requested phases, and how many were asked for. */
   index: number;
@@ -120,9 +135,10 @@ interface CachedCase {
   caseId: string;
   anatomy: AnatomyChoice | undefined;
   heart: HeartModel;
-  tables: BeatTables;
+  caseDef: CaseDefinition;
+  stepCm: number;
   ribClearanceCm: number;
-  modelsByPatient: Map<string, NavigatorModel>;
+  modelsByPatient: Map<string, { model: NavigatorModel; heart: HeartModel }>;
 }
 
 function patientCacheKey(p: PatientState): string {
@@ -161,7 +177,7 @@ function buildRepositionedModel(
   cached: CachedCase,
   caseDef: CaseDefinition,
   patient: PatientState,
-): NavigatorModel {
+) {
   const key = patientCacheKey(patient);
   const existing = cached.modelsByPatient.get(key);
   if (existing) return existing;
@@ -184,8 +200,9 @@ function buildRepositionedModel(
     laDilationColumnShiftCm: thorax.laDilationColumnShiftCm,
   };
   const model = buildNavigatorModel(cached.caseId, heart, thorax, cached.ribClearanceCm);
-  cached.modelsByPatient.set(key, model);
-  return model;
+  const entry = { model, heart };
+  cached.modelsByPatient.set(key, entry);
+  return entry;
 }
 
 /**
@@ -225,11 +242,11 @@ export function createHeartMeshWorkerHandler(
       ).heartOffset,
     );
     const initialModel = buildNavigatorModel(caseId, heart, thorax, ribClearanceCm);
-    const modelsByPatient = new Map<string, NavigatorModel>([[patientCacheKey(patient), initialModel]]);
-    cached = { caseId, anatomy, heart, tables, ribClearanceCm, modelsByPatient };
+    const modelsByPatient = new Map([[patientCacheKey(patient), { model: initialModel, heart }]]);
+    cached = { caseId, anatomy, heart, caseDef, stepCm, ribClearanceCm, modelsByPatient };
     const latest = pendingPatient;
     pendingPatient = null;
-    const model = latest ? buildRepositionedModel(cached, caseDef, latest) : initialModel;
+    const model = latest ? buildRepositionedModel(cached, caseDef, latest).model : initialModel;
     post(model);
     for (let i = 0; i < phases.length; i++) {
       if (i > 0) await new Promise<void>((r) => setTimeout(r, 0));
@@ -252,20 +269,43 @@ export function createHeartMeshWorkerHandler(
         groups,
         ms: performance.now() - t0,
       };
-      const transfer: Transferable[] = [];
-      for (const g of groups) {
-        transfer.push(g.positions.buffer, g.normals.buffer, g.indices.buffer);
-        if (g.ao) transfer.push(g.ao.buffer);
-        if (g.groove) transfer.push(g.groove.buffer);
-        if (g.segments) transfer.push(g.segments.buffer);
-      }
-      post(reply, transfer);
+      sendMesh(reply);
     }
+  }
+
+  function sendMesh(reply: MeshReply): void {
+    const transfer: Transferable[] = [];
+    for (const g of reply.groups) {
+      transfer.push(g.positions.buffer, g.normals.buffer, g.indices.buffer);
+      if (g.ao) transfer.push(g.ao.buffer);
+      if (g.groove) transfer.push(g.groove.buffer);
+      if (g.segments) transfer.push(g.segments.buffer);
+    }
+    post(reply, transfer);
+  }
+
+  function buildFrozen(req: FrozenMeshRequest): void {
+    if (!cached || cached.caseId !== req.caseId) throw new Error('No matching navigator model');
+    const t0 = performance.now();
+    const patient = req.patient.respiration === 'free-breathing'
+      ? { ...req.patient, respiration: 'expiration' as const }
+      : req.patient;
+    const { model, heart } = buildRepositionedModel(cached, cached.caseDef, patient);
+    const pose = computeHeartPose(heart, req.state, req.beatIndex);
+    const thorax = thoraxAtTime(model.thorax, req.patient.respiration, req.timeS);
+    const frame = thorax === model.thorax
+      ? { heart, heartPose: pose }
+      : breathingHeart(heart, pose, model.thorax, thorax);
+    const groups = buildHeartMeshes(frame.heart, frame.heartPose, { stepCm: cached.stepCm, thorax });
+    sendMesh({
+      caseId: req.caseId, frozenFrameId: req.frameId, phase: req.state.phase,
+      index: 0, total: 1, groups, ms: performance.now() - t0,
+    });
   }
 
   function updatePatient({ caseDef, patient, anatomy }: UpdatePatientRequest): void {
     if (cached && cached.caseId === caseDef.id && cached.anatomy === anatomy) {
-      post(buildRepositionedModel(cached, caseDef, patient));
+      post(buildRepositionedModel(cached, caseDef, patient).model);
       return;
     }
     if (caseDef.id === activeCaseId && anatomy === activeAnatomy) {
@@ -274,16 +314,18 @@ export function createHeartMeshWorkerHandler(
   }
 
   return async (req: HeartMeshWorkerRequest): Promise<void> => {
-    const caseId = req.caseDef.id;
     try {
-      if (req.kind === 'updatePatient') {
+      if (req.kind === 'frozen') {
+        buildFrozen(req);
+      } else if (req.kind === 'updatePatient') {
         updatePatient(req);
       } else {
         await buildAllPhases(req);
       }
     } catch (e) {
       const reply: MeshError = {
-        caseId,
+        caseId: req.kind === 'frozen' ? req.caseId : req.caseDef.id,
+        frozenFrameId: req.kind === 'frozen' ? req.frameId : undefined,
         error: e instanceof Error ? (e.stack ?? e.message) : String(e),
       };
       post(reply);

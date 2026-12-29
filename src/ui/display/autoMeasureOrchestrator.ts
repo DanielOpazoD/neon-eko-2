@@ -4,7 +4,7 @@ import type { AutoPlaxSuccess } from '@/simulator/measurements/autoPlax';
 import { specFor } from '@/app/measurementCapture';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AutoLvotGateSuccess } from '@/simulator/measurements/autoLvotGate';
-import { LVOT_PW_LABELS, lvotSurveySequence, pwShowsSubvalvularRise, type LvotView, type LvotSurvey, type LvotSurveyAim, type LvotPwSample } from '@/simulator/measurements/lvotSurvey';
+import { LVOT_PW_LABELS, lvotSurveySequence, pwShowsSubvalvularRise, type LvotView, type LvotSurvey, type LvotPwSample } from '@/simulator/measurements/lvotSurvey';
 import { type FrameAcquisition, type PhaseMarks, type SimOutput } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { loadCaseById } from '@/cases';
@@ -19,10 +19,11 @@ import { acquireGuidedPlaxSweep, recoverGuidedPlaxRoot } from './guidedPlaxSweep
 import { placeAppProbe } from './appProbe';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { A5C_2D_FRAMING_TILT_DEG, a4cCwValveCursor } from '@/app/store/acquisitionSlice';
-import { useHudStore, useSimStore } from '@/app/store';
-import { clampProbe, clampSettings } from '@/app/store/helpers';
+import { useHudStore, useSimStore, type SimStore } from '@/app/store';
+import type { GuidedPlacement } from '@/app/store/types';
+import { cancelPendingPresets, clampProbe, clampSettings, currentPresetToken, frameOfSession } from '@/app/store/helpers';
 import { sameAcquisitionPose, sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
-import { patientKey, stripAcquisitionKey } from '@/simulator/core/acquisitionKeys';
+import { patientKey, probeKey, stripAcquisitionKey } from '@/simulator/core/acquisitionKeys';
 import type { AutoChamberFailureReason } from '@/simulator/measurements/autoVolume';
 import type { AutoStripMeasureTarget } from '@/simulator/core/strip/autoMeasureStrip';
 import type { DopplerTargetId } from '@/simulator/measurements/autoDopplerTarget';
@@ -480,13 +481,47 @@ export function matchesAcquisition(
 /** Reuse only a full strip acquired at the current controls, never the last HUD of a previous study or cursor. */
 function readyLiveStrip(spec: AutoMeasureSpec, hud: SimOutput | null, state: ReturnType<typeof useSimStore.getState>): boolean {
   return !state.frozen && !state.presetAnim && state.modality === spec.targetModality &&
-    acquiredForStudy(hud, state) && !hud.frozen && !!hud.gate && !!hud.strip.hasCompleteBeat &&
+    settledStrip(hud, state) && !hud.frozen && !!hud.gate && !!hud.strip.hasCompleteBeat &&
     hud.strip.kind === STRIP_PIPELINES[spec.id]?.expectedKind &&
-    hud.strip.acquisitionId === hud.acquisition.stripAcquisitionId &&
-    matchesAcquisition(spec, hud, true) &&
-    sameCineProbePosition(hud.acquisition.probe, state.probe, true) &&
-    patientKey(hud.acquisition.patient) === patientKey(state.patient) &&
-    stripAcquisitionKey(hud.acquisition) === stripAcquisitionKey(state);
+    matchesAcquisition(spec, hud, true);
+}
+
+/** Keep the measured ray and its actual velocity window together across a window survey. */
+function savedRay(a: FrameAcquisition | SimStore, targetViewId: string | null): GuidedPlacement {
+  const { frequencyMHz, depthCm, sectorDeg } = a.settings;
+  return {
+    probe: a.probe, targetViewId, cursorThetaRad: a.cursorThetaRad, gateDepthCm: a.gateDepthCm,
+    settings: { frequencyMHz, depthCm, sectorDeg }, spectral: { ...a.spectral },
+  };
+}
+
+function onRay(a: FrameAcquisition | SimStore, ray: { thetaRad: number; rCm: number }): boolean {
+  return Math.abs(a.cursorThetaRad - ray.thetaRad) < 1e-4 && Math.abs(a.gateDepthCm - ray.rCm) < 0.02;
+}
+
+/** The worker may still be delivering the previous window, even in the same modality. */
+function settledStrip(h: SimOutput | null, requested: SimStore): h is AcquiredHud {
+  if (!acquiredForStudy(h, requested)) return false;
+  const a = h.acquisition;
+  return frameOfSession(a, requested) && a.modality === requested.modality &&
+    a.stripAcquisitionId != null && h.strip.acquisitionId === a.stripAcquisitionId &&
+    patientKey(a.patient) === patientKey(requested.patient) &&
+    probeKey(a.probe) === probeKey(requested.probe) &&
+    a.settings.depthCm === requested.settings.depthCm && a.settings.sectorDeg === requested.settings.sectorDeg &&
+    a.gateDepthCm === requested.gateDepthCm && stripAcquisitionKey(a) === stripAcquisitionKey(requested);
+}
+
+/** Re-check on freeze and again on the worker reply, before the runner commits the measurement. */
+function stripGuard(current: () => boolean, spec?: AutoMeasureSpec): () => boolean {
+  const requested = useSimStore.getState();
+  const id = useHudStore.getState().hud?.acquisition?.stripAcquisitionId;
+  return () => {
+    const h = useHudStore.getState().hud;
+    const s = useSimStore.getState();
+    return current() && !s.presetAnim && settledStrip(h, requested) && settledStrip(h, s) &&
+      h.acquisition.stripAcquisitionId === id &&
+      (spec?.targetModality !== 'tdi' || matchesAcquisition(spec, h, true));
+  };
 }
 
 export interface OrchestratorProgress {
@@ -524,11 +559,11 @@ const DEFAULT_DEPS: OrchestratorDeps = {
   runAutoStripMeasure,
 };
 
-let activeToken = 0;
+let active = new AbortController();
 let activeProgress: OrchestratorProgress | null = null;
 const progressListeners = new Set<() => void>();
-const cancelWaiters = new Set<() => void>();
 let unsubGuard: (() => void) | null = null;
+let cancelPreset: (() => void) | null = null;
 
 function emitProgress(next: OrchestratorProgress | null): void {
   if (
@@ -573,23 +608,24 @@ export function useAutoMeasureProgress(): OrchestratorProgress | null {
 
 /** Cancel any in-flight 1-click guided auto-measurement immediately. */
 export function cancelGuidedAutoMeasure(): void {
-  activeToken++;
+  active.abort();
+  active = new AbortController();
   unsubGuard?.();
   unsubGuard = null;
+  cancelPreset?.();
+  cancelPreset = null;
   emitProgress(null);
-  for (const fn of [...cancelWaiters]) fn();
-  cancelWaiters.clear();
 }
 
-function isCancelled(token: number): boolean {
-  return token !== activeToken;
+function isCancelled(token: AbortSignal): boolean {
+  return token.aborted;
 }
 
 /**
  * Whether a pipeline still owns the probe: not cancelled, and in the session and mode it began in, as the measurement's
  * own `current`. A frameBus reply arriving after a new case or session must not place the probe or mark its views.
  */
-function ownsSession(token: number): () => boolean {
+function ownsSession(token: AbortSignal): () => boolean {
   const { sessionEpoch, mode, examFinished, anatomy } = useSimStore.getState();
   return () => {
     const s = useSimStore.getState();
@@ -633,7 +669,7 @@ const PROGRESS_CEILING = 3;
 function waitUntil(
   predicate: () => boolean,
   timeoutMs: number,
-  token: number,
+  token: AbortSignal,
   progress?: () => unknown,
 ): Promise<boolean> {
   if (isCancelled(token)) return Promise.resolve(false);
@@ -650,7 +686,7 @@ function waitUntil(
     const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;
-      cancelWaiters.delete(onCancel);
+      token.removeEventListener('abort', onCancel);
       if (timer !== null) clearTimeout(timer);
       if (ceiling !== null) clearTimeout(ceiling);
       unsubHud?.();
@@ -677,7 +713,7 @@ function waitUntil(
       timer = setTimeout(expire, timeoutMs);
     };
 
-    cancelWaiters.add(onCancel);
+    token.addEventListener('abort', onCancel, { once: true });
     unsubHud = useHudStore.subscribe(check);
     unsubSim = useSimStore.subscribe(check);
     timer = setTimeout(expire, timeoutMs);
@@ -719,7 +755,7 @@ function liveTime(): number | undefined {
   return h && !h.frozen ? h.timeS : undefined;
 }
 
-async function waitNextHudFrames(count: number, token: number, timeoutMs = 2500): Promise<boolean> {
+async function waitNextHudFrames(count: number, token: AbortSignal, timeoutMs = 2500): Promise<boolean> {
   const startId = useHudStore.getState().hud?.frameId ?? 0;
   let seen = 0;
   let lastId = startId;
@@ -744,7 +780,7 @@ async function waitNextHudFrames(count: number, token: number, timeoutMs = 2500)
  * its limit is how long the worker may go without adding to it, not how long the beat takes on a loaded machine; frames
  * that do not belong to it (another posture or plane, the heart of a CT still loading) add nothing.
  */
-async function acquireFramedBeat(token: number, respiration?: 'expiration' | 'inspiration', cycles = 1.05): Promise<boolean> {
+async function acquireFramedBeat(token: AbortSignal, respiration?: 'expiration' | 'inspiration', cycles = 1.05): Promise<boolean> {
   const st = useSimStore.getState();
   const before = useHudStore.getState().hud?.frameId;
   if (st.frozen) st.toggleFreeze();
@@ -765,7 +801,7 @@ async function acquireFramedBeat(token: number, respiration?: 'expiration' | 'in
 }
 
 async function measureFramedChamber<T extends { ok: true } | { ok: false; reason: AutoChamberFailureReason; message: string }>(
-  measure: () => Promise<T>, token: number, emit: (message: string) => void,
+  measure: () => Promise<T>, token: AbortSignal, emit: (message: string) => void,
 ): Promise<T | { ok: false; message: string }> {
   const initial = useSimStore.getState();
   const displayed = useHudStore.getState().hud?.acquisition;
@@ -819,8 +855,8 @@ async function measureFramedChamber<T extends { ok: true } | { ok: false; reason
 
 type OutflowFocus = 'lvot-pw' | 'lvot-pw-intercostal' | 'ar-cw' | 'av-cw' | 'rvot-pw';
 
-async function outflowProbe(viewId: string, focus?: OutflowFocus) {
-  const aim = await frameBus.request({ kind: 'canonicalControl', viewId, focus });
+async function outflowProbe(token: AbortSignal, viewId: string, focus?: OutflowFocus) {
+  const aim = await frameBus.request({ kind: 'canonicalControl', viewId, focus }, token);
   if (aim?.kind !== 'canonicalControl') return null;
   return { probe: clampProbe(aim.control), minDepthCm: aim.minDepthCm };
 }
@@ -832,12 +868,14 @@ function positionOutflowProbe(viewId: string, probe: ProbeControl, minDepthCm?: 
   placeAppProbe(probe, [viewId], viewId);
 }
 
-async function acquireAorticCwWindow(token: number, emit: (label: string) => void, forAr = false) {
+async function acquireAorticCwWindow(
+  token: AbortSignal, emit: (label: string) => void, forAr: boolean,
+): Promise<GuidedPlacement | null> {
   type Candidate = {
     view: string;
     probe: ProbeControl;
     thetaRad: number;
-    depthCm: number;
+    rCm: number;
     signal: number;
     diastolicAr: boolean;
   };
@@ -849,8 +887,8 @@ async function acquireAorticCwWindow(token: number, emit: (label: string) => voi
   for (const view of ['a5c', 'a3c']) {
     let best: Candidate | undefined;
     for (const focus of focuses) {
-      const aim = await outflowProbe(view, focus);
-      if (!aim || !current()) return false;
+      const aim = await outflowProbe(token, view, focus);
+      if (!aim || !current()) return null;
       positionOutflowProbe(view, aim.probe, aim.minDepthCm);
       emit((forAr ? 'Alineando el chorro aórtico en ' : 'Siguiendo la eyección aórtica en ') + view.toUpperCase() + '…');
       if (!(await acquireFramedBeat(token, 'expiration', 1.4))) continue;
@@ -859,8 +897,8 @@ async function acquireAorticCwWindow(token: number, emit: (label: string) => voi
         target: 'av-cw',
         ejectionCine: !forAr,
         forAr,
-      });
-      if (!current()) return false;
+      }, token);
+      if (!current()) return null;
       const result = read?.kind === 'autoDopplerTarget' ? read.result : undefined;
       if (!result?.ok || !result.aorticEjection) continue;
       const { angleDeg, signalMps, diastolicAr } = result.aorticEjection;
@@ -872,65 +910,56 @@ async function acquireAorticCwWindow(token: number, emit: (label: string) => voi
           ? isDiastolicAr
           : signal > best.signal);
       if (beatsBest)
-        best = { view, probe: aim.probe, thetaRad: result.thetaRad, depthCm: result.rCm, signal, diastolicAr: isDiastolicAr };
+        best = { view, probe: aim.probe, thetaRad: result.thetaRad, rCm: result.rCm, signal, diastolicAr: isDiastolicAr };
       if (angleDeg <= 20 && (!forAr || isDiastolicAr)) break;
     }
     if (best) candidates.push(best);
   }
-  if (!candidates.length || !current()) return false;
+  if (!candidates.length || !current()) return null;
   const pipe = STRIP_PIPELINES[forAr ? 'ar-pht' : 'av-vti']!;
   // Continuous wave can collect two jets on the same ray. Compare the received,
   // source-verified spectra before choosing which window to return to the learner.
-  let best = candidates.reduce((a, b) =>
-    forAr && a.diastolicAr !== b.diastolicAr ? (a.diastolicAr ? a : b) : a.signal >= b.signal ? a : b,
-  );
+  let winner: GuidedPlacement | undefined;
   let peak = 0;
   for (const candidate of candidates) {
-    if (!current()) return false;
-    positionOutflowProbe(candidate.view, candidate.probe);
-    const state = useSimStore.getState();
-    state.setModality('cw');
-    state.setCursor(candidate.thetaRad, candidate.depthCm);
+    if (!current()) return null;
+    useSimStore.getState().setModality('cw', {
+      probe: candidate.probe, targetViewId: candidate.view,
+      cursorThetaRad: candidate.thetaRad, gateDepthCm: candidate.rCm,
+    });
+    if (!onRay(useSimStore.getState(), candidate)) continue;
     emit(candidate.view.toUpperCase() + ' · comprobando el origen de la envolvente CW…');
-    const reachedRay = await waitUntil(() => {
-      const frame = useHudStore.getState().hud;
-      return acquiredForStudy(frame, state) && frame.acquisition.modality === 'cw' &&
-        sameCineProbePosition(frame.acquisition.probe, candidate.probe, true) &&
-        Math.abs(frame.acquisition.cursorThetaRad - candidate.thetaRad) < 1e-4 &&
-        Math.abs(frame.acquisition.gateDepthCm - candidate.depthCm) < 0.02;
-    }, 7000, token);
-    if (!reachedRay) continue;
     if (!(await waitForCompleteStripBeat('cw', 'spectral', forAr, token))) continue;
     if (await adaptStripForMeasurement(pipe, token, current, emit)) continue;
+    const valid = stripGuard(current);
+    const acquired = useHudStore.getState().hud?.acquisition;
+    if (!valid() || !acquired || !sameCineProbePosition(acquired.probe, candidate.probe, true) ||
+        !onRay(acquired, candidate)) return null;
     if (forAr) {
-      const ar = await frameBus.request({ kind: 'autoMeasureStrip', target: 'ar-pht', checkScale: true });
-      if (!current()) return false;
+      const ar = await frameBus.request({ kind: 'autoMeasureStrip', target: 'ar-pht', checkScale: true }, token);
+      if (!valid()) return null;
       if (ar?.kind === 'autoMeasureStrip' && ar.result.ok && ar.result.target === 'ar-pht') {
         const score = Math.abs(ar.result.vmax.velocityMps) + (ar.result.pht ? 10 : 0);
         if (score > peak) {
           peak = score;
-          best = candidate;
+          winner = savedRay(acquired, candidate.view);
         }
       }
     } else {
-      const trace = await frameBus.request({ kind: 'autoTraceBeat', outflow: 'aortic' });
-      if (!current()) return false;
+      const trace = await frameBus.request({ kind: 'autoTraceBeat', outflow: 'aortic' }, token);
+      if (!valid()) return null;
       if (trace?.kind === 'autoTraceBeat' && trace.result.ok && trace.result.vmaxMps > peak) {
         peak = trace.result.vmaxMps;
-        best = candidate;
+        winner = savedRay(acquired, candidate.view);
       }
     }
   }
-  if (!current()) return false;
-  useSimStore.getState().setModality('2d');
-  oneClickAim = { pose: { ...best.probe }, focus: forAr ? 'ar' : 'default' };
-  positionOutflowProbe(best.view, best.probe);
-  return acquireFramedBeat(token, 'expiration', 1.4);
+  return current() ? winner ?? null : null;
 }
 
 async function acquireLvotPwWindow(
   targetViewId: string,
-  token: number,
+  token: AbortSignal,
   emit: (label: string) => void,
   upstream = false,
   previous?: { probe: ProbeControl; thetaRad: number; rCm: number },
@@ -948,7 +977,7 @@ async function acquireLvotPwWindow(
   const requested = upstream ? windows.slice(0, 2) : dynamic ? windows : windows.slice(0, 3);
   for (const [viewId, focus] of requested) {
     if (!current()) return null;
-    const aim = await outflowProbe(viewId, focus);
+    const aim = await outflowProbe(token, viewId, focus);
     if (!aim || !current()) return null;
     const { probe } = aim;
     if (best && sameCineProbePosition(best.probe, probe, true)) continue;
@@ -958,7 +987,7 @@ async function acquireLvotPwWindow(
     const excludeGate = previous && sameCineProbePosition(previous.probe, probe, true)
       ? { thetaRad: previous.thetaRad, rCm: previous.rCm }
       : undefined;
-    const read = await frameBus.request({ kind: 'autoLvotGate', ejectionCine: true, upstream, excludeGate });
+    const read = await frameBus.request({ kind: 'autoLvotGate', ejectionCine: true, upstream, excludeGate }, token);
     if (!current()) return null;
     if (read?.kind !== 'autoLvotGate' || !read.result.ok || !read.result.ejection) continue;
     const q = read.result.ejection;
@@ -973,7 +1002,7 @@ async function acquireLvotPwWindow(
     if (q.angleDeg <= 18 && q.viewScore >= 65 && !q.mitralOverlapCm) break;
   }
   if (!best || !current()) return null;
-  if (!sameCineProbePosition(useSimStore.getState().probe, best.probe, true)) {
+  if (probeKey(useSimStore.getState().probe) !== probeKey(best.probe)) {
     placeAppProbe(best.probe, [best.viewId], best.viewId);
     if (!(await acquireFramedBeat(token, 'expiration'))) return null;
   }
@@ -992,13 +1021,13 @@ async function ensureViewReady(
   opts: {
     needsFullBeat?: boolean;
     lvotPw?: (gate:AutoLvotGateSuccess) => void;
-    aorticCw?: boolean | 'ar';
+    aorticCw?: (ray: GuidedPlacement) => void;
     rvotPw?: boolean;
     desiredPhase?: 'ed' | 'mid-systole' | 'early-diastole' | 'any';
     /** The action measuring here: the LA-focused plane a one-click LA volume left is not this view's for the others. */
     actionId?: AutoMeasureActionId;
   },
-  token: number,
+  token: AbortSignal,
   emit: (phaseLabel: string) => void,
 ): Promise<boolean> {
   // The study the measurement was asked for. A tile can be clicked while the previous patient's last HUD is still on
@@ -1031,7 +1060,8 @@ async function ensureViewReady(
     aimFocusForAction(opts.actionId) === 'default' &&
     aimedForOtherPlane(opts.actionId, st0.probe);
   const viewMatches =
-    hud0 !== null &&
+    acquiredForStudy(hud0, st0) && sameAcquisitionPose(hud0.acquisition, st0) &&
+    patientKey(hud0.acquisition.patient) === patientKey(st0.patient) &&
     hud0.view?.bestViewId === targetViewId &&
     (hud0.view.score ?? 0) >= 65 && sufficientOutflowAlignment(hud0.view) &&
     st0.presetAnim === null && !otherPlane;
@@ -1052,7 +1082,8 @@ async function ensureViewReady(
       return waitUntil(
         () => {
           const h = useHudStore.getState().hud;
-          if (!h || h.frozen) return false;
+          if (!acquiredForStudy(h, st0) || h.frozen || !sameAcquisitionPose(h.acquisition, st0) ||
+              patientKey(h.acquisition.patient) !== patientKey(st0.patient)) return false;
           const span = h.cineWindow ? h.cineWindow.endS - h.cineWindow.startS : 0;
           return h.timeS - t0 >= Math.max(0.75, rr * 1.05) || (h.cineLength >= 18 && span >= rr * 1.05);
         },
@@ -1066,6 +1097,7 @@ async function ensureViewReady(
 
   // Deactivate any conflicting Doppler / M-mode / Color mode and unfreeze cleanly
   emit(`Cambiando a ${viewLabel(targetViewId)}…`);
+  if (isCancelled(token)) return false;
   if (st0.modality !== '2d') {
     st0.setModality('2d');
   } else if (st0.frozen) {
@@ -1093,7 +1125,12 @@ async function ensureViewReady(
     if (!settled || isCancelled(token)) return false;
   }
 
-  if (opts.aorticCw) return acquireAorticCwWindow(token, emit, opts.aorticCw === 'ar');
+  if (opts.aorticCw) {
+    const winner = await acquireAorticCwWindow(token, emit, opts.actionId === 'ar-pht');
+    if (!winner) return false;
+    opts.aorticCw(winner);
+    return true;
+  }
   if (opts.lvotPw) {
     const gate = await acquireLvotPwWindow(targetViewId,token,emit);
     if (!gate) return false;
@@ -1102,7 +1139,7 @@ async function ensureViewReady(
   }
   if (opts.rvotPw) {
     emit('Alineando el haz con el TSVD y la arteria pulmonar…');
-    const aim = await outflowProbe('psax-av', 'rvot-pw');
+    const aim = await outflowProbe(token, 'psax-av', 'rvot-pw');
     if (isCancelled(token)) return false;
     if (aim) {
       oneClickAim = { pose: { ...aim.probe }, focus: 'rvot' };
@@ -1146,7 +1183,22 @@ async function ensureViewReady(
     const startFrameId = hudAfterPosture?.frameId ?? 0;
     // A newly loaded CT can still be fitting its anatomy when the learner selects
     // the tile. Start the animation deadline only after its requested pose arrives.
-    await useSimStore.getState().startPresetView(targetViewId, { aorticOutflow: targetViewId === 'a5c' });
+    if (isCancelled(token)) return false;
+    const pose = useSimStore.getState().startPresetView(targetViewId, { aorticOutflow: targetViewId === 'a5c', signal: token });
+    const preset = currentPresetToken();
+    // Stop only our own glide. Invalidate a pending canonicalControl reply even if
+    // the user starts a second request for the same view before the first returns.
+    const cancelled = new Promise<void>(resolve => {
+      cancelPreset = () => {
+        if (preset && preset === currentPresetToken()) {
+          cancelPendingPresets();
+          if (useSimStore.getState().presetAnim?.viewId === targetViewId)
+            useSimStore.setState({ presetAnim: null });
+        }
+        resolve();
+      };
+    });
+    await Promise.race([pose, cancelled]);
     if (isCancelled(token)) return false;
 
     const recognized = (h: typeof hud0): h is NonNullable<typeof hud0> => h !== null && !h.frozen &&
@@ -1182,6 +1234,7 @@ async function ensureViewReady(
       return settledFrames >= 2 && (targetViewId !== 'a5c' || recognized(h));
     }, animation.durationMs + 2800, token, catchingUp);
     if (!arrived || isCancelled(token)) return false;
+    cancelPreset = null;
     oneClickAim = { pose: { ...useSimStore.getState().probe }, focus: 'default' };
   }
 
@@ -1250,10 +1303,11 @@ async function waitForCompleteStripBeat(
   expectedModality: ImagingModality,
   expectedKind: 'spectral' | 'm-mode',
   needsDiastole: boolean,
-  token: number,
+  token: AbortSignal,
   previousAcquisition?: number | null,
   minFillS = 0,
 ): Promise<boolean> {
+  const requested = useSimStore.getState();
   const reqMinPhase = 0.08;
   const reqMaxPhase = needsDiastole ? 0.9 : 0.5;
   let stripAcqId: number | null = null;
@@ -1263,9 +1317,8 @@ async function waitForCompleteStripBeat(
   return waitUntil(
     () => {
       const h = useHudStore.getState().hud;
-      if (!h || h.frozen) return false;
-      const acqMod = h.acquisition?.modality;
-      if (acqMod !== expectedModality || h.strip.kind !== expectedKind) return false;
+      if (!h || h.frozen || !settledStrip(h, requested) ||
+          h.acquisition.modality !== expectedModality || h.strip.kind !== expectedKind) return false;
 
       const curId = h.acquisition?.stripAcquisitionId ?? 0;
       if (previousAcquisition != null && curId === previousAcquisition) return false;
@@ -1449,7 +1502,7 @@ function chamberAtFarEdge(hud: SimOutput): boolean {
 }
 
 async function frameLinearMeasurement(
-  token: number,
+  token: AbortSignal,
   current: () => boolean,
   emit: (label: string) => void,
 ) {
@@ -1470,7 +1523,7 @@ const PW_RANGE_WARNING = 'El flujo supera el rango PW sin ambigüedad a esta pro
 
 async function adaptStripForMeasurement(
   pipe: StripPipelineConfig,
-  token: number,
+  token: AbortSignal,
   current: () => boolean,
   emit: (label: string) => void,
   frozenInPlace = false,
@@ -1497,7 +1550,7 @@ async function adaptStripForMeasurement(
             kind: 'autoStripScale',
             target,
             ...(disableGhosts ? { hprf: false } : {}),
-          });
+          }, token);
     if (!current() || useHudStore.getState().hud?.acquisition?.stripAcquisitionId !== oldId)
       return 'La adquisición cambió durante el ajuste. Repite la medición.';
     const setup = recommendation?.kind === 'autoStripScale' ? recommendation.setup : null;
@@ -1700,7 +1753,7 @@ function measuredRap(): number | null {
 const trWindowNames: Record<TrWindow, string> = { apical: 'Apical', parasternal: 'Paraesternal' };
 
 interface LvotWindowAcquisition {
-  aim: LvotSurveyAim;
+  ray: GuidedPlacement;
   survey: LvotSurvey;
   peakMps: number | null;
   message: string;
@@ -1744,56 +1797,35 @@ export function shouldRescaleLvotPwStation(
 }
 
 async function acquireLvotCw(
-  view: LvotView,
-  aim: LvotSurveyAim,
-  token: number,
+  ray: GuidedPlacement,
+  token: AbortSignal,
   current: () => boolean,
   emit: (s: string) => void,
   minimumSpeed = 0,
+  restoring = false,
 ) {
+  if (!current()) return null;
   const state = useSimStore.getState();
-  if (state.frozen) state.toggleFreeze();
-  placeAppProbe(clampProbe(aim.control), [view], null);
-  const gate = aim.cwGate;
-  if (state.settings.frequencyMHz < 2.5) state.setSettings({ frequencyMHz: 2.5 });
-  state.setModality('cw');
-  state.setCursor(gate.thetaRad, gate.depthCm);
-  const prevSpectral = useSimStore.getState().spectral;
-  state.setSpectral({
-    sweepSpeedMmPerS: 25,
-    ...(prevSpectral.scaleMps >= 5.5 ? lvotDynamicCwStart(Boolean(prevSpectral.invert)) : {}),
-  });
-  const aimed = await waitUntil(
-    () => {
-      const a = useHudStore.getState().hud?.acquisition;
-      return (
-        a?.modality === 'cw' &&
-        sameCineProbePosition(a.probe, aim.control) &&
-        Math.abs(a.cursorThetaRad - gate.thetaRad) < 0.005
-      );
-    },
-    3500,
-    token,
-  );
-  if (!aimed || !(await waitForCompleteStripBeat('cw', 'spectral', false, token)) || !current())
+  state.setModality('cw', ray);
+  const placed = useSimStore.getState();
+  if (placed.cursorThetaRad !== ray.cursorThetaRad || placed.gateDepthCm !== ray.gateDepthCm ||
+      !(await waitForCompleteStripBeat('cw', 'spectral', false, token)) || !current())
     return null;
-  const warning = await adaptStripForMeasurement(
+  const warning = !restoring && await adaptStripForMeasurement(
     STRIP_PIPELINES['lvot-peak-velocity']!,
     token,
     current,
     emit,
   );
   if (warning || !current()) return null;
-  const acquisition = useHudStore.getState().hud?.acquisition?.stripAcquisitionId;
+  const valid = stripGuard(current);
   const read = async () => {
     const response = await frameBus.request({
       kind: 'autoMeasureStrip',
       target: 'lvot-peak-velocity',
       checkScale: true,
-    });
-    return current() &&
-      useHudStore.getState().hud?.acquisition?.stripAcquisitionId === acquisition &&
-      response?.kind === 'autoMeasureStrip'
+    }, token);
+    return valid() && response?.kind === 'autoMeasureStrip'
       ? response.result
       : null;
   };
@@ -1832,7 +1864,7 @@ async function acquireLvotCw(
 
 async function acquireLvotWindow(
   view: LvotView,
-  token: number,
+  token: AbortSignal,
   current: () => boolean,
   emit: (s: string) => void,
 ): Promise<LvotWindowAcquisition | null> {
@@ -1841,21 +1873,21 @@ async function acquireLvotWindow(
   state.setModality('2d');
   emit(name + ' · preparando plano 2D…');
   if (!(await waitNextHudFrames(3, token)) || !current()) return null;
-  const plan = await frameBus.request({ kind: 'lvotSurvey', view });
+  const plan = await frameBus.request({ kind: 'lvotSurvey', view }, token);
   if (plan?.kind !== 'lvotSurvey' || !current()) return null;
   const aim = plan.aim,
     gates = aim.gates;
-  placeAppProbe(clampProbe(aim.control), [view], null);
-  if (useSimStore.getState().settings.depthCm < gates[2]!.depthCm + 1.5)
-    state.setSettings({ depthCm: Math.min(30, 2 * Math.ceil((gates[2]!.depthCm + 1.5) / 2)) });
-  state.setModality('color');
-  state.setColor({
-    boxRMinCm: gates[0]!.depthCm - 1.5,
-    boxRMaxCm: gates[2]!.depthCm + 1.5,
-    boxThetaMinRad: -0.22,
-    boxThetaMaxRad: 0.22,
+  const maxDepth = gates[2]!.depthCm + 1.5;
+  state.setModality('color', {
+    probe: clampProbe(aim.control), targetViewId: null,
+    cursorThetaRad: aim.cwGate.thetaRad, gateDepthCm: aim.cwGate.depthCm,
+    settings: useSimStore.getState().settings.depthCm < maxDepth
+      ? { depthCm: Math.min(30, 2 * Math.ceil(maxDepth / 2)) } : undefined,
+    colorBox: {
+      boxRMinCm: gates[0]!.depthCm - 1.5, boxRMaxCm: maxDepth,
+      boxThetaMinRad: -0.22, boxThetaMaxRad: 0.22,
+    },
   });
-  state.setCursor(aim.cwGate.thetaRad, aim.cwGate.depthCm);
   emit(name + ' · localizando el flujo subaórtico con color…');
   const colorReady = await waitUntil(
     () => {
@@ -1874,21 +1906,21 @@ async function acquireLvotWindow(
   if (!colorReady || !current()) return null;
 
   const pw: LvotPwSample[] = [];
-  placeAppProbe(clampProbe(aim.pwControl), [view], null);
-  state.setModality('pw');
-  state.setSettings({ frequencyMHz: 1.5 });
-  state.setSpectral({
-    gateLengthCm: 0.22,
-    hprf: false,
-    sweepSpeedMmPerS: 25,
-    scaleMps: 1.0,
-    baselineShiftMps: useSimStore.getState().spectral.invert ? 0.5 : -0.5,
-    wallFilterMps: 0.06,
+  const first = gates[0]!;
+  state.setModality('pw', {
+    probe: clampProbe(aim.pwControl), targetViewId: null,
+    cursorThetaRad: first.thetaRad, gateDepthCm: first.depthCm,
+    settings: { frequencyMHz: 1.5 },
+    spectral: {
+      gateLengthCm: 0.22, hprf: false, sweepSpeedMmPerS: 25, scaleMps: 1.0,
+      baselineShiftMps: state.spectral.invert ? 0.5 : -0.5, wallFilterMps: 0.06,
+    },
   });
   for (const {index:i,gate} of lvotSurveySequence(aim)) {
     if (i === 0 && pw[0]?.speedMps != null && !pw[0].aliased) continue;
     const label = name + ' · PW ' + LVOT_PW_LABELS[i] + ' (' + gate.depthCm.toFixed(1) + ' cm)';
     emit(label);
+    if (!current()) return null;
     state.setCursor(gate.thetaRad, gate.depthCm);
     state.setSpectral({ gateLengthCm: 0.22, hprf: false, sweepSpeedMmPerS: 25 });
     const ready = await waitUntil(
@@ -1905,7 +1937,7 @@ async function acquireLvotWindow(
     );
     if (!ready || !(await waitForCompleteStripBeat('pw', 'spectral', false, token)) || !current())
       return null;
-    const preScale = await frameBus.request({ kind: 'autoStripScale', target: 'lvot' });
+    const preScale = await frameBus.request({ kind: 'autoStripScale', target: 'lvot' }, token);
     if (!current()) return null;
     let rescaled = false;
     if (preScale?.kind === 'autoStripScale' && shouldRescaleLvotPwStation(preScale.setup)) {
@@ -1917,9 +1949,9 @@ async function acquireLvotWindow(
     }
     const acqId = useHudStore.getState().hud?.acquisition?.stripAcquisitionId;
     const scale = rescaled
-      ? await frameBus.request({ kind: 'autoStripScale', target: 'lvot' })
+      ? await frameBus.request({ kind: 'autoStripScale', target: 'lvot' }, token)
       : preScale;
-    const trace = await frameBus.request({ kind: 'autoTraceBeat', outflow: 'lvot' });
+    const trace = await frameBus.request({ kind: 'autoTraceBeat', outflow: 'lvot' }, token);
     if (
       !current() ||
       useHudStore.getState().hud?.acquisition?.stripAcquisitionId !== acqId ||
@@ -1936,7 +1968,17 @@ async function acquireLvotWindow(
     };
   }
   emit(name + ' · buscando el pico tardío en CW…');
-  const cw = await acquireLvotCw(view, aim, token, current, emit);
+  const { settings, spectral, spectralByMode } = useSimStore.getState();
+  const cw = await acquireLvotCw({
+    probe: clampProbe(aim.control), targetViewId: null,
+    cursorThetaRad: aim.cwGate.thetaRad, gateDepthCm: aim.cwGate.depthCm,
+    settings: { frequencyMHz: Math.max(2.5, settings.frequencyMHz) },
+    spectral: {
+      sweepSpeedMmPerS: 25,
+      ...((spectralByMode.cw?.scaleMps ?? 6) >= 5.5 ? lvotDynamicCwStart(spectral.invert) : {}),
+    },
+  }, token, current, emit);
+  if (!current()) return null;
   const localised = pwShowsSubvalvularRise(pw);
   const peakMps =
     cw?.ok && cw.target === 'lvot-peak-velocity' && localised ? Math.abs(cw.vmax.velocityMps) : null;
@@ -1948,12 +1990,12 @@ async function acquireLvotWindow(
         : !localised
           ? 'El recorrido PW no localiza una aceleración subaórtica.'
           : 'No se obtuvo un latido CW interpretable.';
-  return { aim, survey: { view, pw }, peakMps, message };
+  return { ray: savedRay(useSimStore.getState(), null), survey: { view, pw }, peakMps, message };
 }
 
 async function compareLvotWindows(
   deps: OrchestratorDeps,
-  token: number,
+  token: AbortSignal,
   current: () => boolean,
   emit: (s: string) => void,
 ): Promise<OrchestratorResult> {
@@ -1980,7 +2022,7 @@ async function compareLvotWindows(
     if (visible !== null && (alternate === null || visible >= alternate)) {
       const survey = { ...scans[displayed]!.survey, windowPeaks: peaks };
       const result = await deps.runAutoStripMeasure('lvot-peak-velocity', {
-        current,
+        current: stripGuard(current),
         lvotSurvey: survey,
       });
       if (!result.ok) return { ok: false, message: result.message };
@@ -1995,7 +2037,7 @@ async function compareLvotWindows(
     if (alternate === null)
       return { ok: false, message: 'Gradiente del TSVI no estimable. ' + observations.join(' ') };
     emit(other.toUpperCase() + ' · recuperando la cresta seleccionada…');
-    const peak = await acquireLvotCw(other, scans[other]!.aim, token, current, emit, visible ?? 0);
+    const peak = await acquireLvotCw(scans[other]!.ray, token, current, emit, visible ?? 0, true);
     if (!current()) return cancelled;
     peaks[other] =
       peak?.ok && peak.target === 'lvot-peak-velocity' ? Math.abs(peak.vmax.velocityMps) : null;
@@ -2010,31 +2052,30 @@ async function compareLvotWindows(
 async function acquireTrWindow(
   window: TrWindow,
   beatsNeeded: number,
-  token: number,
+  token: AbortSignal,
   current: () => boolean,
   emit: (s: string) => void,
 ): Promise<TrWindowSeries | null> {
   const state = useSimStore.getState();
   const name = trWindowNames[window];
   emit(name + ' · localizando el chorro con color…');
+  if (!current()) return null;
   state.setModality('2d');
   if (useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
   const fresh = await waitNextHudFrames(3, token, 3500);
   if (!fresh || !current()) return null;
-  const plan = await frameBus.request({ kind: 'trWindow', window });
+  const plan = await frameBus.request({ kind: 'trWindow', window }, token);
   if (plan?.kind !== 'trWindow' || !current()) return null;
   const { control, depthCm } = plan.aim;
-  placeAppProbe(clampProbe(control), window === 'apical' ? ['rv-focused'] : [], null);
-  if (state.settings.depthCm < depthCm + 1.5)
-    state.setSettings({ depthCm: Math.min(30, Math.ceil((depthCm + 1.5) / 2) * 2) });
-  state.setModality('color');
-  state.setColor({
-    boxRMinCm: Math.max(1, depthCm - 2),
-    boxRMaxCm: depthCm + 2.5,
-    boxThetaMinRad: -0.18,
-    boxThetaMaxRad: 0.18,
+  state.setModality('color', {
+    probe: clampProbe(control), targetViewId: null, cursorThetaRad: 0, gateDepthCm: depthCm,
+    settings: state.settings.depthCm < depthCm + 1.5
+      ? { depthCm: Math.min(30, Math.ceil((depthCm + 1.5) / 2) * 2) } : undefined,
+    colorBox: {
+      boxRMinCm: Math.max(1, depthCm - 2), boxRMaxCm: depthCm + 2.5,
+      boxThetaMinRad: -0.18, boxThetaMaxRad: 0.18,
+    },
   });
-  state.setCursor(0, depthCm);
   const colourReady = await waitUntil(
     () => {
       const h = useHudStore.getState().hud,
@@ -2042,8 +2083,7 @@ async function acquireTrWindow(
       return (
         !!h &&
         a?.modality === 'color' &&
-        Math.abs(a.probe.u - control.u) < 0.02 &&
-        Math.abs(a.probe.v - control.v) < 0.02 &&
+        sameAcquisitionPose(a, useSimStore.getState()) &&
         h.phase >= 0.17 &&
         h.phase <= 0.38
       );
@@ -2053,12 +2093,27 @@ async function acquireTrWindow(
   );
   if (!colourReady || !current()) return null;
   emit(name + ' · adquiriendo CW…');
-  state.setModality('cw');
-  state.setCursor(0, depthCm);
-  state.setSpectral({ sweepSpeedMmPerS: 25 });
+  if (!current()) return null;
+  state.setModality('cw', {
+    probe: clampProbe(control), targetViewId: null, cursorThetaRad: 0, gateDepthCm: depthCm,
+    spectral: { sweepSpeedMmPerS: 25 },
+  });
+  return sampleTrBeats(window, beatsNeeded, token, current, emit);
+}
+
+async function sampleTrBeats(
+  window: TrWindow,
+  beatsNeeded: number,
+  token: AbortSignal,
+  current: () => boolean,
+  emit: (s: string) => void,
+  restoring = false,
+): Promise<TrWindowSeries | null> {
+  const name = trWindowNames[window];
   if (!(await waitForCompleteStripBeat('cw', 'spectral', false, token)) || !current()) return null;
   const pipe = STRIP_PIPELINES['tr-vmax']!;
-  if ((await adaptStripForMeasurement(pipe, token, current, emit)) || !current()) return null;
+  if ((!restoring && await adaptStripForMeasurement(pipe, token, current, emit)) || !current()) return null;
+  const valid = stripGuard(current);
   const start = useHudStore.getState().hud;
   if (!start) return null;
   const rr = Math.max(0.45, start.rrS);
@@ -2069,13 +2124,8 @@ async function acquireTrWindow(
       kind: 'autoMeasureStrip',
       target: 'tr-vmax',
       checkScale: true,
-    });
-    if (
-      !current() ||
-      useHudStore.getState().hud?.acquisition?.stripAcquisitionId !==
-        start.acquisition?.stripAcquisitionId
-    )
-      return null;
+    }, token);
+    if (!valid()) return null;
     if (sample?.kind === 'autoMeasureStrip' && sample.result.ok && sample.result.target === 'tr-vmax') {
       const peak = sample.result;
       if (peak.beatIndex > (beats.at(-1)?.beatIndex ?? -1)) {
@@ -2098,7 +2148,7 @@ async function acquireTrWindow(
 
 async function compareTrWindows(
   deps: OrchestratorDeps,
-  token: number,
+  token: AbortSignal,
   current: () => boolean,
   emit: (s: string) => void,
 ): Promise<OrchestratorResult> {
@@ -2110,25 +2160,34 @@ async function compareTrWindows(
   const count = loadCaseById(state.caseId).rhythm.type === 'atrial-fibrillation' ? 5 : 3;
   const means: Record<TrWindow, number | null> = { apical: null, parasternal: null };
   let best: TrWindowSeries | null = null;
+  let winningRay: GuidedPlacement | undefined;
   for (const window of ['apical', 'parasternal'] as const) {
     const series = await acquireTrWindow(window, count, token, current, emit);
     if (!current()) return cancelled;
     if (!series) continue;
     const mean = series.beats.reduce((sum, b) => sum + b.speedMps, 0) / series.beats.length;
     means[window] = mean;
-    if (!best || mean > means[best.window]!) best = series;
+    if (!best || mean > means[best.window]!) {
+      best = series;
+      winningRay = savedRay(useSimStore.getState(), null);
+    }
   }
   const label = (window: TrWindow) =>
     trWindowNames[window] +
     ' ' +
     (means[window] === null ? 'no estimable' : means[window]!.toFixed(2) + ' m/s');
   const summary = label('apical') + ' · ' + label('parasternal') + '.';
-  if (!best) return { ok: false, message: 'PSVD no estimable. ' + summary };
-  if (best.window === 'apical' && !(await acquireTrWindow('apical', 1, token, current, emit)))
-    return { ok: false, message: 'No se pudo reproducir la cresta en la ventana apical. ' + summary };
+  if (!best || !winningRay) return { ok: false, message: 'PSVD no estimable. ' + summary };
+  if (best.window === 'apical') {
+    emit('Recuperando la cresta en la ventana apical…');
+    if (!current()) return cancelled;
+    state.setModality('cw', winningRay);
+    if (!(await sampleTrBeats('apical', 1, token, current, emit, true)))
+      return current() ? { ok: false, message: 'No se pudo reproducir la cresta en la ventana apical. ' + summary } : cancelled;
+  }
   if (!current()) return cancelled;
   const result = await deps.runAutoStripMeasure('tr-vmax', {
-    current,
+    current: stripGuard(current),
     trComparison: { ...best, windows: means },
   });
   if (!result.ok) return { ok: false, message: result.message };
@@ -2154,7 +2213,7 @@ async function compareTrWindows(
 }
 
 async function acquireIvc(
-  deps: OrchestratorDeps, token: number, current: () => boolean, emit: (message: string) => void,
+  deps: OrchestratorDeps, token: AbortSignal, current: () => boolean, emit: (message: string) => void,
 ): Promise<OrchestratorResult> {
   const readyExp = await ensureViewReady(
     'subcostal-ivc',
@@ -2244,7 +2303,7 @@ export async function runGuidedAutoMeasure(
   }
 
   cancelGuidedAutoMeasure();
-  const token = activeToken;
+  const token = active.signal;
   const emit = (phaseLabel: string) => {
     if (!isCancelled(token)) {
       const next: OrchestratorProgress = { actionId, phaseLabel };
@@ -2284,6 +2343,7 @@ export async function runGuidedAutoMeasure(
       }
     });
     emit(`Preparando ${spec.shortLabel}…`);
+    if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
     if (reuseLive) {
       st0.toggleFreeze();
       const settled = await waitUntil(() => !!useHudStore.getState().hud?.frozen, 3000, token);
@@ -2365,9 +2425,12 @@ export async function runGuidedAutoMeasure(
           ? { ok: true, message: formatStripSuccess(pipe, res) }
           : { ok: false, message: res.message };
       }
+      const siteCurrent = () => current() && (!presetsEnabled || pipe.expectedModality !== 'tdi' ||
+        matchesAcquisition(spec, useHudStore.getState().hud, true));
+      if (!siteCurrent()) return { ok: false, message: 'La muestra adquirida no corresponde al sitio solicitado.' };
       const res = await deps.runAutoStripMeasure(
         pipe.stripAction.target,
-        { ...(pipe.stripAction.tdiSite ? { tdiSite: pipe.stripAction.tdiSite } : {}), current },
+        { ...(pipe.stripAction.tdiSite ? { tdiSite: pipe.stripAction.tdiSite } : {}), current: siteCurrent },
       );
       if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
       return res.ok
@@ -2461,7 +2524,7 @@ export async function runGuidedAutoMeasure(
       if (actionId === 'la-a4c' || actionId === 'la-a2c') {
         // The LV presets foreshorten the LA (biplane LAVI 8–25 % low): measure in an LA-focused plane of the same view.
         // Without a frame bus to aim it (unit tests), the plane held is measured.
-        const aim = await frameBus.request({ kind: 'canonicalControl', viewId: spec.targetViewId, focus: 'la' });
+        const aim = await frameBus.request({ kind: 'canonicalControl', viewId: spec.targetViewId, focus: 'la' }, token);
         if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         const focused = aim?.kind === 'canonicalControl' ? clampProbe(aim.control) : null;
         if (focused) oneClickAim = { pose: focused, focus: 'la' };
@@ -2479,7 +2542,7 @@ export async function runGuidedAutoMeasure(
         };
       }
       if (actionId === 'ra-area') {
-        const aim = await frameBus.request({ kind: 'canonicalControl', viewId: 'rv-focused', focus: 'ra' });
+        const aim = await frameBus.request({ kind: 'canonicalControl', viewId: 'rv-focused', focus: 'ra' }, token);
         if (aim?.kind !== 'canonicalControl' || !current()) return { ok: false, message: 'No se pudo enfocar la AD.' };
         const focused = clampProbe(aim.control);
         oneClickAim = { pose: focused, focus: 'ra' };
@@ -2526,12 +2589,18 @@ export async function runGuidedAutoMeasure(
       if (acquiredView === 'a3c' || (acquiredView !== 'a4c' && st0.targetViewId === 'a3c')) viewId = 'a3c';
     }
     let selectedPwGate: AutoLvotGateSuccess | undefined;
+    let selectedCw: GuidedPlacement | undefined;
     const ready2d = await ensureViewReady(
       viewId,
       spec.posture,
       'expiration',
-      { aorticCw: actionId === 'ar-pht' ? 'ar' : actionId === 'av-vti', rvotPw: actionId === 'rvot-at', lvotPw: actionId === 'lvot-vti' ? gate => { selectedPwGate = gate; } : undefined, needsFullBeat: ['mitral-ea', 'tdi-septal', 'tdi-lateral', 'rv-s-prime', 'tapse'].includes(actionId),
-        desiredPhase: pipe.desired2dPhase, actionId },
+      {
+        aorticCw: actionId === 'ar-pht' || actionId === 'av-vti' ? ray => { selectedCw = ray; } : undefined,
+        rvotPw: actionId === 'rvot-at',
+        lvotPw: actionId === 'lvot-vti' ? gate => { selectedPwGate = gate; } : undefined,
+        needsFullBeat: ['mitral-ea', 'tdi-septal', 'tdi-lateral', 'rv-s-prime', 'tapse'].includes(actionId),
+        desiredPhase: pipe.desired2dPhase, actionId,
+      },
       token,
       emit,
     );
@@ -2544,22 +2613,25 @@ export async function runGuidedAutoMeasure(
     }
 
     emit(pipe.placingLabel);
+    if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
     if (pipe.expectedModality === 'm-mode' && useSimStore.getState().anatomicalMmode.enabled) {
       useSimStore.getState().setAnatomicalMmode({ enabled: false });
     }
     if (actionId === 'mitral-mean-gradient') {
       const st = useSimStore.getState();
       // Centre the colour box on the anatomical tips. Only the subsequent colour survey selects a CW line.
-      const planned = await frameBus.request({kind: 'autoDopplerTarget', target: 'mitral-inflow'});
+      const planned = await frameBus.request({kind: 'autoDopplerTarget', target: 'mitral-inflow'}, token);
       if (!current()) return {ok: false, cancelled: true, message: 'Medición cancelada.'};
       if (planned?.kind !== 'autoDopplerTarget' || !planned.result.ok)
         return {ok: false, message: planned?.kind === 'autoDopplerTarget' && !planned.result.ok ? planned.result.message : 'No se identificó el plano mitral en 2D. Repite en A4C.'};
       const {thetaRad, rCm} = planned.result;
-      st.setModality('color');
-      st.setCursor(thetaRad, rCm);
-      st.setColor({boxRMinCm: Math.max(1,rCm-3), boxRMaxCm: rCm+2,
-        boxThetaMinRad: thetaRad-0.18, boxThetaMaxRad: thetaRad+0.18});
-      if (useSimStore.getState().frozen) useSimStore.getState().toggleFreeze();
+      st.setModality('color', {
+        cursorThetaRad: thetaRad, gateDepthCm: rCm,
+        colorBox: {
+          boxRMinCm: Math.max(1, rCm - 3), boxRMaxCm: rCm + 2,
+          boxThetaMinRad: thetaRad - 0.18, boxThetaMaxRad: thetaRad + 0.18,
+        },
+      });
       const colorReady = await waitUntil(() => {
         const h = useHudStore.getState().hud, a = h?.acquisition;
         return !!h && h.view?.bestViewId === viewId && a?.modality === 'color' && sameAcquisitionPose(a, useSimStore.getState()) &&
@@ -2568,31 +2640,34 @@ export async function runGuidedAutoMeasure(
       if (!colorReady || !current()) return {ok:false, message:'Falta una toma en color del llenado mitral.'};
     }
     const place = async () => {
+      if (selectedCw?.probe) {
+        // Solving again on another beat can change the gate even on the same plane.
+        oneClickAim = { pose: selectedCw.probe, focus: aimFocusForAction(actionId) };
+        useSimStore.getState().setModality('cw', selectedCw);
+        return { ok: true, thetaRad: selectedCw.cursorThetaRad, rCm: selectedCw.gateDepthCm } as const;
+      }
       // The diastolic mitral target deliberately avoids reverse flow. Use the scanner's
       // existing A4C mitral CW ray here and let the strip alone confirm the systolic jet.
       if (actionId === 'mr-cw') {
-        const preset = await frameBus.request({ kind: 'canonicalControl', viewId });
+        const preset = await frameBus.request({ kind: 'canonicalControl', viewId }, token);
         if (!current() || preset?.kind !== 'canonicalControl')
           return { ok: false, reason: 'no-frame', message: 'No se identificó el plano mitral en 2D. Repite en A4C.' } as const;
         const probe = clampProbe(preset.mitralCw?.control ?? preset.control);
         const st = useSimStore.getState();
         const ray = preset.mitralCw ?? a4cCwValveCursor('mitral', st.settings.depthCm);
         oneClickAim = { pose: probe, focus: 'mr' };
-        placeAppProbe(probe, [viewId], viewId);
-        st.setModality('cw');
-        const after = useSimStore.getState();
-        after.setSpectral({
-          scaleMps: 5,
-          baselineShiftMps: after.spectral.invert ? 2.5 : -2.5,
-          wallFilterMps: 0.2,
-          sweepSpeedMmPerS: 50,
+        st.setModality('cw', {
+          probe, targetViewId: viewId, cursorThetaRad: ray.cursorThetaRad, gateDepthCm: ray.gateDepthCm,
+          spectral: {
+            scaleMps: 5, baselineShiftMps: st.spectral.invert ? 2.5 : -2.5,
+            wallFilterMps: 0.2, sweepSpeedMmPerS: 50,
+          },
         });
-        after.setCursor(ray.cursorThetaRad, ray.gateDepthCm);
-        return { ok: true } as const;
+        return { ok: true, thetaRad: ray.cursorThetaRad, rCm: ray.gateDepthCm } as const;
       }
       return pipe.dopplerTarget === 'lvot'
-        ? deps.runAutoLvotGate(true, false, selectedPwGate)
-        : deps.runAutoDopplerTarget(pipe.dopplerTarget, actionId === 'av-vti', actionId === 'ar-pht');
+        ? deps.runAutoLvotGate(true, false, selectedPwGate, current, token)
+        : deps.runAutoDopplerTarget(pipe.dopplerTarget, false, false, current, token);
     };
     let gateRes = await place();
     while (
@@ -2614,6 +2689,9 @@ export async function runGuidedAutoMeasure(
     if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
     if (!gateRes.ok) return { ok: false, message: gateRes.message };
 
+    const changed = { ok: false, message: 'La muestra adquirida no corresponde al sitio solicitado. Repite la medición.' } as const;
+    let requested = useSimStore.getState();
+    if (requested.modality !== pipe.expectedModality || !onRay(requested, gateRes)) return changed;
     emit(pipe.capturingLabel);
     const beatReady = await waitForCompleteStripBeat(
       pipe.expectedModality,
@@ -2626,12 +2704,20 @@ export async function runGuidedAutoMeasure(
       return { ok: false, message: 'No se completó un latido en la tira. Intenta de nuevo.' };
     }
 
-    let warning = await adaptStripForMeasurement(pipe, token, current, emit);
+    if (!settledStrip(useHudStore.getState().hud, requested) || !stripGuard(current, spec)()) return changed;
+    // The winning CW window has already been calibrated on its verified spectrum.
+    let warning = selectedCw ? null : await adaptStripForMeasurement(pipe, token, current, emit);
     const action = pipe.stripAction;
-    const measure = () =>
-      action.kind === 'vti'
-        ? deps.runAutoSpectralVti(action.id, current)
-        : deps.runAutoStripMeasure(action.target, { tdiSite: action.tdiSite, current });
+    const measure = async () => {
+      const valid = stripGuard(current, spec);
+      const a = useHudStore.getState().hud?.acquisition;
+      if (!valid() || !a || !sameCineProbePosition(a.probe, requested.probe, true) ||
+          !onRay(a, { thetaRad: requested.cursorThetaRad, rCm: requested.gateDepthCm }))
+        return { ...changed, reason: 'no-frame' } as const;
+      return action.kind === 'vti'
+        ? deps.runAutoSpectralVti(action.id, valid)
+        : deps.runAutoStripMeasure(action.target, { tdiSite: action.tdiSite, current: valid });
+    };
     const capture = async () => {
       emit(`Midiendo ${spec.shortLabel}…`);
       return measure();
@@ -2659,9 +2745,11 @@ export async function runGuidedAutoMeasure(
         } else if (!(await acquireFramedBeat(token, 'expiration', 1.4))) break;
         if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         if ((obstructed || view === otherView) && !nextGate) continue;
-        const proximal = await deps.runAutoLvotGate(true, true, nextGate);
+        const proximal = await deps.runAutoLvotGate(true, true, nextGate, current, token);
         if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         if (!proximal.ok) continue;
+        requested = useSimStore.getState();
+        if (!onRay(requested, proximal)) return changed;
         sampledProximal = true;
         selectedPwGate = proximal;
         if (!(await waitForCompleteStripBeat('pw', 'spectral', false, token)) || !current())
@@ -2672,9 +2760,7 @@ export async function runGuidedAutoMeasure(
       }
       if (!current()) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
       if (!sampledProximal || useSimStore.getState().modality === '2d') {
-        placeAppProbe(distal.probe, [distalView], distalView);
-        distal.setCursor(distal.cursorThetaRad, distal.gateDepthCm);
-        distal.setModality('pw');
+        distal.setModality('pw', savedRay(distal, distalView));
         return {
           ok: false,
           message:
@@ -2710,6 +2796,8 @@ export async function runGuidedAutoMeasure(
     };
   } finally {
     if (!isCancelled(token)) {
+      cancelPreset?.();
+      cancelPreset = null;
       unsubGuard?.();
       unsubGuard = null;
       emitProgress(null);

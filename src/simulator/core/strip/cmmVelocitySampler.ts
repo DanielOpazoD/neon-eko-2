@@ -52,7 +52,7 @@ export function sampleCmmLineVelocity(
   ctx: StripCtx,
   flowSample: FlowSample,
 ): CmmVelocitySample {
-  const hf = ctx.heart.frame;
+  const hf = scene.heart.frame;
   const ct = Math.cos(theta),
     sn = Math.sin(theta);
   const dx = beam.forward.x * ct + beam.lateral.x * sn;

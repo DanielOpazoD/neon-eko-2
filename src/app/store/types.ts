@@ -4,7 +4,7 @@ import type { ProbeControl } from '@/simulator/probe/pose';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
 import type { AcquisitionSettings, ImagingModality, NeuralScannerStyle } from '@/simulator/renderer/types';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
-import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
+import type { ColorBoxBounds, ColorSettings } from '@/simulator/doppler/color/colorDoppler';
 import type {
   SpectralModality,
   SpectralSettings,
@@ -154,6 +154,15 @@ export interface CursorPosition {
   gateDepthCm: number;
 }
 
+/** A solved ray belongs to a specific probe pose. Apply it without manual preset alignment. */
+export interface GuidedPlacement extends CursorPosition {
+  probe?: ProbeControl;
+  targetViewId?: string | null;
+  colorBox?: ColorBoxBounds;
+  spectral?: Partial<SpectralSettings>;
+  settings?: Partial<Pick<AcquisitionSettings, 'frequencyMHz' | 'depthCm' | 'sectorDeg'>>;
+}
+
 export interface AcquisitionSlice {
   probe: ProbeControl;
   patient: PatientState;
@@ -248,7 +257,7 @@ export interface AcquisitionSlice {
   setTgc: (band: number, db: number) => void;
   resetTgc: () => void;
   autoOptimize: () => void;
-  setModality: (m: ImagingModality) => void;
+  setModality: (m: ImagingModality, placement?: GuidedPlacement) => void;
   resumePwSample: (measurement: Measurement) => boolean;
   toggleFreeze: () => void;
   setCineOffset: (o: number) => void;
@@ -282,7 +291,7 @@ export interface AcquisitionSlice {
    */
   startPresetView: (
     viewId: string,
-    opts?: { instant?: boolean; aorticOutflow?: boolean; byLearner?: boolean },
+    opts?: { instant?: boolean; aorticOutflow?: boolean; byLearner?: boolean; signal?: AbortSignal },
   ) => void | Promise<void>;
   /**
    * Free practice opens on the canonical parasternal long axis (decision 343): when a case has loaded in sandbox mode and

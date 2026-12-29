@@ -14,7 +14,7 @@ export const frameBus = {
   diag: { drawMs: 0, overlayMs: 0, frames: 0 },
   recycle: (_b: ArrayBuffer): void => {},
   /** On-demand request to the simulator (auto-trace); wired by useSimulation. */
-  request: (_req: SimRequest): Promise<SimResponse | null> => Promise.resolve(null),
+  request: (_req: SimRequest, _signal?: AbortSignal): Promise<SimResponse | null> => Promise.resolve(null),
   subscribe(fn: Listener): () => void {
     listeners.add(fn);
     return () => {

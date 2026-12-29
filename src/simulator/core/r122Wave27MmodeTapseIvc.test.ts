@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { makeAfTestCase } from '@/cases/testFixtures';
-import { add, degToRad, dot, normalize, radToDeg, scale, sub, v3 } from '@/core/vec3';
+import { add, degToRad, distance, dot, normalize, radToDeg, scale, sub, v3 } from '@/core/vec3';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { anchorsCached, computeHeartPose, heartToTorso } from '@/simulator/anatomy/heartModel';
 import { mitralFreeEdge } from '@/simulator/anatomy/mitralValve';
@@ -10,7 +10,7 @@ import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { skirtOffset } from '@/simulator/anatomy/valveSkirt';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
-import { BREATH_PERIOD_S, respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
+import { BREATH_PERIOD_S, respiratoryDepth, tidalHeartOrigin } from '@/simulator/cardiac-cycle/respiration';
 import { baseInput } from '@/simulator/core/baseInput';
 import { type CineBuffer } from '@/simulator/core/cineBuffer';
 import { MMODE_MAX_BRACKET_S, MMODE_PRF_HZ, mmodeLineSamples, mmodeMotionCm, mmodeMotionLimitCm, MmodePulseCache, type MmodeInstant } from '@/simulator/core/mmodeStrip';
@@ -108,7 +108,14 @@ it('27A · live M and AMM use the sub-bin pulse time, exact beam and current res
     proc.renderMmodeLine = (scene, _beam, _spec, _n, theta, _pulse, amp) => {
       const t = scene.physics.timeS!;
       const expected = internal.stripCtx().moment(t);
-      assert.equal(scene.heart, core.models.heart);
+      if (input.patient.respiration === 'free-breathing') {
+        assert.equal(scene.referenceHeart, core.models.heart);
+        assert.equal(scene.heart.lv, core.models.heart.lv);
+        const origin = tidalHeartOrigin(core.models.heart.frame.origin, respiratoryDepth(t));
+        assert.ok(distance(scene.heart.frame.origin, origin) < 1e-12);
+      } else {
+        assert.equal(scene.heart, core.models.heart);
+      }
       assert.ok(!scene.physics.closedBeat);
       assert.ok(Math.abs(scene.heartPose.state.phase - expected.phase) < 1e-9);
       assert.equal(theta, input.cursorThetaRad);

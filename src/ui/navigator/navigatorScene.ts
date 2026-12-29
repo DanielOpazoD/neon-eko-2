@@ -1,4 +1,4 @@
-import type { AnatomyChoice } from '@/simulator/core/protocol';
+import type { AnatomyChoice, SimOutput } from '@/simulator/core/protocol';
 import { loadCaseById } from '@/cases';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -11,11 +11,13 @@ import {
   useSimStore,
   useStructureHover,
 } from '@/app/store';
+import { frameOfSession } from '@/app/store/helpers';
 import { modePolicy } from '@/app/modePolicy';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
-import { FREE_BREATHING_LUNG_SHIFT_CM, respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
+import { FREE_BREATHING_LUNG_SHIFT_CM, respiratoryDepth, tidalHeartOrigin } from '@/simulator/cardiac-cycle/respiration';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
 import type {
+  FrozenMeshRequest,
   MeshError,
   MeshReply,
   MeshRequest,
@@ -45,6 +47,7 @@ import {
 import {
   createCameraRig,
   narrowPanelFovDeg,
+  navigatorFrame,
   navigatorState,
   projectAnatomicalTriad,
   type CameraPreset,
@@ -85,6 +88,24 @@ export function samePatientState(a: PatientState, b: PatientState): boolean {
   );
 }
 
+/** A frozen worker reply is valid only while the same frame, case and learner session are on screen. */
+export function frozenMeshRequest(
+  hud: SimOutput | null,
+  st: Pick<ReturnType<typeof useSimStore.getState>, 'caseId' | 'sessionEpoch' | 'mode' | 'frozen'>,
+): FrozenMeshRequest | null {
+  if (!st.frozen || !modePolicy(st.mode).navigatorAnatomy || !hud?.frozen || !hud.frozenHeartState ||
+    !hud.acquisition || !frameOfSession(hud.acquisition, st)) return null;
+  return {
+    kind: 'frozen',
+    caseId: st.caseId,
+    frameId: hud.frameId,
+    patient: hud.acquisition.patient,
+    timeS: hud.timeS,
+    beatIndex: hud.beatIndex,
+    state: hud.frozenHeartState,
+  };
+}
+
 function disposeObject3D(root: THREE.Object3D): void {
   const mats = new Set<THREE.Material>();
   root.traverse((obj) => {
@@ -120,7 +141,10 @@ export function mountNavigatorScene(
   }: NavigatorSceneOptions,
 ): NavigatorSceneHandle {
   let thorax: ThoraxModel | null = null;
+  let baseFrame: HeartFrame | null = null;
   let heartFrame: HeartFrame | null = null;
+  let shownDepth = 0;
+  let shownFrozenId: number | undefined;
   let ribClearanceCm = 0;
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
   const softwareGl = isSoftwareWebglContext(renderer.getContext());
@@ -238,7 +262,8 @@ export function mountNavigatorScene(
     const layers = navigatorLayers(st);
     const heartVisible = anatomy && (layers.heart || layers.chambers || layers.vessels);
     thorax = model.thorax;
-    heartFrame = model.frame;
+    baseFrame = heartFrame = model.frame;
+    shownDepth = 0;
     ribClearanceCm = model.ribClearanceCm ?? 0;
     skin = replaceInScene(skin, buildSkin(model.thorax, ribClearanceCm));
     skin.visible = layers.skin;
@@ -286,6 +311,9 @@ export function mountNavigatorScene(
   const meshWorker = new Worker(new URL('../../workers/heartMesh.worker.ts', import.meta.url), {
     type: 'module',
   });
+  // Coalesce scrubs. Even on software GL there can only be one extraction in flight.
+  let frozenInFlight = false;
+  let failedFrozenId: number | undefined;
   meshWorker.onerror = (e) => {
     console.warn('heart mesh worker failed to load; keeping the schematic heart', e.message);
   };
@@ -293,6 +321,12 @@ export function mountNavigatorScene(
     if ('kind' in ev.data) {
       onModel(ev.data);
       return;
+    }
+    if (ev.data.frozenFrameId !== undefined) {
+      frozenInFlight = false;
+      const current = frozenMeshRequest(navigatorFrame(), useSimStore.getState());
+      if (!current || current.caseId !== caseId || current.frameId !== ev.data.frozenFrameId) return;
+      if ('error' in ev.data) failedFrozenId = current.frameId;
     }
     if ('error' in ev.data) {
       console.warn('heart mesh extraction failed; keeping the schematic heart', ev.data.error);
@@ -489,6 +523,7 @@ export function mountNavigatorScene(
   });
   const unsubDirty = useSimStore.subscribe((next, prev) => {
     if (navigatorStoreChanged(prev, next)) dirty = true;
+    if (next.mode !== prev.mode && !modePolicy(next.mode).navigatorAnatomy) forceImmediate = true;
   });
   const unsubHud = useHudStore.subscribe((next, prev) => {
     if (navigatorHudChanged(prev, next)) dirty = true;
@@ -585,15 +620,18 @@ export function mountNavigatorScene(
   const tick = () => {
     raf = requestAnimationFrame(tick);
     if (contextLost) return;
-    const st = navigatorState();
+    const hud = navigatorFrame();
+    const st = navigatorState(hud);
     const anatomy = modePolicy(st.mode).navigatorAnatomy;
     const layers = navigatorLayers(st);
-    const hud = useHudStore.getState().hud;
     const hudPhaseNow = hud?.phase ?? 0;
-    const lungShiftNow =
-      st.patient.respiration === 'free-breathing' && hud
-        ? FREE_BREATHING_LUNG_SHIFT_CM * respiratoryDepth(hud.timeS)
-        : 0;
+    const respiration = hud?.acquisition?.patient.respiration ?? st.patient.respiration;
+    const depth = respiration === 'free-breathing' && hud ? respiratoryDepth(hud.timeS) : 0;
+    const lungShiftNow = FREE_BREATHING_LUNG_SHIFT_CM * depth;
+    const selected = hud?.frozen ? frozenMeshRequest(hud, useSimStore.getState()) : null;
+    const frozenFrameId = selected?.frameId;
+    if (shownFrozenId !== frozenFrameId) dirty = true;
+    if (anatomy && baseFrame && depth !== shownDepth) dirty = true;
     if (
       lungBorder &&
       layers.windows &&
@@ -604,7 +642,12 @@ export function mountNavigatorScene(
       dirty = true;
     }
     // the slot the heart shows (the nearest filled one), so a phase change that keeps the same slot draws nothing
-    const phaseIdxNow = heart.slotFor(hudPhaseNow);
+    const phaseIdxNow = heart.slotFor(hudPhaseNow, frozenFrameId);
+    if (selected && selected.caseId === caseId && thorax && phaseIdxNow !== MESH_PHASES.length &&
+      !frozenInFlight && frozenFrameId !== failedFrozenId && !document.hidden) {
+      frozenInFlight = true;
+      meshWorker.postMessage(selected);
+    }
     const phasesReady = heart.phasesReady();
     const now = performance.now();
     const decision = shouldRenderNavigatorFrame({
@@ -635,7 +678,16 @@ export function mountNavigatorScene(
       lastCostMs = performance.now() - now;
       return;
     }
+    shownFrozenId = frozenFrameId;
     shownPhaseIdx = phaseIdxNow;
+    // Absolute offset from the worker's reference, never accumulated from the prior draw.
+    if (anatomy && baseFrame && depth !== shownDepth) {
+      const origin = tidalHeartOrigin(baseFrame.origin, depth);
+      heartFrame = { ...baseFrame, origin };
+      heart.setFrame(heartFrame);
+      ghost?.position.set(0, origin.y - baseFrame.origin.y, origin.z - baseFrame.origin.z);
+      shownDepth = depth;
+    }
     shownPhasesReady = phasesReady;
     const pose = poseFromControl(thorax, st.probe);
     // the probe on the drawn (lifted) skin, the fan from the image apex on the plane that cuts the heart
@@ -657,6 +709,7 @@ export function mountNavigatorScene(
       layers,
       anatomy,
       phase: hudPhaseNow,
+      frozenFrameId,
       fan: { depthCm: st.settings.depthCm, sectorDeg: st.settings.sectorDeg },
       segments: {
         on: segmentLayerOn(st),
@@ -667,10 +720,10 @@ export function mountNavigatorScene(
       structure: useStructureHover.getState().id,
       hoveredGroup,
     });
-    if (ghost) ghost.visible = anatomy && phasesReady === 0;
+    if (ghost) ghost.visible = anatomy && phasesReady === 0 && phaseIdxNow < 0;
     axisGroup.visible = layers.axes;
     review.sync(st.reviewMarkers, st.reviewSelectedId);
-    review.group.visible = st.ui.reviewMode;
+    review.group.visible = anatomy && st.ui.reviewMode;
     if (layers.axes) {
       axisOrigin.set(beam.origin.x, beam.origin.y, beam.origin.z);
       setAxisEndpoints(beamAxis, beam.forward, st.settings.depthCm);

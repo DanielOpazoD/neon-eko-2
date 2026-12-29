@@ -145,7 +145,7 @@ function spectralComponent(
 
 /** The transmit components of an acquisition in budget order (the 2D first), with their budget rules. */
 function schedule(input: AcquisitionInput): ScheduledComponent[] {
-  const { settings, color, modality } = input;
+  const { settings, modality } = input;
   const limits = acquisitionLimits(input);
   const f = settings.frequencyMHz;
   const powerDb = clampPowerDb(settings.powerDb);
@@ -171,11 +171,11 @@ function schedule(input: AcquisitionInput): ScheduledComponent[] {
     case '2d':
       return [twoD(1)];
     case 'color': {
+      const color = limits.colorBox;
       // the frame's time splits between the B-mode lines and the colour packets (frameRate.ts)
       const bmodeS = bmodeTransmitLines(settings) * lineTimeS(settings.depthCm);
       const colourS = colorFrameTimeS(settings, { ...color, scaleMps: limits.color.scaleMps });
       const total = bmodeS + colourS;
-      const rMax = Math.min(color.boxRMaxCm, settings.depthCm);
       return [
         twoD(bmodeS / total),
         {
@@ -183,10 +183,10 @@ function schedule(input: AcquisitionInput): ScheduledComponent[] {
           component: {
             kind: 'color',
             frequencyMHz: f,
-            focusCm: Math.max(1, (color.boxRMinCm + rMax) / 2),
+            focusCm: (color.boxRMinCm + color.boxRMaxCm) / 2,
             pulsesPerS: (colourS / total) * limits.color.prfHz,
             pulseS: colorPulseS,
-            scanRad: Math.max(1e-3, color.boxThetaMaxRad - color.boxThetaMinRad),
+            scanRad: color.boxThetaMaxRad - color.boxThetaMinRad,
             apertureShare: 1,
             powerDb,
           },

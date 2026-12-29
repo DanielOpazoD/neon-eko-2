@@ -1,4 +1,5 @@
 import type { CaseDefinition } from '@/cases/schema';
+import type { ClockState } from '@/simulator/cardiac-cycle/clock';
 import { ecgSample } from '@/simulator/cardiac-cycle/ecg';
 import type { EcgPoint } from './protocol';
 
@@ -8,6 +9,7 @@ export const CINE_ECG_MARGIN_S = 0.3;
 const LIVE_TAIL_SAMPLES = 1200;
 const LIVE_WINDOW_S = 6;
 const COMPACT_HEAD_THRESHOLD = 256;
+const TIME_EPSILON_S = 1e-12;
 
 /**
  * Rolling 200 Hz ECG buffer with O(1) amortized head advancement (no per-sample Array.shift).
@@ -33,16 +35,22 @@ export class EcgRing {
     rhythm: CaseDefinition['rhythm'],
     beatIndex: number,
     seed: number,
+    nextBeat?: Pick<ClockState, 'rrS' | 'beatIndex'>,
   ): void {
+    // Subtract the beat origin from each emitted timestamp. The first sample is thus at
+    // timeInBeatStart - previous remainder + step, including ticks shorter than a step.
+    const beatStartS = timeS - (timeInBeatStart + dt);
     this.accumS += dt;
     const step = 1 / ECG_HZ;
-    let t = timeInBeatStart;
-    while (this.accumS >= step) {
-      this.accumS -= step;
-      t += step;
-      const tb = t % rrS;
-      const v = ecgSample(tb, rrS, rhythm, beatIndex, seed);
-      this.samples.push({ t: timeS - this.accumS, v });
+    while (this.accumS + TIME_EPSILON_S >= step) {
+      this.accumS = Math.max(0, this.accumS - step);
+      const t = timeS - this.accumS;
+      const elapsed = t - beatStartS;
+      // Core ticks last at most 100 ms, so at most one RR boundary can fall inside a tick.
+      const v = nextBeat && elapsed + TIME_EPSILON_S >= rrS
+        ? ecgSample(Math.max(0, elapsed - rrS), nextBeat.rrS, rhythm, nextBeat.beatIndex, seed)
+        : ecgSample(Math.max(0, elapsed) % rrS, rrS, rhythm, beatIndex, seed);
+      this.samples.push({ t, v });
     }
     // six seconds, and at least back to the oldest cine frame, so a frozen strip can show the whole cine (decision 197)
     const cutoff = Math.min(timeS - LIVE_WINDOW_S, (oldestCineTimeS ?? timeS) - CINE_ECG_MARGIN_S);

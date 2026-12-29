@@ -59,11 +59,14 @@ export function TorsoView() {
   const liveAnatomy = useSimStore((s) => s.anatomy);
   const heartAnatomy = useHudStore((s) => s.hud?.frozen ? s.hud.acquisition?.anatomy ?? liveAnatomy : liveAnatomy);
   const caseId = useSimStore((s) => s.caseId);
+  // A new session can reuse a case and restart the cine frame counter.
+  const sessionEpoch = useSimStore((s) => s.sessionEpoch);
   const split = useSimStore((s) => navigatorLayers(s).split);
   const cutMode = useSimStore((s) => navigatorLayers(s).cutMode);
   const anatomy = useSimStore((s) => modePolicy(s.mode).navigatorAnatomy);
   const livePatient = useSimStore((s) => s.patient);
-  // free breathing builds the expiratory scene, so toggling between them keeps the 3D as it is
+  // Only posture and held breaths change this base. The scene translates the heart at the
+  // displayed frame's respiratory time without a React update or a mesh rebuild.
   const patient = useHudStore(
     useShallow((s) =>
       navigatorScenePatient(s.hud?.frozen ? (s.hud.acquisition?.patient ?? livePatient) : livePatient),
@@ -92,7 +95,7 @@ export function TorsoView() {
       sceneHandleRef.current = null;
       handle.dispose();
     };
-  }, [caseId, heartAnatomy, webglError]);
+  }, [caseId, sessionEpoch, heartAnatomy, webglError]);
 
   useEffect(() => {
     sceneHandleRef.current?.updatePatient(patient);

@@ -1,11 +1,11 @@
 import type { CaseDefinition } from '@/cases/schema';
-import { add, scale, v3 } from '@/core/vec3';
+import { add, dot, scale, sub, v3 } from '@/core/vec3';
 import { anchorsCached } from '@/simulator/anatomy/anchors';
 import { diaphragmAtRvScale } from '@/simulator/anatomy/diaphragm';
 import { computeHeartPose, type HeartModel, type HeartPose } from '@/simulator/anatomy/heartModel';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { cycleStateAt, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
-import { FREE_BREATHING_LUNG_SHIFT_CM, respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
+import { FREE_BREATHING_LUNG_SHIFT_CM, respiratoryDepth, tidalHeartOrigin } from '@/simulator/cardiac-cycle/respiration';
 import type { FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
 import type { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import type { Scene, ScenePhysics } from '@/simulator/renderer/types';
@@ -34,12 +34,50 @@ export function thoraxAtTime(
   if (respiration !== 'free-breathing') return base;
   const d = respiratoryDepth(timeS);
   const diaphragmTravelCm = -0.9 * d;
+  const heartOffset = tidalHeartOrigin(base.heartOffset, d);
+  const dz = heartOffset.z - base.heartOffset.z;
   return {
     ...base,
+    heartOffset,
+    columnShiftCm: base.columnShiftCm + dz,
+    posturalColumnShiftCm: base.posturalColumnShiftCm + dz,
+    descAortaTopY: base.descAortaTopY + heartOffset.y - base.heartOffset.y,
     lungShiftCm: base.lungShiftCm + FREE_BREATHING_LUNG_SHIFT_CM * d,
     diaphragmRiseCm: base.diaphragmRiseCm + diaphragmTravelCm,
     diaphragmTravelCm,
   };
+}
+
+/** Place a single acquired frame without moving the cached preset or an earlier cine frame.
+ * The diaphragm carries the distal cava and its hepatic tributary. Only their residual
+ * excursion relative to the translated atrial ostium belongs in heart coordinates. */
+export function breathingHeart(
+  referenceHeart: HeartModel,
+  heartPose: HeartPose,
+  base: ThoraxModel,
+  breathing: ThoraxModel,
+) {
+  const shift = sub(breathing.heartOffset, base.heartOffset);
+  const f = referenceHeart.frame;
+  const heart = {
+    ...referenceHeart,
+    frame: { ...f, origin: add(f.origin, shift) },
+    columnShiftCm: breathing.columnShiftCm,
+    posturalColumnShiftCm: breathing.posturalColumnShiftCm,
+  };
+  if (!referenceHeart.atrialVolumeReference) {
+    const a = anchorsCached(referenceHeart);
+    const relative = sub(v3(0, breathing.diaphragmTravelCm, 0), shift);
+    const excursion = v3(dot(relative, f.ex), dot(relative, f.ey), dot(relative, f.ez));
+    const respiratoryAnchors = {
+      ...a,
+      ivcB: add(a.ivcB, excursion),
+      hvA: add(a.hvA, scale(excursion, 2.4 / 5)),
+      hvB: add(a.hvB, excursion),
+    };
+    heartPose = { ...heartPose, respiratoryAnchors };
+  }
+  return { heart, heartPose, referenceHeart };
 }
 
 /**
@@ -60,24 +98,10 @@ export function buildCoreScene(
   const activeThorax =
     movedDiaphragm === thorax.diaphragmMap ? thorax : { ...thorax, diaphragmMap: movedDiaphragm };
   const breathing = thoraxAtTime(activeThorax, input.patient.respiration, timeS);
-  const dy = breathing.diaphragmRiseCm - activeThorax.diaphragmRiseCm;
-  if (dy && !heart.atrialVolumeReference) {
-    // Translate the intrahepatic cava and its tributary together in the
-    // heart frame. The atrial ostium is tethered, the distal vessel moves
-    // with the liver. Keep the junction at 2.4 / 5 of the segment.
-    const a = anchorsCached(heart), f = heart.frame;
-    const excursion = v3(dy * f.ex.y, dy * f.ey.y, dy * f.ez.y);
-    const respiratoryAnchors = {
-      ...a,
-      ivcB: add(a.ivcB, excursion),
-      hvA: add(a.hvA, scale(excursion, 2.4 / 5)),
-      hvB: add(a.hvB, excursion),
-    };
-    heartPose = { ...heartPose, respiratoryAnchors };
-  }
   return {
-    heart,
-    heartPose,
+    ...(breathing !== activeThorax
+      ? breathingHeart(heart, heartPose, activeThorax, breathing)
+      : { heart, heartPose }),
     thorax: breathing,
     physics,
     ...(cole ? { imageFormation: cole.COLE_FORMATION, scatterGpu: cole.COLE_GPU } : {}),

@@ -30,6 +30,8 @@ export interface HeartFrameState {
   anatomy: boolean;
   /** Cardiac phase on screen, 0–1. */
   phase: number;
+  /** When available use only the exact mesh of this frozen acquisition. */
+  frozenFrameId?: number;
   /** The imaging sector drawn as the fan: depth (cm) and full angle (°), for the plane's trace on the intact heart. */
   fan: { depthCm: number; sectorDeg: number };
   segments: {
@@ -52,7 +54,7 @@ export interface HeartMeshes {
   /** Phase slots filled so far (the phases arrive coarse to fine, in any order). */
   phasesReady: () => number;
   /** The phase slot shown at cycle phase `phase` (0–1): the nearest filled one once the heart beats, else -1. */
-  slotFor: (phase: number) => number;
+  slotFor: (phase: number, frozenFrameId?: number) => number;
   /** Adds the surfaces of one phase, placed in the torso with the heart frame. */
   addPhase: (reply: MeshReply, frame: HeartFrame) => void;
   /** Moves already-loaded heart meshes and cut stencils smoothly into a new torso heart frame (posture/respiration). */
@@ -622,28 +624,39 @@ export function createHeartMeshes(
   let litShown: string | null | undefined;
   let phasesReady = 0;
   const filled: boolean[] = [];
-  const slotFor = (phase: number): number =>
-    phasesReady >= Math.min(phaseCount, MIN_BEATING_PHASES)
+  // A single extra slot belongs to the selected cine frame. It never enters nearestFilledSlot.
+  let exactFrameId: number | undefined;
+  const slotFor = (phase: number, frozenFrameId?: number): number => {
+    if (frozenFrameId !== undefined && frozenFrameId === exactFrameId) return phaseCount;
+    return phasesReady >= Math.min(phaseCount, MIN_BEATING_PHASES)
       ? nearestFilledSlot(phaseSlot(phase, phaseCount), filled, phaseCount)
       : -1;
-
-  const framePlacement = (f: HeartFrame): THREE.Matrix4 => {
-    const basis = new THREE.Matrix4().makeBasis(
-      new THREE.Vector3(f.ex.x, f.ex.y, f.ex.z),
-      new THREE.Vector3(f.ey.x, f.ey.y, f.ey.z),
-      new THREE.Vector3(f.ez.x, f.ez.y, f.ez.z),
-    );
-    return new THREE.Matrix4()
-      .makeTranslation(f.origin.x, f.origin.y, f.origin.z)
-      .multiply(basis);
   };
+
+  const placementMatrix = new THREE.Matrix4();
+  const framePlacement = ({ ex, ey, ez, origin }: HeartFrame): THREE.Matrix4 =>
+    placementMatrix.set(
+      ex.x, ey.x, ez.x, origin.x,
+      ex.y, ey.y, ez.y, origin.y,
+      ex.z, ey.z, ez.z, origin.z,
+      0, 0, 0, 1,
+    );
 
   const applyFramePlacement = (obj: THREE.Object3D, placement: THREE.Matrix4): void => {
     placement.decompose(obj.position, obj.quaternion, obj.scale);
     obj.updateMatrixWorld(true);
   };
 
+  let lastFrame: HeartFrame | undefined;
   const setFrame = (f: HeartFrame) => {
+    // Between posture changes only the origin moves. The renderer updates the world matrices
+    // on the ensuing draw, so there is no per-mesh matrix decomposition during a breath.
+    if (lastFrame && f.ex === lastFrame.ex && f.ey === lastFrame.ey && f.ez === lastFrame.ez) {
+      for (const mesh of meshByGroup.values()) mesh.position.copy(f.origin);
+      for (const c of capByGroup.values()) c.stencil.position.copy(f.origin);
+      return;
+    }
+    lastFrame = f;
     const placement = framePlacement(f);
     for (const mesh of meshByGroup.values()) applyFramePlacement(mesh, placement);
     for (const c of capByGroup.values()) applyFramePlacement(c.stencil, placement);
@@ -651,7 +664,20 @@ export function createHeartMeshes(
 
   const addPhase = (reply: MeshReply, f: HeartFrame) => {
     const placement = framePlacement(f);
-    const slot = phaseSlot(reply.phase, phaseCount);
+    const frozen = reply.frozenFrameId !== undefined;
+    const slot = frozen ? phaseCount : phaseSlot(reply.phase, phaseCount);
+    if (frozen) {
+      exactFrameId = reply.frozenFrameId;
+      for (const list of geomByGroup.values()) {
+        const old = list[slot];
+        if (!old) continue;
+        lvSegmentsByGeom.delete(old);
+        lvAoByGeom.delete(old);
+        lvNaturalColorsByGeom.delete(old);
+        old.dispose();
+        list.length = phaseCount;
+      }
+    }
     for (const g of reply.groups) {
       if (!g.indices.length) continue;
       const geom = new THREE.BufferGeometry();
@@ -676,6 +702,7 @@ export function createHeartMeshes(
         const mat = createGroupMaterial(g, trace);
         meshMaterials.push(mat);
         const mesh = new THREE.Mesh(geom, mat);
+        mesh.visible = false; // wait for the current mode's layer policy
         applyFramePlacement(mesh, placement);
         meshByGroup.set(g.id, mesh);
         heartMeshes.add(mesh);
@@ -700,19 +727,20 @@ export function createHeartMeshes(
           cap.name = g.id;
           stencil.name = g.id;
           cap.renderOrder = 11 + capOrder * 2;
+          stencil.visible = cap.visible = false;
           scene.add(stencil, cap);
           capByGroup.set(g.id, { stencil, cap });
           capOrder++;
         }
       }
     }
-    if (!filled[slot]) {
+    if (!frozen && !filled[slot]) {
       filled[slot] = true;
       phasesReady++;
     }
   };
 
-  const update = ({ beam, layers, anatomy, phase, fan, segments, structure, hoveredGroup }: HeartFrameState) => {
+  const update = ({ beam, layers, anatomy, phase, frozenFrameId, fan, segments, structure, hoveredGroup }: HeartFrameState) => {
     const cutMode: NavCutMode = layers.cutMode ?? (layers.cut ? 'half' : 'off');
     if (cutMode === 'slab') orientSlabPlanes(slabPlanes.front, slabPlanes.back, cutPlane);
     const clip =
@@ -750,9 +778,21 @@ export function createHeartMeshes(
       'great-vessels': layers.vessels,
       'thoracic-aorta': layers.vessels,
     };
-    for (const [id, mesh] of meshByGroup) mesh.visible = vis[id] ?? anatomy;
+    const idx = slotFor(phase, frozenFrameId);
+    for (const [id, mesh] of meshByGroup) {
+      const list = geomByGroup.get(id)!;
+      // Live thoracic aorta is built with phase 0. Restore the first live geometry even
+      // when leaving a frozen review before enough slots have arrived to start beating.
+      const geom = idx === phaseCount ? list[idx] : list[idx] ?? list[0];
+      mesh.visible = anatomy && (vis[id] ?? true) && !!geom;
+      if (geom && mesh.geometry !== geom) {
+        mesh.geometry = geom;
+        const c = capByGroup.get(id);
+        if (c) for (const sm of c.stencil.children) (sm as THREE.Mesh).geometry = geom;
+      }
+    }
     for (const [id, c] of capByGroup) {
-      const v = (vis[id] ?? anatomy) && cutMode === 'half';
+      const v = meshByGroup.get(id)!.visible && cutMode === 'half';
       c.stencil.visible = v;
       c.cap.visible = v;
       c.cap.position.set(beam.origin.x, beam.origin.y, beam.origin.z);
@@ -761,19 +801,6 @@ export function createHeartMeshes(
         beam.origin.y + beam.normal.y,
         beam.origin.z + beam.normal.z,
       );
-    }
-    const idx = slotFor(phase);
-    if (idx >= 0) {
-      for (const [id, mesh] of meshByGroup) {
-        const list = geomByGroup.get(id);
-        // the thoracic aorta is extracted with phase 0 only, so it keeps that geometry
-        const geom = list?.[idx] ?? list?.[0];
-        if (geom && mesh.geometry !== geom) {
-          mesh.geometry = geom;
-          const c = capByGroup.get(id);
-          if (c) for (const sm of c.stencil.children) (sm as THREE.Mesh).geometry = geom;
-        }
-      }
     }
     // never in the exam; with the segment layer on the map sends no structure hover and the myocardium shows segments
     const directGroup = hoveredGroup && hoveredGroup !== 'lv-myocardium' ? hoveredGroup : null;

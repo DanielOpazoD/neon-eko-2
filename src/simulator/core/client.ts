@@ -105,18 +105,28 @@ export class SimClient {
    * reloaded, the client is disposed or no reply arrives within `timeoutMs`; a caller that only awaits the
    * value would otherwise hang forever on a dead worker (engineering audit, A5).
    */
-  request(req: SimRequest, timeoutMs = 12000): Promise<SimResponse | null> {
+  request(req: SimRequest, timeoutMs = 12000, signal?: AbortSignal): Promise<SimResponse | null> {
+    if (signal?.aborted) return Promise.resolve(null);
     if (this.worker) {
       const id = this.nextId++;
-      return new Promise((resolve, reject) => {
+      const abort = () => {
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        this.pending.delete(id);
+        clearTimeout(pending.timer);
+        pending.resolve(null);
+      };
+      const response = new Promise<SimResponse | null>((resolve, reject) => {
         const timer = setTimeout(() => {
           if (this.pending.delete(id))
             reject(new Error(`simulation request ${req.kind} timed out after ${timeoutMs} ms`));
         }, timeoutMs);
         this.pending.set(id, { resolve, reject, timer });
+        signal?.addEventListener('abort', abort, { once: true });
         const m: MainToWorker = { type: 'request', id, req };
         this.worker!.postMessage(m);
       });
+      return signal ? response.finally(() => signal.removeEventListener('abort', abort)) : response;
     }
     return this.inline?.requestForDisplay(req) ?? Promise.resolve(null);
   }

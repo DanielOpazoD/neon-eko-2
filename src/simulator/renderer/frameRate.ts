@@ -1,4 +1,5 @@
 import { bmodeTimeShare, lineTimeS, pulsedAcquisition } from './pulseTiming';
+import { clampColorBox } from './beamGeometry';
 export { lineTimeS } from './pulseTiming';
 import {
   polarSpecFor,
@@ -81,12 +82,13 @@ export function colorTransmitLines(box: ColorBoxExtent): number {
  * repetition frequency of the box's scale to its deepest edge (or the line time to that edge when no scale is given). Successive packets sweep the box. Two receive bearings can share a packet when parallel reception is enabled.
  */
 export function colorFrameTimeS(
-  settings: Pick<AcquisitionSettings, 'depthCm' | 'frequencyMHz'>,
+  settings: Pick<AcquisitionSettings, 'depthCm' | 'sectorDeg' | 'frequencyMHz'>,
   color: ColorBoxExtent,
 ): number {
-  const depth = Math.min(color.boxRMaxCm, settings.depthCm);
+  const box = clampColorBox(color, settings.sectorDeg * Math.PI / 180, settings.depthCm);
+  const depth = box.boxRMaxCm;
   return (
-    colorTransmitLines(color) *
+    colorTransmitLines(box) *
     COLOR_PACKET *
     (color.scaleMps === undefined
       ? lineTimeS(depth)

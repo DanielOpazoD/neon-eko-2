@@ -1,4 +1,5 @@
 import { polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
+import { COLOR_BOX_MIN_R_CM, COLOR_BOX_MIN_SPAN_CM, COLOR_BOX_MIN_SPAN_RAD } from '@/simulator/renderer/beamGeometry';
 
 export type ColorBoxHandleId = 'tl' | 'tr' | 'bl' | 'br';
 
@@ -15,10 +16,7 @@ export interface ColorBoxCornerPixel {
   y: number;
 }
 
-/** Minimum angular width (rad, ~9°) and radial height (cm) when resizing the Color ROI box. */
-export const COLOR_BOX_MIN_SPAN_RAD = 0.16;
-export const COLOR_BOX_MIN_SPAN_CM = 1.5;
-export const COLOR_BOX_MIN_R_CM = 0.5;
+export { COLOR_BOX_MIN_R_CM, COLOR_BOX_MIN_SPAN_CM, COLOR_BOX_MIN_SPAN_RAD };
 
 /** Compute display pixel coordinates of the 4 polar corners of the Color Doppler ROI box. */
 export function colorBoxCornerPixels(

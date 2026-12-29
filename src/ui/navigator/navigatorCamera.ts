@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { useHudStore, useSimStore } from '@/app/store';
+import { frameBus } from '@/app/frameBus';
+import { frameOfSession } from '@/app/store/helpers';
 import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 
@@ -47,10 +49,20 @@ export function projectAnatomicalTriad(camera: THREE.Camera): TriadAxisProjectio
   return out;
 }
 
-/** The acquisition the navigator shows: the frozen one while frozen (keeping live L/R flip), the live controls otherwise. */
-export function navigatorState() {
+/** Follow CutMap's presentation clock while breathing or reviewing a cine. Keep the existing
+ * throttled live cadence for held breaths. Never reuse a frozen frame from the previous session. */
+export function navigatorFrame() {
   const state = useSimStore.getState();
+  const latest = frameBus.latest;
   const hud = useHudStore.getState().hud;
+  if (latest && (latest.frozen || hud?.frozen || latest.acquisition?.patient.respiration === 'free-breathing') &&
+      frameOfSession(latest.acquisition, state)) return latest;
+  return hud?.acquisition?.sessionEpoch !== undefined && !frameOfSession(hud.acquisition, state) ? null : hud;
+}
+
+/** The acquisition the navigator shows: the frozen one while frozen (keeping live L/R flip), the live controls otherwise. */
+export function navigatorState(hud = navigatorFrame()) {
+  const state = useSimStore.getState();
   return hud?.frozen && hud.acquisition
     ? {
         ...state,
