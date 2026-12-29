@@ -824,6 +824,12 @@ export function sampleRegurgitantJets(
         out.vy += fvy;
         out.vz += fvz;
         out.dispersion = Math.max(out.dispersion, fDisp);
+        // SAM adds transverse fluctuations to the free and attached
+        // regurgitant streams. Recruit them over one orifice diameter.
+        if (p.lvotObstruction?.dynamic && mrTurb > 0) {
+          const shear = smoothstep(0, 2 * rVc, along) * Math.min(1, hp.valves.mitral.samBlend);
+          fMixWidth = Math.hypot(fMixWidth, shear * mrTurb * fSpeed);
+        }
         if (fMixWidth > 0) {
           out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, fMixWidth * velocityShare);
         }
@@ -859,9 +865,11 @@ export function sampleRegurgitantJets(
       const t = dx * ax.x + dy * ax.y + dz * ax.z; // along the root axis (negative = into the LV)
       const along = -t;
       if (along >= 0 && allowArJet && along < 6) {
-        // Past the collimated vena contracta neck (0..0.35 cm), AR jets drift subtly posteriorly (-y)
-        // along the anterior mitral leaflet toward the LV inflow while keeping orifice alignment exact.
-        const amlBend = 0.11 * smoothstep(0.35, 2.2, along);
+        // The open AML guides the jet along its outflow face. Delay the
+        // posterior drift until the stream clears the tip, otherwise the
+        // leaflet intersects the core and splits the PLAX blood column.
+        const amlBend = 0.11 * smoothstep(0.35, 2.2, along) *
+          (1 - 0.90 * hp.valves.mitral.open * fadeOut(along, 3.15, 4.75));
         const shiftY = -amlBend * Math.max(0, along - 0.35);
         // Bend within the transverse plane. Subtracting a world-y shift directly
         // also shifts the evaluation plane along an oblique valve axis.
@@ -981,6 +989,12 @@ export function sampleRegurgitantJets(
           const turbulence = p.turbulence['ar-jet'] ?? 0.38;
           const shear = smoothstep(0, 2 * diameter, expandAlong);
           let mixVarSq = 0;
+          // An oblique beam spans converging flow at the edge of the
+          // orifice even when the axial mean is near zero.
+          if (along < diameter && turbulence > 0) {
+            const turn = smoothstep(0.05, 0.55, rhoNorm) * fadeOut(along, Math.min(0.35, rVc), diameter);
+            mixVarSq += (0.4 * turbulence * turn * vBase) ** 2;
+          }
           if (shear > 0 && turbulence > 0) {
             const variance = Math.min(1, 2 * turbulence) * shear * vBase * Math.max(0, centreSpeed - vBase);
             // In the dilute Gaussian tail the coherent spectral contribution

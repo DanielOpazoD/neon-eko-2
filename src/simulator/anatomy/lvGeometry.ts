@@ -34,6 +34,7 @@ export interface LvGeometry {
   rMax: number; // maximal lateral cavity radius at ED
   shape: LvShape; // bullet profile (see lvShape.ts)
   wallVolumeMl: number; // myocardial shell volume at ED (conserved through the cycle)
+  liveWallVolumeMl: number; // partial annular bin, unlike the original CT registration
   ivsd: number;
   lvpwd: number;
   apexT: number;
@@ -70,6 +71,7 @@ export function lvGeometryFromVolume(
     rMax,
     shape,
     wallVolumeMl,
+    liveWallVolumeMl: Math.max(20, lvShellVolume(edProfile, shape.ratio, tMean, 1, edProfile, true)),
     ivsd: anatomy.ivsdCm,
     lvpwd: anatomy.lvpwdCm,
     apexT: anatomy.apexWallThicknessCm,

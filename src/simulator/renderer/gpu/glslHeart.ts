@@ -371,6 +371,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
   // the wall's own radial scale, so that its speckle and trabeculae stay with the tissue (leftVentricle.ts)
   float rsWall = rs + (1.0 - motion) * (1.0 - rs);
   vec3 mWall = vec3(x / rsWall, y / rsWall, (z - LV_LEN) / ls);
+  float inward = LV_LEN - LV_APEX_Z;
+  mWall.z += inward / ls;
   float twistFrac = clamp((1.0 - rsWall) / LV_TWIST_REF_RADIAL_STRAIN, 0.0, 1.5);
   float twistRad = twistFrac * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * levelFrac);
   float trab = 0.0;
@@ -388,7 +390,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       trab = lvReferenceTrabecularRelief(az, mWall.z, levelFrac, lat(vec3(mWall.x * 2.6 + 11.3, mWall.y * 2.6 + 2.9, mWall.z * 1.1 + 6.1), 3) - 0.5);
     }
   }
-  float dCavR = smax(profileDist + trab, zAnn - z, 0.6);
+  float dCavR = smax(profileDist + trab, zAnn - z, FINE_ANATOMY > 0.5 ? 0.6 * rsWall : 0.6);
   float dLvBlood = smin(dCavR, dInflow, 0.3);
   if (dLvBlood < 0.0) {
     float dPa = sdRoundCone(p, vec3(P(PAPS_BASE), P(PAPS_BASE + 1), P(PAPS_BASE + 2)), vec3(P(PAPS_BASE + 3), P(PAPS_BASE + 4), P(PAPS_BASE + 5)), P(PAPS_BASE + 6), P(PAPS_BASE + 7));
@@ -428,7 +430,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       setSample(s, T_MYO, dPap, vec3(x, y, 0.0), vec3(x / rs, y / rs, papZ), 0.0, S_PAP);
       return true;
     }
-    setSample(s, T_BLOOD, dLvBlood, n0, vec3(x / rs, y / rs, (z - LV_LEN) / ls), 0.0, (dCavR >= 0.0 && z < zHinge) ? S_LA_CAV : S_LV_CAV);
+    setSample(s, T_BLOOD, dLvBlood, n0, vec3(x / rs, y / rs, mWall.z), 0.0, (dCavR >= 0.0 && z < zHinge) ? S_LA_CAV : S_LV_CAV);
     return true;
   }
   // apical to the hinge at this azimuth, not to the mean annular plane (decision 327)
@@ -453,16 +455,17 @@ bool classifyHeart(vec3 p0, out Sample s) {
     s.transmural = clamp(dWall / wallT, 0.0, 1.0);
     float twistPerCm = twistFrac * (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) / LV_LEN;
     float materialZ = mWall.z;
-    if (BASAL_MOTION > 0.5 && z < LV_LEN) {
+    if (BASAL_MOTION > 0.5 && z < LV_APEX_Z) {
       vec2 delta = p.xy - vec2(MV_CX, MV_CY);
       float rho = length(delta);
       float lateral = rho > 1e-6 ? 0.5 * (1.0 + delta.x / rho) : 0.5;
       float refShare = BASAL_SEPTAL_SHARE + (BASAL_LATERAL_SHARE - BASAL_SEPTAL_SHARE) * lateral;
       float floorShare = ${LV_LONG_TETHER_SHARE.toFixed(8)};
-      float level = longitudinalLevel(z, zAnn, LV_LEN, ${BASAL_ANNULAR_CUFF_CM.toFixed(8)});
+      float level = longitudinalLevel(z, zAnn, LV_APEX_Z, ${BASAL_ANNULAR_CUFF_CM.toFixed(8)});
       float share = floorShare + (1.0 - floorShare) * clamp(lvMotionAt(fastAtan2(y, x), level), 0.0, 1.0);
       float excursion = (BASAL_LV + BASAL_DELTA * lateral) * min(1.0, share / refShare);
-      materialZ = myocardialZ(z, 0.0, LV_LEN, excursion, ${LV_CUFF_CM.toFixed(8)}) - LV_LEN;
+      float u = max(0.0, 1.0 + (z - LV_APEX_Z) / max(0.1, 0.6 - inward));
+      materialZ = myocardialZ(z + inward * u * u, 0.0, LV_LEN, excursion, ${LV_CUFF_CM.toFixed(8)}) - LV_LEN;
     }
     lvMaterialFrame(s, dEllR, vec3(mWall.xy, materialZ), rsWall, ls, motion, ct, st, twistPerCm, n0);
     s.segment = int(segCode + 0.5);
@@ -1235,7 +1238,7 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
       float endo = dCavRv;
       bool fine = FINE_ANATOMY > 0.5;
       if (fine) {
-        endo = rvEndocardium(p, az, rvc, dCavRv);
+        endo = rvEndocardium(p, az, rvc, dCavRv, dRvU);
         rvTrab = endo > 0.0;
       }
       if (dRv < 0.0 && !rvTrab) {
@@ -1247,7 +1250,7 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
             float u = clamp((length(p.xy) - rIn) / max(0.1, rOut - rIn), 0.0, 1.0);
             float y0 = -0.06 + u * (0.06 + rOut * sin(RV_PAP_AZ));
             float arch = 4.0 * u * (1.0 - u);
-            float z0 = ZANN + LENGTH_NOW * (0.64 + 0.07 * u + 0.022 * arch);
+            float z0 = ZANN + (L - ZANN) * (0.64 + 0.07 * u + 0.022 * arch);
             float spread = max(0.0, TV_R - 1.7) * (1.2 + 0.4 * u);
             float w = 0.39 + 0.26 * u;
             float t = (y - y0 - spread) / (w + spread);
@@ -1294,7 +1297,7 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
     bool aboveHinge = z < TV_CZ + TVZ + tvOffRv - LV_WALL_BASAL_OVERHANG_CM && dRvot >= fw + (LA_FREE_WALL_CURVE < 0.5 ? 0.0 : 0.35) && ringH > -RV_HINGE_INNER_CM && ringH < RV_HINGE_REACH_CM && (LA_FREE_WALL_CURVE < 0.5 || y <= TVS_CY + 1.8);
     if (dCavRv < fw && !aboveHinge) {
       float rr = length(p.xy); if (rr == 0.0) rr = 1.0;
-      float endo = rvEndocardium(p, az, rvc, dCavRv);
+      float endo = rvEndocardium(p, az, rvc, dCavRv, dRvU);
       setSample(s, T_MYO, -min(endo, fw - dCavRv), vec3(x / rr, y / rr, 0.0), vec3(x / sc3, y / sc3, rvWallMaterialZ(z)), 0.0, S_RV_WALL);
       s.n = rvSurfaceNormal(p, endo < fw - dCavRv ? -1.0 : 1.0, s.n);
       rvMaterialFrame(s, p, s.m.z, dCavRv, fw);

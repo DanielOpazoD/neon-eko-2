@@ -994,6 +994,17 @@ export function sampleFlow(
       }
     }
 
+    // The moving leaflet sheds a wake before a substantial pressure
+    // gradient develops. Bound this unresolved width by the incoming Q/A,
+    // independent of the late high-speed core and the proximal PW disk.
+    if (rootPresent && p.lvotObstruction?.dynamic && tAv > -1.2 && tAv < 3.5) {
+      const incoming = qao / (100 * p.lvotAreaCm2);
+      const wake = smoothstep(0.45, 0.75, hp.valves.mitral.samBlend) *
+        smoothstep(-1.2, LVOT_ENTRANCE_T, tAv) * fadeOut(tAv, 2.2, 3.5) *
+        smoothstep(0.05, 0.45, rootSpeed / incoming);
+      rootMixWidth = Math.max(rootMixWidth, 0.62 * incoming * wake);
+    }
+
     if (inAorta) {
       // Smooth cross-fade across the sinotubular junction (t = 1.5..2.8 cm); for stenotic / SAM
       // turbulent jets, take the continuous upper envelope with jetWeight so the plume rides over

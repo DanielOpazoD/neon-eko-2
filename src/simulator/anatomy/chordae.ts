@@ -1,4 +1,5 @@
-import { mitralLeafletPoint, type MitralValve } from './mitralValve';
+import { smoothstep } from '@/core/vec3';
+import { mitralClosedArchCm, mitralLeafletPoint, MV_BINS, type MitralValve } from './mitralValve';
 import { skirtTip, type SkirtDesc } from './valveSkirt';
 
 export const REGISTERED_SEGMENTS = 19;
@@ -9,7 +10,7 @@ export const PAP_AXIS_STRIDE = 8;
 const AL_ANT = 16, AL_POST = 24, PM_CENTRAL = 32, PM_MEDIAL = 40, PM_POST = 48;
 
 /** Split off the terminal portions of the moving AL and PM bellies. Each
- * secondary axis starts *inside* its own column and ends on the same
+ * axis starts in its column or the mural base and ends on the same
  * material point that carries its chordae. The angular spread contracts
  * with the ventricle, following regional motion even under asymmetric load. */
 export function branchPapillaryHeads(paps: Float64Array, open: number, septalShift: number): void {
@@ -40,6 +41,19 @@ export function branchPapillaryHeads(paps: Float64Array, open: number, septalShi
   head(AL_ANT, 0, 0.62, 1.02, 0.36, 0.46);
   head(AL_POST, 0, -0.48, 1.16, 0.29, 0.51);
   head(PM_CENTRAL, 8, 0.54, 0.62, 0.24, 0.65);
+  // A2/P2 runs over the inferolateral shoulder. Its old origin in the
+  // middle of the PM column put the entire stalk out of the long-axis
+  // section when its tip spread into view. Root it on the broad mural
+  // foot, just behind its open meridian. Keep the moving insertion and
+  // the cleft between the two main lobes unchanged.
+  const foot = Math.atan2(paps[9]!, paps[8]!) + 0.91;
+  const radius = Math.hypot(paps[8]!, paps[9]!);
+  // The broad shoulder is recruited as the fan unfurls. Under closing
+  // tension the secondary column gathers on its parent trunk.
+  const reach = smoothstep(0, 0.5, open);
+  paps[PM_CENTRAL]! += reach * (radius * Math.cos(foot) - paps[PM_CENTRAL]!);
+  paps[PM_CENTRAL + 1]! += reach * (radius * Math.sin(foot) - paps[PM_CENTRAL + 1]!);
+  paps[PM_CENTRAL + 6]! += reach * (0.8 * paps[14]! - paps[PM_CENTRAL + 6]!);
   head(PM_MEDIAL, 8, -1.33, 0.56, 0.25, 0.60);
   head(PM_POST, 8, -0.38, 0.82, 0.17, 0.51);
 }
@@ -60,6 +74,7 @@ export function buildChordae(
   restriction: number,
   lvCavityAt?: (x: number, y: number, z: number) => number,
   muralOriginZ?: number,
+  contraction = 0,
 ) {
   const segments = new Float64Array((mv.registeredProfile ? REGISTERED_SEGMENTS : CHORD_SEGMENTS) * CHORD_STRIDE);
   const bounds = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
@@ -92,6 +107,16 @@ export function buildChordae(
     // The oblique posteromedial fan shares a slightly longer stem.
     const stemExtension = fan === 'pm-anterior' ? 0.01 : 0;
     const f = 0.48 + 0.23 * fused + (live ? (0.08 * mv.open + tension + stemExtension) * (1 - fused) : 0);
+    if (live && fan === 'al-posterior') {
+      // When P2 tents apically, the inner P1 limb takes up more of the
+      // closing load. Draw the fork toward it by at most the belly's
+      // deflection, leaving both insertions and the unloaded fan intact.
+      const bow = mitralClosedArchCm(mv.posterior.tent[MV_BINS / 2 - 1]!, 1);
+      const span = Math.hypot(first[0]! - second[0]!, first[1]! - second[1]!, first[2]! - second[2]!);
+      // The leaflets can be closed at ED before the ventricle loads the cord.
+      const load = smoothstep(0, 0.25, contraction) * (1 - mv.open) ** 3;
+      share += Math.min(0.2, Math.max(0, bow) / Math.max(0.01, f * span)) * load;
+    }
     for (let k = 0; k < 3; k++) {
       const mid = share * first[k]! + (1 - share) * second[k]!;
       fork[k] = pap[k]! + f * (mid - pap[k]!);

@@ -2,10 +2,10 @@
 /**
  * 3-tier native Node test runner (`node --import tsx --test`) with LPT (longest-first) scheduling.
  *
- * Empirically calibrated from full 236-file Apple Silicon timing measurements:
- *   fast — ~163 files (<= 20 s each: unit, math, store, UI, shader mirrors, acoustics, AI) -> ~20–30 s wall
- *   pr   — ~188 files (fast + 25 flagship Wave 24–38 physics, parity, anatomy & Doppler gates) -> ~70–95 s wall
- *   full — all 236 files (adds 48 exhaustive multi-case sweeps, scheduled longest-first) -> ~7–8 min wall
+ * Apple Silicon timings determine the order within each tier.
+ *   fast — 126 files (<= 20 s each: unit, math, store, UI, shader mirrors, acoustics, AI) -> ~20–30 s wall
+ *   pr   — 194 files (fast + 68 flagship and medium physics, parity, anatomy & Doppler gates) -> ~70–95 s wall
+ *   full — all 242 files (adds 48 exhaustive multi-case sweeps, scheduled longest-first) -> ~7–8 min wall
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -75,6 +75,7 @@ const EXHAUSTIVE_SLOW_TESTS = [
  */
 const PR_FLAGSHIP_TESTS = [
   'src/simulator/doppler/spectral/r125Wave30TdiKinematicClosure.test.ts',
+  'src/simulator/core/r139Wave44ApexStrainRound4Polish.test.ts',
   'src/simulator/core/r132Wave37MmodeIvcTapseChordae.test.ts',
   'src/simulator/core/r133Wave38SpectralCwMvpTdi.test.ts',
   'src/simulator/core/strip/lvotApicalFlow.test.ts',

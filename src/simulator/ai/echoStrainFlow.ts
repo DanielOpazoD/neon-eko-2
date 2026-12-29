@@ -360,6 +360,36 @@ export interface KnotPt {
   y: number;
 }
 
+/**
+ * Relax bending energy along the arch. A symmetric fourth difference damps a
+ * pixel-scale zigzag without shrinking a smoothly curving wall. Both hinges and
+ * the apex remain material landmarks. Use the preceding pass on both sides.
+ */
+function smoothArch(
+  knots: readonly KnotPt[],
+  passes: number,
+  allowed?: (p: KnotPt) => boolean,
+): KnotPt[] {
+  let pts = knots.slice();
+  for (let pass = 0; pass < passes; pass++) {
+    const curvature = pts.map((p, i) => {
+      if (!i || i === pts.length - 1) return { x: 0, y: 0 };
+      const left = pts[i - 1]!, right = pts[i + 1]!;
+      return { x: left.x + right.x - 2 * p.x, y: left.y + right.y - 2 * p.y };
+    });
+    pts = pts.map((p, i) => {
+      if (!i || i === pts.length - 1 || i === (STRAIN_KNOTS - 1) / 2) return p;
+      const a = curvature[i - 1]!, b = curvature[i]!, c = curvature[i + 1]!;
+      const next = {
+        x: p.x + (2 * b.x - a.x - c.x) / 16,
+        y: p.y + (2 * b.y - a.y - c.y) / 16,
+      };
+      return allowed && !allowed(next) ? p : next;
+    });
+  }
+  return pts;
+}
+
 export interface BeatStrainResult {
   view: StrainApicalView;
   /** Global longitudinal strain (%) — negative in normal contraction (e.g. -20.5%). */
@@ -387,11 +417,11 @@ export interface BeatStrainResult {
 /**
  * Extract 37 physically arc-length-spaced mid-myocardial knots along the U-shaped LV wall purely from a
  * pixel-only MobileEchoUNet 128×128 mask (`LV` + `MYO` + `LA`), pinning the apex strictly at knot 18 and
- * keeping every basal/apical knot strictly on LV myocardium (avoiding mitral leaflets, LVOT, aortic root,
- * left atrium, and apical blood pool). Strictly left-right mirror-symmetric under `invertLR`.
- * Coordinates are returned in exact 96×96 flow-grid pixel-center coordinates (`[0..95]`).
+ * snapping to nearby LV myocardium where the mask resolves the wall. Strictly left-right
+ * mirror-symmetric under `invertLR`.
+ * Returns the unregularized seeds in the segmentation mask's pixel coordinates.
  */
-export function extractLvWallKnotsFromMask(mask128: Uint8Array, aspectX = 1): KnotPt[] | null {
+export function extractLvWallSeeds128(mask128: Uint8Array, aspectX = 1): KnotPt[] | null {
   const M = AI_INPUT_SIZE; // 128
   if (mask128.length < M * M) return null;
   const ax = Number.isFinite(aspectX) && aspectX > 0.25 && aspectX < 4 ? aspectX : 1;
@@ -420,6 +450,10 @@ export function extractLvWallKnotsFromMask(mask128: Uint8Array, aspectX = 1): Kn
         if (len > bestLen) {
           bestLen = len;
           bestL = curL;
+          bestR = x - 1;
+        } else if (len === bestLen) {
+          // A papillary cut can split a row equally. Keep both outer edges
+          // so the selected wall is independent of scan direction.
           bestR = x - 1;
         }
         curL = -1;
@@ -598,7 +632,13 @@ export function extractLvWallKnotsFromMask(mask128: Uint8Array, aspectX = 1): Kn
       const ix = Math.round(sx);
       const iy = Math.round(sy);
       if (ix < 1 || ix >= M - 1 || iy < 1 || iy >= M - 1) break;
-      const cls = mask128[iy * M + ix]!;
+      // A vertical ray midway between columns must see the same wall after
+      // mirroring. Require MYO on both sides of that subpixel crown.
+      let cls = mask128[iy * M + ix]!;
+      if (sx === ix - 0.5) {
+        const left = mask128[iy * M + ix - 1]!;
+        if (left === AI_CLASS_LV || cls === AI_CLASS_MYO) cls = left;
+      }
       if (rMyoIn < 0) {
         if (cls === AI_CLASS_LV) {
           seenLv = true;
@@ -748,10 +788,38 @@ export function extractLvWallKnotsFromMask(mask128: Uint8Array, aspectX = 1): Kn
     return { x: sumX / cnt, y: sumY / cnt };
   };
 
-  // Exact pixel-center mapping matching sampleFlowBilinear: ((idx128 + 0.5) * 96 / 128) - 0.5
-  const scale = S / M;
-  return full128.map((rawPt) => {
-    const p = snapToMyo128(rawPt);
+  return full128.map(snapToMyo128);
+}
+
+/** Constrain the regularized arch to myocardium before converting to flow-grid pixel centres. */
+export function extractLvWallKnotsFromMask(mask128: Uint8Array, aspectX = 1): KnotPt[] | null {
+  const seeds = extractLvWallSeeds128(mask128, aspectX);
+  if (!seeds) return null;
+  const M = AI_INPUT_SIZE, scale = S / M;
+  const classAt = (p: KnotPt) => {
+    const xi = Math.round(p.x);
+    const yi = Math.round(p.y);
+    return xi >= 0 && xi < M && yi >= 0 && yi < M ? mask128[yi * M + xi] : undefined;
+  };
+  const onMyo = (p: KnotPt): boolean => classAt(p) === AI_CLASS_MYO;
+  // A split LV row can leave an isolated spike in the cavity, too far
+  // from the wall for a single smoothing step to reach it.
+  for (let i = 1; i < seeds.length - 1; i++) {
+    if (i === (STRAIN_KNOTS - 1) / 2 || classAt(seeds[i]!) !== AI_CLASS_LV) continue;
+    const a = seeds[i - 1]!, b = seeds[i + 1]!;
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (onMyo(a) && onMyo(b) && onMyo(mid)) seeds[i] = mid;
+  }
+  const arch = smoothArch(seeds, 48, onMyo);
+  // A thin wall can drop out beyond the snap radius. Bridge at most three
+  // knots, never through the left atrium or outside the segmentation grid.
+  let offMyo = 0;
+  for (const p of arch) {
+    const cls = classAt(p);
+    if (cls === undefined || cls === AI_CLASS_LA) return null;
+    if (cls !== AI_CLASS_MYO && ++offMyo > 3) return null;
+  }
+  return arch.map((p) => {
     const px = (p.x + 0.5) * scale - 0.5;
     const py = (p.y + 0.5) * scale - 0.5;
     return {
@@ -783,6 +851,15 @@ function sampleFlowBilinear(flow: Float32Array, x: number, y: number): [number, 
   return [vx, vy];
 }
 
+/** Catmull–Rom to cubic Bézier. Neighbours extend across segment colour changes. */
+export function strainCubic(points: readonly KnotPt[], i: number) {
+  const a = points[i]!, b = points[i + 1]!;
+  const prev = points[i - 1] ?? a, next = points[i + 2] ?? b;
+  const c1 = { x: a.x + (b.x - prev.x) / 6, y: a.y + (b.y - prev.y) / 6 };
+  const c2 = { x: b.x - (next.x - a.x) / 6, y: b.y - (next.y - a.y) / 6 };
+  return { a, c1, c2, b };
+}
+
 /**
  * Measure the 6 myocardial segment arc lengths in physical aspect-corrected units (`aspectX = crop.sw / crop.sh`)
  * so rectangular sector crops never distort longitudinal vs lateral strain.
@@ -797,9 +874,16 @@ export function measureSegmentLengths(
     let sum = 0;
     const base = seg * SUB_PER_SEG;
     for (let j = 0; j < SUB_PER_SEG; j++) {
-      const a = knots[base + j]!;
-      const b = knots[base + j + 1]!;
-      sum += Math.hypot((b.x - a.x) * ax, b.y - a.y);
+      const { a, c1, c2, b } = strainCubic(knots, base + j);
+      // Three-point Gauss–Legendre integration of the displayed cubic's speed.
+      const speed = (t: number) => {
+        const u = 1 - t;
+        const dx = u * u * (c1.x - a.x) + 2 * u * t * (c2.x - c1.x) + t * t * (b.x - c2.x);
+        const dy = u * u * (c1.y - a.y) + 2 * u * t * (c2.y - c1.y) + t * t * (b.y - c2.y);
+        return 3 * Math.hypot(dx * ax, dy);
+      };
+      const d = Math.sqrt(3 / 5) / 2;
+      sum += (5 * (speed(0.5 - d) + speed(0.5 + d)) + 8 * speed(0.5)) / 18;
     }
     lens[seg] = sum;
   }
@@ -832,42 +916,83 @@ export function downsample128To96(src128: Float32Array, dst96: Float32Array = ne
   return dst96;
 }
 
-/**
- * Advance 37 mid-myocardial knots by one incremental frame pair `(prevGray96 -> curGray96)` using
- * `EchoFlowNet-Int8` with 3-tap tangential smoothing along the myocardial arch.
- */
+/** The inner edge of a thickening cap can move while its bright outer
+ * interface stands still. Estimate that edge's shift from the brightness
+ * integral over a short axial strip, normalized by wall-to-blood contrast. */
+function apicalResidual(
+  apex: KnotPt,
+  prev: Float32Array,
+  cur: Float32Array,
+  vy: number,
+): number {
+  const x = Math.round(apex.x), y = Math.round(apex.y);
+  if (x < 2 || x >= S - 2 || y < 0 || y + 8 >= S) return 0;
+  let change = 0, contrast = 0;
+  for (let col = x - 2; col <= x + 2; col++) {
+    const start = y * S + col, end = start + 8 * S;
+    for (let i = start; i < end; i += S) change += cur[i]! - prev[i]!;
+    contrast += (cur[start]! + prev[start]! - cur[end]! - prev[end]!) / 2;
+  }
+  if (contrast < 1) return 0; // mean contrast < 0.2, retain the optical estimate
+  return 0.75 * (Math.max(-1.5, Math.min(1.5, change / contrast)) - vy);
+}
+
+/** The flow net attenuates motion at thin boundaries. Look for a coherent
+ * displacement along the local vector, leaving weak/noisy flow alone. */
+function supportedFlow(flow: Float32Array, p: KnotPt, radius: number): KnotPt {
+  const [vx, vy] = sampleFlowBilinear(flow, p.x, p.y);
+  const power = vx * vx + vy * vy;
+  let best = power, dx = vx, dy = vy;
+  for (let j = -Math.floor(radius); j <= radius; j++) {
+    for (let i = -Math.floor(radius); i <= radius; i++) {
+      if (i * i + j * j > radius * radius) continue;
+      const [x, y] = sampleFlowBilinear(flow, p.x + i, p.y + j);
+      const dot = x * vx + y * vy;
+      if (dot > best && dot * dot >= 0.65 * power * (x * x + y * y)) {
+        best = dot;
+        dx = x;
+        dy = y;
+      }
+    }
+  }
+  const confidence = power / (power + 0.05 ** 2);
+  return { x: vx + (dx - vx) * confidence, y: vy + (dy - vy) * confidence };
+}
+
+/** Advance the arch in the pixel-only EchoFlowNet field. Smooth displacements,
+ * not absolute positions, so a stationary arch never shrinks with frame count. */
 export function advanceStrainKnots(
   prevKnots96: readonly KnotPt[],
   prevGray96: Float32Array,
   curGray96: Float32Array,
 ): KnotPt[] {
   const flow = runEchoFlowNet96(prevGray96, curGray96);
-  const dxs = new Float32Array(STRAIN_KNOTS);
-  const dys = new Float32Array(STRAIN_KNOTS);
-  for (let k = 0; k < STRAIN_KNOTS; k++) {
-    const p = prevKnots96[k]!;
-    const [vx, vy] = sampleFlowBilinear(flow, p.x, p.y);
-    dxs[k] = vx;
-    dys[k] = vy;
-  }
-  // Pin mitral annular endpoints (0 and 36) without averaging them inward toward neighboring wall knots
-  const next: KnotPt[] = new Array(STRAIN_KNOTS);
-  for (let k = 0; k < STRAIN_KNOTS; k++) {
-    let sx: number;
-    let sy: number;
-    if (k === 0 || k === STRAIN_KNOTS - 1) {
-      sx = dxs[k]!;
-      sy = dys[k]!;
-    } else {
-      sx = 0.2 * dxs[k - 1]! + 0.6 * dxs[k]! + 0.2 * dxs[k + 1]!;
-      sy = 0.2 * dys[k - 1]! + 0.6 * dys[k]! + 0.2 * dys[k + 1]!;
-    }
-    next[k] = {
-      x: Math.max(0.5, Math.min(S - 1.5, prevKnots96[k]!.x + sx)),
-      y: Math.max(0.5, Math.min(S - 1.5, prevKnots96[k]!.y + sy)),
+  const mid = (STRAIN_KNOTS - 1) / 2;
+  const apex = prevKnots96[mid]!, left = prevKnots96[0]!, right = prevKnots96[2 * mid]!;
+  const residual = apicalResidual(apex, prevGray96, curGray96, sampleFlowBilinear(flow, apex.x, apex.y)[1]);
+  const deltas = prevKnots96.map((p, k) => {
+    // A cut short of the hinge (LVOT/leaflet trim) has a wider base relative
+    // to its height. Widen support towards that base, never across the apex.
+    const height = (k <= mid ? left : right).y - apex.y;
+    const width = Math.abs(right.x - left.x);
+    const reach = Math.min(1, Math.max(0, (width / Math.max(1, height) - 0.4) / 0.15));
+    const span = Math.abs(k - mid);
+    const d = supportedFlow(flow, p, 2 + (1.5 + 5.5 * reach) * span / mid);
+    const taper = Math.cos(Math.min(1, span / (SUB_PER_SEG + 1)) * Math.PI / 2);
+    d.y += taper * taper * residual;
+    return d;
+  });
+  const motion = smoothArch(deltas, 2);
+  return prevKnots96.map((p, k) => {
+    const a = motion[k - 1] ?? motion[k]!, b = motion[k]!, c = motion[k + 1] ?? b;
+    const w = k === 0 || k === 2 * mid ? 0 : 0.25;
+    const dx = b.x + w * (a.x + c.x - 2 * b.x);
+    const dy = b.y + w * (a.y + c.y - 2 * b.y);
+    return {
+      x: Math.max(0.5, Math.min(S - 1.5, p.x + dx)),
+      y: Math.max(0.5, Math.min(S - 1.5, p.y + dy)),
     };
-  }
-  return next;
+  });
 }
 
 /**
@@ -898,17 +1023,15 @@ export function finalizeBeatStrainFromTrajectories(
 
   // Diastolic-weighted cyclic drift closure: power curve (frac^2.2) concentrates drift closure in
   // diastolic recovery rather than linearly attenuating peak end-systolic shortening!
-  const closedKnots: KnotPt[][] = rawKnots.map((arr) => arr.map((p) => ({ x: p.x, y: p.y })));
-  if (applyCyclicClosure && T >= 5) {
-    for (let t = 1; t < T; t++) {
-      const frac = t / (T - 1);
-      const w = Math.pow(frac, 2.2);
-      for (let k = 0; k < STRAIN_KNOTS; k++) {
-        closedKnots[t]![k]!.x -= w * (lastRaw[k]!.x - knots0[k]!.x);
-        closedKnots[t]![k]!.y -= w * (lastRaw[k]!.y - knots0[k]!.y);
-      }
-    }
-  }
+  const closedKnots = rawKnots.map((arr, t) => {
+    const w = applyCyclicClosure && T >= 5 ? Math.pow(t / (T - 1), 2.2) : 0;
+    // Regularize displacement so both ends of the closed beat retain the exact MYO seed.
+    const motion = smoothArch(arr.map((p, k) => ({
+      x: p.x - knots0[k]!.x - w * (lastRaw[k]!.x - knots0[k]!.x),
+      y: p.y - knots0[k]!.y - w * (lastRaw[k]!.y - knots0[k]!.y),
+    })), 3);
+    return motion.map((d, k) => ({ x: knots0[k]!.x + d.x, y: knots0[k]!.y + d.y }));
+  });
 
   const len0 = measureSegmentLengths(closedKnots[0]!, aspectX);
   const total0 = len0[0] + len0[1] + len0[2] + len0[3] + len0[4] + len0[5];

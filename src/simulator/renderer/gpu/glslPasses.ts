@@ -451,6 +451,11 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
         if (mv) {
           float opening = smoothstep(0.15, 0.55, MVL_OPEN);
           diffusePower *= 1.0 - opening * softMitralAnnulusShare(MV_CALC) * (1.0 - fill * projected);
+        } else if (s.structure == S_AV && s.extra == 0.0) {
+          float opening = smoothstep(0.15, 0.85, AV_OPEN);
+          float pressure = 1.0 - 0.25 * opening * (1.0 - fill * projected);
+          diffusePower *= pressure * pressure;
+          gain *= pressure;
         }
         sigma *= sqrt(diffusePower * fill * projected);
         specular *= gain * fill * membraneFaceGain(h * nb, RX_K_CM);

@@ -1,5 +1,6 @@
 import { patientKey, probeKey } from '@/simulator/core/acquisitionKeys';
 import {
+  AI_CLASS_LA,
   AI_INPUT_SIZE,
   sectorCropBox,
   sectorVisibleFraction,
@@ -15,6 +16,7 @@ import {
   isStrainApicalView,
   isTriplaneStrainView,
   strainColorRgb,
+  strainCubic,
   type BeatStrainResult,
   type BullseyeStrainSummary,
   type KnotPt,
@@ -36,9 +38,9 @@ const M = AI_INPUT_SIZE; // 128
 const S = FLOW_INPUT_SIZE; // 96
 const STEP_MIN_MS = 35;
 const STEP_MIN_PHASE = 0.065;
-const ED_PHASE_WINDOW = 0.12;
+const ED_PHASE_WINDOW = 0.06;
 const VIEW_PROBE_INTERVAL_MS = 450;
-const WAITING_ED_PROBE_COOLDOWN_MS = 160;
+const WAITING_ED_PROBE_COOLDOWN_MS = 35;
 const MIN_WRAP_SAMPLES = 5;
 const MIN_WRAP_MAX_PHASE = 0.58;
 const MAX_BEAT_SAMPLES = 18;
@@ -290,6 +292,17 @@ function drawStatusPill(
   ctx.restore();
 }
 
+/** Keep tangents continuous even where the ribbon changes colour. */
+function traceSpline(ctx: CanvasRenderingContext2D, points: KnotPt[], start = 0, end = points.length - 1): void {
+  ctx.beginPath();
+  if (!points.length) return;
+  ctx.moveTo(points[start]!.x, points[start]!.y);
+  for (let i = start; i < end; i++) {
+    const { c1, c2, b } = strainCubic(points, i);
+    ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, b.x, b.y);
+  }
+}
+
 /** Paint the color-coded 6-segment myocardial strain ribbon along the 37 tracked knots on the 2D sector. */
 function drawStrainRibbon(
   ctx: CanvasRenderingContext2D,
@@ -302,6 +315,7 @@ function drawStrainRibbon(
   if (knots01.length < 37) return;
   const toX = (nx: number) => crop.sx + (invertLR ? 1 - nx : nx) * crop.sw;
   const toY = (ny: number) => crop.sy + ny * crop.sh;
+  const points = knots01.map((p) => ({ x: toX(p.x), y: toY(p.y) }));
 
   ctx.save();
   ctx.beginPath();
@@ -312,13 +326,7 @@ function drawStrainRibbon(
 
   for (let seg = 0; seg < 6; seg++) {
     const [r, g, b] = strainColorRgb(segPct[seg]!);
-    const k0 = seg * 6;
-    const k1 = k0 + 6;
-    ctx.beginPath();
-    ctx.moveTo(toX(knots01[k0]!.x), toY(knots01[k0]!.y));
-    for (let k = k0 + 1; k <= k1; k++) {
-      ctx.lineTo(toX(knots01[k]!.x), toY(knots01[k]!.y));
-    }
+    traceSpline(ctx, points, seg * 6, (seg + 1) * 6);
     ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.56)`;
     ctx.lineWidth = 7.0;
     ctx.stroke();
@@ -330,9 +338,9 @@ function drawStrainRibbon(
 
   ctx.fillStyle = 'rgba(248, 250, 252, 0.88)';
   for (let seg = 0; seg <= 6; seg++) {
-    const p = knots01[seg * 6]!;
+    const p = points[seg * 6]!;
     ctx.beginPath();
-    ctx.arc(toX(p.x), toY(p.y), 2.1, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, 2.1, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
@@ -489,8 +497,9 @@ function drawStrainCard(
   const gy = y + 31;
   const gw = 132;
   const gh = 74;
-  const yMaxPct = 5;
-  const yMinPct = -26;
+  const values = res.segmentCurvesPct.flat();
+  const yMaxPct = Math.max(5, ...values) + 1;
+  const yMinPct = Math.min(-26, ...values) - 1;
   const mapX = (ph: number) => gx + Math.max(0, Math.min(1, ph)) * gw;
   const mapY = (pct: number) =>
     gy + Math.max(0, Math.min(1, (yMaxPct - pct) / (yMaxPct - yMinPct))) * gh;
@@ -511,16 +520,10 @@ function drawStrainCard(
   ctx.stroke();
   ctx.setLineDash([]);
 
-  const T = res.phases.length;
+  const traceCurve = (values: number[]) =>
+    traceSpline(ctx, res.phases.map((ph, i) => ({ x: mapX(ph), y: mapY(values[i]!) })));
   for (let s = 0; s < 6; s++) {
-    const curve = res.segmentCurvesPct[s]!;
-    ctx.beginPath();
-    for (let t = 0; t < T; t++) {
-      const px = mapX(res.phases[t]!);
-      const py = mapY(curve[t]!);
-      if (t === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
+    traceCurve(res.segmentCurvesPct[s]!);
     ctx.strokeStyle = SEG_CURVE_COLORS[s]!;
     ctx.globalAlpha = 0.80;
     ctx.lineWidth = 1.25;
@@ -528,13 +531,7 @@ function drawStrainCard(
   }
   ctx.globalAlpha = 1;
 
-  ctx.beginPath();
-  for (let t = 0; t < T; t++) {
-    const px = mapX(res.phases[t]!);
-    const py = mapY(res.glsCurvePct[t]!);
-    if (t === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
+  traceCurve(res.glsCurvePct);
   ctx.setLineDash([3, 2]);
   ctx.strokeStyle = '#f8fafc';
   ctx.lineWidth = 1.65;
@@ -622,7 +619,11 @@ export function drawAiStrainLayer(
     return;
   }
 
-  const crop: SectorCropBox = sectorCropBox(m);
+  // Wide surveys otherwise squeeze the LV laterally in the square flow grid.
+  // Keep a centred 6:5 window, with exactly the same mapping for the ribbon.
+  const sectorBox = sectorCropBox(m);
+  const sw = Math.min(sectorBox.sw, Math.round(1.2 * sectorBox.sh));
+  const crop = { ...sectorBox, sw, sx: sectorBox.sx + (sectorBox.sw - sw) / 2 };
   const aspectX = crop.sw / Math.max(1, crop.sh);
   const studyKey = `${st.caseId}|${st.sessionEpoch}|${st.anatomy}`;
   const ctxKey = [
@@ -689,6 +690,8 @@ export function drawAiStrainLayer(
     const rec = strainState.recording;
 
     if (!rec) {
+      // Use the first frame at the R wave. Late filling can leave the
+      // annular endpoints several pixels short of the ED reference.
       const nearEd = phase < ED_PHASE_WINDOW;
       const cooldown =
         strainState.status === 'waiting-ed' && nearEd
@@ -697,15 +700,15 @@ export function drawAiStrainLayer(
       if (nowMs - strainState.lastProbeMs >= cooldown) {
         strainState.lastSampledFrameId = hud.frameId;
         sampleCropGray128(sourceCanvas!, crop, Boolean(m.invertLR), strainState.buf128);
-        const cov = sectorVisibleFraction(m, crop);
-        const seg = segmentGrayscale128(strainState.buf128, crop, m.pxPerCm, false, cov, {
+        const cov = sectorVisibleFraction(m, sectorBox);
+        const segment = (gray: Float32Array) => segmentGrayscale128(gray, crop, m.pxPerCm, false, cov, {
           apexX: (m.x ?? 0) + m.apexX,
           apexY: (m.y ?? 0) + m.apexY,
           depthCm: m.depthCm,
           pxPerCm: m.pxPerCm,
         });
-        const afterMs = nowClockMs();
-        strainState.lastProbeMs = afterMs;
+        const seg = segment(strainState.buf128);
+        strainState.lastProbeMs = nowClockMs();
         if (!isStrainApicalView(seg.viewClass) || seg.viewConfidence < 0.45) {
           strainState.status = 'non-apical';
           strainState.pendingView = null;
@@ -725,7 +728,21 @@ export function drawAiStrainLayer(
             strainState.status = 'waiting-ed';
             strainState.pendingView = seg.viewClass;
           } else {
-            const knots0 = extractLvWallKnotsFromMask(seg.mask, aspectX);
+            let knots0 = extractLvWallKnotsFromMask(seg.mask, aspectX);
+            if (!knots0 && !settings.neuralRefiner && seg.lvPixels > 0 && seg.myoPixels > 0) {
+              // Unrefined speckle can obscure a thin wall. Retry ED segmentation
+              // once with darker midtones, keeping the original pixels for flow.
+              const retry = segment(strainState.buf128.map(v => v ** 1.15));
+              strainState.lastProbeMs = nowClockMs();
+              if (retry.viewClass === seg.viewClass && retry.viewConfidence >= 0.45 &&
+                  retry.foreshorteningDeg !== null && retry.foreshorteningDeg < fsThr) {
+                // Either segmentation can veto an atrial crossing.
+                for (let i = 0; i < retry.mask.length; i++) {
+                  if (seg.mask[i] === AI_CLASS_LA) retry.mask[i] = AI_CLASS_LA;
+                }
+                knots0 = extractLvWallKnotsFromMask(retry.mask, aspectX);
+              }
+            }
             if (knots0) {
               downsample128To96(strainState.buf128, strainState.buf96);
               strainState.recording = {
@@ -735,9 +752,11 @@ export function drawAiStrainLayer(
                 liveKnots: knots0,
                 liveSegPct: [0, 0, 0, 0, 0, 0],
                 sampleCount: 1,
-                lastPhase: phase,
-                maxPhase: phase,
-                lastStepMs: afterMs,
+                // Schedule from the R wave, so initial sampling latency
+                // doesn't shift every subsequent frame past the peak.
+                lastPhase: 0,
+                maxPhase: 0,
+                lastStepMs: nowMs,
                 finishing: false,
               };
               strainState.status = 'recording';
@@ -746,7 +765,7 @@ export function drawAiStrainLayer(
                 ctxKey,
                 frameId: hud.frameId,
                 view: seg.viewClass,
-                phase,
+                phase: 0,
                 aspectX,
                 knots0,
                 frame96: strainState.buf96,

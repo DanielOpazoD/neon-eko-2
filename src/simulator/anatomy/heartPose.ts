@@ -1,3 +1,4 @@
+import { fastAtan2 } from '@/core/noise';
 import { basalDisplacement } from './basalMotion';
 import { branchPapillaryHeads, buildChordae, PAP_AXIS_COUNT, PAP_AXIS_STRIDE } from './chordae';
 import { radiusPreservingSeptalVolume } from './septalVolume';
@@ -53,7 +54,7 @@ import {
   TV_SYSTOLIC_SHORTENING,
   tvShortening,
 } from './valveSkirt';
-import { meanWallThicknessCm, septalCrestFactor, septalShiftAt, wallThicknessAt } from './lvWall';
+import { apicalThickeningCm, meanWallThicknessCm, septalCrestFactor, septalShiftAt, septalShoulder, wallThicknessAt } from './lvWall';
 import { lvRegionalMotion, regionalCavityOffset } from './lvGeometry';
 import { rvFloorZ, rvInflowSdf, rvRadialState, rvRadii } from './rv';
 import { anchorsCached, PAPILLARY_AXES, type AnchorsCached } from './anchors';
@@ -304,51 +305,79 @@ export function ventricularShell(
   const sh = lv.shape;
   const long = state.longitudinal;
   const zAnn = m.physiology.mapseCm * long;
-  const lengthNow = lv.lengthCm - zAnn; // apex fixed at z = L
-  // the normal walls' radius from the volume tables, compensating for the excursion regional abnormalities withhold
-  const unflattenedRadius = compensatedLvRadius(m, lvVolumeRadius(m, state.lvVolumeMl, lengthNow));
   const septalShiftCm = dynamicSeptalShiftCm(m.anatomy.rv.septalFlattening, state.contraction);
   const annulusRadius =
     (m.anatomy.mitral.annulusDiameterCm / 2) * (1 - MV_SYSTOLIC_SHORTENING * state.contraction);
-  const rMax = radiusPreservingSeptalVolume(
-    sh,
-    unflattenedRadius,
-    lengthNow,
-    annulusRadius,
-    MITRAL_CENTRE_X,
-    septalShiftCm,
-  );
-  // the neck narrows laterally into the annulus as it is now (decision 226)
-  const prof = buildLvProfile(
-    sh,
-    rMax,
-    lengthNow,
-    zAnn,
-    allocLvProfileTable(),
-    lvNeckGain(
-      sh,
-      rMax,
-      (m.anatomy.mitral.annulusDiameterCm / 2) * (1 - MV_SYSTOLIC_SHORTENING * state.contraction),
-    ),
-    MITRAL_CENTRE_X,
-  );
-  // incompressible myocardium: the thickening factor keeps the shell volume of the end-diastolic wall (its mean
-  // thickness around the circumference, as lvGeometryFromVolume measured it)
   const tBase = meanWallThicknessCm(lv.ivsd, lv.lvpwd);
   const tMean = (zeta: number): number => tBase * axialWallFactor(zeta, lv.apexT / tBase);
-  // The traced end-diastolic cavity (the volume tables follow the ASE tracing convention) includes the
-  // blood among the trabeculae; in systole that trabecular layer compacts against the wall, so the
-  // apparent wall gains ~12 % of the shell volume on top of mass conservation of the compact wall.
-  const thickK = solveThickening(
-    prof,
-    sh.ratio,
-    tMean,
-    lv.wallVolumeMl * (1 + 0.12 * state.contraction),
-    domain,
-  );
+  // The traced cavity includes blood among trabeculae. Compaction adds
+  // apparent wall volume on top of the incompressible compact myocardium.
+  const live = !m.atrialVolumeReference && !m.calibratingChambers;
+  const wallMl = live ? lv.liveWallVolumeMl : lv.wallVolumeMl;
+  const shellMl = wallMl * (1 + 0.12 * state.contraction);
+  let prof = allocLvProfileTable();
+  let previousOffsetCm: number | undefined;
+  function solveAtLength(length: number) {
+    const r0 = compensatedLvRadius(m, lvVolumeRadius(m, state.lvVolumeMl, length));
+    const radius = radiusPreservingSeptalVolume(
+      sh, r0, length, annulusRadius, MITRAL_CENTRE_X, septalShiftCm, previousOffsetCm,
+    );
+    previousOffsetCm = radius - r0;
+    buildLvProfile(sh, radius, length, zAnn, prof, lvNeckGain(sh, radius, annulusRadius), MITRAL_CENTRE_X);
+    return solveThickening(prof, sh.ratio, tMean, shellMl, live ? prof : domain, live);
+  }
+  // Tether the epicardial pole. The cap grows toward the annulus, so
+  // re-solve both the radius and the shell on the shorter cavity. The
+  // CT registration and chamber calibration retain their original axis.
+  let lengthNow = lv.lengthCm - zAnn;
+  let thickK = solveAtLength(lengthNow);
+  const inflow = prof;
+  // Two fixed-point corrections keep the polar residual below 0.2 mm in the case library.
+  for (let i = 0; live && i < 2 && thickK > 1 && state.contraction > 0; i++) {
+    if (i === 0) prof = allocLvProfileTable();
+    const apexInwardCm = Math.max(0, apicalThickeningCm(m, thickK));
+    lengthNow = lv.lengthCm - apexInwardCm - zAnn;
+    thickK = solveAtLength(lengthNow);
+  }
+  prof.capInwardCm = live ? Math.max(0, lv.lengthCm - (zAnn + lengthNow)) : 0;
+  const rMax = prof.rMax;
   const radialScale = rMax / lv.rMax;
   const longScale = lengthNow / lv.lengthCm;
-  return { zAnn, lengthNow, rMax, prof, thickK, radialScale, longScale, septalShiftCm };
+  return { zAnn, lengthNow, rMax, prof, inflow, thickK, radialScale, longScale, septalShiftCm };
+}
+
+// Conserve the basal anteroseptal–inferolateral diameter as well as
+// volume. Measure the stretch of each half of the resting 2 cm ring
+// before and after the cap solve, including the neck and septal motion.
+// This is geometry only: no rendered image or case-specific gain.
+function registerBasalRing(
+  m: HeartModel, ref: LvProfileTable, now: LvProfileTable, shift: number, swing: number, mv: MitralValve,
+) {
+  const level = 2 / m.lv.lengthCm, z = ref.zAnn + level * ref.length;
+  const edge = (side: number) => {
+    const dx = -0.5 * side, dy = Math.sqrt(3) / 2 * side;
+    const distance = (tab: LvProfileTable, x: number, y: number) => {
+      const az = fastAtan2(y, x);
+      const motion = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, az, level) : 1;
+      const offset = septalShiftAt(shift, az, level);
+      const xs = x - offset - septalShoulder(offset, az);
+      return lvCavitySdf(tab, m.lv.shape.ratio, xs, y, tab.zAnn + level * tab.length) -
+        regionalCavityOffset(m.lv, tab.rMax, az, level, motion);
+    };
+    let r = ref.rMax;
+    for (let i = 0; i < 6; i++) {
+      const x = r * dx - swing, y = r * dy;
+      r -= smin(distance(ref, x, y), mitralInflowSdf(x, y, z, mv), 0.3);
+    }
+    const x = r * dx - swing, y = r * dy;
+    const v = (Math.sqrt(3) * y - x) / (2 * Math.hypot(x, y));
+    return { v, gain: (distance(ref, x, y) - distance(now, x, y)) / (2 * v * v - 1) };
+  };
+  // Even with pendular motion the caliper remains in the same plane.
+  const a = edge(1), b = edge(-1);
+  const slope = (a.gain - b.gain) / (a.v - b.v);
+  now.basalSeptalCm = a.gain + slope * (1 - a.v);
+  now.basalLateralCm = b.gain - slope * (1 + b.v);
 }
 
 export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex = 0): ChamberPose {
@@ -359,7 +388,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
   const { lv } = m;
   const sh = lv.shape;
   const tamp = m.anatomy.pericardium.tamponade;
-  const { zAnn, lengthNow, rMax, prof, thickK, radialScale, longScale, septalShiftCm } =
+  const { zAnn, lengthNow, rMax, prof, inflow, thickK, radialScale, longScale, septalShiftCm } =
     ventricularShell(m, state);
   const open = state.mvOpen;
   const maxOpen = (m.anatomy.mitral.maxOpeningDeg * Math.PI) / 180;
@@ -384,10 +413,12 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
   const tvZ = m.physiology.tapseCm * state.rvLongitudinal;
   const pvZ = PV_ROOT_EXCURSION * zAnn;
   const rvCollapse = tamp * rvCollapseWindow(state);
-  // papillary tips (reference anchor for mitral tethering and CT apparatus baking)
+  // Mitral opening and chordal reach are calibrated against the basal
+  // envelope before the apical cap thickens. Keep that mechanical limit
+  // independent of the extra cavity shortening and wider volume radius.
   const papTip = (paz: number): [number, number, number] => {
-    const zt = zAnn + A.papZetaTip * lengthNow;
-    const rt = lvCavityRadius(sh, prof, paz, zt) * A.papTipFrac;
+    const zt = zAnn + A.papZetaTip * inflow.length;
+    const rt = lvCavityRadius(sh, inflow, paz, zt) * A.papTipFrac;
     return [rt * Math.cos(paz), rt * Math.sin(paz), zt];
   };
   // Tether length uses the same reference axis as the fitted valve.
@@ -431,11 +462,11 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
       // tethering reference above is independent of this muscle geometry.
       const tipAz = paz + (axis?.tipTurn ?? 0);
       const tipLevel = axis?.tipLevel ?? A.papZetaTip;
-      const tipZ = zAnn + tipLevel * lengthNow;
+      const tipZ = zAnn + tipLevel * inflow.length;
       const motionB = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, paz, baseLevel) : 1;
       const motionT = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, tipAz, tipLevel) : 1;
       const regB = regionalCavityOffset(lv, rMax, paz, baseLevel, motionB);
-      const regT = regionalCavityOffset(lv, rMax, tipAz, tipLevel, motionT);
+      const regT = regionalCavityOffset(lv, inflow.rMax, tipAz, tipLevel, motionT);
       const rb = lvCavityRadius(sh, prof, paz, zb) + regB + 0.25;
       // As the inferior wall thickens, its broad papillary base thickens
       // with it. Keep the oblique PM tip just clear of the compact wall
@@ -443,7 +474,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
       // segments retain their diastolic profile.
       const active = state.contraction * Math.max(0, motionB);
       const tipFrac = (axis?.tipRadiusFrac ?? 0.56) + (pm ? 0.16 * active : 0);
-      const rt = (lvCavityRadius(sh, prof, tipAz, tipZ) + regT) * tipFrac;
+      const rt = (lvCavityRadius(sh, inflow, tipAz, tipZ) + regT) * tipFrac;
       // Active shortening recovers part of the diastolic taper.
       const grow = m.calibratingChambers ? 0.78 + 0.10 * active
         : (0.735 + (0.13 - 0.12 * septalShiftCm) * active) * (1 - crowding * (1 - 0.6 * active));
@@ -501,7 +532,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
   {
     // inflow below the annulus: from the outline where it lies farthest outside the cavity profile, straight to just
     // inside the profile at its widest level
-    const hMax = sh.zetaMax * lengthNow;
+    const hMax = sh.zetaMax * inflow.length;
     let worst = 0,
       worstAz = -Math.PI / 2;
     for (let i = 0; i <= 36; i++) {
@@ -513,7 +544,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
         oy = -mitral.cy;
       const b = ox * c + oy * sn;
       const r = -b + Math.sqrt(Math.max(0, b * b - (ox * ox + oy * oy) + mitral.R * mitral.R));
-      const gap = r - lvCavityRadius(sh, prof, az, zAnn);
+      const gap = r - lvCavityRadius(sh, inflow, az, zAnn);
       if (gap > worst) {
         worst = gap;
         worstAz = az;
@@ -530,15 +561,17 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
     mitral.inflowDepth = hMax;
     mitral.inflowSlope = Math.max(
       0,
-      (rOut - lvCavityRadius(sh, prof, worstAz, zAnn + hMax) + 0.15) / hMax,
+      (rOut - lvCavityRadius(sh, inflow, worstAz, zAnn + hMax) + 0.15) / hMax,
     );
-    const cavity = { prof, zAnn, lengthNow, septalShiftCm };
+    const cavity = { prof: inflow, zAnn, lengthNow: inflow.length, septalShiftCm };
     fitOpenLeaflets(
       mitral,
       (px, py, pz) => lvInflowCavitySdf(m, cavity, mitral, px, py, pz),
       !mitral.reference && !m.calibratingChambers && !rheumaticDomingFactor(m.anatomy.mitral.maxOpeningDeg),
     );
   }
+  const swingX = heartSwingX(m, state.phase);
+  if (prof.capInwardCm) registerBasalRing(m, inflow, prof, septalShiftCm, swingX, mitral);
   // Tricuspid valve: three radial leaflets — anterior (largest), septal (hanging along the septum, the +x side
   // of the RV inflow) and posterior (inferior) — whose closed tips converge toward the orifice centre. The annulus
   // shortens in systole with its septal edge fixed (TV_SYSTOLIC_SHORTENING); leaflet lengths do not change.
@@ -789,8 +822,8 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
   // RV anterior papillary muscle: cone from the free wall at the moderator-band insertion toward the tricuspid
   const rvPap = new Float64Array(8);
   {
-    const zb = zAnn + A.rvPapZetaBase * lengthNow;
-    const zt = zAnn + A.rvPapZetaTip * lengthNow;
+    const zb = zAnn + A.rvPapZetaBase * inflow.length;
+    const zt = zAnn + A.rvPapZetaTip * inflow.length;
     rvRadii(
       m,
       A,
@@ -840,7 +873,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
       0.28 * grow,
     ]);
   }
-  const lvCavityPose = { prof, zAnn, lengthNow, septalShiftCm };
+  const lvCavityPose = { prof: inflow, zAnn, lengthNow: inflow.length, septalShiftCm };
   const chordae = buildChordae(
     mitral,
     tv,
@@ -851,12 +884,13 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
       const base = lvInflowCavitySdf(m, lvCavityPose, mitral, px, py, pz);
       if (!(m.regionalMeanFrac > 0)) return base;
       const az = Math.atan2(py, px);
-      const levelFrac = Math.min(1, Math.max(0, (pz - zAnn) / Math.max(lengthNow, 1)));
+      const levelFrac = Math.min(1, Math.max(0, (pz - zAnn) / Math.max(inflow.length, 1)));
       const motion = lvRegionalMotion(m.segAmp, az, levelFrac);
-      return base - regionalCavityOffset(m.lv, rMax, az, levelFrac, motion);
+      return base - regionalCavityOffset(m.lv, inflow.rMax, az, levelFrac, motion);
     },
     // Preserve the wall attachment at its original longitudinal station.
-    mitral.registeredProfile ? undefined : zAnn + 0.38 * lengthNow + 0.42,
+    mitral.registeredProfile ? undefined : zAnn + 0.38 * inflow.length + 0.42,
+    state.contraction,
   );
   const valves: ValveGeometry = {
     mitral,
@@ -905,7 +939,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
     effusion: m.anatomy.pericardium.effusionCm,
     rvCollapse,
     raCollapse: tamp * raCollapseWindow(state, Boolean(m.atrialVolumeReference)),
-    swingX: heartSwingX(m, state.phase),
+    swingX,
     septalShiftCm,
     valves,
   };

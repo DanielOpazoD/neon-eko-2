@@ -63,6 +63,13 @@ export function chronicScarThinFactor(
   return 1 - SCAR_WALL_THIN_FRAC * scar;
 }
 
+/** The polar cap is independent of azimuth. Include the same shared
+ * hypertrophy, scar and motion as the wall evaluated at the pole. */
+export function apicalThickeningCm(m: HeartModel, thickK: number): number {
+  const motion = Math.min(1, m.segAmp[17]!);
+  return wallThicknessAt(m, 1, 0, 1, motion) * (wallStretch(thickK, motion) - 1);
+}
+
 /** The same through-wall stretch is inverted by the myocardial scatterers. */
 export function wallStretch(thickK: number, motion: number): number {
   return Math.max(0.6, 1 + (thickK - 1) * motion);

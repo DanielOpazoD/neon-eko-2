@@ -759,6 +759,20 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   // An apical section can image the closing leaflets away from the annular centre.
   // Their presence supports a right-heart view and distinguishes it from A2C.
   const tricuspid = lmTests.get('tv');
+  if (window === 'apical' && tricuspid?.inSector && tricuspidSamples < 3) {
+    // A thin leaflet can cross entire scanlines between stride-three samples.
+    // Require returns from three separate beams on a native-resolution pass.
+    let litLines = 0;
+    for (let i = frame.structure.indexOf(Structure.TricuspidValve); i >= 0;
+      i = frame.structure.indexOf(Structure.TricuspidValve, i + 1)) {
+      const si = i % samples;
+      const expected = expectedTransmission((si + 0.5) * dr, settings.frequencyMHz, settings.harmonics, windowAtten, chestWallCm);
+      if (frame.transmission[i]! < SHADOW_TRANSMISSION_SHARE * expected) continue;
+      if (++litLines >= 3) break;
+      i += samples - si - 1;
+    }
+    tricuspidSamples = Math.max(tricuspidSamples, litLines);
+  }
   if (window === 'apical' && tricuspid && tricuspidSamples >= 3) tricuspid.visible = true;
   const heartCoverage = cardiac / (n / 3);
   const shadowFraction = cardiac ? shadowed / cardiac : 1;
@@ -1554,7 +1568,7 @@ export function litAtDefaultSector(
   );
   if (tr > SHADOW_TRANSMISSION_SHARE * expected) return true;
 
-  // 2. Apical tricuspid valve mirrors `analyzeView`: visible when >= 3 stride-3 lit TricuspidValve samples exist at 80°.
+  // 2. Apical tricuspid valve mirrors `analyzeView`: three lit stride samples or three distinct lit lines.
   if (!checkApicalTricuspid) return false;
   const lineReach = Math.ceil(2.5 / Math.max(0.2, rTarget * dTheta));
   const sampleReach = Math.ceil(2.0 / dr);
@@ -1563,11 +1577,10 @@ export function litAtDefaultSector(
   const siLo = Math.max(0, siTarget - sampleReach);
   const siHi = Math.min(samples - 1, siTarget + sampleReach);
   const patch = marchStrip(evalA, evalB, siLo, siHi, true);
-  let litTv = 0;
+  let litTv = 0, litLines = 0, lastLitLine = -1;
   for (let li = evalA; li <= evalB; li++) {
     const base = (li - patch.padA) * patch.nSteps;
     for (let si = siLo; si <= siHi; si++) {
-      if ((li * samples + si) % 3 !== 0) continue;
       if (patch.stGrid![base + si] !== Structure.TricuspidValve) continue;
       const rr = (si + 0.5) * dr;
       const exp = expectedTransmission(
@@ -1578,7 +1591,9 @@ export function litAtDefaultSector(
         chestWallCm,
       );
       if (patch.transmissionAt(li, si) >= SHADOW_TRANSMISSION_SHARE * exp) {
-        if (++litTv >= 3) return true;
+        if ((li * samples + si) % 3 === 0 && ++litTv >= 3) return true;
+        if (li !== lastLitLine && ++litLines >= 3) return true;
+        lastLitLine = li;
       }
     }
   }

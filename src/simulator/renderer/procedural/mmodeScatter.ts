@@ -212,9 +212,11 @@ export function synthesizeMmodeLine(
   for (let a = 0; a < samples; ) {
     let b = a + 1;
     while (b < samples && st[b] === st[a] && ti[b] === ti[a]) b++;
-    const centre = (a + b) / 2;
     const stRun = st[a]!;
     const tiRun = ti[a]!;
+    // A moving wall must not translate the whole blood scatterer lattice
+    // by half a sample each time the cavity gains or loses a range cell.
+    const centre = tiRun === Tissue.Blood ? 0 : (a + b) / 2;
     const offset = stRun * 7.31 + tiRun * 3.17;
     const isProtectedEdge =
       tiRun === Tissue.Blood ||
@@ -240,7 +242,9 @@ export function synthesizeMmodeLine(
       const dv = (dx * axes[3]! + dy * axes[4]! + dz * axes[5]!) * lateralPitch / SCATTER_FREQ;
       const dw = (dx * axes[6]! + dy * axes[7]! + dz * axes[8]!) * pitch / SCATTER_FREQ;
       const actual = filteredScattererPower(kernels.axial, dr, [du, dv + du * PATH_Y, dw + du * PATH_Z]);
-      scatterScale = Math.sqrt(refPower / actual);
+      // Match the resolved material carrier to the HIGH frame's lateral
+      // integration (2% power correction across ventricular walls).
+      scatterScale = Math.sqrt(1.02 * refPower / actual);
     }
     for (let i = a; i < b; i++) {
       const sg = sigma[i]! * scatterScale;
@@ -361,7 +365,9 @@ export function synthesizeMmodeLine(
         const spread = 1 / (1 + (d / 1.65) ** 2);
         pressure *= Math.exp(-2.8 * hinge.occupancy * spread * smoothstep(0.09, 0.34, d));
       }
-      if (throughFluid && i >= outerSac) {
+      // Pleural reverberation already includes the transmitted pressure
+      // along its own paths. The sac loss here applies to soft tissue.
+      if (throughFluid && i >= outerSac && ti[i] !== Tissue.Lung) {
         const distal = smoothstep(0.06, 0.23, r - outerSac * dr);
         pressure *= Math.exp(-throughFluid * (0.75 + 0.85 * distal));
       }

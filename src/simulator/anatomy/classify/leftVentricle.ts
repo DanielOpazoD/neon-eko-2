@@ -73,18 +73,30 @@ export function lvWallFields(c: ClassifyCtx): void {
   const inRootTube = rootT > -1.6 && rootRr < rootR + 0.2;
   const zHinge = mitralHingeZ(x, y, V.mitral);
   c.zHinge = zHinge;
-  const dInflow = inRootTube ? 1e3 : mitralInflowSdf(x, y, z, V.mitral);
+  // The valve funnel was fitted on the unshortened inflow axis.
+  const inflowZ = z + levelFrac * (hp.prof.capInwardCm ?? 0);
+  const dInflow = inRootTube ? 1e3 : mitralInflowSdf(x, y, inflowZ, V.mitral);
   // these are read by the aortic root, atria and pericardium blocks even when this one classifies nothing
   const wallT = tNow;
   // the regional offset moves the profile, as in the cavity above, not the inflow column: offset after the union, it
   // pushed the column out too, and at end-systole the akinetic basal inferior wall began 1-5 mm outside the blood, the
   // gap between them filled by the epicardial fat of the blocks below
-  const dEllR = smin(dProf - regional, dInflow, 0.3);
+  // Basal ellipticity redistributes the radial gain to the orthogonal
+  // walls. The second harmonic has zero circumferential mean.
+  let basal = 0;
+  if (hp.prof.capInwardCm && levelFrac < 0.42) {
+    const v = (Math.sqrt(3) * y - x) / (2 * Math.max(0.1, Math.hypot(x, y)));
+    const gain = 0.5 * ((1 + v) * hp.prof.basalSeptalCm! + (1 - v) * hp.prof.basalLateralCm!);
+    basal = gain * (2 * v * v - 1) * smoothstep(0.08, 0.18, levelFrac) * (1 - smoothstep(0.28, 0.42, levelFrac));
+  }
+  // On a scar the correction must carry the epicardium with the
+  // endocardium. Only contracting muscle can take it up as thickening.
+  const dEllR = smin(dProf - regional + (1 - motion) * basal, dInflow, 0.3);
   c.wallT = wallT;
   c.dEllR = dEllR;
   c.lvMotion = motion;
   c.lvInflow = dInflow;
-  c.lvProfile = dProf - regional;
+  c.lvProfile = dProf - regional + basal;
 }
 
 function lvEpicardium(q: ClassifyCtx): number {
@@ -109,14 +121,15 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
   const segCode = lvSegmentCode(az, levelFrac, A.rvAzA, A.rvAzP);
   const rsc = hp.radialScale;
   const lsc = hp.longScale;
+  const fine = !m.atrialVolumeReference && !m.calibratingChambers;
+  const zApex = fine ? zAnn + hp.lengthNow : lv.lengthCm;
   // The wall's own radial scale: its endocardium is at that share of its end-diastolic radius, so its material
   // coordinates (speckle, trabeculae) stay with the tissue. With the global scale an akinetic wall, which stays where it
   // was, read material points up to 45 % further out at end-systole, and its speckle swept through it as if it moved.
   const rscWall = rsc + (1 - motion) * (1 - rsc);
   const uxW = x / rscWall,
     uyW = y / rscWall,
-    mzW = (z - lv.lengthCm) / lsc;
-  const fine = !m.atrialVolumeReference && !m.calibratingChambers;
+    mzW = (z - zApex) / lsc;
   const twistFrac = Math.max(0, Math.min(1.5, (1 - rscWall) / LV_TWIST_REF_RADIAL_STRAIN));
   const twistRad = twistFrac * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * levelFrac);
   let trab = 0;
@@ -147,7 +160,8 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
   }
   // Radial regional motion cannot displace the basal clipping plane into the atrium.
   // Apply deformation before intersecting the ventricular half-space (decision 291).
-  const dCavR = smax(c.lvProfile + trab, zAnn - z, 0.6);
+  // Keep the basal fillet in material units as the bore contracts.
+  const dCavR = smax(c.lvProfile + trab, zAnn - z, fine ? 0.6 * rscWall : 0.6);
   const dLvBlood = smin(dCavR, c.lvInflow, 0.3);
   c.inAnnularRegion = dEllR < 0 && z < zAnn && !inRootLumen;
   // Papillary muscles inside the cavity (smoothly filleted into the LV endocardium for organic mural shoulders)
@@ -174,7 +188,7 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
         else dPm = smin(dPm, branch, 0.08);
       }
     }
-    // Anchor the fluting at the fixed apex when the annulus descends.
+    // Fluting follows the same longitudinal material label as the wall.
     const papZ = fine ? mzW + lv.lengthCm : z / lsc;
     let rawPap = Math.min(dPa, dPm) + papillaryFluting(x / rsc, y / rsc, papZ);
     if (fine && rawPap < 0.55) {
@@ -216,7 +230,7 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
       nz0,
       x / rsc,
       y / rsc,
-      (z - lv.lengthCm) / lsc,
+      mzW,
       0,
       dCavR >= 0 && z < zHinge ? Structure.LaCavity : Structure.LvCavity,
     );
@@ -277,12 +291,17 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
     // Evaluate the full resting fibre frame at its material depth. The
     // macroscopic wall and its classifier coordinates stay unchanged.
     let materialZ = mzW;
-    if (hp.basal && z < lv.lengthCm) {
+    if (hp.basal && z < zApex) {
       const b = hp.basal;
       const lat = mvLateralness(x, y, A.mvCenter.x, A.mvCenter.y);
-      const share = tetherShare(m, az, longitudinalLevel(z, zAnn, lv.lengthCm), lat, b.septal, b.lateral);
+      const share = tetherShare(m, az, longitudinalLevel(z, zAnn, zApex), lat, b.septal, b.lateral);
       const excursion = (b.lv + b.delta * lat) * share;
-      materialZ = myocardialZ(z, 0, lv.lengthCm, excursion, LV_CUFF_CM) - lv.lengthCm;
+      // Preserve MAPSE labels up to the cap. Undo its independent
+      // displacement with zero slope at the junction and full travel
+      // at the pole. Differentiate the same map in tissueClutterVelocity.
+      const inward = lv.lengthCm - zApex;
+      const u = Math.max(0, 1 + (z - zApex) / Math.max(0.1, 0.6 - inward));
+      materialZ = myocardialZ(z + inward * u * u, 0, lv.lengthCm, excursion, LV_CUFF_CM) - lv.lengthCm;
     }
     lvMaterialFrame(
       out, m, dEllR, uxW, uyW, materialZ, rscWall, lsc, hp.thickK, motion,

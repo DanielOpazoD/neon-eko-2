@@ -180,6 +180,9 @@ export function lvApicalTaper(az: number, level: number, radialScale: number): n
 export interface LvProfileTable {
   R: Float64Array; // radius from C per φ bin
   S: Float64Array; // (dR/dφ)/R per bin (slope → normal tilt)
+  basalSeptalCm?: number;
+  basalLateralCm?: number;
+  capInwardCm?: number; // live analytic shell only
   zc: number; // z of the polar centre (heart frame)
   rMax: number; // maximal cavity radius (lateral)
   length: number; // annulus plane → apex now
@@ -264,7 +267,8 @@ export function lvCavitySdf(
   outNormal?: Float64Array,
 ): number {
   // the lateral axis shortened toward the annulus (decision 226): the profile is read at x stretched by s
-  const w = lvNeckWeight((z - tab.zAnn) / Math.max(tab.length, 1e-3));
+  const level = (z - tab.zAnn) / Math.max(tab.length, 1e-3);
+  const w = lvNeckWeight(level);
   const s = 1 + tab.neckK * w;
   const xr = xs - tab.neckX * w;
   const xn = xr * s;
@@ -282,12 +286,18 @@ export function lvCavitySdf(
   const t = fk - k;
   const R = tab.R[k]! + (tab.R[k + 1]! - tab.R[k]!) * t;
   const S = tab.S[k]! + (tab.S[k + 1]! - tab.S[k]!) * t;
-  const f = 1 / Math.sqrt(1 + S * S);
+
   const sinP = rad > 1e-9 ? rho / rad : 0,
     cosP = rad > 1e-9 ? dz / rad : 1;
+  // The angular gradient of the polar radius is R′/r at the sample,
+  // not R′/R at the endocardium. Extrapolating the inner tangent across
+  // a thick cap overestimates its width, especially in small cavities.
+  const slope = tab.capInwardCm && level > 0.82 && rad > R
+    ? S * (1 - smoothstep(0, 0.2, tab.capInwardCm) * smoothstep(0.82, 1, level) * cosP * cosP * (1 - R / rad)) : S;
+  const f = 1 / Math.sqrt(1 + slope * slope);
   // normal in the (ρ, z) half-plane: radial direction tilted by the slope
-  const nr = sinP - S * cosP,
-    nz = cosP + S * sinP;
+  const nr = sinP - slope * cosP,
+    nz = cosP + slope * sinP;
   const ir = rho > 1e-9 ? 1 / rho : 0;
   if (outNormal) {
     outNormal[0] = nr * xn * ir * s;
@@ -328,6 +338,16 @@ export function lvRadialOffsetFactor(
   return Math.sqrt(1 + Math.min(9, drdz * drdz));
 }
 
+// Integrate the fractional polar bin cut by the moving annulus. Counting a
+// whole bin at once made the thickening and hence the pole jump by ~0.2 mm.
+function shellWeight(domain: LvProfileTable, i: number, partial: boolean): number {
+  const d = domain.zc + domain.R[i]! * BIN_COS[i]! - domain.zAnn;
+  if (!partial || i === 0 || i === LV_PROF_BINS - 1) return d < 0 ? 0 : 1;
+  if (Math.abs(d) > 0.5) return d < 0 ? 0 : 1;
+  const span = domain.R[i - 1]! * BIN_COS[i - 1]! - domain.R[i + 1]! * BIN_COS[i + 1]!;
+  return Math.min(1, Math.max(0, 0.5 + 2 * d / Math.max(1e-6, span)));
+}
+
 /**
  * Volume (mL) of the myocardial shell of normal thickness k·tMean(ζ) around the tabulated cavity,
  * counted apical of the annulus plane: Σ [(R + k·T/cos α)³ − R³]·sin φ over the polar body.
@@ -338,6 +358,7 @@ export function lvShellVolume(
   tMean: (zeta: number) => number,
   k: number,
   domain: LvProfileTable = tab,
+  partial = false,
 ): number {
   const N = LV_PROF_BINS;
   const dphi = Math.PI / (N - 1);
@@ -349,12 +370,13 @@ export function lvShellVolume(
     // For a material derivative keep the same integration bins on both
     // sides of the stencil. A crossing of the annular plane by one polar
     // bin would otherwise appear as an instantaneous wall-thickness jump.
-    if (domain.zc + domain.R[i]! * BIN_COS[i]! < domain.zAnn) continue;
+    const share = shellWeight(domain, i, partial);
+    if (!share) continue;
     const S = tab.S[i]!;
     const T = k * tMean((z - tab.zAnn) * invL) * Math.sqrt(1 + S * S);
     const Ro = R + T;
     const w = i === 0 || i === N - 1 ? 0.5 : 1;
-    sum += w * (Ro * Ro * Ro - R * R * R) * BIN_SIN[i]!;
+    sum += share * w * (Ro * Ro * Ro - R * R * R) * BIN_SIN[i]!;
   }
   return ((2 * Math.PI) / 3) * ratio * sum * dphi;
 }
@@ -366,6 +388,7 @@ export function solveThickening(
   tMean: (zeta: number) => number,
   wallVolumeMl: number,
   domain: LvProfileTable = tab,
+  partial = false,
 ): number {
   // The shell integrand (R + k T)^3 - R^3 has no constant term.
   // Integrate its three coefficients once, then use the same 14 bisections
@@ -373,10 +396,11 @@ export function solveThickening(
   let linear = 0, quadratic = 0, cubic = 0;
   const invL = 1 / Math.max(tab.length, 1e-3);
   for (let i = 0; i < LV_PROF_BINS; i++) {
-    if (domain.zc + domain.R[i]! * BIN_COS[i]! < domain.zAnn) continue;
+    const share = shellWeight(domain, i, partial);
+    if (!share) continue;
     const r = tab.R[i]!, z = tab.zc + r * BIN_COS[i]!, s = tab.S[i]!;
     const t = tMean((z - tab.zAnn) * invL) * Math.sqrt(1 + s * s);
-    const w = (i === 0 || i === LV_PROF_BINS - 1 ? 0.5 : 1) * BIN_SIN[i]!;
+    const w = share * (i === 0 || i === LV_PROF_BINS - 1 ? 0.5 : 1) * BIN_SIN[i]!;
     linear += w * 3 * r * r * t;
     quadratic += w * 3 * r * t * t;
     cubic += w * t * t * t;
@@ -387,7 +411,7 @@ export function solveThickening(
     const mid = (lo + hi) / 2;
     let volume = factor * mid * (linear + mid * (quadratic + mid * cubic));
     if (Math.abs(volume - wallVolumeMl) <= 1e-10 * Math.max(1, wallVolumeMl)) {
-      volume = lvShellVolume(tab, ratio, tMean, mid, domain);
+      volume = lvShellVolume(tab, ratio, tMean, mid, domain, partial);
     }
     if (volume < wallVolumeMl) lo = mid;
     else hi = mid;

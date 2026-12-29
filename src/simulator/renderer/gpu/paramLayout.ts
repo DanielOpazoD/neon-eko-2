@@ -114,6 +114,9 @@ const SCALARS = [
   'LV_NECK_X_ED',
   'LV_THICK_K',
   'LENGTH_NOW',
+  'LV_APEX_Z',
+  'LV_BASAL_SEPTAL',
+  'LV_BASAL_LATERAL',
   'RADIAL_SCALE',
   'LONG_SCALE',
   'CONTRACTION',
@@ -518,6 +521,9 @@ export function packScene(
   set('LV_NECK_X_ED', lv.edProfile.neckX);
   set('LV_THICK_K', hp.thickK);
   set('LENGTH_NOW', hp.lengthNow);
+  set('LV_BASAL_SEPTAL', hp.prof.basalSeptalCm ?? 0);
+  set('LV_BASAL_LATERAL', hp.prof.basalLateralCm ?? 0);
+  set('LV_APEX_Z', heart.atrialVolumeReference || heart.calibratingChambers ? lv.lengthCm : hp.zAnn + hp.lengthNow);
   d.set(hp.prof.R, PARAM_OFFSET['LV_PROF_R']);
   d.set(hp.prof.S, PARAM_OFFSET['LV_PROF_S']);
   d.set(hp.paps, PARAM_OFFSET['PAPS']);
