@@ -1,77 +1,94 @@
 #!/usr/bin/env node
 /**
- * 3-tier native Node test runner (`node --import tsx --test`) with LPT (longest-first) scheduling.
+ * 3-tier native Node test runner (`node --import tsx --test`) with true LPT
+ * (Longest Processing Time first) worker-pool dispatch and greedy LPT-balanced
+ * sharding (`--shard=i/n`).
  *
- * Apple Silicon timings determine the order within each tier.
- *   fast — 127 files (<= 20 s each: unit, math, store, UI, shader mirrors, acoustics, AI) -> ~20–30 s wall
- *   pr   — 196 files (fast + 69 flagship and medium physics, parity, anatomy & Doppler gates) -> ~70–95 s wall
- *   full — all 244 files (adds 48 exhaustive multi-case sweeps, scheduled longest-first) -> ~7–8 min wall
+ * Why a worker pool instead of passing all files to one `node --test` process?
+ * Node's CLI sorts positional test files alphabetically before scheduling, which
+ * cancels LPT ordering and leaves slow `src/ui/` & `src/simulator/view-recognition/`
+ * files stranded on the tail. Dispatching one isolated `node --import tsx --test`
+ * process per file from an LPT queue launches the heaviest files at t = 0 while
+ * preserving strict process isolation between files.
+ *
+ * Tiers (251 test files total):
+ *   fast — 130 files (unit, math, store, UI, orchestrator, shader mirrors, acoustics, AI)
+ *   pr   — 203 files (fast + 73 flagship physics, parity, anatomy, clinical & Doppler gates)
+ *   full — 251 files (pr + 48 exhaustive multi-case sweeps)
+ *
+ * Flags:
+ *   fast | pr | full       Select test tier (default: full)
+ *   --concurrency=N        Override worker concurrency (also TEST_CONCURRENCY env var)
+ *   --shard=i/n            Run greedy LPT-balanced shard i of n (1-indexed)
+ *   --list                 Print selected files and shard summary without executing tests
+ *   --verbose              Print per-file pass lines (failures are always printed in full)
+ *   <extra args>           Forwarded verbatim to each `node --import tsx --test` invocation
  */
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const ROOT = process.cwd();
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 /**
- * Exhaustive multi-case sweep tests (> ~20 s; reserved for `full` / nightly runs).
- * Ordered longest-first so LPT scheduling starts multi-minute files at t = 0.
+ * Exhaustive multi-case sweep tests reserved for `full` / nightly runs.
  */
 const EXHAUSTIVE_SLOW_TESTS = [
-  'src/simulator/measurements/autoPlaxAndLa.test.ts',
-  'src/simulator/view-recognition/viewQuality.test.ts',
-  'src/simulator/measurements/autoRightHeart.test.ts',
-  'src/simulator/core/strip/autoMeasureStrip.test.ts',
-  'src/simulator/measurements/autoVolume.test.ts',
-  'src/simulator/core/r122Wave27MmodeTapseIvc.test.ts',
-  'src/app/nyquistEdgeCapture.test.ts',
-  'src/ui/cutMapLabelPlacement.test.ts',
-  'src/simulator/measurements/autoDopplerTarget.test.ts',
-  'src/simulator/anatomy/thoraxModel.test.ts',
-  'src/simulator/core/strip/lvotHaze.test.ts',
   'src/simulator/core/strip/spectralPower.test.ts',
-  'src/simulator/core/strip/r31TapseRobust.test.ts',
   'src/simulator/core/stripEngine.test.ts',
+  'src/simulator/measurements/autoPlaxAndLa.test.ts',
+  'src/simulator/core/r122Wave27MmodeTapseIvc.test.ts',
+  'src/simulator/measurements/autoRightHeart.test.ts',
+  'src/ui/cutMapLabelPlacement.test.ts',
+  'src/simulator/view-recognition/viewQuality.test.ts',
+  'src/simulator/measurements/autoVolume.test.ts',
+  'src/simulator/core/strip/autoMeasureStrip.test.ts',
   'src/simulator/core/r128Wave33ValvesChordaeMmode.test.ts',
-  'src/simulator/renderer/r116Wave21CalcificShadows.test.ts',
-  'src/simulator/core/framePresentation.test.ts',
-  'src/simulator/doppler/audio/clickStrike.test.ts',
-  'src/simulator/anatomy/r121Wave26FineAnatomyWeakViews.test.ts',
-  'src/simulator/core/strip/denseWavePeak.test.ts',
-  'src/simulator/windows/rightAtrialFocus.test.ts',
-  'src/simulator/windows/viewManeuvers.test.ts',
-  'src/simulator/doppler/flow-primitives/r31CmmContinuity.test.ts',
-  'src/simulator/ai/r70AutoStrainGls.test.ts',
-  'src/app/phaseAngleCapture.test.ts',
-  'src/simulator/doppler/r49DopplerClinicalPolish.test.ts',
-  'src/simulator/renderer/procedural/imageCalibration.test.ts',
-  'src/simulator/core/colorSignalPower.test.ts',
   'src/simulator/core/stripCineBound.test.ts',
-  'src/simulator/renderer/postprocess/autoOpt.test.ts',
-  'src/simulator/core/r26MmodeAndAmm.test.ts',
-  'src/ui/navigator/navigatorInput.test.ts',
-  'src/education/causes.test.ts',
-  'src/simulator/anatomy/rvContraction.test.ts',
+  'src/simulator/core/strip/r31TapseRobust.test.ts',
+  'src/simulator/doppler/flow-primitives/r31CmmContinuity.test.ts',
   'src/simulator/core/tutorAnalysis.test.ts',
-  'src/ui/navigator/thoraxClearance.test.ts',
-  'src/simulator/anatomy/mitralShortAxis.test.ts',
+  'src/simulator/anatomy/r121Wave26FineAnatomyWeakViews.test.ts',
+  'src/simulator/ai/r70AutoStrainGls.test.ts',
+  'src/simulator/renderer/r116Wave21CalcificShadows.test.ts',
+  'src/app/phaseAngleCapture.test.ts',
+  'src/simulator/core/framePresentation.test.ts',
+  'src/simulator/renderer/procedural/imageCalibration.test.ts',
+  'src/simulator/core/r26MmodeAndAmm.test.ts',
+  'src/simulator/core/strip/lvotHaze.test.ts',
+  'src/simulator/renderer/postprocess/autoOpt.test.ts',
+  'src/simulator/windows/viewManeuvers.test.ts',
+  'src/simulator/windows/rightAtrialFocus.test.ts',
+  'src/simulator/measurements/autoDopplerTarget.test.ts',
+  'src/education/causes.test.ts',
+  'src/simulator/anatomy/thoraxModel.test.ts',
+  'src/simulator/anatomy/rvContraction.test.ts',
+  'src/simulator/core/colorSignalPower.test.ts',
   'src/cases/r40HfpefCase.test.ts',
+  'src/simulator/doppler/r49DopplerClinicalPolish.test.ts',
+  'src/simulator/doppler/audio/clickStrike.test.ts',
+  'src/simulator/anatomy/mitralShortAxis.test.ts',
   'src/simulator/anatomy/lvRegionalMotion.test.ts',
-  'src/simulator/core/gpuRecovery.test.ts',
   'src/simulator/core/strip/restrictiveMitralA.test.ts',
-  'src/simulator/ai/r79StrainMyoAndReport.test.ts',
   'src/simulator/measurements/autoLvotGate.test.ts',
-  'src/simulator/view-recognition/breathingReference.test.ts',
   'src/simulator/doppler/spectral/ola1DopplerFidelity.test.ts',
-  'src/education/impression.test.ts',
-  'src/simulator/anatomy/heartMesh.test.ts',
+  'src/simulator/ai/r79StrainMyoAndReport.test.ts',
+  'src/ui/navigator/thoraxClearance.test.ts',
+  'src/simulator/view-recognition/breathingReference.test.ts',
   'src/education/mitralRegurgitationGrading.test.ts',
+  'src/app/nyquistEdgeCapture.test.ts',
+  'src/ui/navigator/navigatorInput.test.ts',
+  'src/simulator/anatomy/heartMesh.test.ts',
+  'src/simulator/core/gpuRecovery.test.ts',
+  'src/simulator/core/strip/denseWavePeak.test.ts',
+  'src/education/impression.test.ts',
 ];
 
 /**
- * Core flagship & medium-duration PR gates (5–105 s each; run in `pr` and `full`, skipped in `fast`).
- * Ordered longest-first for optimal LPT utilization across workers.
+ * Core flagship & medium-duration PR gates (run in `pr` and `full`, skipped in `fast`).
  */
 const PR_FLAGSHIP_TESTS = [
   'src/simulator/core/r146Wave51WiggersStrainVisualConcordance.test.ts',
@@ -109,7 +126,6 @@ const PR_FLAGSHIP_TESTS = [
   'src/simulator/anatomy/r25ThoraxVisual.test.ts',
   'src/simulator/doppler/color/r129Wave34ColorDopplerRealism.test.ts',
   'src/simulator/anatomy/valveMotion.test.ts',
-  // Medium-duration (5..20 s) integration gates
   'src/simulator/core/r134Wave39AnatomyPapillariesWeakViews.test.ts',
   'src/simulator/core/r136Wave41AnatomyA4cSubvalvularSurround.test.ts',
   'src/simulator/renderer/r117Wave22NormalsThiDropout.test.ts',
@@ -140,7 +156,6 @@ const PR_FLAGSHIP_TESTS = [
   'src/ui/console/imagePresets.test.ts',
   'src/simulator/doppler/color/colorClinicalViews.test.ts',
   'src/ui/cutMapShadow.test.ts',
-  'src/ui/display/autoMeasureOrchestrator.test.ts',
   'src/simulator/renderer/postprocess/consoleRender.test.ts',
   'src/simulator/doppler/color/aorticColorNeck.test.ts',
   'src/simulator/renderer/r69EchoRealNetV10.test.ts',
@@ -153,13 +168,33 @@ const PR_FLAGSHIP_TESTS = [
 
 const SLOW_SET = new Set(EXHAUSTIVE_SLOW_TESTS);
 const PR_SET = new Set(PR_FLAGSHIP_TESTS);
-const LPT_RANK = new Map([
-  ...EXHAUSTIVE_SLOW_TESTS.map((f, i) => [f, i]),
-  ...PR_FLAGSHIP_TESTS.map((f, i) => [f, EXHAUSTIVE_SLOW_TESTS.length + i]),
-  // Start the real CW acquisitions early, including in the fast tier.
-  ['src/ui/r140Wave45AutoMeasureMinimalNav.test.ts', EXHAUSTIVE_SLOW_TESTS.length + PR_FLAGSHIP_TESTS.length],
-]);
 
+/** @returns {Record<string, number>} */
+function loadWeights() {
+  const weightsPath = path.join(SCRIPT_DIR, 'testWeights.json');
+  try {
+    return JSON.parse(fs.readFileSync(weightsPath, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+const WEIGHTS = loadWeights();
+
+/** @param {string} file */
+function weightOf(file) {
+  const measured = WEIGHTS[file];
+  if (typeof measured === 'number' && Number.isFinite(measured) && measured > 0) return measured;
+  if (SLOW_SET.has(file)) return 45;
+  if (PR_SET.has(file)) return 15;
+  return 0.3;
+}
+
+/**
+ * @param {string} dir
+ * @param {string[]} [out]
+ * @returns {string[]}
+ */
 function walkTests(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -171,17 +206,98 @@ function walkTests(dir, out = []) {
   return out;
 }
 
+/**
+ * Greedy LPT makespan partitioning across `total` shards.
+ * Input `lptFiles` must already be sorted descending by `weightOf`.
+ * Returns shard `index` (1-indexed) preserving LPT order within the shard.
+ * @param {string[]} lptFiles
+ * @param {number} index
+ * @param {number} total
+ */
+function pickLptShard(lptFiles, index, total) {
+  /** @type {string[][]} */
+  const buckets = Array.from({ length: total }, () => []);
+  const loads = new Float64Array(total);
+  for (const file of lptFiles) {
+    let best = 0;
+    for (let s = 1; s < total; s++) {
+      if ((loads[s] ?? 0) < (loads[best] ?? 0)) best = s;
+    }
+    buckets[best]?.push(file);
+    loads[best] = (loads[best] ?? 0) + weightOf(file);
+  }
+  return {
+    files: buckets[index - 1] ?? [],
+    weightS: loads[index - 1] ?? 0,
+  };
+}
+
+function defaultConcurrency() {
+  const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  if (cpus <= 4) return Math.max(1, cpus);
+  // Cap at 12 on high-core hosts so real-time p95 latency tests stay inside P-core budgets.
+  return Math.max(4, Math.min(12, cpus - 2));
+}
+
+/**
+ * Parse Node TAP summary counters (`# tests N`, `# pass N`, `# fail N`, `# skipped N`).
+ * @param {string} tapOutput
+ */
+function parseTapSummary(tapOutput) {
+  /** @param {string} name */
+  const read = (name) => {
+    const matches = [...tapOutput.matchAll(new RegExp(`^# ${name}\\s+(\\d+)\\s*$`, 'gm'))];
+    const last = matches.at(-1);
+    return last ? Number(last[1]) : 0;
+  };
+  return {
+    tests: read('tests'),
+    suites: read('suites'),
+    pass: read('pass'),
+    fail: read('fail'),
+    cancelled: read('cancelled'),
+    skipped: read('skipped'),
+    todo: read('todo'),
+  };
+}
+
 const args = process.argv.slice(2);
 let tier = 'full';
-let concurrency = process.env.TEST_CONCURRENCY
-  ? Number(process.env.TEST_CONCURRENCY)
-  : Math.max(4, Math.min(10, Math.max(4, os.cpus().length - 2)));
+let concurrency = process.env.TEST_CONCURRENCY ? Number(process.env.TEST_CONCURRENCY) : defaultConcurrency();
+/** @type {{ index: number; total: number } | null} */
+let shard = null;
+let listOnly = false;
+let verbose = false;
+/** @type {string[]} */
 const extraArgs = [];
 
 for (const a of args) {
   if (a === 'fast' || a === 'pr' || a === 'full') tier = a;
+  else if (a === '--list') listOnly = true;
+  else if (a === '--verbose') verbose = true;
   else if (a.startsWith('--concurrency=')) concurrency = Number(a.slice('--concurrency='.length));
-  else extraArgs.push(a);
+  else if (a.startsWith('--shard=')) {
+    const raw = a.slice('--shard='.length);
+    const m = /^(\d+)\/(\d+)$/.exec(raw);
+    if (!m) {
+      console.error(`[test] Invalid --shard="${raw}" (expected i/n with 1 <= i <= n).`);
+      process.exit(2);
+    }
+    const index = Number(m[1]);
+    const total = Number(m[2]);
+    if (total < 1 || index < 1 || index > total) {
+      console.error(`[test] Out-of-range --shard="${raw}" (expected 1 <= i <= n).`);
+      process.exit(2);
+    }
+    shard = { index, total };
+  } else {
+    extraArgs.push(a);
+  }
+}
+
+if (!Number.isInteger(concurrency) || concurrency < 1) {
+  console.error(`[test] Invalid concurrency="${concurrency}" (expected positive integer).`);
+  process.exit(2);
 }
 
 const allFiles = walkTests(path.join(ROOT, 'src')).sort();
@@ -192,22 +308,156 @@ const selected =
       ? allFiles.filter((f) => !SLOW_SET.has(f))
       : allFiles;
 
-// LPT scheduling: start longest files first to avoid idle tail workers
-const files = [...selected].sort((a, b) => {
-  const ra = LPT_RANK.get(a) ?? 1e6;
-  const rb = LPT_RANK.get(b) ?? 1e6;
-  return ra !== rb ? ra - rb : a.localeCompare(b);
+// True data-driven LPT ordering across all tiers: heaviest files launch at t = 0.
+const lptOrdered = [...selected].sort((a, b) => {
+  const dw = weightOf(b) - weightOf(a);
+  return dw !== 0 ? dw : a.localeCompare(b);
 });
 
-const t0 = Date.now();
-console.log(`[test:${tier}] Running ${files.length}/${allFiles.length} test files (concurrency=${concurrency})...`);
+const picked = shard
+  ? pickLptShard(lptOrdered, shard.index, shard.total)
+  : {
+      files: lptOrdered,
+      weightS: lptOrdered.reduce((sum, f) => sum + weightOf(f), 0),
+    };
 
-const res = spawnSync(
-  process.execPath,
-  ['--import', 'tsx', '--test', `--test-concurrency=${concurrency}`, ...extraArgs, ...files],
-  { stdio: 'inherit', cwd: ROOT },
+const label = shard ? `test:${tier} shard ${shard.index}/${shard.total}` : `test:${tier}`;
+
+if (listOnly) {
+  console.log(
+    `[${label}] ${picked.files.length}/${selected.length} files (est. weight ${picked.weightS.toFixed(1)}s):`,
+  );
+  for (const f of picked.files) console.log(`${weightOf(f).toFixed(1).padStart(6)}s  ${f}`);
+  process.exit(0);
+}
+
+const t0 = Date.now();
+console.log(
+  `[${label}] Running ${picked.files.length}/${selected.length} test files (total repo=${allFiles.length}, est. weight=${picked.weightS.toFixed(1)}s, concurrency=${concurrency})...`,
 );
 
+if (picked.files.length === 0) {
+  console.log(`[${label}] No test files assigned to this shard.`);
+  process.exit(0);
+}
+
+const hasCustomReporter = extraArgs.some((a) => a === '--test-reporter' || a.startsWith('--test-reporter='));
+const activeChildren = new Set();
+
+/** @param {NodeJS.Signals} sig */
+function terminateAll(sig) {
+  for (const child of activeChildren) {
+    try {
+      child.kill(sig);
+    } catch {
+      // ignore
+    }
+  }
+  process.exit(sig === 'SIGINT' ? 130 : 143);
+}
+process.on('SIGINT', () => terminateAll('SIGINT'));
+process.on('SIGTERM', () => terminateAll('SIGTERM'));
+
+/**
+ * Run a single test file in its own isolated Node process.
+ * @param {string} file
+ */
+function runFile(file) {
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    const nodeArgs = [
+      '--import',
+      'tsx',
+      '--test',
+      '--test-isolation=none',
+      ...(hasCustomReporter ? [] : ['--test-reporter=tap']),
+      ...extraArgs,
+      file,
+    ];
+    const child = spawn(process.execPath, nodeArgs, {
+      cwd: ROOT,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    activeChildren.add(child);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('close', (code, signal) => {
+      activeChildren.delete(child);
+      const elapsedMs = Date.now() - startedAt;
+      const exitCode = code ?? (signal ? 1 : 0);
+      resolve({ file, exitCode, signal, elapsedMs, stdout, stderr, counts: parseTapSummary(stdout) });
+    });
+  });
+}
+
+const queue = [...picked.files];
+/** @type {Array<{ file: string; exitCode: number; signal: string | null; elapsedMs: number; stdout: string; stderr: string; counts: ReturnType<typeof parseTapSummary> }>} */
+const results = [];
+let completed = 0;
+
+async function worker() {
+  while (queue.length > 0) {
+    const file = queue.shift();
+    if (!file) break;
+    const res = await runFile(file);
+    results.push(res);
+    completed++;
+    const secs = (res.elapsedMs / 1000).toFixed(1);
+    if (res.exitCode !== 0) {
+      console.error(`\n✖ FAIL [${completed}/${picked.files.length}] ${file} (${secs}s, exit=${res.exitCode})`);
+      if (res.stdout.trim()) console.error(res.stdout.trimEnd());
+      if (res.stderr.trim()) console.error(res.stderr.trimEnd());
+    } else if (hasCustomReporter && res.stdout) {
+      process.stdout.write(res.stdout);
+    } else if (verbose) {
+      console.log(`✔ PASS [${completed}/${picked.files.length}] ${file} (${secs}s, ${res.counts.pass} tests)`);
+    }
+  }
+}
+
+const workerCount = Math.min(concurrency, picked.files.length);
+await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+const totals = { tests: 0, suites: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0 };
+const failedFiles = [];
+for (const r of results) {
+  totals.tests += r.counts.tests;
+  totals.suites += r.counts.suites;
+  totals.pass += r.counts.pass;
+  totals.fail += r.counts.fail;
+  totals.cancelled += r.counts.cancelled;
+  totals.skipped += r.counts.skipped;
+  totals.todo += r.counts.todo;
+  if (r.exitCode !== 0) failedFiles.push(r);
+}
+
+const slowest = [...results].sort((a, b) => b.elapsedMs - a.elapsedMs).slice(0, 5);
 const elapsedS = ((Date.now() - t0) / 1000).toFixed(1);
-console.log(`[test:${tier}] Finished in ${elapsedS}s (exit=${res.status ?? 1}).`);
-process.exit(res.status ?? 1);
+
+console.log(`ℹ files ${picked.files.length} (passed ${picked.files.length - failedFiles.length}, failed ${failedFiles.length})`);
+if (!hasCustomReporter) {
+  console.log(`ℹ tests ${totals.tests}`);
+  console.log(`ℹ suites ${totals.suites}`);
+  console.log(`ℹ pass ${totals.pass}`);
+  console.log(`ℹ fail ${totals.fail}`);
+  console.log(`ℹ cancelled ${totals.cancelled}`);
+  console.log(`ℹ skipped ${totals.skipped}`);
+  console.log(`ℹ todo ${totals.todo}`);
+}
+console.log(
+  `ℹ slowest: ${slowest.map((s) => `${path.basename(s.file)} ${(s.elapsedMs / 1000).toFixed(1)}s`).join(', ')}`,
+);
+if (failedFiles.length > 0) {
+  console.error(`✖ failed files (${failedFiles.length}):`);
+  for (const f of failedFiles) console.error(`  - ${f.file} (exit=${f.exitCode})`);
+}
+console.log(`[${label}] Finished in ${elapsedS}s (exit=${failedFiles.length === 0 ? 0 : 1}).`);
+process.exit(failedFiles.length === 0 ? 0 : 1);

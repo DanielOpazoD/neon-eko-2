@@ -10,7 +10,7 @@ Extrae por completo **EKO-OPENAI-offline-macOS.zip** y abre **Iniciar-EKO.comman
 
 ## Desarrollo y pruebas
 
-Hace falta Node moderno compatible con Vite (se verificó con Node 26). El repositorio guarda el `bun.lock` que generó Google AI Studio y no incluye `package-lock.json`, así que `npm ci` no sirve. Con Bun, instala con `bun install`. Con npm, usa `npm install --legacy-peer-deps`: `package.json` conserva esbuild ^0.25.0 en las dependencias de desarrollo, aunque el código no lo usa directamente, y npm, que resuelve las dependencias peer de forma estricta, lo rechaza porque Vite 8 solo admite esbuild ^0.27.0 o ^0.28.0 como dependencia peer opcional. `npm run dev` inicia el simulador, `npm test` ejecuta las pruebas y `npm run check` comprueba tipos, pruebas y compilación. Las calibraciones van aparte con `npm run calibrate`.
+Hace falta Node moderno compatible con Vite (`>=22.12`, verificado con Node 24 LTS y Node 26). Instala con `npm install` (o `npm ci` si tienes `package-lock.json`). `npm run dev` inicia el simulador, `npm run test:fast` / `npm run test:pr` / `npm run test:full` ejecutan los tres niveles de pruebas (con soporte de `--shard=i/n`) y `npm run check` comprueba tipos, pruebas completas y compilación. Las calibraciones van aparte con `npm run calibrate`.
 
 | Comando desde la raíz | Resultado |
 |---|---|
