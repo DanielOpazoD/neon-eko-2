@@ -22,6 +22,19 @@ const probe: ClassifyCtx = {
   csGeo: new Float64Array(16),
 };
 
+let skipSurfaceNormals = false;
+
+/** Run a label-only classification block without computing tetrahedral 3D surface normals. */
+export function withSkipSurfaceNormals<T>(fn: () => T): T {
+  const prev = skipSurfaceNormals;
+  skipSurfaceNormals = true;
+  try {
+    return fn();
+  } finally {
+    skipSurfaceNormals = prev;
+  }
+}
+
 /**
  * Tetrahedral stencil: the signed corner vectors sum to zero and Σ vvᵀ = 4I.
  * The common 1/(4h) cancels at normalization. Sample the chosen continuous
@@ -33,6 +46,7 @@ export function setSurfaceNormal(
   distance: (q: ClassifyCtx, field: number) => number,
   field: number,
 ): number {
+  if (skipSurfaceNormals) return 0;
   probe.m = c.m;
   probe.A = c.A;
   probe.hp = c.hp;

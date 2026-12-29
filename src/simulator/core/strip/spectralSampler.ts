@@ -274,7 +274,7 @@ export function sampleSpectralColumn(
     ? hp.state.mrEffectiveAreaCm2 ?? 0 : 0;
   const mrOrigin = functionalArea > 0 ? mitralRegurgitantOrigin(ctx.flow, hp) : undefined;
   const mrSpeed = mrOrigin ? sampleTable(ctx.tables.mrVelocityMps, phase) : 0;
-  const classifyScene = sceneClassifier(scene);
+  const classifyScene = sceneClassifier(scene, { skipNormals: true });
   const lx = beam.lateral.x * ct - beam.forward.x * sn,
     ly = beam.lateral.y * ct - beam.forward.y * sn,
     lz = beam.lateral.z * ct - beam.forward.z * sn;

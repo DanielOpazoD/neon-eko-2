@@ -1,5 +1,6 @@
 import type { classifyChambers } from './classify';
 import { setSample } from './classify/context';
+import { withSkipSurfaceNormals } from './classify/surfaceGradient';
 import { LV_WALL_BASAL_OVERHANG_CM } from './heartFrame';
 import type { HeartModel } from './heartModel';
 import type { ChamberPose } from './heartPose';
@@ -34,41 +35,43 @@ export function mitralJunctionRadii(
   const radii = new Float32Array(fine ? MITRAL_JUNCTION_SAMPLES : MITRAL_JUNCTION_SECTORS);
   const mv = pose.valves.mitral;
   const hit = makeSample();
-  for (let i = 0; i < radii.length; i++) {
-    const [v, u] = directions[i]!;
-    const dx = mv.ux * v - mv.uy * u, dy = mv.uy * v + mv.ux * u;
-    const r = v > 0 ? Math.min(mv.R, mv.D / v) : mv.R;
-    const x = mv.cx + r * dx, y = mv.cy + r * dy;
-    const z = mitralHingeZ(x, y, mv);
-    // Grazing the root can expose <0.6 mm of supporting wall between blood
-    // and the outflow. Resolve that first contact once per pose for both engines.
-    const step = fine && r < mv.R ? RADIAL_STEP_CM / 4 : RADIAL_STEP_CM;
-    for (let distance = step; distance < mv.R; distance += step) {
-      const px = x + pose.swingX + distance * dx;
-      const py = y + distance * dy;
-      const pz = z - distance * mv.saddle / mv.R;
-      if (!sampleNative(heart, pose, px, py, pz, hit)) break;
-      const structure = hit.structure;
-      if (structure === Structure.MitralAnterior || structure === Structure.MitralPosterior ||
-          structure === Structure.MitralAnnulus) continue;
-      if (hit.tissue === Tissue.Myocardium || hit.tissue === Tissue.Fibrous || hit.tissue === Tissue.VesselWall) {
-        // Include the half-bin at a sampled anterior contact. Only atrial
-        // and ventricular blood can be filled, never the tract or root.
-        radii[i] = distance + (fine && r < mv.R ? step * 0.5 : 0);
-        break;
+  withSkipSurfaceNormals(() => {
+    for (let i = 0; i < radii.length; i++) {
+      const [v, u] = directions[i]!;
+      const dx = mv.ux * v - mv.uy * u, dy = mv.uy * v + mv.ux * u;
+      const r = v > 0 ? Math.min(mv.R, mv.D / v) : mv.R;
+      const x = mv.cx + r * dx, y = mv.cy + r * dy;
+      const z = mitralHingeZ(x, y, mv);
+      // Grazing the root can expose <0.6 mm of supporting wall between blood
+      // and the outflow. Resolve that first contact once per pose for both engines.
+      const step = fine && r < mv.R ? RADIAL_STEP_CM / 4 : RADIAL_STEP_CM;
+      for (let distance = step; distance < mv.R; distance += step) {
+        const px = x + pose.swingX + distance * dx;
+        const py = y + distance * dy;
+        const pz = z - distance * mv.saddle / mv.R;
+        if (!sampleNative(heart, pose, px, py, pz, hit)) break;
+        const structure = hit.structure;
+        if (structure === Structure.MitralAnterior || structure === Structure.MitralPosterior ||
+            structure === Structure.MitralAnnulus) continue;
+        if (hit.tissue === Tissue.Myocardium || hit.tissue === Tissue.Fibrous || hit.tissue === Tissue.VesselWall) {
+          // Include the half-bin at a sampled anterior contact. Only atrial
+          // and ventricular blood can be filled, never the tract or root.
+          radii[i] = distance + (fine && r < mv.R ? step * 0.5 : 0);
+          break;
+        }
+        // At the anterior commissure the first radial contact can graze
+        // the epicardial side of the AV groove between two wall samples.
+        // Stop at the near surface of the fat. Interpolating from zero here
+        // leaves an unsupported strip of blood between hinge and myocardium.
+        // Only atrial or ventricular blood is eligible for the shared fill.
+        if (fine && r < mv.R && structure === Structure.EpicardialFat) {
+          radii[i] = distance;
+          break;
+        }
+        if (structure !== Structure.LvCavity && structure !== Structure.LaCavity) break;
       }
-      // At the anterior commissure the first radial contact can graze
-      // the epicardial side of the AV groove between two wall samples.
-      // Stop at the near surface of the fat. Interpolating from zero here
-      // leaves an unsupported strip of blood between hinge and myocardium.
-      // Only atrial or ventricular blood is eligible for the shared fill.
-      if (fine && r < mv.R && structure === Structure.EpicardialFat) {
-        radii[i] = distance;
-        break;
-      }
-      if (structure !== Structure.LvCavity && structure !== Structure.LaCavity) break;
     }
-  }
+  });
   radiiByPose.set(pose, { heart, radii });
   return radii;
 }
