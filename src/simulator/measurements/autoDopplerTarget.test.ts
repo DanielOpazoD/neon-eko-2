@@ -3,7 +3,6 @@ import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
 import { evaluateCapture } from '@/app/measurementCapture';
 import { evaluateTechnique } from '@/education/technique';
-import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { SimInput } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
@@ -15,17 +14,18 @@ import { MEASUREMENT_SPECS } from './protocol';
 
 function coreAtView(caseId: string, viewId: string, quality: SimInput['quality'] = 'low') {
   const c = loadCaseById(caseId);
-  const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-  const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
-  const inp: SimInput = {
+  const init: SimInput = {
     ...baseInput(),
-    probe: ctrl,
     modality: '2d',
     quality,
     rendererBackend: 'procedural',
     display: { width: 480, height: 380 },
   };
-  const core = new SimulatorCore(c, inp);
+  const core = new SimulatorCore(c, init);
+  const { heart, thorax } = core.models;
+  const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+  const inp: SimInput = { ...init, probe: ctrl };
+  core.setInput(inp);
   return { core, inp, truth: computeGroundTruth(c) };
 }
 
@@ -45,44 +45,51 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
     ];
 
     for (const caseId of ['normal-excellent-window', 'hfref-severe-mr'] as const) {
-      for (const { target, specId, expectedModality } of targets) {
-        const { core, inp } = coreAtView(caseId, 'a4c');
-        try {
-          // Run >= 1 cardiac cycle in 2D so cine holds diastolic + ED frames
-          for (let i = 0; i < 18; i++) core.step(0.05);
-          const res = core.request({ kind: 'autoDopplerTarget', target });
+      const { core, inp } = coreAtView(caseId, 'a4c');
+      try {
+        // Run >= 1 cardiac cycle in 2D once so cine holds diastolic + ED frames for all 4 A4C targets
+        for (let i = 0; i < 18; i++) core.step(0.05, false);
+        const placements = targets.map((t) => {
+          const res = core.request({ kind: 'autoDopplerTarget', target: t.target });
           assert.equal(res?.kind, 'autoDopplerTarget');
           assert.equal(
             res.result.ok,
             true,
-            `${caseId} A4C ${target} should succeed: ${res.result.ok ? '' : res.result.message}`,
+            `${caseId} A4C ${t.target} should succeed: ${res.result.ok ? '' : res.result.message}`,
           );
-          if (!res.result.ok) continue;
-          assert.equal(res.result.modality, expectedModality);
-          assert.ok(res.result.rCm > 2 && res.result.rCm < 15, `${target} plausible depth ${res.result.rCm}`);
+          if (!res.result.ok) return null;
+          assert.equal(res.result.modality, t.expectedModality);
+          assert.ok(res.result.rCm > 2 && res.result.rCm < 15, `${t.target} plausible depth ${res.result.rCm}`);
+          return { ...t, result: res.result };
+        });
 
+        for (let idx = 0; idx < placements.length; idx++) {
+          const p = placements[idx];
+          if (!p) continue;
+          const { target, specId, result } = p;
           // Apply cursor/gate and target modality and run 2 beats so peakFlowStructure & strip settle
           const nextInp: SimInput = {
             ...inp,
-            modality: res.result.modality,
-            cursorThetaRad: res.result.thetaRad,
-            gateDepthCm: res.result.rCm,
+            sessionEpoch: idx + 1,
+            modality: result.modality,
+            cursorThetaRad: result.thetaRad,
+            gateDepthCm: result.rCm,
             spectral: {
               ...inp.spectral,
-              ...(res.result.recommendedBaselineShiftMps !== undefined
-                ? { baselineShiftMps: res.result.recommendedBaselineShiftMps }
+              ...(result.recommendedBaselineShiftMps !== undefined
+                ? { baselineShiftMps: result.recommendedBaselineShiftMps }
                 : {}),
             },
           };
           core.setInput(nextInp);
-          let out = core.step(0.05);
-          for (let i = 0; i < 36; i++) out = core.step(0.05);
+          for (let i = 0; i < 18; i++) core.step(0.1, false, { render2d: false });
+          const out = core.step(0.05, true);
           assert.ok(out, `${caseId} ${target}: expected SimOutput`);
 
           // Confirm evaluateTechnique accepts the auto-targeted placement with zero invalid findings
           const spec = specById(specId);
           const tq = evaluateTechnique(spec, {
-            modality: res.result.modality,
+            modality: result.modality,
             viewId: out.view?.bestViewId ?? 'a4c',
             viewScore: out.view?.score ?? 90,
             phase: out.phase,
@@ -97,21 +104,30 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
               .map((f) => `[${f.level}] ${f.message}`)
               .join('; ')}`,
           );
-        } finally {
-          core.dispose();
         }
+      } finally {
+        core.dispose();
       }
     }
   });
 
   it('places TAPSE M-mode cleanly on canonical rv-focused and delegates LVOT cleanly on A5C', () => {
-    for (const { viewId, target, specId } of [
-      { viewId: 'rv-focused', target: 'tapse' as const, specId: 'tapse' },
-      { viewId: 'a5c', target: 'lvot' as const, specId: 'lvot-vti' },
-    ]) {
-      const { core, inp } = coreAtView('normal-excellent-window', viewId);
-      try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
+    const { core, inp: base } = coreAtView('normal-excellent-window', 'rv-focused');
+    try {
+      const { heart, thorax } = core.models;
+      let sessionEpoch = 0;
+      for (const { viewId, target, specId } of [
+        { viewId: 'rv-focused', target: 'tapse' as const, specId: 'tapse' },
+        { viewId: 'a5c', target: 'lvot' as const, specId: 'lvot-vti' },
+      ]) {
+        const inp: SimInput = {
+          ...base,
+          sessionEpoch: sessionEpoch++,
+          modality: '2d',
+          probe: canonicalControl(getViewTarget(viewId), heart, thorax),
+        };
+        core.setInput(inp);
+        for (let i = 0; i < 18; i++) core.step(0.05, false);
         const res = core.request({ kind: 'autoDopplerTarget', target });
         assert.equal(res?.kind, 'autoDopplerTarget');
         assert.equal(
@@ -127,8 +143,8 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
           cursorThetaRad: res.result.thetaRad,
           gateDepthCm: res.result.rCm,
         });
-        let out = core.step(0.05);
-        for (let i = 0; i < 36; i++) out = core.step(0.05);
+        for (let i = 0; i < 18; i++) core.step(0.1, false, { render2d: false });
+        const out = core.step(0.05, true);
         assert.ok(out);
 
         // TSVI PW is graded as the app captures it: at the gate's ejection-phase site.
@@ -148,9 +164,9 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
           false,
           `${viewId} ${target} invalid findings: ${tq.findings.map((f) => f.message).join('; ')}`,
         );
-      } finally {
-        core.dispose();
       }
+    } finally {
+      core.dispose();
     }
   });
 
@@ -162,7 +178,7 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
     ] as const) {
       const { core, inp } = coreAtView(caseId, viewId);
       try {
-        core.step(0.05);
+        core.step(0.05, false);
         if (caseId === 'normal-excellent-window') {
           const canonical = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
           assert.ok(canonical?.kind === 'autoDopplerTarget' && !canonical.result.ok);
@@ -172,7 +188,6 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
         assert.ok(aim?.kind === 'trWindow');
         const color: SimInput = { ...inp, modality: 'color', probe: aim.aim.control };
         core.setInput(color);
-        for (let i = 0; i < 16; i++) core.step(0.05, false);
         const displayed = core.step(0.1);
         assert.equal(displayed?.acquisition?.probe.u, aim.aim.control.u);
         assert.equal(displayed?.acquisition?.probe.v, aim.aim.control.v);
@@ -184,8 +199,8 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
           ...color, modality: 'cw', cursorThetaRad: cursor.result.thetaRad, gateDepthCm: cursor.result.rCm,
           spectral: { ...spectralDefaultsFor('cw'), scaleMps: 3, baselineShiftMps: -1.5 },
         });
-        let out = core.step(0.05);
-        for (let i = 0; i < 45; i++) out = core.step(0.05);
+        for (let i = 0; i < 23; i++) core.step(0.1, false, { render2d: false });
+        const out = core.step(0.05, true);
         assert.ok(out);
         const traced = core.request({ kind: 'autoMeasureStrip', target: 'tr-vmax' });
         assert.ok(traced?.kind === 'autoMeasureStrip' && traced.result.ok);
@@ -210,7 +225,7 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
     ] as const) {
       const { core, inp, truth } = coreAtView(caseId, 'a5c');
       try {
-        for (let i = 0; i < 16; i++) core.step(0.05);
+        for (let i = 0; i < 16; i++) core.step(0.05, false);
         const res = core.request({ kind: 'autoDopplerTarget', target: 'av-cw' });
         assert.equal(res?.kind, 'autoDopplerTarget');
         assert.equal(
@@ -233,8 +248,8 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
           },
         };
         core.setInput(cwInp);
-        let out = core.step(0.05);
-        for (let i = 0; i < 44; i++) out = core.step(0.05);
+        for (let i = 0; i < 22; i++) core.step(0.1, false, { render2d: false });
+        let out = core.step(0.05, true);
         assert.ok(out);
 
         core.setInput({ ...cwInp, frozen: true });
@@ -299,15 +314,23 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
       const { core, inp, truth } = coreAtView(caseId, 'a4c', 'high');
       try {
         const pm = core.phaseMarks();
+        const rrS = core.models.tables.rrS;
         const desiredPhase =
           pm.mitralOpen + 0.42 * (Math.min(pm.eEnd, pm.aStart, 1) - pm.mitralOpen);
         const phaseDist = (ph: number) =>
           Math.min(Math.abs(ph - desiredPhase), 1 - Math.abs(ph - desiredPhase));
 
-        // Step only into mid-systole so cine has zero diastolic frames (all frames > 0.14 away from desiredPhase)
+        // Step only into mid-systole in HIGH tier so cine has zero diastolic frames (all frames > 0.14 away from desiredPhase)
+        const targetSysS = (pm.ejectionStart + 0.08) * rrS;
+        if (targetSysS > 0.1) {
+          core.setInput({ ...inp, quality: 'low' });
+          core.step(Math.min(0.1, targetSysS - 0.05), false);
+          core.setInput({ ...inp, quality: 'high', sessionEpoch: 1 });
+        }
         let lastOut = null;
         while (core.currentPhase < pm.ejectionStart + 0.06) {
-          lastOut = core.step(0.05) ?? lastOut;
+          const remS = (pm.ejectionStart + 0.08 - core.currentPhase) * rrS;
+          lastOut = core.step(Math.max(0.05, Math.min(0.1, remS)), true) ?? lastOut;
         }
         assert.ok(lastOut, `${caseId}: expected systolic 2D frame`);
         assert.ok(
@@ -326,10 +349,17 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
         );
         assert.equal(sysRes.result.modality, 'pw');
 
-        // Advance through the rest of the cardiac cycle so cine holds a HIGH-tier frame right at desiredPhase
+        // Advance coarsely at low tier up to desiredPhase - 0.08, then sample HIGH-tier frames right at desiredPhase
+        core.setInput({ ...inp, quality: 'low' });
+        while (core.currentPhase < desiredPhase - 0.08) {
+          const remS = (desiredPhase - 0.08 - core.currentPhase) * rrS;
+          if (remS < 0.03) break;
+          core.step(Math.min(0.1, remS), false);
+        }
+        core.setInput({ ...inp, quality: 'high', sessionEpoch: 2 });
         let bestDist = Infinity;
-        for (let i = 0; i < 22; i++) {
-          const out = core.step(0.05);
+        for (let i = 0; i < 8; i++) {
+          const out = core.step(0.04, true);
           if (out) bestDist = Math.min(bestDist, phaseDist(out.phase));
           if (bestDist <= 0.035) break;
         }
@@ -375,8 +405,8 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
             },
           };
           core.setInput(pwInp);
-          let out = core.step(0.05);
-          for (let i = 0; i < 42; i++) out = core.step(0.05) ?? out;
+          for (let i = 0; i < 21; i++) core.step(0.1, false, { render2d: false });
+          const out = core.step(0.05, true);
           assert.ok(out, 'AR severe: expected PW output');
           const tq = evaluateTechnique(specById('mitral-e'), {
             modality: 'pw',
@@ -411,8 +441,8 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
             },
           };
           core.setInput(pwInp);
-          let out = core.step(0.05);
-          for (let i = 0; i < 42; i++) out = core.step(0.05) ?? out;
+          for (let i = 0; i < 21; i++) core.step(0.1, false, { render2d: false });
+          const out = core.step(0.05, true);
           assert.ok(out, 'hocm-sam: expected PW output');
           const tq = evaluateTechnique(specById('mitral-e'), {
             modality: 'pw',
@@ -455,10 +485,17 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
       'tapse',
       'tr-cw',
     ];
-    for (const viewId of ['plax', 'psax-pm'] as const) {
-      const { core } = coreAtView('normal-excellent-window', viewId);
-      try {
-        for (let i = 0; i < 10; i++) core.step(0.05);
+    const { core, inp } = coreAtView('normal-excellent-window', 'plax');
+    try {
+      const { heart, thorax } = core.models;
+      let sessionEpoch = 0;
+      for (const viewId of ['plax', 'psax-pm'] as const) {
+        core.setInput({
+          ...inp,
+          sessionEpoch: sessionEpoch++,
+          probe: canonicalControl(getViewTarget(viewId), heart, thorax),
+        });
+        for (let i = 0; i < 10; i++) core.step(0.05, false);
         for (const target of allTargets) {
           const res = core.request({ kind: 'autoDopplerTarget', target });
           assert.equal(res?.kind, 'autoDopplerTarget');
@@ -468,9 +505,9 @@ describe('Pure-2D guided Doppler & M-mode auto-targeting', () => {
             `${viewId} must reject ${target} (got ok=true)`,
           );
         }
-      } finally {
-        core.dispose();
       }
+    } finally {
+      core.dispose();
     }
   });
 });

@@ -10,13 +10,11 @@ import { Structure } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
+import { classifyStructurePolar } from '@/simulator/core/requestRouter';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
-import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
-import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
-import { allocPolarFrame, DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { findDopplerTargetFromPolar } from './autoDopplerTarget';
 import { MEASUREMENT_SPECS } from './protocol';
@@ -40,21 +38,24 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     for (const { id: caseId, expectedRap } of cases) {
       const c = loadCaseById(caseId);
       const truth = computeGroundTruth(c);
-      const runResp = (respiration: 'expiration' | 'inspiration') => {
-        const patient = { ...REST_PATIENT, position: 'subcostal-supine' as const, respiration };
-        const { heart, thorax } = buildCaseModels(c, patient);
-        const ctrl = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
-        const core = new SimulatorCore(c, {
-          ...baseInput(),
-          probe: ctrl,
-          patient,
-          modality: '2d',
-          quality: 'low',
-          rendererBackend: 'procedural',
-          display: { width: 640, height: 480 },
-        });
-        try {
-          for (let i = 0; i < 8; i++) core.step(0.032);
+      const initPatient = { ...REST_PATIENT, position: 'subcostal-supine' as const, respiration: 'expiration' as const };
+      const base = {
+        ...baseInput(),
+        patient: initPatient,
+        modality: '2d' as const,
+        quality: 'low' as const,
+        rendererBackend: 'procedural' as const,
+        display: { width: 640, height: 480 },
+      };
+      const core = new SimulatorCore(c, base);
+      try {
+        const runResp = (respiration: 'expiration' | 'inspiration') => {
+          const patient = { ...REST_PATIENT, position: 'subcostal-supine' as const, respiration };
+          core.setInput({ ...base, patient });
+          const { heart, thorax } = core.models;
+          const ctrl = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
+          core.setInput({ ...base, patient, probe: ctrl });
+          for (let i = 0; i < 8; i++) core.step(0.032, false);
           const resp = core.request({ kind: 'autoIvc' });
           assert.ok(
             resp && resp.kind === 'autoIvc' && resp.result.ok,
@@ -83,90 +84,90 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
             `${caseId} (${respiration}): invalid technique: ${invalids.map((f) => f.message).join('; ')}`,
           );
           return r;
-        } finally {
-          core.dispose();
-        }
-      };
+        };
 
-      const exp = runResp('expiration');
-      const insp = runResp('inspiration');
+        const exp = runResp('expiration');
+        const insp = runResp('inspiration');
 
-      const trueExp = truth.rightHeart.ivcCm;
-      const trueInsp = trueExp * (1 - truth.rightHeart.ivcCollapsePct / 100);
-      const expErrPct = (Math.abs(exp.valueCm - trueExp) / trueExp) * 100;
-      const inspErrPct = (Math.abs(insp.valueCm - trueInsp) / Math.max(0.3, trueInsp)) * 100;
-      assert.ok(
-        expErrPct <= 15,
-        `${caseId} IVC exp: measured ${exp.valueCm.toFixed(2)} cm vs truth ${trueExp.toFixed(2)} cm (${expErrPct.toFixed(1)}%)`,
-      );
-      assert.ok(
-        inspErrPct <= 25,
-        `${caseId} IVC insp: measured ${insp.valueCm.toFixed(2)} cm vs truth ${trueInsp.toFixed(2)} cm (${inspErrPct.toFixed(1)}%)`,
-      );
-
-      const rap = rightAtrialPressure(exp.valueCm, insp.valueCm);
-      assert.equal(
-        rap.rapMmHg,
-        expectedRap,
-        `${caseId}: expected ASE RAP ${expectedRap} mmHg, got ${rap.rapMmHg} (${rap.basis})`,
-      );
-
-      // Verify derived rap-ivc and rvsp rows populate in report
-      const mkLin = (id: string, value: number): Measurement => ({
-        id,
-        measurementId: id,
-        kind: 'linear',
-        label: id,
-        value,
-        units: 'cm',
-        modality: '2d',
-        sourceViewId: 'subcostal-ivc',
-        viewScore: 95,
-        frameId: 1,
-        phase: 0.4,
-        timeS: 0.5,
-        geometry: [
-          { x: 100, y: 100 },
-          { x: 100, y: 150 },
-        ],
-        imageQualityScore: 90,
-        userAssisted: true,
-        referenceGuidelineIds: ['ase-right-heart-2025'],
-        createdAt: '2026-01-01T00:00:00Z',
-      });
-      const derived = deriveCalculations([
-        mkLin('ivc-diameter', exp.valueCm),
-        mkLin('ivc-diameter-inspiration', insp.valueCm),
-      ]);
-      assert.ok(derived.some((d) => d.id === 'rap-ivc'));
-      const a = mkLin('ivc-diameter', exp.valueCm);
-      const b = mkLin('ivc-diameter-inspiration', insp.valueCm);
-      const acquired = { ...exp.acquisition, anatomy: 'analytic' as const };
-      const sniff = { ...insp.acquisition, probe: acquired.probe, anatomy: 'analytic' as const };
-      assert.ok(
-        measuredRightAtrialPressure([
-          { ...a, acquisition: acquired },
-          { ...b, acquisition: sniff },
-        ]),
-      );
-      const wrongStudy = { ...acquired, sessionEpoch: (acquired.sessionEpoch ?? 0) + 1 };
-      const tr = { ...mkLin('tr-vmax', 3.8), modality: 'cw' as const, units: 'm/s', acquisition: wrongStudy };
-      const samePair = [{ ...a, acquisition: acquired }, { ...b, acquisition: sniff }];
-      assert.equal(measuredRightAtrialPressure(samePair, wrongStudy), null);
-      assert.ok(!deriveCalculations([...samePair, tr]).some((row) => row.id === 'rvsp'));
-      for (const other of [
-        { ...sniff, sessionEpoch: (sniff.sessionEpoch ?? 0) + 1 },
-        { ...sniff, probe: { ...sniff.probe, u: sniff.probe.u + 1 } },
-        { ...sniff, patient: { ...sniff.patient, respiration: 'expiration' as const } },
-      ]) {
-        const mixed = [
-          { ...a, acquisition: acquired },
-          { ...b, acquisition: other },
-        ];
-        assert.equal(measuredRightAtrialPressure(mixed), null);
+        const trueExp = truth.rightHeart.ivcCm;
+        const trueInsp = trueExp * (1 - truth.rightHeart.ivcCollapsePct / 100);
+        const expErrPct = (Math.abs(exp.valueCm - trueExp) / trueExp) * 100;
+        const inspErrPct = (Math.abs(insp.valueCm - trueInsp) / Math.max(0.3, trueInsp)) * 100;
         assert.ok(
-          deriveCalculations(mixed).every((row) => row.id !== 'rap-ivc' && row.id !== 'rvsp'),
+          expErrPct <= 15,
+          `${caseId} IVC exp: measured ${exp.valueCm.toFixed(2)} cm vs truth ${trueExp.toFixed(2)} cm (${expErrPct.toFixed(1)}%)`,
         );
+        assert.ok(
+          inspErrPct <= 25,
+          `${caseId} IVC insp: measured ${insp.valueCm.toFixed(2)} cm vs truth ${trueInsp.toFixed(2)} cm (${inspErrPct.toFixed(1)}%)`,
+        );
+
+        const rap = rightAtrialPressure(exp.valueCm, insp.valueCm);
+        assert.equal(
+          rap.rapMmHg,
+          expectedRap,
+          `${caseId}: expected ASE RAP ${expectedRap} mmHg, got ${rap.rapMmHg} (${rap.basis})`,
+        );
+
+        // Verify derived rap-ivc and rvsp rows populate in report
+        const mkLin = (id: string, value: number): Measurement => ({
+          id,
+          measurementId: id,
+          kind: 'linear',
+          label: id,
+          value,
+          units: 'cm',
+          modality: '2d',
+          sourceViewId: 'subcostal-ivc',
+          viewScore: 95,
+          frameId: 1,
+          phase: 0.4,
+          timeS: 0.5,
+          geometry: [
+            { x: 100, y: 100 },
+            { x: 100, y: 150 },
+          ],
+          imageQualityScore: 90,
+          userAssisted: true,
+          referenceGuidelineIds: ['ase-right-heart-2025'],
+          createdAt: '2026-01-01T00:00:00Z',
+        });
+        const derived = deriveCalculations([
+          mkLin('ivc-diameter', exp.valueCm),
+          mkLin('ivc-diameter-inspiration', insp.valueCm),
+        ]);
+        assert.ok(derived.some((d) => d.id === 'rap-ivc'));
+        const a = mkLin('ivc-diameter', exp.valueCm);
+        const b = mkLin('ivc-diameter-inspiration', insp.valueCm);
+        const acquired = { ...exp.acquisition, anatomy: 'analytic' as const };
+        const sniff = { ...insp.acquisition, probe: acquired.probe, anatomy: 'analytic' as const };
+        assert.ok(
+          measuredRightAtrialPressure([
+            { ...a, acquisition: acquired },
+            { ...b, acquisition: sniff },
+          ]),
+        );
+        const wrongStudy = { ...acquired, sessionEpoch: (acquired.sessionEpoch ?? 0) + 1 };
+        const tr = { ...mkLin('tr-vmax', 3.8), modality: 'cw' as const, units: 'm/s', acquisition: wrongStudy };
+        const samePair = [{ ...a, acquisition: acquired }, { ...b, acquisition: sniff }];
+        assert.equal(measuredRightAtrialPressure(samePair, wrongStudy), null);
+        assert.ok(!deriveCalculations([...samePair, tr]).some((row) => row.id === 'rvsp'));
+        for (const other of [
+          { ...sniff, sessionEpoch: (sniff.sessionEpoch ?? 0) + 1 },
+          { ...sniff, probe: { ...sniff.probe, u: sniff.probe.u + 1 } },
+          { ...sniff, patient: { ...sniff.patient, respiration: 'expiration' as const } },
+        ]) {
+          const mixed = [
+            { ...a, acquisition: acquired },
+            { ...b, acquisition: other },
+          ];
+          assert.equal(measuredRightAtrialPressure(mixed), null);
+          assert.ok(
+            deriveCalculations(mixed).every((row) => row.id !== 'rap-ivc' && row.id !== 'rvsp'),
+          );
+        }
+      } finally {
+        core.dispose();
       }
     }
   });
@@ -175,13 +176,15 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     const c = loadCaseById('inferior-rwma');
     const pair = (['expiration', 'inspiration'] as const).map((respiration) => {
       const patient = { ...REST_PATIENT, position: 'subcostal-supine' as const, respiration };
-      const { heart, thorax } = buildCaseModels(c, patient);
-      const core = new SimulatorCore(c, {
-        ...baseInput(), patient, probe: canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax),
-        modality: '2d', quality: 'low', rendererBackend: 'procedural',
-      });
+      const init = {
+        ...baseInput(), patient,
+        modality: '2d' as const, quality: 'low' as const, rendererBackend: 'procedural' as const,
+      };
+      const core = new SimulatorCore(c, init);
       try {
-        core.step(0.1);
+        const { heart, thorax } = core.models;
+        core.setInput({ ...init, probe: canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax) });
+        core.step(0.1, false);
         const initial = core.request({ kind: 'autoIvc', respiratoryCine: true });
         assert.ok(initial?.kind === 'autoIvc' && !initial.result.ok);
         for (let i = 0; i < 25; i++) core.step(0.05, false);
@@ -205,25 +208,25 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
 
   it('rejects autoIvc cleanly on PLAX and PW Doppler', () => {
     const c = loadCaseById('normal-excellent-window');
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const ctrl = canonicalControl(getViewTarget('plax'), heart, thorax);
-    const inp = {
+    const init = {
       ...baseInput(),
-      probe: ctrl,
       modality: '2d' as const,
       quality: 'low' as const,
       rendererBackend: 'procedural' as const,
       display: { width: 640, height: 480 },
     };
-    const core = new SimulatorCore(c, inp);
+    const core = new SimulatorCore(c, init);
     try {
-      for (let i = 0; i < 6; i++) core.step(0.032);
+      const { heart, thorax } = core.models;
+      const inp = { ...init, probe: canonicalControl(getViewTarget('plax'), heart, thorax) };
+      core.setInput(inp);
+      for (let i = 0; i < 6; i++) core.step(0.032, false);
       const plaxRes = core.request({ kind: 'autoIvc' });
       assert.ok(plaxRes && plaxRes.kind === 'autoIvc' && !plaxRes.result.ok);
       assert.equal(plaxRes.result.reason, 'not-ivc');
 
       core.setInput({ ...inp, modality: 'pw' });
-      core.step(0.032);
+      core.step(0.032, false);
       const pwRes = core.request({ kind: 'autoIvc' });
       assert.ok(pwRes && pwRes.kind === 'autoIvc' && !pwRes.result.ok);
       assert.equal(pwRes.result.reason, 'wrong-modality');
@@ -236,18 +239,18 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     for (const caseId of ['normal-excellent-window', 'pulmonary-hypertension-rv'] as const) {
       const c = loadCaseById(caseId);
       const truth = computeGroundTruth(c);
-      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-      const ctrl = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
-      const core = new SimulatorCore(c, {
+      const init = {
         ...baseInput(),
-        probe: ctrl,
-        modality: '2d',
-        quality: 'low',
-        rendererBackend: 'procedural',
+        modality: '2d' as const,
+        quality: 'low' as const,
+        rendererBackend: 'procedural' as const,
         display: { width: 640, height: 480 },
-      });
+      };
+      const core = new SimulatorCore(c, init);
       try {
-        for (let i = 0; i < 40; i++) core.step(0.032);
+        const { heart, thorax } = core.models;
+        core.setInput({ ...init, probe: canonicalControl(getViewTarget('rv-focused'), heart, thorax) });
+        for (let i = 0; i < 40; i++) core.step(0.032, false);
         const resp = core.request({ kind: 'autoChamberVolume', chamber: 'rv' });
         assert.ok(
           resp && resp.kind === 'autoChamberVolume' && resp.result.ok,
@@ -289,19 +292,20 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     for (const caseId of ['normal-excellent-window', 'pulmonary-hypertension-rv'] as const) {
       const c = loadCaseById(caseId);
       const truth = computeGroundTruth(c);
-      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-      const ctrl = canonicalControl(getViewTarget('psax-av'), heart, thorax);
       const base = baseInput();
-      const core = new SimulatorCore(c, {
+      const init = {
         ...base,
-        probe: ctrl,
-        modality: '2d',
-        quality: 'low',
-        rendererBackend: 'procedural',
+        modality: '2d' as const,
+        quality: 'low' as const,
+        rendererBackend: 'procedural' as const,
         display: { width: 640, height: 480 },
-      });
+      };
+      const core = new SimulatorCore(c, init);
       try {
-        for (let i = 0; i < 20; i++) core.step(0.032);
+        const { heart, thorax } = core.models;
+        const ctrl = canonicalControl(getViewTarget('psax-av'), heart, thorax);
+        core.setInput({ ...init, probe: ctrl });
+        for (let i = 0; i < 20; i++) core.step(0.032, false);
         const dop = core.request({ kind: 'autoDopplerTarget', target: 'rvot-pw' });
         assert.ok(
           dop && dop.kind === 'autoDopplerTarget' && dop.result.ok,
@@ -324,8 +328,8 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
           rendererBackend: 'procedural',
           display: { width: 640, height: 480 },
         });
-        let lastOut = core.step(0.032);
-        for (let i = 0; i < 65; i++) lastOut = core.step(0.032);
+        for (let i = 0; i < 21; i++) core.step(0.1, false, { render2d: false });
+        const lastOut = core.step(0.05, true);
         assert.ok(lastOut, `${caseId}: expected PW output`);
 
         const atRes = core.request({ kind: 'autoMeasureStrip', target: 'rvot-at' });
@@ -376,17 +380,17 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     const caseId = 'aortic-stenosis-severe';
     const c = loadCaseById(caseId);
     const truthAt = computeGroundTruth(c).rightHeart.rvotAccelerationTimeMs;
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const ctrl = canonicalControl(getViewTarget('psax-av'), heart, thorax);
     const base = baseInput({
-      probe: ctrl,
       quality: 'low',
       rendererBackend: 'procedural',
       display: { width: 640, height: 480 },
     });
     const core = new SimulatorCore(c, base);
     try {
-      for (let i = 0; i < 20; i++) core.step(0.032);
+      const { heart, thorax } = core.models;
+      const ctrl = canonicalControl(getViewTarget('psax-av'), heart, thorax);
+      core.setInput({ ...base, probe: ctrl });
+      for (let i = 0; i < 20; i++) core.step(0.032, false);
       const dop = core.request({ kind: 'autoDopplerTarget', target: 'rvot-pw' });
       assert.ok(dop?.kind === 'autoDopplerTarget' && dop.result.ok, `${caseId}: ${JSON.stringify(dop)}`);
       let input = {
@@ -398,7 +402,7 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
         gateDepthCm: dop.result.rCm,
       };
       core.setInput(input);
-      for (let i = 0; i < 60; i++) core.step(0.032);
+      for (let i = 0; i < 20; i++) core.step(0.1, false, { render2d: false });
       const scale = core.request({ kind: 'autoStripScale', target: 'rvot-at' });
       if (scale?.kind === 'autoStripScale' && scale.setup) {
         input = {
@@ -411,7 +415,8 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
         };
         core.setInput(input);
       }
-      for (let i = 0; i < 120; i++) core.step(0.032);
+      for (let i = 0; i < 38; i++) core.step(0.1, false, { render2d: false });
+      core.step(0.05, true);
       core.setInput({ ...input, frozen: true });
       core.step(0.03);
       const at = core.request({ kind: 'autoMeasureStrip', target: 'rvot-at' });
@@ -431,19 +436,20 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     for (const caseId of ['normal-excellent-window', 'pulmonary-hypertension-rv'] as const) {
       const c = loadCaseById(caseId);
       const truth = computeGroundTruth(c);
-      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-      const ctrl = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
       const base = baseInput();
-      const core = new SimulatorCore(c, {
+      const init = {
         ...base,
-        probe: ctrl,
-        modality: '2d',
-        quality: 'low',
-        rendererBackend: 'procedural',
+        modality: '2d' as const,
+        quality: 'low' as const,
+        rendererBackend: 'procedural' as const,
         display: { width: 640, height: 480 },
-      });
+      };
+      const core = new SimulatorCore(c, init);
       try {
-        for (let i = 0; i < 20; i++) core.step(0.032);
+        const { heart, thorax } = core.models;
+        const ctrl = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
+        core.setInput({ ...init, probe: ctrl });
+        for (let i = 0; i < 20; i++) core.step(0.032, false);
         const dop = core.request({ kind: 'autoDopplerTarget', target: 'rv-s-prime' });
         assert.ok(
           dop && dop.kind === 'autoDopplerTarget' && dop.result.ok,
@@ -462,8 +468,8 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
           rendererBackend: 'procedural',
           display: { width: 640, height: 480 },
         });
-        let lastOut = core.step(0.032);
-        for (let i = 0; i < 65; i++) lastOut = core.step(0.032);
+        for (let i = 0; i < 21; i++) core.step(0.1, false, { render2d: false });
+        const lastOut = core.step(0.05, true);
         assert.ok(lastOut, `${caseId}: expected PW output`);
 
         const spRes = core.request({ kind: 'autoMeasureStrip', target: 'rv-s-prime' });
@@ -518,19 +524,20 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     for (const caseId of ['normal-excellent-window', 'pulmonary-hypertension-rv'] as const) {
       const c = loadCaseById(caseId);
       const truth = computeGroundTruth(c);
-      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-      const ctrl = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
       const base = baseInput();
-      const core = new SimulatorCore(c, {
+      const init = {
         ...base,
-        probe: ctrl,
-        modality: '2d',
-        quality: 'low',
-        rendererBackend: 'procedural',
+        modality: '2d' as const,
+        quality: 'low' as const,
+        rendererBackend: 'procedural' as const,
         display: { width: 640, height: 480 },
-      });
+      };
+      const core = new SimulatorCore(c, init);
       try {
-        for (let i = 0; i < 20; i++) core.step(0.032);
+        const { heart, thorax } = core.models;
+        const ctrl = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
+        core.setInput({ ...init, probe: ctrl });
+        for (let i = 0; i < 20; i++) core.step(0.032, false);
         const dop = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
         assert.ok(
           dop && dop.kind === 'autoDopplerTarget' && dop.result.ok,
@@ -548,8 +555,8 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
           rendererBackend: 'procedural',
           display: { width: 640, height: 480 },
         });
-        let lastOut = core.step(0.032);
-        for (let i = 0; i < 65; i++) lastOut = core.step(0.032);
+        for (let i = 0; i < 42; i++) core.step(0.05, false);
+        const lastOut = core.step(0.05, true);
         assert.ok(lastOut);
 
         const mRes = core.request({ kind: 'autoMeasureStrip', target: 'tapse' });
@@ -593,19 +600,20 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
   it('measures septal TDI e′ reliably in atrial fibrillation (short irregular RR) without incomplete-beat failure', () => {
     const c = makeAfTestCase();
     const truth = computeGroundTruth(c);
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const ctrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
     const base = baseInput();
-    const core = new SimulatorCore(c, {
+    const init = {
       ...base,
-      probe: ctrl,
-      modality: '2d',
-      quality: 'low',
-      rendererBackend: 'procedural',
+      modality: '2d' as const,
+      quality: 'low' as const,
+      rendererBackend: 'procedural' as const,
       display: { width: 640, height: 480 },
-    });
+    };
+    const core = new SimulatorCore(c, init);
     try {
-      for (let i = 0; i < 20; i++) core.step(0.032);
+      const { heart, thorax } = core.models;
+      const ctrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
+      core.setInput({ ...init, probe: ctrl });
+      for (let i = 0; i < 20; i++) core.step(0.032, false);
       const dop = core.request({ kind: 'autoDopplerTarget', target: 'tdi-septal' });
       assert.ok(dop && dop.kind === 'autoDopplerTarget' && dop.result.ok);
 
@@ -620,7 +628,7 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
         rendererBackend: 'procedural',
         display: { width: 640, height: 480 },
       });
-      for (let i = 0; i < 70; i++) core.step(0.032);
+      for (let i = 0; i < 23; i++) core.step(0.1, false, { render2d: false });
 
       const epRes = core.request({ kind: 'autoMeasureStrip', target: 'tdi-e-prime' });
       assert.ok(
@@ -649,7 +657,6 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     };
     const dr = spec.depthCm / spec.samples;
     const dth = spec.sectorRad / spec.lines;
-    const rdr = new ProceduralSliceRenderer();
     let septalHits = 0;
 
     for (const ci of CASE_INPUTS) {
@@ -657,20 +664,13 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
       const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
       const ctrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
       const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
-      const frame = allocPolarFrame(spec);
       const xs: number[] = [];
 
       for (let step = 0; step < 20; step++) {
         const phase = step / 20;
         const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
-        rdr.render(
-          { heart, thorax, heartPose: pose, physics: scenePhysicsFor(c, DEFAULT_ACQUISITION) },
-          beam,
-          spec,
-          phase,
-          frame,
-        );
-        const res = findDopplerTargetFromPolar(frame.structure, spec, 'tapse');
+        const structure = classifyStructurePolar({ heart, thorax, heartPose: pose }, beam, spec);
+        const res = findDopplerTargetFromPolar(structure, spec, 'tapse');
         if (!res.ok) {
           assert.equal(res.reason, 'structure-not-visible', `${ci.id} phase ${phase}: unexpected reason ${res.reason}`);
           continue;
@@ -683,7 +683,7 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
           const th = -0.5 * spec.sectorRad + (li + 0.5) * dth;
           const sinTh = Math.sin(th);
           for (let si = 0; si < spec.samples; si++) {
-            const st = frame.structure[li * spec.samples + si]!;
+            const st = structure[li * spec.samples + si]!;
             if (st === Structure.RvCavity) {
               rvX += (si + 0.5) * dr * sinTh;
               rvN++;
@@ -714,15 +714,11 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     const norm = loadCaseById('normal-excellent-window');
     const { heart, thorax, tables } = buildCaseModels(norm, REST_PATIENT);
     const beam = beamFrameFromPose(poseFromControl(thorax, canonicalControl(getViewTarget('a4c'), heart, thorax)));
-    const frame = allocPolarFrame(spec);
-    rdr.render(
-      { heart, thorax, heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)), physics: scenePhysicsFor(norm, DEFAULT_ACQUISITION) },
+    const clipped = classifyStructurePolar(
+      { heart, thorax, heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)) },
       beam,
       spec,
-      0,
-      frame,
     );
-    const clipped = frame.structure.slice();
     let rvX = 0,
       rvN = 0,
       septX = 0,
@@ -779,30 +775,25 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     const beam = beamFrameFromPose(
       poseFromControl(thorax, canonicalControl(getViewTarget('rv-focused'), heart, thorax)),
     );
-    const rdr = new ProceduralSliceRenderer();
-    const frame = allocPolarFrame(spec);
-    rdr.render(
+    const baseStructure = classifyStructurePolar(
       {
         heart,
         thorax,
         heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)),
-        physics: scenePhysicsFor(norm, DEFAULT_ACQUISITION),
       },
       beam,
       spec,
-      0,
-      frame,
     );
-    const baseHinge = findDopplerTargetFromPolar(frame.structure, spec, 'tapse');
+    const baseHinge = findDopplerTargetFromPolar(baseStructure, spec, 'tapse');
     assert.ok(baseHinge.ok, 'Expected baseline lateral TAPSE hinge on rv-focused');
 
     // Create an outlier slice shifted radially inward by 3.5 cm (> 2.2 cm median filter threshold)
     const shiftSamples = Math.round(3.5 / dr);
-    const outlierStructure = new Uint8Array(frame.structure.length);
+    const outlierStructure = new Uint8Array(baseStructure.length);
     for (let li = 0; li < spec.lines; li++) {
       for (let si = shiftSamples; si < spec.samples; si++) {
         outlierStructure[li * spec.samples + (si - shiftSamples)] =
-          frame.structure[li * spec.samples + si]!;
+          baseStructure[li * spec.samples + si]!;
       }
     }
     const outlierHinge = findDopplerTargetFromPolar(outlierStructure, spec, 'tapse');
@@ -831,9 +822,9 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     const frames: CineFrame[] = [];
     for (let k = 0; k < 30; k++) {
       const t = Number((k * 0.05).toFixed(2));
-      frames.push(makeFrame(t, outlierTimes.has(t) ? outlierStructure : frame.structure));
+      frames.push(makeFrame(t, outlierTimes.has(t) ? outlierStructure : baseStructure));
     }
-    frames.push(makeFrame(1.75, frame.structure));
+    frames.push(makeFrame(1.75, baseStructure));
     const mockCine = {
       length: frames.length,
       newest: frames[frames.length - 1],
@@ -870,38 +861,33 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     const beam = beamFrameFromPose(
       poseFromControl(thorax, canonicalControl(getViewTarget('rv-focused'), heart, thorax)),
     );
-    const rdr = new ProceduralSliceRenderer();
-    const frame = allocPolarFrame(spec);
-    rdr.render(
+    const baseStructure = classifyStructurePolar(
       {
         heart,
         thorax,
         heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)),
-        physics: scenePhysicsFor(norm, DEFAULT_ACQUISITION),
       },
       beam,
       spec,
-      0,
-      frame,
     );
-    const baseHinge = findDopplerTargetFromPolar(frame.structure, spec, 'tapse');
+    const baseHinge = findDopplerTargetFromPolar(baseStructure, spec, 'tapse');
     assert.ok(baseHinge.ok, 'Expected baseline lateral TAPSE hinge');
 
     const shiftRadial = (deltaCm: number) => {
       const shift = Math.round(deltaCm / dr);
-      const out = new Uint8Array(frame.structure.length);
+      const out = new Uint8Array(baseStructure.length);
       for (let li = 0; li < spec.lines; li++) {
         for (let si = 0; si < spec.samples; si++) {
           const dst = si + shift;
           if (dst >= 0 && dst < spec.samples) {
-            out[li * spec.samples + dst] = frame.structure[li * spec.samples + si]!;
+            out[li * spec.samples + dst] = baseStructure[li * spec.samples + si]!;
           }
         }
       }
       return out;
     };
 
-    const edStruct = frame.structure;
+    const edStruct = baseStructure;
     const midStruct = shiftRadial(-1.6);
     const esStruct = shiftRadial(-3.2);
     const outlierStruct = shiftRadial(4.0);
@@ -987,25 +973,20 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
     const beam = beamFrameFromPose(
       poseFromControl(thorax, canonicalControl(getViewTarget('a4c'), heart, thorax)),
     );
-    const rdr = new ProceduralSliceRenderer();
-    const frame = allocPolarFrame(spec);
-    rdr.render(
+    const baseStructure = classifyStructurePolar(
       {
         heart,
         thorax,
         heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)),
-        physics: scenePhysicsFor(norm, DEFAULT_ACQUISITION),
       },
       beam,
       spec,
-      0,
-      frame,
     );
-    const baseTapse = findDopplerTargetFromPolar(frame.structure, spec, 'tapse');
+    const baseTapse = findDopplerTargetFromPolar(baseStructure, spec, 'tapse');
     assert.ok(baseTapse.ok);
 
     // Erase LvWallSeptal completely while keeping LvCavity / LaCavity / InteratrialSeptum
-    const noSeptWall = frame.structure.slice();
+    const noSeptWall = baseStructure.slice();
     for (let i = 0; i < noSeptWall.length; i++) {
       if (noSeptWall[i] === Structure.LvWallSeptal) noSeptWall[i] = Structure.None;
     }
@@ -1113,23 +1094,25 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
         position: 'subcostal-supine' as const,
         respiration: 'free-breathing' as const,
       };
-      const { heart, thorax } = buildCaseModels(c, patient);
-      const ctrl = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
-      const plaxCtrl = canonicalControl(getViewTarget('plax'), heart, thorax);
-      const baseInp = {
+      const initInp = {
         ...baseInput(),
         patient,
-        probe: plaxCtrl,
         modality: '2d' as const,
         quality: 'low' as const,
         rendererBackend: 'procedural' as const,
       };
-      const core = new SimulatorCore(c, baseInp);
+      const core = new SimulatorCore(c, initInp);
       try {
+        const { heart, thorax } = core.models;
+        const ctrl = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
+        const plaxCtrl = canonicalControl(getViewTarget('plax'), heart, thorax);
+        const baseInp = { ...initInp, probe: plaxCtrl };
+        core.setInput(baseInp);
         // Advance into peak inspiration (~1.25s) on PLAX, then land on subcostal-ivc during inspiration only
-        for (let i = 0; i < 25; i++) core.step(0.05);
+        for (let i = 0; i < 12; i++) core.step(0.1, false);
+        core.step(0.05, false);
         core.setInput({ ...baseInp, probe: ctrl });
-        for (let i = 0; i < 12; i++) core.step(0.05); // t ≈ 1.3..1.85s (same-run subcostal-ivc inspiratory only)
+        for (let i = 0; i < 12; i++) core.step(0.05, false); // t ≈ 1.3..1.85s (same-run subcostal-ivc inspiratory only)
         const inspOnly = core.request({ kind: 'autoIvc', respiratoryCine: true });
         assert.ok(
           inspOnly?.kind === 'autoIvc' && !inspOnly.result.ok && inspOnly.result.reason === 'no-frame',
@@ -1145,7 +1128,7 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
         assert.equal(singleInsp.result.measurementId, 'ivc-diameter-inspiration');
 
         // Continue across expiration into next peak inspiration (t ≈ 5.6s) so cine holds a full breath
-        for (let i = 0; i < 74; i++) core.step(0.05);
+        for (let i = 0; i < 50; i++) core.step(0.074, false);
         const fullBreath = core.request({ kind: 'autoIvc', respiratoryCine: true });
         assert.ok(
           fullBreath?.kind === 'autoIvc' && fullBreath.result.ok,
@@ -1254,31 +1237,33 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
         position: 'subcostal-supine' as const,
         respiration: 'free-breathing' as const,
       };
-      const { heart, thorax } = buildCaseModels(c, patient);
-      const ctrl = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
-      const plaxCtrl = canonicalControl(getViewTarget('plax'), heart, thorax);
-      const baseInp = {
+      const initInp = {
         ...baseInput(),
         patient,
-        probe: plaxCtrl,
         modality: '2d' as const,
         quality: 'low' as const,
         rendererBackend: 'procedural' as const,
       };
-      const core = new SimulatorCore(c, baseInp);
+      const core = new SimulatorCore(c, initInp);
       try {
+        const { heart, thorax } = core.models;
+        const ctrl = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
+        const plaxCtrl = canonicalControl(getViewTarget('plax'), heart, thorax);
+        const baseInp = { ...initInp, probe: plaxCtrl };
+        core.setInput(baseInp);
         // Advance to t = 0.55 s (respiratoryDepth ≈ 0.264) on PLAX, then capture 1.60 s at 60 Hz on subcostal-ivc
-        for (let i = 0; i < 33; i++) core.step(1 / 60);
+        for (let i = 0; i < 5; i++) core.step(0.1, false);
+        core.step(0.05, false);
         core.setInput({ ...baseInp, probe: ctrl });
         // Step to t ≈ 0.70 s (depth ≈ 0.40, transitional mid-breath) -> single-frame must reject
-        for (let i = 0; i < 9; i++) core.step(1 / 60);
+        for (let i = 0; i < 9; i++) core.step(1 / 60, false);
         const midBreath = core.request({ kind: 'autoIvc', respiratoryCine: false });
         assert.ok(
           midBreath?.kind === 'autoIvc' && !midBreath.result.ok && midBreath.result.reason === 'no-frame',
           `Transitional mid-breath single-frame (depth ≈ 0.40) must reject, got ${JSON.stringify(midBreath)}`,
         );
         // Complete the 1.60 s 60 Hz window (t ∈ [0.55, 2.15 s], depth ∈ [0.264, 1.000], no nadir <= 0.15)
-        for (let i = 0; i < 87; i++) core.step(1 / 60);
+        for (let i = 0; i < 87; i++) core.step(1 / 60, false);
         const partialExpCine = core.request({ kind: 'autoIvc', respiratoryCine: true });
         assert.ok(
           partialExpCine?.kind === 'autoIvc' &&
@@ -1302,19 +1287,19 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
       const c = loadCaseById(caseId);
       const truth = computeGroundTruth(c);
       const patient = { ...REST_PATIENT, respiration: 'free-breathing' as const };
-      const { heart, thorax } = buildCaseModels(c, patient);
-      const ctrl = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
-      const inp = {
+      const init = {
         ...baseInput(),
         patient,
-        probe: ctrl,
         modality: '2d' as const,
         quality: 'low' as const,
         rendererBackend: 'procedural' as const,
       };
-      const core = new SimulatorCore(c, inp);
+      const core = new SimulatorCore(c, init);
       try {
-        core.step(0.032);
+        const { heart, thorax } = core.models;
+        const inp = { ...init, probe: canonicalControl(getViewTarget('rv-focused'), heart, thorax) };
+        core.setInput(inp);
+        core.step(0.032, false);
         const dop = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
         assert.ok(dop?.kind === 'autoDopplerTarget' && dop.result.ok, `${caseId}: tapse aim failed`);
         core.setInput({
@@ -1323,7 +1308,7 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
           cursorThetaRad: dop.result.thetaRad,
           gateDepthCm: dop.result.rCm,
         });
-        for (let s = 0; s < 280; s++) core.step(0.016);
+        for (let s = 0; s < 90; s++) core.step(0.05, false);
         const mRes = core.request({ kind: 'autoMeasureStrip', target: 'tapse' });
         assert.ok(
           mRes?.kind === 'autoMeasureStrip' && mRes.result.ok && mRes.result.target === 'tapse',

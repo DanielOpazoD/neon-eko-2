@@ -25,12 +25,13 @@ export async function runTdiChecks(t: TestContext) {
       const core = new SimulatorCore(c, baseInput());
       try {
         core.step(0.025, false);
+        let sessionEpoch = 0;
         for (const viewId of ['a4c', 'rv-focused'] as const) {
           const aim = core.request({ kind: 'canonicalControl', viewId });
           assert.ok(aim?.kind === 'canonicalControl', id);
           const probe = aim.control;
-          core.setInput(baseInput({ probe }));
-          core.step(0.025);
+          core.setInput(baseInput({ probe, sessionEpoch: ++sessionEpoch }));
+          core.step(0.025, false);
           const { heart, thorax, tables } = core.models;
           const ed = computeHeartPose(heart, cycleStateAt(tables, 0));
           const beam = beamFrameFromPose(poseFromControl(thorax, probe));
@@ -78,6 +79,7 @@ export async function runTdiChecks(t: TestContext) {
               probe,
               modality: 'tdi',
               ...preset,
+              sessionEpoch,
               display: { width: 480, height: 380 },
             });
             core.setInput(inp);
@@ -91,7 +93,7 @@ export async function runTdiChecks(t: TestContext) {
               assert.ok(systole.trackedDepthCm! < rCm - 0.25, label);
               assert.equal(systole.structure, wall, label);
             }
-            for (let i = rv ? 1 : 2; i < 16; i++) core.step(0.1, false);
+            for (let i = rv ? 1 : 2; i < 16; i++) core.step(0.1, false, { render2d: false });
             const measure = rv ? 'rv-s-prime' : 'tdi-e-prime';
             const result = core.request({ kind: 'autoMeasureStrip', target: measure });
             assert.ok(

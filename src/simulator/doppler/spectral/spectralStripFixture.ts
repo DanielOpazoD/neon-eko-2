@@ -80,7 +80,7 @@ export function capture(id: string, target: Target, view = 'a4c',
   const core = new SimulatorCore(loadCaseById(id), baseInput());
   try {
     const s = setup(core, id, target, view, 868, options.offsetCm);
-    for (let i = 0; i < (target === 'ar-cw' ? 18 : 11); i++) core.step(0.1, false);
+    for (let i = 0; i < (target === 'ar-cw' ? 18 : 11); i++) core.step(0.1, false, { render2d: false });
     const { data, display, head, cols, phase, clickWeights } = core.spectralStrip;
     assert.ok(data && display && clickWeights && head > 400 && head < cols);
     const { vMin, vMax } = spectralRange(s);

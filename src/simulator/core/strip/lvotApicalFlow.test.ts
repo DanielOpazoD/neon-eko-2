@@ -21,16 +21,21 @@ const deg = (c: number) => (Math.acos(Math.min(1, c)) * 180) / Math.PI;
 
 function canonicalCore(caseId: string, viewId: string) {
   const c = loadCaseById(caseId);
-  const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
-  const inp: SimInput = {
+  const base: SimInput = {
     ...baseInput(),
-    probe: canonicalControl(getViewTarget(viewId), heart, thorax),
     modality: '2d',
     quality: 'low',
     rendererBackend: 'procedural',
     display: { width: 480, height: 380 },
   };
-  return { core: new SimulatorCore(c, inp), inp, heart, thorax, tables, truth: computeGroundTruth(c).lvot };
+  const core = new SimulatorCore(c, base);
+  const { heart, thorax, tables } = core.models;
+  const inp: SimInput = {
+    ...base,
+    probe: canonicalControl(getViewTarget(viewId), heart, thorax),
+  };
+  core.setInput(inp);
+  return { core, inp, heart, thorax, tables, truth: computeGroundTruth(c).lvot };
 }
 
 describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
@@ -95,12 +100,12 @@ describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
     for (const caseId of ['normal-excellent-window', 'aortic-stenosis-severe', 'hfref-severe-mr']) {
       const { core, inp } = canonicalCore(caseId, 'a5c');
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
+        for (let i = 0; i < 18; i++) core.step(0.05, false);
         const target = core.request({ kind: 'autoDopplerTarget', target: 'lvot' });
         assert.ok(target?.kind === 'autoDopplerTarget' && target.result.ok, `${caseId}: ${JSON.stringify(target)}`);
         core.setInput({ ...inp, modality: 'pw', cursorThetaRad: target.result.thetaRad, gateDepthCm: target.result.rCm, spectral: spectralDefaultsFor('pw') });
-        let out: SimOutput | null = null;
-        for (let i = 0; i < 6; i++) out = core.step(0.05) ?? out;
+        for (let i = 0; i < 5; i++) core.step(0.05, false, { render2d: false });
+        const out: SimOutput | null = core.step(0.05);
         const ejection = out?.gate?.pwEjection;
         // In AS a gate that follows annular descent across the valve reads the 4 m/s jet in the root.
         assert.equal(ejection?.structure, Structure.Lvot, `${caseId}: ejection-phase site ${ejection?.structure}`);
@@ -115,7 +120,7 @@ describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
     for (const viewId of ['a3c', 'a5c']) {
       const { core, inp, heart, thorax, tables } = canonicalCore('hocm-sam', viewId);
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
+        for (let i = 0; i < 18; i++) core.step(0.05, false);
         const target = core.request({ kind: 'autoDopplerTarget', target: 'lvot' });
         assert.equal(target?.kind, 'autoDopplerTarget');
         if (target?.kind !== 'autoDopplerTarget') continue;
@@ -141,8 +146,8 @@ describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
           }
         }
         core.setInput({ ...inp, modality: 'pw', cursorThetaRad: target.result.thetaRad, gateDepthCm: target.result.rCm, spectral: spectralDefaultsFor('pw') });
-        let out: SimOutput | null = null;
-        for (let i = 0; i < 6; i++) out = core.step(0.05) ?? out;
+        for (let i = 0; i < 5; i++) core.step(0.05, false, { render2d: false });
+        const out: SimOutput | null = core.step(0.05);
         assert.equal(out?.gate?.pwEjection?.structure, Structure.Lvot, `${viewId}: ejection-phase site`);
         assert.equal(out?.gate?.pwEjection?.samSite, 'proximal', `${viewId}: SAM site`);
       } finally {
@@ -156,7 +161,7 @@ describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
     for (const caseId of ['normal-excellent-window', 'mvp-primary-mr', 'pulmonary-hypertension-rv']) {
       const { core, inp, truth } = canonicalCore(caseId, 'a5c');
       try {
-        for (let i = 0; i < 20; i++) core.step(0.05);
+        for (let i = 0; i < 20; i++) core.step(0.05, false);
         const aim = core.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'lvot-pw-intercostal' });
         assert.ok(aim?.kind === 'canonicalControl');
         const depthCm = aim.minDepthCm && inp.settings.depthCm < aim.minDepthCm
@@ -164,16 +169,16 @@ describe('apical LVOT flow: direction bent toward the apex, speed kept', () => {
           : inp.settings.depthCm;
         const view: SimInput = { ...inp, probe: aim.control, settings: { ...inp.settings, depthCm } };
         core.setInput(view);
-        for (let i = 0; i < 36; i++) core.step(0.05);
+        for (let i = 0; i < 36; i++) core.step(0.05, false);
         const gate = core.request({ kind: 'autoLvotGate', ejectionCine: true });
         assert.ok(gate?.kind === 'autoLvotGate' && gate.result.ok, `${caseId}: ${JSON.stringify(gate)}`);
         const pw: SimInput = { ...view, modality: 'pw', cursorThetaRad: gate.result.thetaRad, gateDepthCm: gate.result.rCm, spectral: spectralDefaultsFor('pw') };
         core.setInput(pw);
-        for (let i = 0; i < 40; i++) core.step(0.05);
+        for (let i = 0; i < 40; i++) core.step(0.05, false, { render2d: false });
         const scale = core.request({ kind: 'autoStripScale', target: 'lvot' });
         assert.ok(scale?.kind === 'autoStripScale' && scale.setup?.scaleMps, `${caseId}: ${JSON.stringify(scale)}`);
         core.setInput({ ...pw, spectral: { ...pw.spectral, scaleMps: scale.setup.scaleMps, baselineShiftMps: scale.setup.baselineShiftMps ?? 0 } });
-        for (let i = 0; i < 50; i++) core.step(0.05);
+        for (let i = 0; i < 50; i++) core.step(0.05, false, { render2d: false });
         const trace = core.request({ kind: 'autoTraceBeat', outflow: 'lvot' });
         assert.ok(trace?.kind === 'autoTraceBeat' && trace.result.ok, `${caseId}: ${JSON.stringify(trace)}`);
         const error = trace.result.vtiCm / truth.vtiCm - 1;

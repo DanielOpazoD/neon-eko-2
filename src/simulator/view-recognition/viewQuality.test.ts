@@ -72,8 +72,8 @@ describe('View recognition & canonical window classification', () => {
         probe: ctrl,
         settings: { ...inp.settings, depthCm: midDepth },
       });
-      // Advance >= 0.5s simulated time so throttled view analysis runs fresh on the new pose
-      for (let i = 0; i < 6; i++) core.step(0.1);
+      // Pose/settings change resets analysisCounter to 0, so step 1 runs fresh view analysis
+      core.step(0.05, false);
       const analysis = core.lastView;
       assert.ok(analysis, `Expected ViewAnalysis for ${viewId}`);
       assert.equal(
@@ -99,8 +99,8 @@ describe('View recognition & canonical window classification', () => {
         const preset = core.request({ kind: 'canonicalControl', viewId });
         assert.ok(preset?.kind === 'canonicalControl');
         core.setInput({ ...input, probe: preset.control });
-        for (let i = 0; i < 24; i++) {
-          core.step(1 / 15);
+        for (let i = 0; i < 16; i++) {
+          core.step(0.06, false);
           if (i >= 5) assert.equal(core.lastView?.bestViewId, viewId);
         }
       }
@@ -129,7 +129,7 @@ describe('View recognition & canonical window classification', () => {
         (vt.recommendedDepthRangeCm[0] + vt.recommendedDepthRangeCm[1]) / 2,
       );
       hfCore.setInput({ ...inp, probe: ctrl, settings: { ...inp.settings, depthCm: midDepth } });
-      for (let i = 0; i < 6; i++) hfCore.step(0.1);
+      hfCore.step(0.05, false);
       const a = hfCore.lastView!;
       assert.equal(a.bestViewId, 'subcostal-ivc');
       assert.ok(a.score >= 75, `Expected HFrEF subcostal-ivc score >= 75, got ${a.score}`);
@@ -157,7 +157,7 @@ describe('View recognition & canonical window classification', () => {
           probe: ctrl,
           settings: { ...inp.settings, depthCm: midDepth, frequencyMHz: 2.0 },
         });
-        for (let i = 0; i < 6; i++) diffCore.step(0.1);
+        diffCore.step(0.05, false);
         const a = diffCore.lastView!;
         assert.equal(a.bestViewId, viewId);
         assert.ok(
@@ -172,7 +172,7 @@ describe('View recognition & canonical window classification', () => {
         probe: pmCtrl,
         settings: { ...inp.settings, depthCm: 15 },
       });
-      for (let i = 0; i < 6; i++) diffCore.step(0.1);
+      diffCore.step(0.05, false);
       assert.ok(
         diffCore.lastView!.shadowFraction > 0.5,
         `Focal rib/lung-shadowed difficult-window psax-pm must still report high shadowFraction, got ${diffCore.lastView!.shadowFraction}`,
@@ -325,8 +325,8 @@ describe('View recognition & canonical window classification', () => {
     try {
       const probe = canonicalControl(getViewTarget('psax-pm'), core.models.heart, core.models.thorax);
       core.setInput({ ...inp, probe });
-      for (let frame = 0; frame < 24; frame++) {
-        core.step(0.05);
+      for (let frame = 0; frame < 16; frame++) {
+        core.step(0.06, false);
         const analysis = core.lastView!;
         assert.equal(analysis.bestViewId, 'psax-pm');
         assert.ok(analysis.visibleLandmarks.includes('pap-al') || analysis.visibleLandmarks.includes('pap-pm'));
@@ -497,7 +497,6 @@ describe('Pose hint gate', () => {
       const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
       const core = new SimulatorCore(loadCaseById(id), input);
       try {
-        core.step(0.02);
         const aim = (viewId: string, focus?: 'la') => {
           const res = core.request({ kind: 'canonicalControl', viewId, ...(focus ? { focus } : {}) });
           assert.ok(res?.kind === 'canonicalControl');
@@ -505,7 +504,7 @@ describe('Pose hint gate', () => {
         };
         const hold = (probe: typeof input.probe, sessionEpoch = 0) => {
           core.setInput({ ...input, probe, sessionEpoch });
-          for (let i = 0; i < 6; i++) core.step(0.033);
+          core.step(0.05, false);
           return core.lastView!;
         };
         // the A4C overview turns the sector 6° in plane (1.1 cm off); the A5C preset stops 4.25° short of the outflow
@@ -533,12 +532,11 @@ describe('Pose hint gate', () => {
       const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
       const core = new SimulatorCore(loadCaseById(id), input);
       try {
-        core.step(0.02);
         assert.equal(core.request({ kind: 'canonicalControl', viewId: 'rv-focused' })?.kind, 'canonicalControl');
         const ra = core.request({ kind: 'canonicalControl', viewId: 'rv-focused', focus: 'ra' });
         assert.ok(ra?.kind === 'canonicalControl');
         core.setInput({ ...input, probe: ra.control });
-        for (let i = 0; i < 6; i++) core.step(0.033);
+        core.step(0.05, false);
         const v = core.lastView!;
         assert.deepEqual(v.hints.filter(isMove), [], `${id} RA aim: ${v.bestViewId} plane ${v.planeAngleDeg}`);
       } finally {
@@ -794,7 +792,6 @@ describe('Missing-landmarks hint', () => {
         const view = getViewTarget(viewId);
         const patient = viewId.startsWith('subcostal') ? { ...REST_PATIENT, position: 'subcostal-supine' as const } : REST_PATIENT;
         core.setInput({ ...input, patient });
-        core.step(0.02);
         const res = core.request({ kind: 'canonicalControl', viewId });
         assert.ok(res?.kind === 'canonicalControl');
         const [lo, hi] = view.recommendedDepthRangeCm;
@@ -802,13 +799,10 @@ describe('Missing-landmarks hint', () => {
         core.setInput({ ...input, patient, settings, probe: nudgedControl(res.control, tilt, 0), hintViewId: viewId });
         const seen: { hint: boolean; landmarks: number; best: string | null }[] = [];
         let last = core.lastView;
-        for (let i = 0; i < 36; i++) {
-          core.step(0.033);
+        for (let i = 0; i < 20; i++) {
+          core.step(0.055, false);
           const a = core.lastView!;
-          if (a === last || i < 8) {
-            last = a;
-            continue;
-          }
+          if (a === last) continue;
           last = a;
           seen.push({ hint: a.hints.some(missingHint), landmarks: a.components.landmarks, best: a.bestViewId });
         }
@@ -840,13 +834,12 @@ describe('Vessel landmarks', () => {
       const patient = viewId.startsWith('subcostal') ? { ...REST_PATIENT, position: 'subcostal-supine' as const } : REST_PATIENT;
       const core = new SimulatorCore(loadCaseById(caseId), { ...input, patient });
       try {
-        core.step(0.02);
         const res = core.request({ kind: 'canonicalControl', viewId });
         assert.ok(res?.kind === 'canonicalControl');
         return tilts.map((tilt) => {
           const probe = tilt ? nudgedControl(res.control, tilt, 0) : res.control;
           core.setInput({ ...input, patient, settings: { ...input.settings, depthCm: 16 }, probe, hintViewId: viewId });
-          for (let i = 0; i < 12; i++) core.step(1 / 30);
+          core.step(0.05, false);
           const a = core.lastView!;
           assert.equal(a.bestViewId, viewId, `${caseId} ${viewId} ${tilt}`);
           return [...a.missingLandmarks.filter((l) => l === 'ivc' || l === 'arch-descending-junction'),
@@ -874,7 +867,6 @@ describe('Narrowed-sector hint', () => {
     const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
     const core = new SimulatorCore(loadCaseById('normal-excellent-window'), input);
     try {
-      core.step(0.02);
       const res = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
       assert.ok(res?.kind === 'canonicalControl');
       const run = (rockDeg: number, sectorDeg: number) => {
@@ -883,13 +875,10 @@ describe('Narrowed-sector hint', () => {
         core.setInput({ ...input, probe, settings });
         const seen: { sector?: string; missing: boolean; remedy?: string }[] = [];
         let last = core.lastView;
-        for (let i = 0; i < 36; i++) {
-          core.step(0.033);
+        for (let i = 0; i < 20; i++) {
+          core.step(0.055, false);
           const a = core.lastView!;
-          if (a === last || i < 8) {
-            last = a;
-            continue;
-          }
+          if (a === last) continue;
           last = a;
           seen.push({
             sector: a.hints.find((h) => h.startsWith('Sector estrecho')),
@@ -1143,12 +1132,11 @@ describe('Target-aware pose hints (guided mode)', () => {
     const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
     const core = new SimulatorCore(loadCaseById('normal-excellent-window'), input);
     try {
-      core.step(0.02);
       const a4c = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
       assert.ok(a4c?.kind === 'canonicalControl');
       const hold = (probe: typeof input.probe, hintViewId?: string) => {
         core.setInput({ ...input, probe, hintViewId });
-        for (let i = 0; i < 6; i++) core.step(0.033);
+        core.step(0.05, false);
         return core.lastView!;
       };
       const turned = nudgedControl(a4c.control, 0, -20);
@@ -1175,12 +1163,11 @@ describe('RV-focused preset reference', () => {
       const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
       const core = new SimulatorCore(loadCaseById(id), input);
       try {
-        core.step(0.02);
         const res = core.request({ kind: 'canonicalControl', viewId: 'rv-focused' });
         assert.ok(res?.kind === 'canonicalControl');
         const hold = (probe: typeof input.probe, sessionEpoch = 0, patient = input.patient) => {
           core.setInput({ ...input, probe, sessionEpoch, patient });
-          for (let i = 0; i < 10; i++) core.step(0.033);
+          core.step(0.05, false);
           const v = core.lastView!;
           return { v, own: v.perView.find((p) => p.id === 'rv-focused')!.score };
         };
@@ -1200,9 +1187,8 @@ describe('RV-focused preset reference', () => {
         const freshCore = new SimulatorCore(loadCaseById(id), input);
         let fresh: ReturnType<typeof hold>;
         try {
-          freshCore.step(0.02);
           freshCore.setInput({ ...input, probe: res.control, sessionEpoch: 1 });
-          for (let i = 0; i < 10; i++) freshCore.step(0.033);
+          freshCore.step(0.05, false);
           const v = freshCore.lastView!;
           fresh = { v, own: v.perView.find((p) => p.id === 'rv-focused')!.score };
         } finally {
@@ -1226,14 +1212,13 @@ describe('Parasternal/apical shadow hint: the remedy the patient lacks', () => {
     const settings = { ...input.settings, depthCm: Math.round((lo + hi) / 2) };
     const core = new SimulatorCore(loadCaseById('normal-excellent-window'), { ...input, settings });
     try {
-      core.step(0.02);
       const res = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
       assert.ok(res?.kind === 'canonicalControl');
       const half = core.models.thorax.ribSpacing / 2;
       const shadowHintAt = (position: 'supine' | 'left-lateral', respiration: 'expiration' | 'inspiration', dv: number) => {
         const patient = { ...input.patient, position, respiration };
         core.setInput({ ...input, settings, patient, probe: { ...res.control, v: res.control.v + dv } });
-        for (let i = 0; i < 10; i++) core.step(0.033);
+        core.step(0.05, false);
         const v = core.lastView!;
         assert.equal(v.window, 'apical');
         const hint = v.hints.find((h) => h.startsWith('Gran parte del corazón está en sombra'));
@@ -1263,7 +1248,6 @@ describe('Gain check under a named shadow, and the TGC it names', () => {
   function analyse(viewId: string, gainDb: number, dv = 0, tgcDb = flat, caseId = 'normal-excellent-window') {
     const core = new SimulatorCore(loadCaseById(caseId), input);
     try {
-      core.step(0.02);
       const res = core.request({ kind: 'canonicalControl', viewId });
       assert.ok(res?.kind === 'canonicalControl');
       const settings = {
@@ -1273,7 +1257,7 @@ describe('Gain check under a named shadow, and the TGC it names', () => {
         tgcDb,
       };
       core.setInput({ ...input, settings, probe: { ...res.control, v: res.control.v + dv } });
-      for (let i = 0; i < 10; i++) core.step(0.033);
+      core.step(0.05, false);
       const v = core.lastView!;
       const causes = explainAnalysis(v, settings, '2d', input.patient);
       return { v, causes, codes: causes.map((c) => c.code) };
@@ -1316,15 +1300,14 @@ describe('Gain check under a named shadow, and the TGC it names', () => {
     for (const [caseId, viewId, dv, gainDb] of poses) {
       const core = new SimulatorCore(loadCaseById(caseId), input);
       try {
-        core.step(0.02);
         const res = core.request({ kind: 'canonicalControl', viewId });
         assert.ok(res?.kind === 'canonicalControl');
         const settings = { ...input.settings, gainDb };
         core.setInput({ ...input, settings, probe: { ...res.control, v: res.control.v + dv } });
         let last: unknown = null;
         let raised = 0;
-        for (let i = 0; i < 40; i++) {
-          core.step(0.033);
+        for (let i = 0; i < 25; i++) {
+          core.step(0.05, false);
           const v = core.lastView!;
           if (v === last) continue;
           last = v;
@@ -1374,20 +1357,22 @@ describe('Off-axis A5C canonical plane', () => {
       ['supine', { ...REST_PATIENT, position: 'supine' as const, respiration: 'expiration' as const }],
       ['inspiration', { ...REST_PATIENT, position: 'left-lateral' as const, respiration: 'inspiration' as const }],
     ] as const;
-    for (const [label, patient] of offAxisStates) {
-      for (const { id } of CASE_INPUTS) {
-        const inp = baseInput({ rendererBackend: 'procedural', quality: 'low', patient });
-        const core = new SimulatorCore(loadCaseById(id), inp);
-        try {
+    for (const { id } of CASE_INPUTS) {
+      const inp = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: offAxisStates[0][1] });
+      const core = new SimulatorCore(loadCaseById(id), inp);
+      try {
+        for (const [label, patient] of offAxisStates) {
+          core.setInput({ ...inp, patient });
           const a4c = canonicalControl(a4cView, core.models.heart, core.models.thorax);
           const a5c = canonicalControl(a5cView, core.models.heart, core.models.thorax);
           assert.deepEqual(a5c, nudgedControl(a4c, 10.25, 0), `${id} ${label} off-axis tilt`);
           core.setInput({
             ...inp,
+            patient,
             probe: a5c,
             settings: { ...inp.settings, depthCm: midDepth },
           });
-          for (let i = 0; i < 6; i++) core.step(0.1);
+          core.step(0.05, false);
           const v = core.lastView;
           assert.ok(v, `${id} ${label}: expected ViewAnalysis`);
           assert.equal(
@@ -1395,9 +1380,9 @@ describe('Off-axis A5C canonical plane', () => {
             'a5c',
             `${id} ${label}: expected a5c, got ${v.bestViewId} (score ${v.score})`,
           );
-        } finally {
-          core.dispose();
         }
+      } finally {
+        core.dispose();
       }
     }
   });
@@ -1410,7 +1395,6 @@ describe('Reversed marker priority and physical hints under uncertainApical', ()
     for (const { id } of CASE_INPUTS) {
       const core = new SimulatorCore(loadCaseById(id), input);
       try {
-        core.step(0.02);
         const aim = (viewId: string) => {
           const r = core.request({ kind: 'canonicalControl', viewId });
           assert.ok(r?.kind === 'canonicalControl');
@@ -1430,7 +1414,7 @@ describe('Reversed marker priority and physical hints under uncertainApical', ()
         }
         for (const [label, probe] of probes) {
           core.setInput({ ...input, probe });
-          for (let i = 0; i < 8; i++) core.step(0.05);
+          core.step(0.05, false);
           const v = core.lastView!;
           assert.ok(
             v.hints.includes(flipHint),
@@ -1448,27 +1432,30 @@ describe('Reversed marker priority and physical hints under uncertainApical', ()
     for (const id of ['normal-excellent-window', 'hocm-sam', 'hfref-severe-mr']) {
       const core = new SimulatorCore(loadCaseById(id), input);
       try {
-        core.step(0.02);
         const aim = (viewId: string) => {
           const r = core.request({ kind: 'canonicalControl', viewId });
           assert.ok(r?.kind === 'canonicalControl');
           return r.control;
         };
+        const probes: Array<[string, number, ProbeControl]> = [];
         for (const viewId of ['a3c', 'rv-focused'] as const) {
+          const baseProbe = aim(viewId);
           for (const rot of [10, -10]) {
-            const probe = stepProbe(aim(viewId), { rotationDeg: rot });
-            for (const [cond, over] of [
-              ['low-gain', { settings: { ...input.settings, gainDb: -25 } }],
-              ['supine', { patient: { ...REST_PATIENT, position: 'supine' as const } }],
-            ] as const) {
-              core.setInput({ ...input, probe, ...over });
-              for (let i = 0; i < 8; i++) core.step(0.05);
-              const v = core.lastView!;
-              assert.ok(
-                !v.hints.some((h) => h.startsWith('Marcador al revés')),
-                `${id} ${viewId} rot=${rot} (${cond}): spurious reversed-marker hint (${v.bestViewId}, score=${v.score}, hints=${JSON.stringify(v.hints)})`,
-              );
-            }
+            probes.push([viewId, rot, stepProbe(baseProbe, { rotationDeg: rot })]);
+          }
+        }
+        for (const [cond, over] of [
+          ['low-gain', { settings: { ...input.settings, gainDb: -25 } }],
+          ['supine', { patient: { ...REST_PATIENT, position: 'supine' as const } }],
+        ] as const) {
+          for (const [viewId, rot, probe] of probes) {
+            core.setInput({ ...input, probe, ...over });
+            core.step(0.05, false);
+            const v = core.lastView!;
+            assert.ok(
+              !v.hints.some((h) => h.startsWith('Marcador al revés')),
+              `${id} ${viewId} rot=${rot} (${cond}): spurious reversed-marker hint (${v.bestViewId}, score=${v.score}, hints=${JSON.stringify(v.hints)})`,
+            );
           }
         }
       } finally {
@@ -1482,14 +1469,13 @@ describe('Reversed marker priority and physical hints under uncertainApical', ()
     const input = baseInput({ rendererBackend: 'procedural', quality: 'low', patient: REST_PATIENT });
     const core = new SimulatorCore(c, input);
     try {
-      core.step(0.02);
       const res = core.request({ kind: 'canonicalControl', viewId: 'a4c' });
       assert.ok(res?.kind === 'canonicalControl');
       const shadowedProbe = { ...res.control, v: res.control.v + 2 };
 
       // 1. Supine shadowed apical tie -> emits DLI shadow hint and omits «Abanica la sonda...»
       core.setInput({ ...input, patient: { ...REST_PATIENT, position: 'supine' }, probe: shadowedProbe });
-      for (let i = 0; i < 8; i++) core.step(0.05);
+      core.step(0.05, false);
       const supineV = core.lastView!;
       assert.equal(supineV.bestViewId, null);
       assert.equal(supineV.bestViewName, 'Apical indeterminada');
@@ -1502,7 +1488,7 @@ describe('Reversed marker priority and physical hints under uncertainApical', ()
         patient: { ...REST_PATIENT, position: 'supine' },
         probe: { ...shadowedProbe, pressure: 0.1 },
       });
-      for (let i = 0; i < 8; i++) core.step(0.05);
+      core.step(0.05, false);
       const contactV = core.lastView!;
       assert.equal(contactV.bestViewId, null);
       assert.equal(contactV.bestViewName, 'Apical indeterminada');
@@ -1546,7 +1532,6 @@ describe('Symmetric A5C vs A4C recognition on physical outflowCm2', () => {
     for (const { id } of CASE_INPUTS) {
       const core = new SimulatorCore(loadCaseById(id), input);
       try {
-        core.step(0.02);
         const aim = (viewId: string) => {
           const r = core.request({ kind: 'canonicalControl', viewId });
           assert.ok(r?.kind === 'canonicalControl');
@@ -1555,17 +1540,14 @@ describe('Symmetric A5C vs A4C recognition on physical outflowCm2', () => {
         const a4c = aim('a4c');
         const a5cPreset = nudgedControl(aim('a5c'), -4.25, 0);
 
-        // A5C preset (-4.25°) across ~10 cardiac phases -> 100% recognized as a5c
+        // A5C preset (-4.25°) across ~8 cardiac phases -> 100% recognized as a5c
         core.setInput({ ...input, probe: a5cPreset, settings: { ...input.settings, depthCm: 16 } });
         let checkedA5c = 0;
         let last = core.lastView;
-        for (let i = 0; i < 60; i++) {
-          core.step(1 / 30);
+        for (let i = 0; i < 40 && checkedA5c < 8; i++) {
+          core.step(0.08, false);
           const v = core.lastView!;
-          if (i < 10 || v === last) {
-            last = v;
-            continue;
-          }
+          if (v === last) continue;
           last = v;
           checkedA5c++;
           assert.equal(
@@ -1582,7 +1564,7 @@ describe('Symmetric A5C vs A4C recognition on physical outflowCm2', () => {
           ['a4c overview', steerSectorInPlane(a4c, -6), 18, 100],
         ] as const) {
           core.setInput({ ...input, probe, settings: { ...input.settings, depthCm, sectorDeg } });
-          for (let i = 0; i < 12; i++) core.step(1 / 30);
+          core.step(0.05, false);
           assert.equal(core.lastView?.bestViewId, 'a4c', `${id} ${label}`);
         }
       } finally {
@@ -1747,8 +1729,8 @@ describe('Canonical non-apical false warnings (PSAX-MV landmarks & suprasternal 
         const ctrl = canonicalControl(archTarget, core.models.heart, core.models.thorax);
         for (const depthCm of [16, 17, 18, 20]) {
           core.setInput({ ...inp, probe: ctrl, settings: { ...inp.settings, depthCm } });
-          for (let i = 0; i < 15; i++) {
-            core.step(0.05);
+          for (let i = 0; i < 11; i++) {
+            core.step(0.08, false);
             const va = core.lastView;
             if (!va) continue;
             assert.equal(va.darkMyocardium, false, `${id} depth=${depthCm}: false darkMyocardium in suprasternal-arch`);
@@ -1771,7 +1753,7 @@ describe('Canonical non-apical false warnings (PSAX-MV landmarks & suprasternal 
       for (const vid of ['a4c', 'plax'] as const) {
         const ctrl = canonicalControl(getViewTarget(vid), core.models.heart, core.models.thorax);
         core.setInput({ ...inp, probe: ctrl, settings: { ...inp.settings, gainDb: -16 } });
-        for (let i = 0; i < 6; i++) core.step(0.1);
+        core.step(0.05, false);
         const va = core.lastView!;
         assert.equal(va.darkMyocardium, true, `${vid} at -16 dB must still flag darkMyocardium`);
         assert.ok(
@@ -1856,7 +1838,7 @@ describe('Guided view transitions under uncertainApical and tightened switching 
               rockDeg: start.rockDeg + (to.rockDeg - start.rockDeg) * t,
             };
             core.setInput({ ...inp, probe, hintViewId: targetId });
-            for (let i = 0; i < 6; i++) core.step(0.05);
+            core.step(0.05, false);
             const v = core.lastView!;
             if (v.hints.some((h) => h.startsWith('Dos planos apicales'))) genericCount++;
             if (v.bestViewId === null && v.hints.some(isMove)) uncertainGuidedMoves++;
@@ -1904,7 +1886,7 @@ describe('Guided view transitions under uncertainApical and tightened switching 
       for (const frac of [0, 0.25, 0.5, 0.75, 0.85]) {
         const probe = nudgedControl(pm, tiltDelta * frac, 0);
         core.setInput({ ...inp, probe, hintViewId: 'psax-apex' });
-        for (let i = 0; i < 6; i++) core.step(0.05);
+        core.step(0.05, false);
         const v = core.lastView!;
         if (v.bestViewId !== 'psax-apex') {
           assert.ok(

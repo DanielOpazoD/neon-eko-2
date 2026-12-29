@@ -509,16 +509,30 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
     const savedSim = useSimStore.getState();
     const savedHud = useHudStore.getState();
     try {
+      const cwModelCache = new Map<string, {
+        heart: ReturnType<typeof buildCaseModels>['heart'];
+        thorax: ReturnType<typeof buildCaseModels>['thorax'];
+        tables: ReturnType<typeof buildCaseModels>['tables'];
+        flow: ReturnType<typeof buildFlowParams>;
+      }>();
+      const getCwModels = (caseId: 'hocm-sam' | 'aortic-stenosis-severe') => {
+        let entry = cwModelCache.get(caseId);
+        if (!entry) {
+          const c = loadCaseById(caseId);
+          const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+          entry = { heart, thorax, tables, flow: buildFlowParams(c, heart, tables, thorax) };
+          cwModelCache.set(caseId, entry);
+        }
+        return entry;
+      };
       const peakAlongCwRay = (
         caseId: 'hocm-sam' | 'aortic-stenosis-severe',
         phase: number,
         probe: ReturnType<typeof canonicalControl>,
         thetaRad: number,
       ) => {
-        const c = loadCaseById(caseId);
-        const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+        const { heart, thorax, tables, flow } = getCwModels(caseId);
         const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
-        const flow = buildFlowParams(c, heart, tables, thorax);
         const cls = sceneClassifier({ heart, heartPose: pose, thorax });
         const bm = beamFrameFromPose(poseFromControl(thorax, probe), 1);
         const dx = Math.cos(thetaRad) * bm.forward.x + Math.sin(thetaRad) * bm.lateral.x;
@@ -555,8 +569,7 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         ['hocm-sam', 0.36],
         ['aortic-stenosis-severe', 0.22],
       ] as const) {
-        const c = loadCaseById(cid);
-        const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+        const { heart, thorax } = getCwModels(cid);
         const canon = canonicalControl(getViewTarget('a5c'), heart, thorax);
         const framed = nudgedControl(canon, A5C_2D_FRAMING_TILT_DEG, 0);
 
@@ -650,7 +663,7 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
       assert.ok(anim2d && anim2d.viewId === 'a5c', '2D A5C preset should start glide animation');
       useSimStore.getState().tickPresetAnimation(anim2d.startMs + anim2d.durationMs + 50);
       assert.equal(useSimStore.getState().presetAnim, null);
-      const { heart: hH, thorax: tH } = buildCaseModels(loadCaseById('hocm-sam'), REST_PATIENT);
+      const { heart: hH, thorax: tH } = getCwModels('hocm-sam');
       const canonH = canonicalControl(getViewTarget('a5c'), hH, tH);
       const framedH = nudgedControl(canonH, A5C_2D_FRAMING_TILT_DEG, 0);
       assert.ok(
@@ -685,11 +698,9 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
     ];
     for (const { id, truthVmax, minCanonVmax } of cases) {
       const c = loadCaseById(id);
-      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-      const canon = canonicalControl(getViewTarget('a5c'), heart, thorax);
       const cur = spectralCursorForView('cw', 'a5c', 16, (80 * Math.PI) / 180, 0);
-      const base = {
-        probe: canon,
+      const initBase = {
+        probe: { u: 3.4, v: 0.4, rotationDeg: 25, tiltDeg: 6, rockDeg: -4, pressure: 0.55 },
         patient: REST_PATIENT,
         settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
         modality: '2d' as const,
@@ -711,15 +722,18 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         hintViewId: null,
         paused: false,
       };
-      const core = new SimulatorCore(c, base);
+      const core = new SimulatorCore(c, initBase);
       try {
-        for (let i = 0; i < 4; i++) core.step(0.05);
+        const { heart, thorax } = core.models;
+        const canon = canonicalControl(getViewTarget('a5c'), heart, thorax);
+        const base = { ...initBase, probe: canon };
+        core.setInput(base);
+        for (let i = 0; i < 4; i++) core.step(0.05, false);
         const avCw = core.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'av-cw' });
         assert.ok(avCw?.kind === 'canonicalControl', `${id}: focus av-cw must resolve`);
 
         const measureVmax = (probe: typeof canon) => {
           core.setInput({ ...base, probe, modality: '2d' });
-          core.step(0.05, false);
           core.setInput({
             ...base,
             probe,
@@ -727,7 +741,7 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
             cursorThetaRad: cur.cursorThetaRad,
             gateDepthCm: cur.gateDepthCm,
           });
-          for (let i = 0; i < 48; i++) core.step(0.05, false);
+          for (let i = 0; i < 24; i++) core.step(0.10, false, { render2d: false });
           const tr = core.request({ kind: 'autoTraceBeat' });
           return tr?.kind === 'autoTraceBeat' && tr.result.ok ? tr.result.vmaxMps : 0;
         };
@@ -861,10 +875,8 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
     // 3) End-to-end Severe MS A4C CW with default VM cursor captures E peak (±10%) and PHT (±15%) in 1 click,
     //    and VT cursor captures systolic TR velocity (~3.08 m/s)
     const msCase = loadCaseById('mitral-stenosis-severe');
-    const { heart, thorax } = buildCaseModels(msCase, REST_PATIENT);
-    const a4cOverview = steerSectorInPlane(canonicalControl(getViewTarget('a4c'), heart, thorax), -6);
-    const msBase = {
-      probe: a4cOverview,
+    const msInit = {
+      probe: { u: 3.4, v: 0.4, rotationDeg: 25, tiltDeg: 6, rockDeg: -4, pressure: 0.55 },
       patient: REST_PATIENT,
       settings: { ...DEFAULT_ACQUISITION, depthCm: 18, sectorDeg: 100, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
       modality: 'cw' as const,
@@ -886,9 +898,14 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
       hintViewId: null,
       paused: false,
     };
-    const core = new SimulatorCore(msCase, msBase);
+    const core = new SimulatorCore(msCase, msInit);
     try {
-      for (let i = 0; i < 64; i++) core.step(0.04, false);
+      const { heart, thorax } = core.models;
+      const a4cOverview = steerSectorInPlane(canonicalControl(getViewTarget('a4c'), heart, thorax), -6);
+      const msBase = { ...msInit, probe: a4cOverview };
+      core.setInput(msBase);
+      for (let i = 0; i < 25; i++) core.step(0.10, false, { render2d: false });
+      core.step(0.06, false, { render2d: false });
       const pht = core.request({ kind: 'autoMeasureStrip', target: 'mitral-pht' });
       assert.ok(
         pht?.kind === 'autoMeasureStrip' &&
@@ -907,9 +924,9 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
 
       // Switch cursor to VT -> captures systolic TR jet (~3.08 m/s)
       core.setInput({ ...msBase, modality: '2d' });
-      core.step(0.05, false);
       core.setInput({ ...msBase, modality: 'cw', cursorThetaRad: vtCur.cursorThetaRad, gateDepthCm: vtCur.gateDepthCm });
-      for (let i = 0; i < 64; i++) core.step(0.04, false);
+      for (let i = 0; i < 25; i++) core.step(0.10, false, { render2d: false });
+      core.step(0.06, false, { render2d: false });
       const tr = core.request({ kind: 'autoTraceBeat' });
       assert.ok(
         tr?.kind === 'autoTraceBeat' && tr.result.ok && tr.result.vmaxMps >= 2.6,
@@ -922,36 +939,39 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
 
   it('R94 PR #100: shadow-guarded focusTrCw aligns A4C & RV-focused TR CW within <20° ASE & ±4.5% Vmax, and preserves store VM|VT / CW->2D->CW / manual-probe / exam-mode guards', async () => {
     // 1) Worker canonicalControl(focus: 'tr-cw') aligns PH & HFrEF on BOTH A4C and RV-focused
-    for (const viewId of ['a4c', 'rv-focused'] as const) {
-      for (const caseId of ['pulmonary-hypertension-rv', 'hfref-severe-mr', 'mitral-stenosis-severe'] as const) {
-        const c = loadCaseById(caseId);
-        const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-        const baseCtrl = canonicalControl(getViewTarget(viewId), heart, thorax);
-        const initInp = {
-          probe: baseCtrl,
-          patient: REST_PATIENT,
-          settings: { ...DEFAULT_ACQUISITION, depthCm: 18, sectorDeg: 100, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
-          modality: '2d' as const,
-          frozen: false,
-          cineOffset: 0,
-          color: { ...DEFAULT_COLOR },
-          spectral: spectralDefaultsFor('cw'),
-          cursorThetaRad: 0,
-          gateDepthCm: 11,
-          quality: 'low' as const,
-          display: { width: 640, height: 480 },
-          rendererBackend: 'procedural' as const,
-          anatomy: 'analytic' as const,
-          imageFormation: 'lattice' as const,
-          artifactOverrides: null,
-          needSegments: false,
-          needStructure: true,
-          sessionEpoch: 0,
-          hintViewId: null,
-          paused: false,
-        };
-        const core = new SimulatorCore(c, initInp);
-        try {
+    for (const caseId of ['pulmonary-hypertension-rv', 'hfref-severe-mr', 'mitral-stenosis-severe'] as const) {
+      const c = loadCaseById(caseId);
+      const initBase = {
+        probe: { u: 3.4, v: 0.4, rotationDeg: 25, tiltDeg: 6, rockDeg: -4, pressure: 0.55 },
+        patient: REST_PATIENT,
+        settings: { ...DEFAULT_ACQUISITION, depthCm: 18, sectorDeg: 100, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
+        modality: '2d' as const,
+        frozen: false,
+        cineOffset: 0,
+        color: { ...DEFAULT_COLOR },
+        spectral: spectralDefaultsFor('cw'),
+        cursorThetaRad: 0,
+        gateDepthCm: 11,
+        quality: 'low' as const,
+        display: { width: 640, height: 480 },
+        rendererBackend: 'procedural' as const,
+        anatomy: 'analytic' as const,
+        imageFormation: 'lattice' as const,
+        artifactOverrides: null,
+        needSegments: false,
+        needStructure: true,
+        sessionEpoch: 0,
+        hintViewId: null,
+        paused: false,
+      };
+      const core = new SimulatorCore(c, initBase);
+      try {
+        const { heart, thorax } = core.models;
+        for (let vIdx = 0; vIdx < 2; vIdx++) {
+          const viewId = (['a4c', 'rv-focused'] as const)[vIdx]!;
+          const baseCtrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+          const initInp = { ...initBase, probe: baseCtrl, sessionEpoch: vIdx };
+          core.setInput(initInp);
           core.step(0.05, false);
           const trReq = core.request({ kind: 'canonicalControl', viewId, focus: 'tr-cw' });
           assert.ok(trReq?.kind === 'canonicalControl', `${caseId} ${viewId}: focus tr-cw must resolve`);
@@ -964,8 +984,8 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
             gateDepthCm: trReq.gateDepthCm,
             spectral: { ...spectralDefaultsFor('cw'), scaleMps: 5, baselineShiftMps: -0.5 },
           });
-          for (let i = 0; i < 64; i++) core.step(0.03, false);
-          const lastHud = core.step(0.03, true);
+          for (let i = 0; i < 19; i++) core.step(0.10, false, { render2d: false });
+          const lastHud = core.step(0.05, true);
           const check = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
           assert.ok(
             check?.kind === 'autoDopplerTarget' && check.result.ok,
@@ -984,9 +1004,9 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
             (lastHud?.view?.shadowFraction ?? 1) < 0.25,
             `${caseId} ${viewId}: rib shadow ${(lastHud?.view?.shadowFraction ?? 1).toFixed(2)} must stay < 0.25`,
           );
-        } finally {
-          core.dispose();
         }
+      } finally {
+        core.dispose();
       }
     }
 
@@ -1219,9 +1239,8 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
     // 2) Worker focusLvotPw (A5C PW), focusRvotPw (PH PSAX-AV PW), and shadow-guarded focusArCw (Severe AR A5C CW)
     {
       const norm = loadCaseById('normal-excellent-window');
-      const { heart, thorax } = buildCaseModels(norm, REST_PATIENT);
-      const init = {
-        probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
+      const initBase = {
+        probe: { u: 3.4, v: 0.4, rotationDeg: 25, tiltDeg: 6, rockDeg: -4, pressure: 0.55 },
         patient: REST_PATIENT,
         settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
         modality: '2d' as const,
@@ -1243,8 +1262,11 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         hintViewId: null,
         paused: false,
       };
-      const core = new SimulatorCore(norm, init);
+      const core = new SimulatorCore(norm, initBase);
       try {
+        const { heart, thorax } = core.models;
+        const init = { ...initBase, probe: canonicalControl(getViewTarget('a5c'), heart, thorax) };
+        core.setInput(init);
         core.step(0.05, false);
         const aligned = core.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'lvot-pw-intercostal' });
         assert.ok(aligned?.kind === 'canonicalControl' && typeof aligned.cursorThetaRad === 'number' && typeof aligned.gateDepthCm === 'number');
@@ -1255,8 +1277,8 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
           cursorThetaRad: aligned.cursorThetaRad,
           gateDepthCm: aligned.gateDepthCm,
         });
-        for (let i = 0; i < 45; i++) core.step(0.025, false);
-        const hud = core.step(0.025, true);
+        for (let i = 0; i < 11; i++) core.step(0.10, false, { render2d: false });
+        const hud = core.step(0.05, true);
         assert.ok((hud?.gate?.flowAngleDeg ?? 90) <= 15, `Normal A5C PW angle ${hud?.gate?.flowAngleDeg} must be <= 15°`);
         const tr = core.request({ kind: 'autoTraceBeat', outflow: 'lvot' });
         assert.ok(tr?.kind === 'autoTraceBeat' && tr.result.ok, 'Unaliased A5C LVOT PW trace must succeed');
@@ -1267,9 +1289,8 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
     }
     {
       const ph = loadCaseById('pulmonary-hypertension-rv');
-      const { heart, thorax } = buildCaseModels(ph, REST_PATIENT);
-      const init = {
-        probe: canonicalControl(getViewTarget('psax-av'), heart, thorax),
+      const initBase = {
+        probe: { u: 3.4, v: 0.4, rotationDeg: 25, tiltDeg: 6, rockDeg: -4, pressure: 0.55 },
         patient: REST_PATIENT,
         settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
         modality: '2d' as const,
@@ -1290,8 +1311,11 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         hintViewId: null,
         paused: false,
       };
-      const core = new SimulatorCore(ph, init);
+      const core = new SimulatorCore(ph, initBase);
       try {
+        const { heart, thorax } = core.models;
+        const init = { ...initBase, probe: canonicalControl(getViewTarget('psax-av'), heart, thorax) };
+        core.setInput(init);
         core.step(0.05, false);
         const aligned = core.request({ kind: 'canonicalControl', viewId: 'psax-av', focus: 'rvot-pw' });
         assert.ok(aligned?.kind === 'canonicalControl' && typeof aligned.cursorThetaRad === 'number' && typeof aligned.gateDepthCm === 'number');
@@ -1302,8 +1326,9 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
           cursorThetaRad: aligned.cursorThetaRad,
           gateDepthCm: aligned.gateDepthCm,
         });
-        for (let i = 0; i < 40; i++) core.step(0.025, false);
-        const hud = core.step(0.025, true);
+        for (let i = 0; i < 9; i++) core.step(0.10, false, { render2d: false });
+        core.step(0.075, false, { render2d: false });
+        const hud = core.step(0.05, true);
         assert.ok((hud?.gate?.flowAngleDeg ?? 90) < 20, `PH PSAX-AV RVOT PW angle ${hud?.gate?.flowAngleDeg} must be < 20°`);
       } finally {
         core.dispose();
@@ -1311,9 +1336,8 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
     }
     {
       const ar = loadCaseById('aortic-regurgitation-severe');
-      const { heart, thorax } = buildCaseModels(ar, REST_PATIENT);
-      const init = {
-        probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
+      const initBase = {
+        probe: { u: 3.4, v: 0.4, rotationDeg: 25, tiltDeg: 6, rockDeg: -4, pressure: 0.55 },
         patient: REST_PATIENT,
         settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
         modality: '2d' as const,
@@ -1335,14 +1359,18 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         hintViewId: null,
         paused: false,
       };
-      const core = new SimulatorCore(ar, init);
+      const core = new SimulatorCore(ar, initBase);
       try {
+        const { heart, thorax } = core.models;
+        const init = { ...initBase, probe: canonicalControl(getViewTarget('a5c'), heart, thorax) };
+        core.setInput(init);
         core.step(0.05, false);
         const aligned = core.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'ar-cw' });
         assert.ok(aligned?.kind === 'canonicalControl');
         core.setInput({ ...init, probe: aligned.control, modality: 'cw' });
-        for (let i = 0; i < 40; i++) core.step(0.025, false);
-        const hud = core.step(0.025, true);
+        for (let i = 0; i < 9; i++) core.step(0.10, false, { render2d: false });
+        core.step(0.075, false, { render2d: false });
+        const hud = core.step(0.05, true);
         assert.ok((hud?.gate?.flowAngleDeg ?? 90) <= 20, `Severe AR A5C CW angle ${hud?.gate?.flowAngleDeg} must be <= 20°`);
       } finally {
         core.dispose();

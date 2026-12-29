@@ -46,25 +46,44 @@ function scanner(caseId = 'normal-excellent-window') {
     }
     return res;
   };
+  let lastRgba: ArrayBuffer | null = null;
   function tick() {
     const s = useSimStore.getState();
     if (s.presetAnim) s.tickPresetAnimation(s.presetAnim.startMs + s.presetAnim.durationMs + 1);
     core.setInput(input());
     const hud = core.step(0.1);
-    if (hud) useHudStore.getState().setHud(hud);
+    if (hud) {
+      if (lastRgba && lastRgba !== hud.rgba) core.recycle(lastRgba);
+      lastRgba = hud.rgba;
+      useHudStore.getState().setHud(hud);
+    }
   }
   tick();
+  function startPump(fn: () => void): () => void {
+    let active = true;
+    let id: ReturnType<typeof setImmediate> | null = null;
+    const run = () => {
+      if (!active) return;
+      fn();
+      if (active) id = setImmediate(run);
+    };
+    id = setImmediate(run);
+    return () => {
+      active = false;
+      if (id !== null) clearImmediate(id);
+    };
+  }
   async function measure(action: AutoMeasureActionId) {
-    const pump = setInterval(tick, 1);
+    const stop = startPump(tick);
     try {
       const result = await runGuidedAutoMeasure(action);
       const hud = useHudStore.getState().hud!;
       assert.ok(result.ok, action + ' · ' + result.message);
       assert.ok(hud.frozen);
       return hud;
-    } finally { clearInterval(pump); }
+    } finally { stop(); }
   }
-  return { core, measure, traces, failures, tick };
+  return { core, measure, traces, failures, tick, startPump };
 }
 
 test('47 · guided A4C TDI keeps the selected annulus across 2D and the RV-focused transition', async () => {
@@ -96,7 +115,7 @@ test('47 · guided A4C TDI keeps the selected annulus across 2D and the RV-focus
 });
 
 test('47 · a valid septal signal cannot be saved as lateral even if the solver mislabels the ray', async () => {
-  const { core, tick } = scanner();
+  const { core, tick, startPump } = scanner();
   const send = frameBus.request;
   let substituted = false;
   frameBus.request = async req => {
@@ -106,7 +125,7 @@ test('47 · a valid septal signal cannot be saved as lateral even if the solver 
     substituted = true;
     return { ...septal, result: { ...septal.result, target: 'tdi-lateral' } };
   };
-  const pump = setInterval(tick, 1);
+  const stop = startPump(tick);
   try {
     const result = await runGuidedAutoMeasure('tdi-lateral');
     assert.ok(substituted);
@@ -116,7 +135,7 @@ test('47 · a valid septal signal cannot be saved as lateral even if the solver 
     assert.equal(gate?.peakFlowStructure ?? gate?.structure, Structure.LvWallSeptal);
     assert.deepEqual(useSimStore.getState().measurements, []);
   } finally {
-    clearInterval(pump);
+    stop();
     core.dispose();
   }
 });

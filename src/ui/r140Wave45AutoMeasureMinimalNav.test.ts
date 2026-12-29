@@ -253,7 +253,7 @@ test('r140 · real A4C CW strips record MR VTI and an editable peak from the sam
     try {
       setup(core, caseId, 'mitral-cw', 'a4c', 480);
       assert.equal(core.step(0.1)?.strip.hasCompleteBeat, false);
-      for (let i = 0; i < 15; i++) core.step(0.1, false);
+      for (let i = 0; i < 15; i++) core.step(0.1, false, { render2d: false });
       const live = core.step(0.1);
       assert.ok(live?.acquisition && live.strip.hasCompleteBeat);
       core.setInput({ ...baseInput(), ...live.acquisition, display: { width: 480, height: 810 }, frozen: true });
@@ -315,16 +315,24 @@ for (const [scenario, invert] of [
         if (res?.kind === 'autoTraceBeat' && !res.result.ok) failures.push(res.result.reason);
         return res;
       };
-      const pump = setInterval(() => {
+      let active = true;
+      let pumpId: ReturnType<typeof setImmediate> | null = null;
+      const tick = () => {
+        if (!active) return;
         core.setInput(buildInput({ width: 480, height: 810 }));
         const hud = core.step(0.1);
         if (hud) useHudStore.getState().setHud(hud);
-      }, 1);
+        if (active) pumpId = setImmediate(tick);
+      };
+      pumpId = setImmediate(tick);
       try {
         const result = await runGuidedAutoMeasure('mr-cw');
         assert.ok(!failures.includes('clipped-envelope'), failures.join(', '));
         assert.ok(result.ok, result.message);
-      } finally { clearInterval(pump); }
+      } finally {
+        active = false;
+        if (pumpId !== null) clearImmediate(pumpId);
+      }
       const { measurements } = useSimStore.getState();
       const trace = aggregateValidProtocolMeasurement(measurements, 'mr-vti')?.latest;
       const peak = aggregateValidProtocolMeasurement(measurements, 'mr-vmax')?.latest;

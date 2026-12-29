@@ -121,10 +121,19 @@ for (const id of [
 ]) test(`46 · ${id} · TDI framing and e′ septal/lateral and RV S′ after reacquisition`, () => {
   const c = loadCaseById(id);
   const ph = c.physiology;
-  const a4c = tdiPreset(id, 'a4c');
+  const presetCore = new SimulatorCore(c, baseInput({ quality: 'low' }));
+  let a4c: ReturnType<typeof tdiPreset>;
+  let rvAim: ReturnType<typeof tdiPreset>;
+  try {
+    presetCore.step(0.025, false);
+    a4c = tdiPreset(id, 'a4c', presetCore);
+    rvAim = tdiPreset(id, 'rv-focused', presetCore);
+  } finally {
+    presetCore.dispose();
+  }
   for (const site of ['septal', 'lateral', 'rv'] as const) {
     const rv = site === 'rv';
-    const aim = rv ? tdiPreset(id, 'rv-focused') : a4c;
+    const aim = rv ? rvAim : a4c;
     const gate = rv ? aim.rvTdi : aim.a4cTdi?.[site];
     assert.ok(gate, site);
     const target = rv ? 'rv-s-prime' : 'tdi-e-prime';
@@ -136,7 +145,7 @@ for (const id of [
     const acquire = () => {
       const core = new SimulatorCore(c, input);
       try {
-        for (let i = 0; i < 10; i++) core.step(0.1, false);
+        for (let i = 0; i < 10; i++) core.step(0.1, false, { render2d: false });
         const all = core.request({ kind: 'autoStripScale', target: 'all' });
         assert.ok(all?.kind === 'autoStripScale' && all.setup);
         assert.deepEqual(core.request({ kind: 'autoStripScale', target }), all);

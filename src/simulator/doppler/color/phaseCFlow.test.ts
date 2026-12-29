@@ -68,7 +68,7 @@ test('paired colour uses distinct receive directions and their shared transmit f
   const core = new SimulatorCore(loadCaseById('normal-excellent-window'), live);
   try {
     const cine = (core as unknown as { cine: CineBuffer }).cine;
-    for (let k = 0; k < 10 && !cine.newest; k++) core.step(1 / 30);
+    for (let k = 0; k < 10 && !cine.newest; k++) core.step(1 / 30, false);
     const cf = cine.newest!;
     const color = { ...cf.acquisition.color, parallelReceive: true };
     const box = computeDopplerBoxBounds(cf.spec, color);
@@ -103,13 +103,13 @@ test('colour sweep: at mitral opening the later colour lines already hold the in
   const live = baseInput({ modality: 'color', probe });
   const core = new SimulatorCore(caseDef, live);
   const cine = (core as unknown as { cine: CineBuffer }).cine;
-  for (let k = 0; k < 6 && !cine.newest; k++) core.step(1 / 30);
+  for (let k = 0; k < 6 && !cine.newest; k++) core.step(1 / 30, false);
   const tables = core.models.tables;
   const tm = tables.timings;
   // just after the mitral valve opens, while the inflow builds up
   const phase = (tm.mitralOpenS + 0.4 * tm.eAccelS) / tables.rrS;
   // Use tissue and valve geometry from the same early-inflow phase as the Doppler flow.
-  for (let step = 0; step < 180 && cine.newest!.phase < phase; step++) core.step(1 / 90);
+  for (let step = 0; step < 180 && cine.newest!.phase < phase; step++) core.step(1 / 90, false);
   const cf = cine.newest!;
   assert.ok(cf.phase >= phase && cf.phase < (tm.mitralOpenS + tm.eAccelS) / tables.rrS, 'Expected an accelerating mitral E wave');
   const a = cf.acquisition;

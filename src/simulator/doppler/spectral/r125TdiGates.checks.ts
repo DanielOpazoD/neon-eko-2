@@ -57,7 +57,7 @@ function measureE(id: string) {
       probe, modality: 'pw', gateDepthCm: gate.result.rCm, cursorThetaRad: gate.result.thetaRad,
       spectral: { ...spectralDefaultsFor('pw'), ...spectralDefaultForView('pw', 'a4c', id, 'mitral') },
     }));
-    for (let i = 0; i < 10; i++) core.step(0.1, false);
+    for (let i = 0; i < 10; i++) core.step(0.1, false, { render2d: false });
     const r = core.request({ kind: 'autoMeasureStrip', target });
     assert.ok(r?.kind === 'autoMeasureStrip' && r.result.ok && r.result.target === target, JSON.stringify(r));
     return 100 * Math.abs(r.result.e.velocityMps);
@@ -79,7 +79,7 @@ function tissueStrip(
   });
   const core = new SimulatorCore(loadCaseById(id), input);
   try {
-    for (let i = 0; i < 10; i++) core.step(0.1, false);
+    for (let i = 0; i < 10; i++) core.step(0.1, false, { render2d: false });
     const { data, display, head, cols, phase, beatIndex, sampleTimeS } = core.spectralStrip;
     assert.ok(data && display && head > 200 && head < cols);
     const rv = site === 'rv';

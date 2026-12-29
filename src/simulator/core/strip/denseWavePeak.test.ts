@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
-import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { SimInput } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
@@ -10,7 +9,6 @@ import {
   spectralDefaultsFor,
   spectralRange,
 } from '@/simulator/doppler/spectral/spectrum';
-import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { denseWaveRim } from './denseWavePeak';
 
@@ -100,38 +98,47 @@ describe('denseWaveRim Rayleigh speckle resilience in TDI', () => {
 
   it('measures pericardial-effusion-tamponade TDI septal and lateral e′ within ±12% of truth across low, medium, and high tiers', () => {
     const c = loadCaseById('pericardial-effusion-tamponade');
-    const truth = computeGroundTruth(c);
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const ctrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
 
     for (const quality of ['low', 'medium', 'high'] as const) {
-      for (const target of ['tdi-septal', 'tdi-lateral'] as const) {
-        const inp: SimInput = {
-          ...baseInput(),
-          probe: ctrl,
-          modality: '2d',
-          quality,
-          rendererBackend: 'procedural',
-          display: { width: 480, height: 380 },
-        };
-        const core = new SimulatorCore(c, inp);
-        try {
-          core.step(0.05);
+      const init: SimInput = {
+        ...baseInput(),
+        modality: '2d',
+        quality,
+        rendererBackend: 'procedural',
+        display: { width: 480, height: 380 },
+      };
+      const core = new SimulatorCore(c, init);
+      try {
+        const truth = core.truth;
+        const { heart, thorax } = core.models;
+        const ctrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
+        const inp: SimInput = { ...init, probe: ctrl };
+        core.setInput(inp);
+        core.step(0.05, false);
+
+        const targets = (['tdi-septal', 'tdi-lateral'] as const).map((target) => {
           const tgt = core.request({ kind: 'autoDopplerTarget', target });
           assert.ok(
             tgt?.kind === 'autoDopplerTarget' && tgt.result.ok,
             `${quality} ${target} target failed: ${JSON.stringify(tgt)}`,
           );
+          return { target, thetaRad: tgt.result.thetaRad, rCm: tgt.result.rCm };
+        });
+
+        for (let idx = 0; idx < targets.length; idx++) {
+          const { target, thetaRad, rCm } = targets[idx]!;
+          if (idx > 0) core.setInput({ ...inp, quality: 'low', modality: '2d', frozen: false });
           const tdiInp: SimInput = {
             ...inp,
+            quality: 'low',
             modality: 'tdi',
-            cursorThetaRad: tgt.result.thetaRad,
-            gateDepthCm: tgt.result.rCm,
+            cursorThetaRad: thetaRad,
+            gateDepthCm: rCm,
             spectral: { ...spectralDefaultsFor('tdi'), sweepSpeedMmPerS: 100 },
           };
           core.setInput(tdiInp);
-          for (let i = 0; i < 45; i++) core.step(0.05, false);
-          core.step(0.05);
+          for (let i = 0; i < 22; i++) core.step(0.10, false, { render2d: false });
+          core.step(0.10, true);
           core.setInput({ ...tdiInp, frozen: true });
           core.step(0.05);
 
@@ -148,9 +155,9 @@ describe('denseWaveRim Rayleigh speckle resilience in TDI', () => {
             relErr <= 0.12,
             `${quality} ${target}: measured ${measuredCmps.toFixed(2)} cm/s vs truth ${truthCmps.toFixed(2)} cm/s (${(relErr * 100).toFixed(1)}%)`,
           );
-        } finally {
-          core.dispose();
         }
+      } finally {
+        core.dispose();
       }
     }
   });

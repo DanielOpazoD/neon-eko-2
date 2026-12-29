@@ -111,7 +111,7 @@ test('48 · 2 mm RVOT PW stays ventricular to the pulmonary hinge and aligned du
       assert.equal(hud?.view?.bestViewId, viewId, id);
       if (!['normal-excellent-window', 'pulmonary-hypertension-rv', 'mitral-stenosis-severe'].includes(id))
         continue;
-      for (let i = 0; i < 20; i++) core.step(0.1, false);
+      for (let i = 0; i < 20; i++) core.step(0.1, false, { render2d: false });
       const at = core.request({ kind: 'autoMeasureStrip', target: 'rvot-at' });
       assert.ok(
         at?.kind === 'autoMeasureStrip' && at.result.ok && at.result.target === 'rvot-at',
@@ -158,7 +158,7 @@ test('48 · functional MR CW peak on the received holosystolic signal', (t) => {
   const core = new SimulatorCore(loadCaseById(id), baseInput());
   try {
     setup(core, id, 'mitral-cw', 'a4c', 480);
-    for (let i = 0; i < 16; i++) core.step(0.1, false);
+    for (let i = 0; i < 16; i++) core.step(0.1, false, { render2d: false });
     const trace = core.request({ kind: 'autoTraceBeat', outflow: 'mitral-regurgitation' });
     assert.ok(trace?.kind === 'autoTraceBeat' && trace.result.ok, JSON.stringify(trace));
     t.diagnostic(id + ' ' + trace.result.vmaxMps.toFixed(2) + ' m/s');

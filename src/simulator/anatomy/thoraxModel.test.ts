@@ -9,11 +9,12 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
 import { buildCaseModels, REST_PATIENT } from './caseModels';
 import { classifyHeart } from './classify';
 import { torsoToHeart } from './heartFrame';
-import { heartAnchors } from './heartModel';
+import { anchors, createHeartModel } from './heartModel';
 import { computeHeartPose } from './heartPose';
 import { makeSample, Structure, Tissue } from './tissue';
 import {
   classifyThorax,
+  createThoraxModel,
   diaphragmY,
   leftPosteriorPleuralRecess,
   skinZ,
@@ -162,15 +163,37 @@ test('far-field rays behind LA and Ao in PLAX, A4C, A2C, and A3C are occluded by
 });
 
 test('columnShiftCm tracks posterior heart shift in supine, subcostal-supine, and inspiration without altering REST_PATIENT', () => {
+  const mkPair = (c: ReturnType<typeof loadCaseById>, patient: typeof REST_PATIENT) => {
+    const thorax = createThoraxModel(
+      c.bodyHabitus,
+      c.acousticWindow,
+      patient,
+      c.anatomy.ivc.collapsePct,
+      c.anatomy.pericardium.effusionCm,
+      c.anatomy.la.apDiameterCm,
+    );
+    const heart = createHeartModel(
+      c.anatomy,
+      c.physiology,
+      thorax.heartOffset,
+      c.seed,
+      thorax.ivcCollapse,
+      thorax.columnShiftCm,
+      thorax.posturalColumnShiftCm,
+      thorax.laDilationColumnShiftCm,
+    );
+    return { thorax, heart };
+  };
+
   for (const { id } of CASE_INPUTS) {
     const c = loadCaseById(id);
-    const rest = buildCaseModels(c, REST_PATIENT);
+    const rest = mkPair(c, REST_PATIENT);
     assert.equal(rest.thorax.posturalColumnShiftCm, 0, `${id} REST_PATIENT must have zero postural shift`);
     assert.equal(rest.heart.posturalColumnShiftCm, 0);
-    const baseLaPostD = heartAnchors(rest.heart).laPostD;
+    const baseLaPostD = anchors(rest.heart).laPostD;
 
     for (const respiration of ['breath-hold', 'free-breathing'] as const) {
-      const same = buildCaseModels(c, { ...REST_PATIENT, respiration });
+      const same = mkPair(c, { ...REST_PATIENT, respiration });
       assert.equal(same.thorax.posturalColumnShiftCm, 0);
       assert.equal(same.thorax.columnShiftCm, rest.thorax.columnShiftCm);
     }
@@ -181,79 +204,101 @@ test('columnShiftCm tracks posterior heart shift in supine, subcostal-supine, an
       { ...REST_PATIENT, respiration: 'inspiration' as const },
       { ...REST_PATIENT, position: 'supine' as const, respiration: 'inspiration' as const },
     ]) {
-      const m = buildCaseModels(c, patient);
+      const m = mkPair(c, patient);
       const expectedDelta = m.thorax.heartOffset.z - rest.thorax.heartOffset.z;
       assert.ok(
         Math.abs(m.thorax.posturalColumnShiftCm - expectedDelta) < 1e-12,
         `${id} (${patient.position}/${patient.respiration}) posturalColumnShiftCm ${m.thorax.posturalColumnShiftCm} vs ${expectedDelta}`,
       );
       assert.ok(
-        Math.abs(heartAnchors(m.heart).laPostD - baseLaPostD) < 1e-9,
-        `${id} (${patient.position}/${patient.respiration}) collapsed laPostD: ${heartAnchors(m.heart).laPostD} vs ${baseLaPostD}`,
+        Math.abs(anchors(m.heart).laPostD - baseLaPostD) < 1e-9,
+        `${id} (${patient.position}/${patient.respiration}) collapsed laPostD: ${anchors(m.heart).laPostD} vs ${baseLaPostD}`,
       );
     }
   }
+
+  const stepThroughMitralOpen = (core: SimulatorCore) => {
+    const opening = core.phaseMarks().mitralOpen;
+    const rrS = core.models.tables.rrS;
+    let dPhase = (((opening - core.currentPhase) % 1) + 1) % 1;
+    if (dPhase < 0.04) dPhase += 1;
+    while (dPhase > 0.12) {
+      const dt = Math.max(0.032, Math.min(0.1, (dPhase - 0.08) * rrS));
+      core.step(dt, false);
+      dPhase -= dt / rrS;
+    }
+    const fineDt = Math.min(0.04, 0.045 * rrS);
+    while (dPhase > -0.02) {
+      core.step(fineDt, false);
+      dPhase -= fineDt / rrS;
+    }
+  };
 
   // Verify supine autoLaVolume and PLAX la-ap stay faithful to REST_PATIENT (no postural LA collapse)
   for (const id of ['normal-excellent-window', 'hfref-severe-mr', 'hocm-sam', 'mitral-stenosis-severe'] as const) {
     const c = loadCaseById(id);
     const supine = { ...REST_PATIENT, position: 'supine' as const };
-    const measurePlaxLaAp = (patient: typeof REST_PATIENT) => {
-      const { heart, thorax } = buildCaseModels(c, patient);
-      const core = new SimulatorCore(c, {
-        ...baseInput(),
-        patient,
-        probe: canonicalControl(getViewTarget('plax'), heart, thorax),
-        modality: '2d',
-        quality: 'low',
-        rendererBackend: 'procedural',
-      });
-      try {
-        for (let i = 0; i < 36; i++) core.step(0.032);
+    const base = baseInput();
+    const core = new SimulatorCore(c, {
+      ...base,
+      patient: REST_PATIENT,
+      modality: '2d',
+      quality: 'low',
+      rendererBackend: 'procedural',
+    });
+    try {
+      const measurePair = (patient: typeof REST_PATIENT) => {
+        core.setInput({
+          ...base,
+          patient,
+          modality: '2d',
+          quality: 'low',
+          rendererBackend: 'procedural',
+        });
+        const { heart, thorax } = core.models;
+        core.setInput({
+          ...base,
+          patient,
+          probe: canonicalControl(getViewTarget('plax'), heart, thorax),
+          modality: '2d',
+          quality: 'low',
+          rendererBackend: 'procedural',
+        });
+        for (let i = 0; i < 24; i++) core.step(0.05, false);
         const plax = core.request({ kind: 'autoPlax' });
         assert.ok(plax?.kind === 'autoPlax' && plax.result.ok, `${id} ${patient.position} autoPlax failed`);
         const laAp = plax.result.calipers.find((cal) => cal.measurementId === 'la-ap');
         assert.ok(laAp, `${id} ${patient.position} autoPlax missing la-ap`);
-        return laAp.valueCm;
-      } finally {
-        core.dispose();
-      }
-    };
-    const restAp = measurePlaxLaAp(REST_PATIENT);
-    const supineAp = measurePlaxLaAp(supine);
-    const apDeltaPct = (Math.abs(supineAp - restAp) / restAp) * 100;
-    assert.ok(
-      apDeltaPct <= 6,
-      `${id} supine la-ap ${supineAp.toFixed(2)} cm drifted from DLI ${restAp.toFixed(2)} cm (${apDeltaPct.toFixed(1)}%)`,
-    );
 
-    const measureLaVol = (patient: typeof REST_PATIENT) => {
-      const { heart, thorax } = buildCaseModels(c, patient);
-      const laBase = baseInput();
-      const core = new SimulatorCore(c, {
-        ...laBase,
-        patient,
-        probe: canonicalControl(getViewTarget('a4c'), heart, thorax),
-        settings: { ...laBase.settings, depthCm: 20 },
-        modality: '2d',
-        quality: 'low',
-        rendererBackend: 'procedural',
-      });
-      try {
-        for (let i = 0; i < 40; i++) core.step(0.032);
+        core.setInput({
+          ...base,
+          patient,
+          probe: canonicalControl(getViewTarget('a4c'), heart, thorax),
+          settings: { ...base.settings, depthCm: 20 },
+          modality: '2d',
+          quality: 'low',
+          rendererBackend: 'procedural',
+        });
+        stepThroughMitralOpen(core);
         const la = core.request({ kind: 'autoLaVolume' });
         assert.ok(la?.kind === 'autoLaVolume' && la.result.ok, `${id} ${patient.position} autoLaVolume failed: ${JSON.stringify(la)}`);
-        return la.result.volumeMl;
-      } finally {
-        core.dispose();
-      }
-    };
-    const restVol = measureLaVol(REST_PATIENT);
-    const supineVol = measureLaVol(supine);
-    const volDeltaPct = (Math.abs(supineVol - restVol) / restVol) * 100;
-    assert.ok(
-      volDeltaPct <= 20,
-      `${id} supine LA vol ${supineVol.toFixed(1)} mL drifted from DLI ${restVol.toFixed(1)} mL (${volDeltaPct.toFixed(1)}%)`,
-    );
+        return { ap: laAp.valueCm, vol: la.result.volumeMl };
+      };
+
+      const rest = measurePair(REST_PATIENT);
+      const sup = measurePair(supine);
+      const apDeltaPct = (Math.abs(sup.ap - rest.ap) / rest.ap) * 100;
+      assert.ok(
+        apDeltaPct <= 6,
+        `${id} supine la-ap ${sup.ap.toFixed(2)} cm drifted from DLI ${rest.ap.toFixed(2)} cm (${apDeltaPct.toFixed(1)}%)`,
+      );
+      const volDeltaPct = (Math.abs(sup.vol - rest.vol) / rest.vol) * 100;
+      assert.ok(
+        volDeltaPct <= 20,
+        `${id} supine LA vol ${sup.vol.toFixed(1)} mL drifted from DLI ${rest.vol.toFixed(1)} mL (${volDeltaPct.toFixed(1)}%)`,
+      );
+    } finally {
+      core.dispose();
+    }
   }
 });

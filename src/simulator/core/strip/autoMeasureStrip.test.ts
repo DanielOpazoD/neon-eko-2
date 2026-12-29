@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import { evaluateCapture } from '@/app/measurementCapture';
 import { loadCaseById } from '@/cases';
 import type { CaseDefinition } from '@/cases/schema';
@@ -29,24 +29,24 @@ import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
 import { scaleForRange } from './autoScale';
 import { handleStripRequest, type StripRequestState } from './stripRequestHandler';
 import { valveClickSignal } from '@/simulator/doppler/spectral/valveClicks';
-import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 
 function coreAtView(caseOrId: string | CaseDefinition, viewId: string) {
   const c = typeof caseOrId === 'string' ? loadCaseById(caseOrId) : caseOrId;
-  const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-  const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
-  const inp: SimInput = {
+  const base: SimInput = {
     ...baseInput(),
-    probe: ctrl,
     modality: '2d',
     quality: 'low',
     rendererBackend: 'procedural',
     display: { width: 480, height: 380 },
   };
-  const core = new SimulatorCore(c, inp);
-  return { core, inp, truth: computeGroundTruth(c) };
+  const core = new SimulatorCore(c, base);
+  const { heart, thorax } = core.models;
+  const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+  const inp: SimInput = { ...base, probe: ctrl };
+  core.setInput(inp);
+  return { core, inp, truth: core.truth };
 }
 
 function specById(id: string) {
@@ -56,23 +56,74 @@ function specById(id: string) {
 }
 
 describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax, M-mode TAPSE)', () => {
+  // Strictly read-only 2D cine scouts: never switch modality, never present, never freeze, never mutate probe.
+  // Used exclusively for pure-2D queries (`autoDopplerTarget`, `trWindow`, and 2D `wrong-modality` rejection).
+  const scoutPool = new Map<string, ReturnType<typeof coreAtView>>();
+  function scout2d(caseId: string, viewId: string, steps = 18) {
+    const key = `${caseId}|${viewId}|${steps}`;
+    let entry = scoutPool.get(key);
+    if (!entry) {
+      entry = coreAtView(caseId, viewId);
+      for (let i = 0; i < steps; i++) entry.core.step(0.05, false);
+      scoutPool.set(key, entry);
+    }
+    return entry;
+  }
+
+  let cachedPhApicalTr: {
+    aligned: SimInput;
+    truth: ReturnType<typeof coreAtView>['truth'];
+    gate: { thetaRad: number; rCm: number };
+  } | null = null;
+  function getPhApicalTr() {
+    if (!cachedPhApicalTr) {
+      const scout = scout2d('pulmonary-hypertension-rv', 'a4c', 18);
+      const aim = scout.core.request({ kind: 'trWindow', window: 'apical' });
+      assert.ok(aim?.kind === 'trWindow');
+      const aligned: SimInput = { ...scout.inp, probe: aim.aim.control };
+      const { core, truth } = coreAtView('pulmonary-hypertension-rv', 'a4c');
+      try {
+        core.setInput(aligned);
+        for (let i = 0; i < 20; i++) core.step(0.05, false);
+        core.step(0.1, false);
+        const gate = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
+        assert.ok(gate?.kind === 'autoDopplerTarget' && gate.result.ok, 'apical ' + JSON.stringify(gate));
+        cachedPhApicalTr = {
+          aligned,
+          truth,
+          gate: { thetaRad: gate.result.thetaRad, rCm: gate.result.rCm },
+        };
+      } finally {
+        core.dispose();
+      }
+    }
+    return cachedPhApicalTr;
+  }
+
+  after(() => {
+    for (const { core } of scoutPool.values()) core.dispose();
+    scoutPool.clear();
+  });
+
   it('traces the entire CW mitral filling with either polarity and withholds both mitral results on AR', () => {
     for (const [id, view, target] of [
       ['mitral-stenosis-severe','a4c','mitral-cw'], ['aortic-regurgitation-severe','a3c','av-cw'],
     ] as const) {
-      const {core, inp} = coreAtView(id,view);
+      const useScout = id === 'mitral-stenosis-severe';
+      const {core, inp} = coreAtView(id, view);
       try {
-        for (let i=0;i<20;i++) core.step(0.05);
-        const aim=core.request({kind:'autoDopplerTarget',target});
+        const aimSource = useScout ? scout2d(id, view, 20).core : core;
+        if (!useScout) for (let i=0;i<20;i++) core.step(0.05,false);
+        const aim=aimSource.request({kind:'autoDopplerTarget',target});
         assert(aim?.kind==='autoDopplerTarget' && aim.result.ok);
         const base={...inp,modality:'cw' as const,cursorThetaRad:aim.result.thetaRad,gateDepthCm:aim.result.rCm};
         for (const invert of [false,true]) {
           core.setInput({...base,spectral:{...spectralDefaultsFor('cw'),invert,scaleMps:4.5,
             baselineShiftMps:invert?-1.25:1.25}});
-          core.step(0.05);
+          core.step(0.05,false,{render2d:false});
           const partial=core.request({kind:'autoMeasureStrip',target:'mitral-mean-gradient'});
           assert(partial?.kind==='autoMeasureStrip' && !partial.result.ok);
-          for (let i=0;i<50;i++) core.step(0.05);
+          for (let i=0;i<25;i++) core.step(0.10,false,{render2d:false});
           const ar = core.request({ kind: 'autoMeasureStrip', target: 'ar-pht' });
           assert(ar?.kind === 'autoMeasureStrip');
           if (target === 'av-cw') {
@@ -103,14 +154,16 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
   it('measures Mitral E, A, and DT on sinus rhythm and omits A wave cleanly in Atrial Fibrillation', () => {
     // 1. Sinus rhythm (normal): detects E, A, and DT cleanly
     {
+      const tgt = scout2d('normal-excellent-window', 'a4c').core.request({
+        kind: 'autoDopplerTarget',
+        target: 'mitral-inflow',
+      });
+      assert.equal(tgt?.kind, 'autoDopplerTarget');
+      assert.equal(tgt.result.ok, true);
+      if (!tgt.result.ok) return;
+
       const { core, inp, truth } = coreAtView('normal-excellent-window', 'a4c');
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
-        const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
-        assert.equal(tgt?.kind, 'autoDopplerTarget');
-        assert.equal(tgt.result.ok, true);
-        if (!tgt.result.ok) return;
-
         const pwInp: SimInput = {
           ...inp,
           modality: 'pw',
@@ -122,8 +175,8 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           },
         };
         core.setInput(pwInp);
-        let out = core.step(0.05);
-        for (let i = 0; i < 46; i++) out = core.step(0.05);
+        for (let i = 0; i < 23; i++) core.step(0.10, false, { render2d: false });
+        let out = core.step(0.05, true);
         assert.ok(out);
 
         core.setInput({ ...pwInp, frozen: true });
@@ -166,7 +219,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     {
       const { core, inp, truth } = coreAtView(makeAfTestCase(), 'a4c');
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
+        for (let i = 0; i < 18; i++) core.step(0.05, false);
         const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
         assert.equal(tgt?.kind, 'autoDopplerTarget');
         assert.equal(tgt.result.ok, true);
@@ -184,7 +237,8 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           },
         };
         core.setInput(pwInp);
-        for (let i = 0; i < 50; i++) core.step(0.05);
+        for (let i = 0; i < 24; i++) core.step(0.10, false, { render2d: false });
+        core.step(0.10, true);
         core.setInput({ ...pwInp, frozen: true });
         core.step(0.05);
 
@@ -212,11 +266,10 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     // at 88 bpm the A wave starts 70 ms after the E peak, with E still at half its peak: fitting through the fused A
     // plateau read 189–218 ms (not restrictive). Timing pinned (47 steps, 100 mm/s → 151 ms): over freeze times the
     // reading spans 132–165 ms. The A wave is found only at some timings, so it is not asserted here.
+    const tgt = scout2d('hfref-severe-mr', 'a4c').core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+    assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
     const { core, inp, truth } = coreAtView('hfref-severe-mr', 'a4c');
     try {
-      for (let i = 0; i < 18; i++) core.step(0.05);
-      const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
-      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
       const pwInp: SimInput = {
         ...inp,
         modality: 'pw',
@@ -229,7 +282,9 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
         },
       };
       core.setInput(pwInp);
-      for (let i = 0; i < 47; i++) core.step(0.05);
+      // Preserve the exact 0.90s warmup + 2.35s sweep clock alignment (32 * 0.10 + 0.05 = 3.25s)
+      for (let i = 0; i < 32; i++) core.step(0.10, false, { render2d: false });
+      core.step(0.05, true);
       core.setInput({ ...pwInp, frozen: true });
       core.step(0.05);
       const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
@@ -251,7 +306,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
   it('withholds the apical mitral E/A/DT, or reads it within 10 %, when the PW gate holds the severe AR jet', () => {
     const { core, inp, truth } = coreAtView('aortic-regurgitation-severe', 'a4c');
     try {
-      for (let i = 0; i < 18; i++) core.step(0.05);
+      for (let i = 0; i < 18; i++) core.step(0.05, false);
       const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
       assert(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
       const pw: SimInput = {
@@ -262,7 +317,8 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
         spectral: { ...spectralDefaultsFor('pw'), baselineShiftMps: tgt.result.recommendedBaselineShiftMps ?? 0.25 },
       };
       core.setInput(pw);
-      for (let i = 0; i < 47; i++) core.step(0.05);
+      for (let i = 0; i < 23; i++) core.step(0.10, false, { render2d: false });
+      core.step(0.05, true);
       core.setInput({ ...pw, frozen: true });
       core.step(0.05);
       // Before the check this gate read E 1.13, A 0.95, DT 255 against 0.85, 0.65, 175 (0.85, 0.62, 177 without the jet).
@@ -287,79 +343,90 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
 
   it('measures TDI septal and lateral e′ accurately on normal, HFrEF, pulmonary hypertension and inferior-infarct cases', () => {
     const errors: number[] = [];
-    for (const [caseId, target, specId] of [
-      ['normal-excellent-window', 'tdi-septal', 'e-prime-septal'],
-      ['normal-excellent-window', 'tdi-lateral', 'e-prime-lateral'],
+    for (const [caseId, targets] of [
+      ['normal-excellent-window', [['tdi-septal', 'e-prime-septal'], ['tdi-lateral', 'e-prime-lateral']]],
       // the low e′: read on the rim of the dense band, 7 dB down its skirt, they came out +11 % (HFrEF) and +13 %
       // (pulmonary hypertension, septal); on the band itself, within 3 %
-      ['hfref-severe-mr', 'tdi-septal', 'e-prime-septal'],
-      ['hfref-severe-mr', 'tdi-lateral', 'e-prime-lateral'],
-      ['pulmonary-hypertension-rv', 'tdi-septal', 'e-prime-septal'],
+      ['hfref-severe-mr', [['tdi-septal', 'e-prime-septal'], ['tdi-lateral', 'e-prime-lateral']]],
+      ['pulmonary-hypertension-rv', [['tdi-septal', 'e-prime-septal']]],
       // the regional term must leave the walls the four-chamber gates sample (AHA 3 and 6) at the declared e′
-      ['inferior-rwma', 'tdi-septal', 'e-prime-septal'],
-      ['inferior-rwma', 'tdi-lateral', 'e-prime-lateral'],
+      ['inferior-rwma', [['tdi-septal', 'e-prime-septal'], ['tdi-lateral', 'e-prime-lateral']]],
     ] as const) {
-      const { core, inp, truth } = coreAtView(caseId, 'a4c');
-      try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
-        const tgt = core.request({ kind: 'autoDopplerTarget', target });
-        assert.equal(tgt?.kind, 'autoDopplerTarget');
-        assert.equal(tgt.result.ok, true);
-        if (!tgt.result.ok) continue;
+      const useScout = caseId !== 'inferior-rwma';
+      let localScout: ReturnType<typeof coreAtView> | null = null;
+      const aimed = (() => {
+        try {
+          const scout = useScout ? scout2d(caseId, 'a4c') : (localScout = coreAtView(caseId, 'a4c'));
+          if (!useScout) for (let i = 0; i < 18; i++) scout.core.step(0.05, false);
+          return targets.map(([target, specId]) => {
+            const tgt = scout.core.request({ kind: 'autoDopplerTarget', target });
+            assert.equal(tgt?.kind, 'autoDopplerTarget');
+            assert.equal(tgt.result.ok, true);
+            return { target, specId, tgt };
+          });
+        } finally {
+          localScout?.core.dispose();
+        }
+      })();
 
-        const tdiInp: SimInput = {
-          ...inp,
-          modality: 'tdi',
-          cursorThetaRad: tgt.result.thetaRad,
-          gateDepthCm: tgt.result.rCm,
-          spectral: spectralDefaultsFor('tdi'),
-        };
-        core.setInput(tdiInp);
-        let out = core.step(0.05);
-        for (let i = 0; i < 46; i++) out = core.step(0.05);
-        core.setInput({ ...tdiInp, frozen: true });
-        out = core.step(0.05);
-        assert.ok(out);
+      for (const { target, specId, tgt } of aimed) {
+        if (tgt?.kind !== 'autoDopplerTarget' || !tgt.result.ok) continue;
+        const { core, inp, truth } = coreAtView(caseId, 'a4c');
+        try {
+          const tdiInp: SimInput = {
+            ...inp,
+            modality: 'tdi',
+            cursorThetaRad: tgt.result.thetaRad,
+            gateDepthCm: tgt.result.rCm,
+            spectral: spectralDefaultsFor('tdi'),
+          };
+          core.setInput(tdiInp);
+          for (let i = 0; i < 23; i++) core.step(0.10, false, { render2d: false });
+          let out = core.step(0.05, true);
+          core.setInput({ ...tdiInp, frozen: true });
+          out = core.step(0.05);
+          assert.ok(out);
 
-        const res = core.request({ kind: 'autoMeasureStrip', target: 'tdi-e-prime' });
-        assert.equal(res?.kind, 'autoMeasureStrip');
-        assert.equal(
-          res.result.ok,
-          true,
-          `${caseId} ${target} autoMeasureStrip should succeed: ${res.result.ok ? '' : res.result.message}`,
-        );
-        if (!res.result.ok || res.result.target !== 'tdi-e-prime') continue;
+          const res = core.request({ kind: 'autoMeasureStrip', target: 'tdi-e-prime' });
+          assert.equal(res?.kind, 'autoMeasureStrip');
+          assert.equal(
+            res.result.ok,
+            true,
+            `${caseId} ${target} autoMeasureStrip should succeed: ${res.result.ok ? '' : res.result.message}`,
+          );
+          if (!res.result.ok || res.result.target !== 'tdi-e-prime') continue;
 
-        const measuredCmps = Math.abs(res.result.ePrime.velocityMps) * 100;
-        const truthCmps =
-          target === 'tdi-septal' ? truth.mitral.ePrimeSeptalCmps : truth.mitral.ePrimeLateralCmps;
-        const relErr = measuredCmps / truthCmps - 1;
-        errors.push(relErr);
-        // −2.7 to +2.9 % on these seven; a +10 % bias of the low e′ fails
-        assert.ok(
-          Math.abs(relErr) < 0.08,
-          `${caseId} ${target} measured ${measuredCmps.toFixed(2)} cm/s vs truth ${truthCmps.toFixed(2)} cm/s`,
-        );
+          const measuredCmps = Math.abs(res.result.ePrime.velocityMps) * 100;
+          const truthCmps =
+            target === 'tdi-septal' ? truth.mitral.ePrimeSeptalCmps : truth.mitral.ePrimeLateralCmps;
+          const relErr = measuredCmps / truthCmps - 1;
+          errors.push(relErr);
+          // −2.7 to +2.9 % on these seven; a +10 % bias of the low e′ fails
+          assert.ok(
+            Math.abs(relErr) < 0.08,
+            `${caseId} ${target} measured ${measuredCmps.toFixed(2)} cm/s vs truth ${truthCmps.toFixed(2)} cm/s`,
+          );
 
-        // the θ badge and the e′ grade read the same angle: the wall's motion after mitral opening
-        assert.ok(out.gate?.phaseAngleDeg?.diastole != null, `${caseId} ${target}: no diastolic wall angle`);
-        assert.equal(out.gate.flowAngleDeg, out.gate.phaseAngleDeg.diastole);
-        const tq = evaluateTechnique(specById(specId), {
-          modality: 'tdi',
-          viewId: out.view?.bestViewId ?? 'a4c',
-          viewScore: out.view?.score ?? 90,
-          phase: out.phase,
-          phaseMarks: out.acquisition?.phaseMarks ?? null,
-          gate: out.gate,
-          userAssisted: true,
-        });
-        assert.equal(
-          tq.findings.some((f) => f.level === 'invalid'),
-          false,
-          `${caseId} ${specId} invalid findings: ${tq.findings.map((f) => f.message).join('; ')}`,
-        );
-      } finally {
-        core.dispose();
+          // the θ badge and the e′ grade read the same angle: the wall's motion after mitral opening
+          assert.ok(out.gate?.phaseAngleDeg?.diastole != null, `${caseId} ${target}: no diastolic wall angle`);
+          assert.equal(out.gate.flowAngleDeg, out.gate.phaseAngleDeg.diastole);
+          const tq = evaluateTechnique(specById(specId), {
+            modality: 'tdi',
+            viewId: out.view?.bestViewId ?? 'a4c',
+            viewScore: out.view?.score ?? 90,
+            phase: out.phase,
+            phaseMarks: out.acquisition?.phaseMarks ?? null,
+            gate: out.gate,
+            userAssisted: true,
+          });
+          assert.equal(
+            tq.findings.some((f) => f.level === 'invalid'),
+            false,
+            `${caseId} ${specId} invalid findings: ${tq.findings.map((f) => f.message).join('; ')}`,
+          );
+        } finally {
+          core.dispose();
+        }
       }
     }
     // nor biased across them: on the rim the median read +8 %, on the band −0.5 %
@@ -373,7 +440,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     for (const id of ['hocm-sam', 'aortic-stenosis-severe', 'mvp-primary-mr']) {
       const { core, inp } = coreAtView(id, 'a5c');
       try {
-        core.step(0.05);
+        core.step(0.05, false);
         const plan = core.request({ kind: 'lvotSurvey', view: 'a5c' });
         assert.ok(plan?.kind === 'lvotSurvey');
         const isDynamic = id === 'hocm-sam';
@@ -397,7 +464,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
               sweepSpeedMmPerS: 25,
             },
           });
-          for (let i = 0; i < 48; i++) core.step(0.05, false);
+          for (let i = 0; i < 24; i++) core.step(0.10, false, { render2d: false });
           const raw = core.request({ kind: 'autoTraceBeat' });
           const response = core.request({
             kind: 'autoMeasureStrip',
@@ -423,7 +490,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
             ...base,
             spectral: { ...spectralDefaultsFor('cw'), scaleMps: 1.2, baselineShiftMps: 0 },
           });
-          for (let i = 0; i < 48; i++) core.step(0.05, false);
+          for (let i = 0; i < 24; i++) core.step(0.10, false, { render2d: false });
           const clipped = core.request({
             kind: 'autoMeasureStrip',
             target: 'lvot-peak-velocity',
@@ -442,7 +509,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     const noTr = { ...c, hemodynamics: { ...c.hemodynamics, trPresent: false } };
     const { core, inp } = coreAtView(noTr, 'a5c');
     try {
-      for (let i = 0; i < 24; i++) core.step(0.05);
+      for (let i = 0; i < 24; i++) core.step(0.05, false);
       const target = core.request({ kind: 'autoDopplerTarget', target: 'av-cw' });
       assert.ok(target?.kind === 'autoDopplerTarget' && target.result.ok);
       core.setInput({
@@ -452,7 +519,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
         gateDepthCm: target.result.rCm,
         spectral: { ...spectralDefaultsFor('cw'), scaleMps: 4, baselineShiftMps: -1 },
       });
-      for (let i = 0; i < 48; i++) core.step(0.05, false);
+      for (let i = 0; i < 24; i++) core.step(0.10, false, { render2d: false });
       const ao = core.request({ kind: 'autoTraceBeat', outflow: 'aortic' });
       assert.ok(ao?.kind === 'autoTraceBeat' && ao.result.ok && ao.result.vmaxMps > 4);
       const tr = core.request({ kind: 'autoMeasureStrip', target: 'tr-vmax' });
@@ -465,27 +532,32 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
   it('measures TR Vmax in pulmonary hypertension CW and TAPSE excursion in M-mode', () => {
     // 1. TR Vmax in PH (truth ≈ 3.77 m/s)
     {
-      const { core, inp, truth } = coreAtView('pulmonary-hypertension-rv', 'a4c');
-      try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
-        for (const window of ['apical', 'parasternal'] as const) {
-          const aim = core.request({ kind: 'trWindow', window });
-          assert.ok(aim?.kind === 'trWindow');
-          const aligned = { ...inp, probe: aim.aim.control };
-          core.setInput(aligned);
-          for (let i = 0; i < 20; i++) core.step(0.05, false);
-          core.step(0.1);
-          const gate = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
-          assert.ok(
-            gate?.kind === 'autoDopplerTarget' && gate.result.ok,
-            window + ' ' + JSON.stringify(gate),
-          );
+      const { aligned: apicalAligned, truth, gate: apicalGate } = getPhApicalTr();
+      for (const window of ['apical', 'parasternal'] as const) {
+        const { core, inp } = coreAtView('pulmonary-hypertension-rv', 'a4c');
+        try {
+          let aligned = apicalAligned;
+          let gate = apicalGate;
+          if (window === 'parasternal') {
+            const aim = scout2d('pulmonary-hypertension-rv', 'a4c').core.request({ kind: 'trWindow', window });
+            assert.ok(aim?.kind === 'trWindow');
+            aligned = { ...inp, probe: aim.aim.control };
+            core.setInput(aligned);
+            for (let i = 0; i < 20; i++) core.step(0.05, false);
+            core.step(0.1, false);
+            const found = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
+            assert.ok(
+              found?.kind === 'autoDopplerTarget' && found.result.ok,
+              window + ' ' + JSON.stringify(found),
+            );
+            gate = { thetaRad: found.result.thetaRad, rCm: found.result.rCm };
+          }
           for (const deviation of [0, 14]) {
             core.setInput({
               ...aligned,
               modality: 'cw',
-              cursorThetaRad: gate.result.thetaRad + (deviation * Math.PI) / 180,
-              gateDepthCm: gate.result.rCm,
+              cursorThetaRad: gate.thetaRad + (deviation * Math.PI) / 180,
+              gateDepthCm: gate.rCm,
               spectral: {
                 ...spectralDefaultsFor('cw'),
                 scaleMps: 3,
@@ -494,7 +566,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
                 ...(window === 'parasternal' ? { baselineShiftMps: 1.5 } : {}),
               },
             });
-            for (let i = 0; i < 40; i++) core.step(0.05, false);
+            for (let i = 0; i < 20; i++) core.step(0.10, false, { render2d: false });
             const res = core.request({ kind: 'autoMeasureStrip', target: 'tr-vmax' });
             assert.ok(res?.kind === 'autoMeasureStrip');
             assert.equal(
@@ -507,33 +579,46 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
               assert.ok(Math.abs(Math.abs(res.result.vmax.velocityMps) / truthTr - 1) < 0.1);
             }
           }
-          core.setInput(inp);
-          core.step(0.05);
+        } finally {
+          core.dispose();
         }
-      } finally {
-        core.dispose();
       }
     }
 
-    // 2. TAPSE in normal A4C (truth ≈ 2.2 cm)
+    // 2. Honest rejection when called on wrong modality (2D) + TAPSE in normal A4C (truth ≈ 2.2 cm)
     {
+      const scout = scout2d('normal-excellent-window', 'a4c');
+      for (const target of [
+        'mitral-inflow',
+        'tdi-e-prime',
+        'tr-vmax',
+        'ar-pht',
+        'mitral-pht',
+        'tapse',
+      ] as const) {
+        const r = scout.core.request({ kind: 'autoMeasureStrip', target });
+        assert.equal(r?.kind, 'autoMeasureStrip');
+        assert.equal(r.result.ok, false);
+        if (!r.result.ok) assert.equal(r.result.reason, 'wrong-modality');
+      }
+
+      const tgt = scout.core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
+      assert.equal(tgt?.kind, 'autoDopplerTarget');
+      assert.equal(tgt.result.ok, true);
+      if (!tgt.result.ok) return;
+
       const { core, inp, truth } = coreAtView('normal-excellent-window', 'a4c');
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
-        const tgt = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
-        assert.equal(tgt?.kind, 'autoDopplerTarget');
-        assert.equal(tgt.result.ok, true);
-        if (!tgt.result.ok) return;
-
         const mmInp: SimInput = {
           ...inp,
+          rendererBackend: 'atlas',
           modality: 'm-mode',
           cursorThetaRad: tgt.result.thetaRad,
           gateDepthCm: tgt.result.rCm,
         };
         core.setInput(mmInp);
-        let out = core.step(0.05);
-        for (let i = 0; i < 48; i++) out = core.step(0.05);
+        for (let i = 0; i < 48; i++) core.step(0.05, false);
+        let out = core.step(0.05, true);
         core.setInput({ ...mmInp, frozen: true });
         out = core.step(0.05);
         assert.ok(out);
@@ -556,36 +641,13 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
         core.dispose();
       }
     }
-
-    // 3. Honest rejection when called on wrong modality (2D)
-    {
-      const { core } = coreAtView('normal-excellent-window', 'a4c');
-      try {
-        core.step(0.05);
-        for (const target of [
-          'mitral-inflow',
-          'tdi-e-prime',
-          'tr-vmax',
-          'ar-pht',
-          'mitral-pht',
-          'tapse',
-        ] as const) {
-          const r = core.request({ kind: 'autoMeasureStrip', target });
-          assert.equal(r?.kind, 'autoMeasureStrip');
-          assert.equal(r.result.ok, false);
-          if (!r.result.ok) assert.equal(r.result.reason, 'wrong-modality');
-        }
-      } finally {
-        core.dispose();
-      }
-    }
   });
 
   it('grades a CW diastolic measurement on the inflow, not on the faster systolic jet the line also crosses', () => {
     // MVP A4C mitral line: the MR jet runs ~38° off the beam in systole, the inflow ~4° in diastole
     const { core, inp } = coreAtView('mvp-primary-mr', 'a4c');
     try {
-      for (let i = 0; i < 18; i++) core.step(0.05);
+      for (let i = 0; i < 18; i++) core.step(0.05, false);
       const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-cw' });
       assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
       core.setInput({
@@ -595,8 +657,8 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
         gateDepthCm: tgt.result.rCm,
         spectral: spectralDefaultsFor('cw'),
       });
-      let out = core.step(0.05);
-      for (let i = 0; i < 5; i++) out = core.step(0.05) ?? out;
+      for (let i = 0; i < 5; i++) core.step(0.05, false, { render2d: false });
+      const out = core.step(0.05, true);
       assert.ok(out);
       const halves = out.gate?.phaseAngleDeg;
       assert.ok(
@@ -620,15 +682,15 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
       delete probe.grip;
       const aim = (target: 'tdi-lateral' | 'mitral-cw') => {
         core.setInput({ ...inp, probe });
-        for (let i = 0; i < 18; i++) core.step(0.05);
+        for (let i = 0; i < 18; i++) core.step(0.05, false);
         const tgt = core.request({ kind: 'autoDopplerTarget', target });
         assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok, `${target}: ${JSON.stringify(tgt)}`);
         return tgt.result;
       };
       const run = (modality: 'tdi' | 'cw', thetaRad: number, rCm: number) => {
         core.setInput({ ...inp, probe, modality, cursorThetaRad: thetaRad, gateDepthCm: rCm, spectral: spectralDefaultsFor(modality) });
-        let out = core.step(0.05);
-        for (let i = 0; i < 5; i++) out = core.step(0.05) ?? out;
+        for (let i = 0; i < 5; i++) core.step(0.05, false, { render2d: false });
+        const out = core.step(0.05, true);
         assert.ok(out?.gate?.phaseAngleDeg);
         return out;
       };
@@ -657,18 +719,10 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
   it('keeps the CW jet when the display depth is cut above it: CW has no range gate', () => {
     // PH TR through the apical window: the aimed jet lies at ~11 cm, below a 10 cm image.
     {
-      const { core, inp } = coreAtView('pulmonary-hypertension-rv', 'a4c');
+      const { aligned, gate } = getPhApicalTr();
+      const { thetaRad, rCm } = gate;
+      const { core } = coreAtView('pulmonary-hypertension-rv', 'a4c');
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
-        const aim = core.request({ kind: 'trWindow', window: 'apical' });
-        assert.ok(aim?.kind === 'trWindow');
-        const aligned = { ...inp, probe: aim.aim.control };
-        core.setInput(aligned);
-        for (let i = 0; i < 20; i++) core.step(0.05, false);
-        core.step(0.1);
-        const gate = core.request({ kind: 'autoDopplerTarget', target: 'tr-cw' });
-        assert.ok(gate?.kind === 'autoDopplerTarget' && gate.result.ok);
-        const { thetaRad, rCm } = gate.result;
         const trAt = (depthCm: number) => {
           core.setInput({
             ...aligned,
@@ -678,7 +732,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
             settings: { ...aligned.settings, depthCm },
             spectral: { ...spectralDefaultsFor('cw'), scaleMps: 3, baselineShiftMps: -1.5 },
           });
-          for (let i = 0; i < 40; i++) core.step(0.05, false);
+          for (let i = 0; i < 20; i++) core.step(0.10, false, { render2d: false });
           const res = core.request({ kind: 'autoMeasureStrip', target: 'tr-vmax' });
           assert.ok(res?.kind === 'autoMeasureStrip');
           assert.ok(
@@ -703,7 +757,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     {
       const { core, inp } = coreAtView('aortic-stenosis-severe', 'a5c');
       try {
-        for (let i = 0; i < 24; i++) core.step(0.05);
+        for (let i = 0; i < 24; i++) core.step(0.05, false);
         const target = core.request({ kind: 'autoDopplerTarget', target: 'av-cw' });
         assert.ok(target?.kind === 'autoDopplerTarget' && target.result.ok);
         const { thetaRad, rCm } = target.result;
@@ -716,8 +770,8 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
             settings: { ...inp.settings, depthCm },
             spectral: { ...spectralDefaultsFor('cw'), scaleMps: 6 },
           });
-          for (let i = 0; i < 48; i++) core.step(0.05, false);
-          const angleDeg = core.step(0.05)?.gate?.flowAngleDeg;
+          for (let i = 0; i < 24; i++) core.step(0.10, false, { render2d: false });
+          const angleDeg = core.step(0.05, true)?.gate?.flowAngleDeg;
           assert.ok(typeof angleDeg === 'number', `depth ${depthCm}: no CW angle badge`);
           const ao = core.request({ kind: 'autoTraceBeat', outflow: 'aortic' });
           assert.ok(ao?.kind === 'autoTraceBeat');
@@ -743,13 +797,15 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
   it('preserves Grade I E < A separation, flags PW aliasing honestly, and measures MS PHT, AR PHT, and holosystolic MR', () => {
     // 1. Grade I impaired relaxation (pulmonary-hypertension-rv: E = 0.60, A = 0.70, DT = 220 ms)
     {
+      const tgt = scout2d('pulmonary-hypertension-rv', 'a4c').core.request({
+        kind: 'autoDopplerTarget',
+        target: 'mitral-inflow',
+      });
+      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+      if (!tgt || tgt.kind !== 'autoDopplerTarget' || !tgt.result.ok) return;
+
       const { core, inp, truth } = coreAtView('pulmonary-hypertension-rv', 'a4c');
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
-        const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
-        assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
-        if (!tgt || tgt.kind !== 'autoDopplerTarget' || !tgt.result.ok) return;
-
         core.setInput({
           ...inp,
           modality: 'pw',
@@ -757,7 +813,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           gateDepthCm: tgt.result.rCm,
           spectral: { ...spectralDefaultsFor('pw'), scaleMps: 1.5, baselineShiftMps: 0.35 },
         });
-        for (let i = 0; i < 50; i++) core.step(0.05);
+        for (let i = 0; i < 25; i++) core.step(0.10, false, { render2d: false });
         const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
         assert.ok(
           res?.kind === 'autoMeasureStrip' &&
@@ -781,13 +837,15 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
 
     // 2. Severe mitral stenosis: PW aliases honestly, while CW mitral-pht yields accurate E, PHT, and MVA
     {
+      const tgt = scout2d('mitral-stenosis-severe', 'a4c', 20).core.request({
+        kind: 'autoDopplerTarget',
+        target: 'mitral-inflow',
+      });
+      assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
+      if (!tgt || tgt.kind !== 'autoDopplerTarget' || !tgt.result.ok) return;
+
       const { core, inp, truth } = coreAtView('mitral-stenosis-severe', 'a4c');
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
-        const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
-        assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok);
-        if (!tgt || tgt.kind !== 'autoDopplerTarget' || !tgt.result.ok) return;
-
         // PW at depth-limited Nyquist aliases a 2.05 m/s rheumatic jet
         core.setInput({
           ...inp,
@@ -796,7 +854,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           gateDepthCm: tgt.result.rCm,
           spectral: { ...spectralDefaultsFor('pw'), scaleMps: 1.6, baselineShiftMps: 0.35 },
         });
-        for (let i = 0; i < 50; i++) core.step(0.05);
+        for (let i = 0; i < 25; i++) core.step(0.10, false, { render2d: false });
         const pwRes = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
         assert.ok(
           pwRes?.kind === 'autoMeasureStrip' && !pwRes.result.ok && pwRes.result.reason === 'aliased',
@@ -811,7 +869,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           gateDepthCm: tgt.result.rCm,
           spectral: { ...spectralDefaultsFor('cw'), scaleMps: 3.5, baselineShiftMps: 0.8 },
         });
-        for (let i = 0; i < 50; i++) core.step(0.05);
+        for (let i = 0; i < 25; i++) core.step(0.10, false, { render2d: false });
         const cwRes = core.request({ kind: 'autoMeasureStrip', target: 'mitral-pht' });
         assert.ok(
           cwRes?.kind === 'autoMeasureStrip' && cwRes.result.ok && cwRes.result.target === 'mitral-pht',
@@ -842,7 +900,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     {
       const { core, inp, truth } = coreAtView('aortic-regurgitation-severe', 'a5c');
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
+        for (let i = 0; i < 18; i++) core.step(0.05, false);
         const lvotTgt = core.request({ kind: 'autoDopplerTarget', target: 'lvot' });
         assert.ok(lvotTgt?.kind === 'autoDopplerTarget' && lvotTgt.result.ok);
         if (lvotTgt && lvotTgt.kind === 'autoDopplerTarget' && lvotTgt.result.ok) {
@@ -853,7 +911,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
             gateDepthCm: lvotTgt.result.rCm,
             spectral: spectralDefaultsFor('pw'),
           });
-          for (let i = 0; i < 46; i++) core.step(0.05);
+          for (let i = 0; i < 23; i++) core.step(0.10, false, { render2d: false });
           const aliasRes = core.request({ kind: 'autoTraceBeat' });
           assert.ok(
             aliasRes?.kind === 'autoTraceBeat' && !aliasRes.result.ok && aliasRes.result.reason === 'aliased',
@@ -871,7 +929,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           gateDepthCm: avTgt.result.rCm,
           spectral: { ...spectralDefaultsFor('cw'), scaleMps: 5.5, baselineShiftMps: 1.0 },
         });
-        for (let i = 0; i < 50; i++) core.step(0.05);
+        for (let i = 0; i < 25; i++) core.step(0.10, false, { render2d: false });
         const arRes = core.request({ kind: 'autoMeasureStrip', target: 'ar-pht' });
         assert.ok(
           arRes?.kind === 'autoMeasureStrip' && arRes.result.ok && arRes.result.target === 'ar-pht',
@@ -910,7 +968,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           gateDepthCm: 9.5,
           spectral: { ...spectralDefaultsFor('cw'), scaleMps: 6.5, baselineShiftMps: 0 },
         });
-        for (let i = 0; i < 50; i++) core.step(0.05);
+        for (let i = 0; i < 25; i++) core.step(0.10, false, { render2d: false });
         const mrRes = core.request({ kind: 'autoTraceBeat', window: 'holosystolic' });
         assert.ok(
           mrRes?.kind === 'autoTraceBeat' && mrRes.result.ok,
@@ -1103,9 +1161,11 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           let peakBand = 0;
           const span = 4.0;
           for (let i = 0; i < 20; i++) {
-            const out = core.step(0.05);
-            const col = out?.spectrumColumn;
-            if (!col || col.length === 0) continue;
+            core.step(0.05, false, { render2d: false });
+            const st = core.spectralStrip;
+            if (!st.data || st.head === 0) continue;
+            const cIdx = (st.head - 1) % st.cols;
+            const col = st.data.subarray(cIdx * SPECTRAL_BINS, (cIdx + 1) * SPECTRAL_BINS);
             let sum = 0;
             let n = 0;
             for (let b = 0; b < col.length; b++) {
@@ -1132,12 +1192,14 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
 
     // 3. HPRF PW on mitral-stenosis-severe raises deep Nyquist and measures ~2.0 m/s inflow without aliasing
     {
+      const mvTgt = scout2d('mitral-stenosis-severe', 'a4c', 20).core.request({
+        kind: 'autoDopplerTarget',
+        target: 'mitral-inflow',
+      });
+      assert.ok(mvTgt?.kind === 'autoDopplerTarget' && mvTgt.result.ok);
+      if (!mvTgt || mvTgt.kind !== 'autoDopplerTarget' || !mvTgt.result.ok) return;
       const { core, inp } = coreAtView('mitral-stenosis-severe', 'a4c');
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
-        const mvTgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
-        assert.ok(mvTgt?.kind === 'autoDopplerTarget' && mvTgt.result.ok);
-        if (!mvTgt || mvTgt.kind !== 'autoDopplerTarget' || !mvTgt.result.ok) return;
         core.setInput({
           ...inp,
           modality: 'pw',
@@ -1145,8 +1207,8 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           gateDepthCm: mvTgt.result.rCm,
           spectral: { ...spectralDefaultsFor('pw'), scaleMps: 2.4, baselineShiftMps: 0.6, hprf: true },
         });
-        let out = core.step(0.05);
-        for (let i = 0; i < 45; i++) out = core.step(0.05) ?? out;
+        for (let i = 0; i < 22; i++) core.step(0.10, false, { render2d: false });
+        const out = core.step(0.10, true);
         assert.ok(
           out?.spectralRange && out.spectralRange.vMax >= 2.4,
           `HPRF PW should expand displayed Nyquist above 2.4 m/s, got ${JSON.stringify(out?.spectralRange)}`,
@@ -1351,9 +1413,9 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
       const { core, inp, truth } = coreAtView(caseId, 'a4c');
       try {
         const pm = core.phaseMarks();
-        let out = core.step(0.03);
-        while (out && out.phase < pm.mitralOpen - 0.04) out = core.step(0.03);
-        assert.ok(out && out.phase < pm.mitralOpen, `${caseId}: expected IVRT phase before mitralOpen`);
+        core.step(0.03, false);
+        while (core.currentPhase < pm.mitralOpen - 0.04) core.step(0.03, false);
+        assert.ok(core.currentPhase < pm.mitralOpen, `${caseId}: expected IVRT phase before mitralOpen`);
         const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
         assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok, `${caseId} IVRT mitral-inflow target failed`);
         core.setInput({
@@ -1363,7 +1425,7 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
           gateDepthCm: tgt.result.rCm,
           spectral: { ...spectralDefaultsFor('pw'), baselineShiftMps: tgt.result.recommendedBaselineShiftMps ?? 0.25 },
         });
-        for (let i = 0; i < 48; i++) core.step(0.05, false);
+        for (let i = 0; i < 24; i++) core.step(0.10, false, { render2d: false });
         const res = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
         assert.ok(
           res?.kind === 'autoMeasureStrip' && res.result.ok && res.result.target === 'mitral-inflow',
@@ -1445,54 +1507,60 @@ describe('Pure strip-signal auto-measurements (Mitral E/A/TD, TDI e′, TR Vmax,
     }
 
     // 3. TDI (septal, lateral, RV S') requested after a single 2D frame (no full-beat cine)
-    for (const [caseId, viewId, target, measureTarget] of [
-      ['pericardial-effusion-tamponade', 'a4c', 'tdi-septal', 'tdi-e-prime'],
-      ['pericardial-effusion-tamponade', 'a4c', 'tdi-lateral', 'tdi-e-prime'],
-      ['hocm-sam', 'a4c', 'tdi-lateral', 'tdi-e-prime'],
-      ['hocm-sam', 'rv-focused', 'rv-s-prime', 'rv-s-prime'],
-      ['aortic-regurgitation-severe', 'a4c', 'tdi-lateral', 'tdi-e-prime'],
-      ['mitral-stenosis-severe', 'rv-focused', 'rv-s-prime', 'rv-s-prime'],
-      ['aortic-stenosis-severe', 'rv-focused', 'rv-s-prime', 'rv-s-prime'],
+    for (const [caseId, viewId, entries] of [
+      ['pericardial-effusion-tamponade', 'a4c', [['tdi-septal', 'tdi-e-prime'], ['tdi-lateral', 'tdi-e-prime']]],
+      ['hocm-sam', 'a4c', [['tdi-lateral', 'tdi-e-prime']]],
+      ['hocm-sam', 'rv-focused', [['rv-s-prime', 'rv-s-prime']]],
+      ['aortic-regurgitation-severe', 'a4c', [['tdi-lateral', 'tdi-e-prime']]],
+      ['mitral-stenosis-severe', 'rv-focused', [['rv-s-prime', 'rv-s-prime']]],
+      ['aortic-stenosis-severe', 'rv-focused', [['rv-s-prime', 'rv-s-prime']]],
     ] as const) {
       const { core, inp, truth } = coreAtView(caseId, viewId);
       try {
-        core.step(0.05);
-        const tgt = core.request({ kind: 'autoDopplerTarget', target });
-        assert.ok(
-          tgt?.kind === 'autoDopplerTarget' && tgt.result.ok,
-          `${caseId} ${target} single-frame target failed`,
-        );
-        core.setInput({
-          ...inp,
-          modality: 'tdi',
-          cursorThetaRad: tgt.result.thetaRad,
-          gateDepthCm: tgt.result.rCm,
-          spectral: spectralDefaultsFor('tdi'),
+        core.step(0.05, false);
+        const aimed = entries.map(([target, measureTarget]) => {
+          const tgt = core.request({ kind: 'autoDopplerTarget', target });
+          assert.ok(
+            tgt?.kind === 'autoDopplerTarget' && tgt.result.ok,
+            `${caseId} ${target} single-frame target failed`,
+          );
+          return { target, measureTarget, thetaRad: tgt.result.thetaRad, rCm: tgt.result.rCm };
         });
-        for (let i = 0; i < 46; i++) core.step(0.05, false);
-        const res = core.request({ kind: 'autoMeasureStrip', target: measureTarget });
-        assert.ok(
-          res?.kind === 'autoMeasureStrip' && res.result.ok,
-          `${caseId} ${target} single-frame TDI measure failed: ${JSON.stringify(res)}`,
-        );
-        const vMps =
-          res.result.target === 'tdi-e-prime'
-            ? res.result.ePrime.velocityMps
-            : res.result.target === 'rv-s-prime'
-              ? res.result.sPrime.velocityMps
-              : 0;
-        const measuredCmps = Math.abs(vMps) * 100;
-        const truthCmps =
-          target === 'tdi-septal'
-            ? truth.mitral.ePrimeSeptalCmps
-            : target === 'tdi-lateral'
-              ? truth.mitral.ePrimeLateralCmps
-              : truth.rightHeart.sPrimeCmps;
-        const relErr = Math.abs(measuredCmps / truthCmps - 1);
-        assert.ok(
-          relErr < 0.15,
-          `${caseId} ${target} single-frame TDI ${measuredCmps.toFixed(2)} vs truth ${truthCmps.toFixed(2)} cm/s (${(relErr * 100).toFixed(1)}%)`,
-        );
+        for (let idx = 0; idx < aimed.length; idx++) {
+          const { target, measureTarget, thetaRad, rCm } = aimed[idx]!;
+          if (idx > 0) core.setInput(inp);
+          core.setInput({
+            ...inp,
+            modality: 'tdi',
+            cursorThetaRad: thetaRad,
+            gateDepthCm: rCm,
+            spectral: spectralDefaultsFor('tdi'),
+          });
+          for (let i = 0; i < 23; i++) core.step(0.10, false, { render2d: false });
+          const res = core.request({ kind: 'autoMeasureStrip', target: measureTarget });
+          assert.ok(
+            res?.kind === 'autoMeasureStrip' && res.result.ok,
+            `${caseId} ${target} single-frame TDI measure failed: ${JSON.stringify(res)}`,
+          );
+          const vMps =
+            res.result.target === 'tdi-e-prime'
+              ? res.result.ePrime.velocityMps
+              : res.result.target === 'rv-s-prime'
+                ? res.result.sPrime.velocityMps
+                : 0;
+          const measuredCmps = Math.abs(vMps) * 100;
+          const truthCmps =
+            target === 'tdi-septal'
+              ? truth.mitral.ePrimeSeptalCmps
+              : target === 'tdi-lateral'
+                ? truth.mitral.ePrimeLateralCmps
+                : truth.rightHeart.sPrimeCmps;
+          const relErr = Math.abs(measuredCmps / truthCmps - 1);
+          assert.ok(
+            relErr < 0.15,
+            `${caseId} ${target} single-frame TDI ${measuredCmps.toFixed(2)} vs truth ${truthCmps.toFixed(2)} cm/s (${(relErr * 100).toFixed(1)}%)`,
+          );
+        }
       } finally {
         core.dispose();
       }

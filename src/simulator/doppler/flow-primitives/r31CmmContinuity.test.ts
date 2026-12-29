@@ -25,6 +25,17 @@ import {
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 
 describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
+  const modelCache = new Map<string, ReturnType<typeof buildCaseModels>>();
+  function cachedCaseModels(c: ReturnType<typeof loadCaseById>) {
+    const key = `${c.id}|${c.rhythm.type}|${c.rhythm.heartRateBpm}|${c.seed}`;
+    let m = modelCache.get(key);
+    if (!m) {
+      m = buildCaseModels(c, REST_PATIENT);
+      modelCache.set(key, m);
+    }
+    return m;
+  }
+
   it('dissipates distal mitral & tricuspid inflow smoothly below 1 cm/s across phase 0.999 -> 0.000 in all cases and stress beats', () => {
     const hfref = loadCaseById('hfref-severe-mr');
     const af = makeAfTestCase();
@@ -41,7 +52,7 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
     ];
 
     for (const { label, c, rrS } of scenarios) {
-      const { heart, tables: baseTables, thorax } = buildCaseModels(c, REST_PATIENT);
+      const { heart, tables: baseTables, thorax } = cachedCaseModels(c);
       const tables =
         rrS !== undefined
           ? buildBeatTables(rrS, c.physiology, c.rhythm, c.hemodynamics)
@@ -165,7 +176,7 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
     ];
 
     for (const { label, c, rrS } of cases) {
-      const { heart, tables: baseTables, thorax } = buildCaseModels(c, REST_PATIENT);
+      const { heart, tables: baseTables, thorax } = cachedCaseModels(c);
       const tables =
         rrS !== undefined
           ? buildBeatTables(rrS, c.physiology, c.rhythm, c.hemodynamics)
@@ -253,7 +264,7 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
     ];
 
     for (const { label, c } of cases) {
-      const { heart, tables, thorax } = buildCaseModels(c, REST_PATIENT);
+      const { heart, tables, thorax } = cachedCaseModels(c);
       const flow = buildFlowParams(c, heart, tables, thorax);
       const vpTruth = flowPropagationCmps(c);
       const vpUnfaded = conventionalPropagation(
@@ -322,17 +333,18 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
     ] as const;
 
     for (const { label, c, checkVp } of stripCases) {
-      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-      const probe = canonicalControl(getViewTarget('a4c')!, heart, thorax);
-      const inp = baseInput({
-        probe,
+      const init = baseInput({
         modality: '2d',
         quality: 'low',
         rendererBackend: 'procedural',
         display: { width: 480, height: 360 },
       });
-      const core = new SimulatorCore(c, inp);
+      const core = new SimulatorCore(c, init);
       try {
+        const { heart, thorax } = core.models;
+        const probe = canonicalControl(getViewTarget('a4c')!, heart, thorax);
+        const inp = { ...init, probe };
+        core.setInput(inp);
         for (let i = 0; i < 16; i++) core.step(0.05, false);
         const tgt = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
         assert.ok(tgt?.kind === 'autoDopplerTarget' && tgt.result.ok, `${label}: target failed`);
@@ -358,9 +370,9 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
         };
         let warmed = false;
         let postWarmSteps = 0;
-        const beatSteps = Math.ceil((60 / c.rhythm.heartRateBpm) / 0.032) + 8;
-        for (let i = 0; i < 600; i++) {
-          core.step(0.032, false);
+        const beatSteps = Math.ceil((60 / c.rhythm.heartRateBpm) / 0.10) + 3;
+        for (let i = 0; i < 200; i++) {
+          core.step(0.10, false, { render2d: false });
           const st = core.mmodeStrip;
           if (!st) continue;
           if (!warmed && st.traced >= st.bins) warmed = true;
@@ -473,7 +485,7 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
   it('prevents fade-cap collapse across 40 chained AFib beats and intermediate tachycardic HFrEF/AS beats', () => {
     // 1. 40 real chained AFib beats (CardiacClock + buildChainedBeatTables), including ultra-short beats (~391 ms)
     const af = makeAfTestCase();
-    const { heart: afHeart, tables: nomAf, thorax: afThorax } = buildCaseModels(af, REST_PATIENT);
+    const { heart: afHeart, tables: nomAf, thorax: afThorax } = cachedCaseModels(af);
     const clock = new CardiacClock(af.rhythm, af.seed);
     let prev = nomAf;
     let timeS = 0;
@@ -576,7 +588,7 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
       })),
     ];
     for (const { label, c } of tachyCases) {
-      const { heart, tables, thorax } = buildCaseModels(c, REST_PATIENT);
+      const { heart, tables, thorax } = cachedCaseModels(c);
       const flow = buildFlowParams(c, heart, tables, thorax);
       const capMs = (flow.inflowTailFadeCapPhase ?? 0) * tables.rrS * 1000;
       assert.ok(capMs >= 7.9, `${label}: fade cap collapsed to ${capMs.toFixed(2)} ms`);
@@ -616,7 +628,7 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
 
   it('guards defensively against non-positive or non-finite waveCmps, rrS, phase, zr, and maxFadePhase', () => {
     const c = loadCaseById('hfref-severe-mr');
-    const { heart, tables, thorax } = buildCaseModels(c, REST_PATIENT);
+    const { heart, tables, thorax } = cachedCaseModels(c);
     const flow = buildFlowParams(c, heart, tables, thorax);
     const badRrTables = { ...tables, rrS: 0 };
     const negRrTables = { ...tables, rrS: -0.5 };
