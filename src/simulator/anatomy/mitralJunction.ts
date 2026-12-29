@@ -14,12 +14,90 @@ const FULL_TURN = 2 * Math.PI;
 export const CURTAIN_HALF_BINS = Math.ceil(Math.acos(MV_D_RATIO) / FULL_TURN * MITRAL_JUNCTION_SECTORS);
 export const MITRAL_JUNCTION_SAMPLES = MITRAL_JUNCTION_SECTORS + 2 * CURTAIN_HALF_BINS;
 const RADIAL_STEP_CM = 0.06;
-const radiiByPose = new WeakMap<ChamberPose, { heart: HeartModel; radii: Float32Array }>();
+interface RadiiCacheEntry {
+  heart: HeartModel;
+  fine: boolean;
+  radii: Float32Array;
+  complete: boolean;
+}
+const radiiByPose = new WeakMap<ChamberPose, RadiiCacheEntry>();
+const sectorHit = makeSample();
 const directions = Array.from({ length: MITRAL_JUNCTION_SAMPLES }, (_, i) => {
   const bin = i < MITRAL_JUNCTION_SECTORS ? i : i - MITRAL_JUNCTION_SECTORS - CURTAIN_HALF_BINS + 0.5;
   const a = FULL_TURN * bin / MITRAL_JUNCTION_SECTORS;
   return [Math.cos(a), Math.sin(a)] as const;
 });
+
+function getRadiiEntry(heart: HeartModel, pose: ChamberPose): RadiiCacheEntry {
+  const fine = !heart.atrialVolumeReference && !heart.calibratingChambers;
+  let entry = radiiByPose.get(pose);
+  if (!entry || entry.heart !== heart || entry.fine !== fine) {
+    const radii = new Float32Array(fine ? MITRAL_JUNCTION_SAMPLES : MITRAL_JUNCTION_SECTORS);
+    radii.fill(-1);
+    entry = { heart, fine, radii, complete: false };
+    radiiByPose.set(pose, entry);
+  }
+  return entry;
+}
+
+function computeSectorRadius(
+  heart: HeartModel,
+  pose: ChamberPose,
+  sampleNative: typeof classifyChambers,
+  fine: boolean,
+  i: number,
+  radii: Float32Array,
+): number {
+  const mv = pose.valves.mitral;
+  const [v, u] = directions[i]!;
+  const dx = mv.ux * v - mv.uy * u, dy = mv.uy * v + mv.ux * u;
+  const r = v > 0 ? Math.min(mv.R, mv.D / v) : mv.R;
+  const x = mv.cx + r * dx, y = mv.cy + r * dy;
+  const z = mitralHingeZ(x, y, mv);
+  // Grazing the root can expose <0.6 mm of supporting wall between blood
+  // and the outflow. Resolve that first contact once per pose for both engines.
+  const step = fine && r < mv.R ? RADIAL_STEP_CM / 4 : RADIAL_STEP_CM;
+  let result = 0;
+  for (let distance = step; distance < mv.R; distance += step) {
+    const px = x + pose.swingX + distance * dx;
+    const py = y + distance * dy;
+    const pz = z - distance * mv.saddle / mv.R;
+    if (!sampleNative(heart, pose, px, py, pz, sectorHit)) break;
+    const structure = sectorHit.structure;
+    if (structure === Structure.MitralAnterior || structure === Structure.MitralPosterior ||
+        structure === Structure.MitralAnnulus) continue;
+    if (sectorHit.tissue === Tissue.Myocardium || sectorHit.tissue === Tissue.Fibrous || sectorHit.tissue === Tissue.VesselWall) {
+      // Include the half-bin at a sampled anterior contact. Only atrial
+      // and ventricular blood can be filled, never the tract or root.
+      result = distance + (fine && r < mv.R ? step * 0.5 : 0);
+      break;
+    }
+    // At the anterior commissure the first radial contact can graze
+    // the epicardial side of the AV groove between two wall samples.
+    // Stop at the near surface of the fat. Interpolating from zero here
+    // leaves an unsupported strip of blood between hinge and myocardium.
+    // Only atrial or ventricular blood is eligible for the shared fill.
+    if (fine && r < mv.R && structure === Structure.EpicardialFat) {
+      result = distance;
+      break;
+    }
+    if (structure !== Structure.LvCavity && structure !== Structure.LaCavity) break;
+  }
+  radii[i] = result;
+  return result;
+}
+
+function radiusAt(
+  entry: RadiiCacheEntry,
+  heart: HeartModel,
+  pose: ChamberPose,
+  sampleNative: typeof classifyChambers,
+  i: number,
+): number {
+  const cached = entry.radii[i]!;
+  if (cached >= 0) return cached;
+  return withSkipSurfaceNormals(() => computeSectorRadius(heart, pose, sampleNative, entry.fine, i, entry.radii));
+}
 
 /** The junction descends from the saddle towards the native atrial/ventricular wall.
  * Stop at the first supporting tissue in each azimuth. Outflow, fat and other organs
@@ -29,51 +107,17 @@ export function mitralJunctionRadii(
   pose: ChamberPose,
   sampleNative: typeof classifyChambers,
 ): Float32Array {
-  const cached = radiiByPose.get(pose);
-  if (cached?.heart === heart) return cached.radii;
-  const fine = !heart.atrialVolumeReference && !heart.calibratingChambers;
-  const radii = new Float32Array(fine ? MITRAL_JUNCTION_SAMPLES : MITRAL_JUNCTION_SECTORS);
-  const mv = pose.valves.mitral;
-  const hit = makeSample();
-  withSkipSurfaceNormals(() => {
-    for (let i = 0; i < radii.length; i++) {
-      const [v, u] = directions[i]!;
-      const dx = mv.ux * v - mv.uy * u, dy = mv.uy * v + mv.ux * u;
-      const r = v > 0 ? Math.min(mv.R, mv.D / v) : mv.R;
-      const x = mv.cx + r * dx, y = mv.cy + r * dy;
-      const z = mitralHingeZ(x, y, mv);
-      // Grazing the root can expose <0.6 mm of supporting wall between blood
-      // and the outflow. Resolve that first contact once per pose for both engines.
-      const step = fine && r < mv.R ? RADIAL_STEP_CM / 4 : RADIAL_STEP_CM;
-      for (let distance = step; distance < mv.R; distance += step) {
-        const px = x + pose.swingX + distance * dx;
-        const py = y + distance * dy;
-        const pz = z - distance * mv.saddle / mv.R;
-        if (!sampleNative(heart, pose, px, py, pz, hit)) break;
-        const structure = hit.structure;
-        if (structure === Structure.MitralAnterior || structure === Structure.MitralPosterior ||
-            structure === Structure.MitralAnnulus) continue;
-        if (hit.tissue === Tissue.Myocardium || hit.tissue === Tissue.Fibrous || hit.tissue === Tissue.VesselWall) {
-          // Include the half-bin at a sampled anterior contact. Only atrial
-          // and ventricular blood can be filled, never the tract or root.
-          radii[i] = distance + (fine && r < mv.R ? step * 0.5 : 0);
-          break;
-        }
-        // At the anterior commissure the first radial contact can graze
-        // the epicardial side of the AV groove between two wall samples.
-        // Stop at the near surface of the fat. Interpolating from zero here
-        // leaves an unsupported strip of blood between hinge and myocardium.
-        // Only atrial or ventricular blood is eligible for the shared fill.
-        if (fine && r < mv.R && structure === Structure.EpicardialFat) {
-          radii[i] = distance;
-          break;
-        }
-        if (structure !== Structure.LvCavity && structure !== Structure.LaCavity) break;
+  const entry = getRadiiEntry(heart, pose);
+  if (!entry.complete) {
+    const { radii, fine } = entry;
+    withSkipSurfaceNormals(() => {
+      for (let i = 0; i < radii.length; i++) {
+        if (radii[i]! < 0) computeSectorRadius(heart, pose, sampleNative, fine, i, radii);
       }
-    }
-  });
-  radiiByPose.set(pose, { heart, radii });
-  return radii;
+    });
+    entry.complete = true;
+  }
+  return entry.radii;
 }
 
 /** Preserve the deeper support when a grazing ray just misses the wall.
@@ -114,13 +158,13 @@ export function joinMitralHinge(
   if (Math.abs(height) >= LV_WALL_BASAL_OVERHANG_CM) return;
   const f = (Math.atan2(u, v) / FULL_TURN + 1) * MITRAL_JUNCTION_SECTORS;
   const i = Math.floor(f), w = f - i;
-  const bounds = mitralJunctionRadii(heart, pose, sampleNative);
-  const a = bounds[i % MITRAL_JUNCTION_SECTORS]!;
-  const b = bounds[(i + 1) % MITRAL_JUNCTION_SECTORS]!;
+  const entry = getRadiiEntry(heart, pose);
+  const a = radiusAt(entry, heart, pose, sampleNative, i % MITRAL_JUNCTION_SECTORS);
+  const b = radiusAt(entry, heart, pose, sampleNative, (i + 1) % MITRAL_JUNCTION_SECTORS);
   let reach = a + w * (b - a);
   const middle = i - MITRAL_JUNCTION_SECTORS + CURTAIN_HALF_BINS;
-  if (bounds.length > MITRAL_JUNCTION_SECTORS && middle >= 0 && middle < 2 * CURTAIN_HALF_BINS) {
-    const mid = bounds[MITRAL_JUNCTION_SECTORS + middle]!;
+  if (entry.radii.length > MITRAL_JUNCTION_SECTORS && middle >= 0 && middle < 2 * CURTAIN_HALF_BINS) {
+    const mid = radiusAt(entry, heart, pose, sampleNative, MITRAL_JUNCTION_SECTORS + middle);
     reach = mitralCurtainReach(a, mid, b, w);
   }
   if (distance > reach) return;
