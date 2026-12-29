@@ -387,26 +387,31 @@ test('29C · smooth RMS-width autoTrace avoids E-wave deceleration sawtooth chat
     assert.ok(worstStep < 0.055, `mitral E deceleration step ${worstStep.toFixed(4)} m/s too abrupt`);
   });
 
-  // 2. Low-PRF PA Flying-W PW bright interior avoids jet-black phase-vortex pinholes
+  // 2. Low-PRF proximal RVOT/PA Flying-W PW bright interior avoids jet-black phase-vortex pinholes.
+  // Wave 48 moved RVOT PW to a 2 mm gate proximal to the pulmonary hinge (4 mm in PH), sharpening
+  // the laminar systolic core across -0.10..-0.75 m/s (525 interior cells >= 0.20, peak >= 0.35).
   withDopplerBeat(loadCaseById('pulmonary-hypertension-rv'), 'rvot-pw', (core, s) => {
     const { data, display, phase, head } = core.spectralStrip;
     assert.ok(data && display && head > 40);
     const { rrS, timings: t } = core.models.tables;
     const { vMin, vMax } = spectralRange(s);
-    let coreCells = 0, darkPinholes = 0;
+    let coreCells = 0, darkPinholes = 0, maxCoreData = 0;
     for (let i = 0; i < head; i++) {
       const u = (phase[i]! * rrS - t.pulmonaryOpenS) / (t.pulmonaryCloseS - t.pulmonaryOpenS);
       if (u < 0.15 || u > 0.40) continue;
       for (let b = 0; b < SPECTRAL_BINS; b++) {
         const v = vMax - ((b + 0.5) * (vMax - vMin)) / SPECTRAL_BINS;
-        if (v > -0.10 || v < -0.45) continue;
-        if (data[i * SPECTRAL_BINS + b]! < 0.35) continue;
+        if (v > -0.10 || v < -0.75) continue;
+        const d = data[i * SPECTRAL_BINS + b]!;
+        if (d > maxCoreData) maxCoreData = d;
+        if (d < 0.20) continue;
         coreCells++;
         const level = spectralDisplayLevel(display[i * SPECTRAL_BINS + b]!, s.gainDb);
         if (level < 40 / 255) darkPinholes++;
       }
     }
-    assert.ok(coreCells > 100, `expected >100 bright PA PW interior cells, got ${coreCells}`);
+    assert.ok(maxCoreData >= 0.35, `expected proximal RVOT PW peak power >=0.35, got ${maxCoreData.toFixed(4)}`);
+    assert.ok(coreCells > 300, `expected >300 bright proximal RVOT PW interior cells, got ${coreCells}`);
     assert.equal(darkPinholes, 0, `low-PRF PA PW bright interior had ${darkPinholes}/${coreCells} dark pinholes`);
   });
 
