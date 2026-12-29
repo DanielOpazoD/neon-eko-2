@@ -42,7 +42,7 @@ function specById(id: string) {
 function runCoreCine(
   caseId: string | ReturnType<typeof loadCaseById>,
   viewId: string,
-  opts?: { depthCm?: number; sectorDeg?: number; steps?: number; stepS?: number; quality?: 'low' | 'high' },
+  opts?: { depthCm?: number; sectorDeg?: number; steps?: number; stepS?: number; startAtQrs?: boolean; quality?: 'low' | 'high' },
 ) {
   const c = typeof caseId === 'string' ? loadCaseById(caseId) : caseId;
   const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
@@ -64,6 +64,7 @@ function runCoreCine(
   const core = new SimulatorCore(c, inp);
   const steps = opts?.steps ?? 42;
   const stepS = opts?.stepS ?? 0.032;
+  if (opts?.startAtQrs) core.step(0);
   for (let i = 0; i < steps; i++) core.step(stepS);
   return { core, inp, truth: computeGroundTruth(c) };
 }
@@ -403,7 +404,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
   });
 
   it('uses the last systolic frame before mitral opening when the next, closer frame already shows filling', () => {
-    const { core } = runCoreCine('hfref-severe-mr', 'plax', { steps: 0 });
+    const { core } = runCoreCine('hfref-severe-mr', 'plax', { steps: 0, startAtQrs: true });
     try {
       let measured = 0;
       for (let i = 1; i <= 50; i++) {
@@ -430,7 +431,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       assert.deepEqual(new Set(calipers.map(c => c.phaseBucket)), new Set(['ed', 'mid-systole', 'es']));
       for (const c of calipers) {
         const marks = c.acquisition.phaseMarks;
-        const target = c.phaseBucket === 'ed' ? 0 : c.phaseBucket === 'es' ? marks.endSystole
+        const target = c.phaseBucket === 'ed' ? 0 : c.measurementId === 'la-ap' ? marks.mitralOpen : c.phaseBucket === 'es' ? marks.endSystole
           : marks.ejectionStart + 0.42 * (marks.ejectionEnd - marks.ejectionStart);
         assert.ok(Math.abs(c.phase - target) <= 0.1);
       }
@@ -655,7 +656,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
     }
   });
 
-  it('uses circular pre-QRS ED phase window and avoids false phase warnings in tamponade at 20 Hz and 31.25 Hz', () => {
+  it('selects closed-mitral ED and avoids false phase warnings in tamponade at 20 Hz and 31.25 Hz', () => {
     for (const { steps, stepS, label } of [
       { steps: 42, stepS: 0.032, label: '31.25Hz' },
       { steps: 50, stepS: 0.05, label: '20Hz' },
@@ -697,7 +698,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
     }
   });
 
-  it('re-running frozen autoPlax on a pre-QRS ED frame resolves the initiated next beat and falls back safely', () => {
+  it('re-running frozen autoPlax preserves ED and accepts only post-A closure before the next QRS', () => {
     const { core, inp } = runCoreCine('pericardial-effusion-tamponade', 'plax', {
       sectorDeg: 100,
       steps: 42,
@@ -707,13 +708,13 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       const live = core.request({ kind: 'autoPlax' });
       assert.ok(live?.kind === 'autoPlax' && live.result.ok);
       const edCal = live.result.calipers.find((c) => c.phaseBucket === 'ed')!;
-      assert.ok(edCal.phase >= 0.94, `expected pre-QRS ED frame, got phase=${edCal.phase}`);
+      assert.ok(edCal.phase <= 0.05, `expected QRS ED frame, got phase=${edCal.phase}`);
 
-      // Freeze directly on the pre-QRS ED frame (as commitAutoPlax does via jumpCinePhase('ed', edFrameId))
+      // Freeze directly on the QRS ED frame (as commitAutoPlax does via jumpCinePhase('ed', edFrameId))
       core.setInput({ ...inp, frozen: true, cineOffset: live.result.edOffset });
       core.step(0);
       const rerun = core.request({ kind: 'autoPlax' });
-      assert.ok(rerun?.kind === 'autoPlax' && rerun.result.ok, 'frozen rerun on pre-QRS ED must succeed');
+      assert.ok(rerun?.kind === 'autoPlax' && rerun.result.ok, 'frozen rerun on QRS ED must succeed');
       assert.equal(rerun.result.edFrameId, live.result.edFrameId);
       assert.equal(rerun.result.esFrameId, live.result.esFrameId);
       assert.equal(new Set(rerun.result.calipers.map((c) => c.beatIndex)).size, 1);
@@ -726,7 +727,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       const midFrame = cine.select(midCal.offset)!;
       const esFrame = cine.select(esCal.offset)!;
       const onlyNext: CineFrame[] = [
-        { ...edFrame, frameId: 101, beatIndex: 1, phase: 0.97, timeS: 0.54 } as CineFrame,
+        { ...edFrame, frameId: 101, beatIndex: 1, phase: 0.997, timeS: 0.54 } as CineFrame,
         { ...midFrame, frameId: 102, beatIndex: 2, timeS: 0.68 } as CineFrame,
         { ...esFrame, frameId: 103, beatIndex: 2, timeS: 0.78 } as CineFrame,
       ];
@@ -751,12 +752,19 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       assert.ok(nextRes.ok, `frozen pre-QRS with only beat+1 complete must succeed: ${JSON.stringify(nextRes)}`);
       assert.equal(nextRes.calipers[0]!.beatIndex, 2);
 
+      const openMitral = [{ ...onlyNext[0]!, phase: 0.97 }, ...onlyNext.slice(1)];
+      const invalid = computeAutoPlaxMeasurements(
+        mkMock(openMitral), openMitral[0]!, edFrame.acquisition.phaseMarks,
+        { width: 640, height: 480 }, { invertLR: false, zoom: 1 }, true,
+      );
+      assert.ok(!invalid.ok && invalid.reason === 'incomplete-cycle');
+
       // Fallback: when displayed is pre-QRS of beat 1 and beat 2 has no ES yet, fall back to complete beat 1
       const onlyPrev: CineFrame[] = [
         { ...edFrame, frameId: 201, beatIndex: 1, phase: 0.01, timeS: 0.01 } as CineFrame,
         { ...midFrame, frameId: 202, beatIndex: 1, timeS: 0.14 } as CineFrame,
         { ...esFrame, frameId: 203, beatIndex: 1, timeS: 0.24 } as CineFrame,
-        { ...edFrame, frameId: 204, beatIndex: 1, phase: 0.97, timeS: 0.54 } as CineFrame,
+        { ...edFrame, frameId: 204, beatIndex: 1, phase: 0.997, timeS: 0.54 } as CineFrame,
       ];
       const prevRes = computeAutoPlaxMeasurements(
         mkMock(onlyPrev),
@@ -783,6 +791,8 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       const { core } = runCoreCine(def, 'plax', {
         sectorDeg: opts?.sectorDeg ?? 100,
         quality: opts?.quality ?? 'low',
+        // A slow high-quality sweep can step over the entire first ED window.
+        startAtQrs: opts?.quality === 'high',
       });
       try {
         const resp = core.request({ kind: 'autoPlax' });

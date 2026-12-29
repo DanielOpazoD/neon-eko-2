@@ -11,6 +11,8 @@ import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
 import type { FlowFieldParams, FlowSample } from '@/simulator/doppler/flow-primitives/flowField';
 import {
+  envelopeNoiseCeiling,
+  isClickColumn,
   SPECTRAL_BINS,
   SPECTRAL_DISPLAY_FLOOR,
   spectralRange,
@@ -66,7 +68,7 @@ import {
   type MmodeLine,
   type RowMap,
 } from './mmodeStrip';
-import type { GateInfo, PhaseMarks, SimInput, SimRequest, SimResponse, StripInfo } from './protocol';
+import type { GateInfo, PhaseMarks, SimInput, SimRequest, SimResponse, StripEvidence, StripInfo } from './protocol';
 import { STRIP_MM_WIDTH } from './strip/autoTrace';
 import { writeCmmColumn, type CmmLine } from './strip/cmmColumn';
 import { sampleCmmLineVelocity } from './strip/cmmVelocitySampler';
@@ -88,6 +90,8 @@ import {
 } from './strip/stripPainter';
 import { handleStripRequest } from './strip/stripRequestHandler';
 import { findSpectralBeatSpans } from './strip/stripBeatSpans';
+import { computePhaseMarks } from './beatChaining';
+import { pulmonaryVeinPeaks } from '@/simulator/doppler/flow-primitives/jetProfiles';
 import { StripTimeGrid } from './stripTimeGrid';
 import type { CineFrame } from './cineBuffer';
 import type { StripCoverage } from './stripCineBound';
@@ -255,10 +259,12 @@ export function applyMmodeColumnDecorrelation(
  * whole number of sweeps (head column 0) and its columns run oldest to newest from left to right.
  */
 interface StripSweep {
+  marksByBeat: Record<number, PhaseMarks>;
   spectral: Float32Array | null;
   display: Float32Array | null;
   clickWeights: Float32Array | null;
   mmode: Uint8ClampedArray | null;
+  structures: Uint8Array | null;
   velocityRanges: Float32Array;
   cwOrigins: Array<Float32Array | undefined>;
   phase: Float32Array;
@@ -273,7 +279,7 @@ interface StripSweep {
 const MAX_KEPT_SWEEPS = 3;
 const KEPT_SWEEPS_BYTES = 5.5e6;
 
-function copyInto<T extends Float32Array | Float64Array | Uint32Array | Uint8ClampedArray>(
+function copyInto<T extends Float32Array | Float64Array | Uint32Array | Uint8ClampedArray | Uint8Array>(
   dst: T | null,
   src: T,
   make: (n: number) => T,
@@ -303,6 +309,7 @@ export class StripEngine {
   private stripCmm: Float32Array | null = null;
   private stripCmmVar: Float32Array | null = null;
   private stripCmmPow: Float32Array | null = null;
+  private stripStructures: Uint8Array | null = null;
   private stripMmode: Uint8ClampedArray | null = null;
   private stripCols = 0;
   private stripHead = 0;
@@ -312,6 +319,8 @@ export class StripEngine {
   private headTimeS: number | undefined;
   private timeline = new StripTimeGrid();
   private stripSampleTime = new Float64Array(0);
+  private marksByBeat: Record<number, PhaseMarks> = {};
+  private pulmonarySReversed = false;
   private stripBeatIndex = new Uint32Array(0);
   private stripTablesVersion = new Uint32Array(0);
   private lastColumn: Float32Array | null = null;
@@ -484,6 +493,8 @@ export class StripEngine {
       display: this.stripDisplay,
       clickWeights: this.stripClickWeights,
       mmode: this.stripMmode,
+      structures: this.stripStructures,
+      marksByBeat: this.marksByBeat,
       velocityRanges: this.velocityRanges,
       cwOrigins: this.cwOrigins,
       phase: this.stripPhase,
@@ -492,6 +503,32 @@ export class StripEngine {
       head: this.stripHead,
       headTimeS: this.headTimeS,
       positionSinceS: this.positionSinceS,
+    };
+  }
+
+  /** Grade on the same sweep as the painter, including when reviewing an older beat. */
+  frozenEvidence(): StripEvidence | undefined {
+    const v = this.view();
+    const n = v.phase.length;
+    if (!n || !this.acquired || (!v.structures && !v.spectral)) return undefined;
+    const phase = v.phase.slice();
+    if (v.head < n) phase.fill(NaN, v.head); // unwritten columns have no cardiac phase
+    const samples = v.structures?.slice() ?? new Uint8Array(n * SPECTRAL_BINS);
+    if (v.spectral) {
+      const settings = effectiveSpectralSettings(this.acquired);
+      const floor = 1.25 * envelopeNoiseCeiling(settings);
+      for (let c = 0; c < Math.min(n, v.head); c++) {
+        const off = c * SPECTRAL_BINS;
+        const column = v.spectral.subarray(off, off + SPECTRAL_BINS);
+        if (isClickColumn(column, settings, this.acquired.modality === 'cw')) continue;
+        for (let b = 0; b < SPECTRAL_BINS; b++) {
+          if (column[b]! > floor) samples[off + b] = 1;
+        }
+      }
+    }
+    return {
+      phase, beatIndex: v.beatIndex.slice(), samples,
+      marksByBeat: { ...v.marksByBeat }, pulmonarySReversed: this.pulmonarySReversed,
     };
   }
 
@@ -536,12 +573,19 @@ export class StripEngine {
     if (this.stripCmm) return 0;
     const cols = this.stripCols;
     const perColumn =
-      this.stripKind === 'spectral' ? 2 * SPECTRAL_BINS * 4 + 8 + 8 + 4 + 4 + 4 : this.mmodeSamples + 8 + 4 + 4 + 8;
+      this.stripKind === 'spectral' ? 2 * SPECTRAL_BINS * 4 + 8 + 8 + 4 + 4 + 4 : 2 * this.mmodeSamples + 8 + 4 + 4 + 8;
     return Math.min(MAX_KEPT_SWEEPS, Math.floor(KEPT_SWEEPS_BYTES / Math.max(1, perColumn * cols)));
   }
 
   /** Keep the sweep just completed (the head on a whole sweep), in a reused buffer. */
   private keepSweep(): void {
+    // Retain landmarks only for the latest complete sweep. The next sweep may
+    // share a beat across its seam, and saved sweeps own a separate dictionary.
+    const marks: Record<number, PhaseMarks> = {};
+    for (const beat of this.stripBeatIndex) {
+      if (this.marksByBeat[beat]) marks[beat] = this.marksByBeat[beat]!;
+    }
+    this.marksByBeat = marks;
     const capacity = this.keptSweepCapacity();
     if (capacity <= 0) return;
     const s =
@@ -552,12 +596,14 @@ export class StripEngine {
     s.display = this.stripDisplay ? copyInto(s.display, this.stripDisplay, f32) : null;
     s.clickWeights = this.stripClickWeights ? copyInto(s.clickWeights ?? null, this.stripClickWeights, f32) : null;
     s.mmode = this.stripMmode ? copyInto(s.mmode, this.stripMmode, (n) => new Uint8ClampedArray(n)) : null;
+    s.structures = this.stripStructures ? copyInto(s.structures ?? null, this.stripStructures, n => new Uint8Array(n)) : null;
     s.velocityRanges = copyInto(s.velocityRanges ?? null, this.velocityRanges, f32);
     s.cwOrigins.length = this.cwOrigins.length;
     for (let i = 0; i < this.cwOrigins.length; i++) s.cwOrigins[i] = this.cwOrigins[i];
     s.phase = copyInto(s.phase ?? null, this.stripPhase, f32);
     s.sampleTime = copyInto(s.sampleTime ?? null, this.stripSampleTime, (n) => new Float64Array(n));
     s.beatIndex = copyInto(s.beatIndex ?? null, this.stripBeatIndex, (n) => new Uint32Array(n));
+    s.marksByBeat = { ...marks };
     s.head = this.stripHead;
     s.headTimeS = this.headTimeS;
     s.positionSinceS = this.positionSinceS;
@@ -712,6 +758,7 @@ export class StripEngine {
       } else this.reset();
       this.acquisitionKey = key;
       this.acquired = next;
+      this.pulmonarySReversed = inp.modality === 'pw' && pulmonaryVeinPeaks(ctx.caseDef).sMps < 0;
       this.calibrationKey = calibration;
     }
     this.mmodeAnatomical = ammSeg;
@@ -738,6 +785,7 @@ export class StripEngine {
       this.cwOrigins = inp.modality === 'cw' || inp.modality === 'pw' ? new Array<Float32Array | undefined>(stripWidth) : [];
       this.stripCols = stripWidth;
       this.stripHead = 0;
+      this.marksByBeat = {};
       this.heardHead = 0;
       this.stripSpectral =
         kind === 'spectral' ? new Float32Array(SPECTRAL_BINS * stripWidth) : null;
@@ -746,6 +794,7 @@ export class StripEngine {
       this.stripClickWeights = kind === 'spectral' ? new Float32Array(stripWidth) : null;
       this.lastColumn = null;
       this.lastClickWeight = undefined;
+      this.stripStructures = kind === 'm-mode' ? new Uint8Array(lineSamples * stripWidth) : null;
       this.stripMmode = kind === 'm-mode' ? new Uint8ClampedArray(lineSamples * stripWidth) : null;
       this.stripCmm = cmm ? new Float32Array(spec.samples * stripWidth).fill(NaN) : null;
       this.stripCmmVar = cmm ? new Float32Array(spec.samples * stripWidth) : null;
@@ -832,6 +881,7 @@ export class StripEngine {
       this.stripPhase[col] = phase;
       this.stripSampleTime[col] = timeS;
       this.stripBeatIndex[col] = moment.beatIndex;
+      this.marksByBeat[moment.beatIndex] ??= computePhaseMarks(moment.tables);
       this.stripTablesVersion[col] = moment.tablesVersion;
       this.headTimeS = timeS;
       this.stripHead++;
@@ -944,6 +994,7 @@ export class StripEngine {
       this.writeMmodeColumn(col, src, m.phase, pulses, spec, ctx);
       this.stripSampleTime[col] = m.timeS;
       this.stripBeatIndex[col] = m.beatIndex;
+      this.marksByBeat[m.beatIndex] ??= computePhaseMarks(m.tables);
       this.stripTablesVersion[col] = m.tablesVersion;
       this.headTimeS = m.timeS;
       this.stripHead++;
@@ -1023,6 +1074,7 @@ export class StripEngine {
     const aortic = this.lineSt.includes(Structure.AorticRoot) || this.lineSt.includes(Structure.AorticValve);
     const line: CmmLine = {
       amp: this.lineAmp.slice(),
+      structure: this.lineSt.slice(),
       aortic,
       leftValve: this.lineSt.includes(Structure.MitralAnterior) || this.lineSt.includes(Structure.MitralPosterior) ||
         this.lineSt.includes(Structure.MitralAnnulus) || aortic,
@@ -1123,6 +1175,9 @@ export class StripEngine {
       ...(compensationOverride ? { compensationOverride } : {}),
     });
     const cols = this.stripCols;
+    // Discrete tissue IDs cannot be interpolated. Use the closer bracketing pulse, as for CMM.
+    const structures = (t < 0.5 ? src.lo : src.hi).structure;
+    if (structures) this.stripStructures!.set(structures, col * S);
     const strip = this.stripMmode!;
     const grey = this.mmodeGrey;
     for (let s = 0; s < S; s++) strip[s * cols + col] = grey[s]!;

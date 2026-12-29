@@ -17,6 +17,21 @@ import {
   type HeartPose,
 } from '@/simulator/anatomy/heartModel';
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
+import {
+  AORTIC_ROOT_WALL_CM,
+  aorticOrificeAreaCm2,
+  aorticRootProfile,
+  buildAorticValve,
+} from '@/simulator/anatomy/aorticValve';
+import { calibrateAorticOpenings } from '@/simulator/anatomy/caseModels';
+import {
+  mitralFreeEdge,
+  mitralHalfThickness,
+  mitralTipFeatherScale,
+  MV_BINS,
+  type MitralValve,
+} from '@/simulator/anatomy/mitralValve';
+import { rvDimensions } from '@/simulator/anatomy/rvDimensions';
 import { lateralMapseExtraCm } from '@/simulator/anatomy/basalMotion';
 import { effectivePlaxLvpwdCm } from '@/simulator/anatomy/lvWall';
 import { caseLvotObstruction, caseOutflow } from '@/simulator/cardiac-cycle/outflow';
@@ -62,6 +77,8 @@ export interface StructuredEchoTruth {
     mapseCm: number;
     /** Excursion at the lateral mitral insertion, including the basal motion gradient. */
     mapseLateralCm: number;
+    /** Anterior leaflet tip to septal endocardium at E, in the PLAX plane. */
+    epssCm?: number;
   };
   lvot: {
     diameterCm: number;
@@ -125,9 +142,17 @@ export interface StructuredEchoTruth {
     description: string;
   };
   pulmonaryVein: { sMps: number; dMps: number; arMps: number; sdRatio: number };
-  rv: { basalDiameterCm: number; freeWallThicknessCm: number; septalFlattening: number };
+  rv: {
+    basalDiameterCm: number;
+    midDiameterCm?: number;
+    lengthCm?: number;
+    freeWallThicknessCm: number;
+    septalFlattening: number;
+  };
   aorticValve: {
     effectiveAreaCm2: number;
+    /** Planimetry of the fully deployed cusps, distinct from the Doppler effective area. */
+    geometricAreaCm2?: number;
     vmaxMps: number;
     vtiCm: number;
     peakGradientMmHg: number;
@@ -151,6 +176,8 @@ export interface StructuredEchoTruth {
     ePrimeLateralCmps: number;
     eOverEPrimeAvg: number;
     effectiveAreaCm2: number;
+    /** Short-axis blood lumen at maximal early leaflet opening. */
+    planimetryCm2?: number;
     /** Colour M-mode flow propagation velocity (cm/s) the inflow wave is built with (`flowPropagationCmps`). */
     vpCmps: number;
     /**
@@ -175,6 +202,7 @@ export interface StructuredEchoTruth {
     tricuspidEPeakEndExpiratoryMps?: number;
   };
   la: { volumeMl: number; volumeIndexMlM2: number; apDiameterCm: number };
+  /** Sinus diameter uses the leading edges of both walls, unlike the anatomical lumen input. */
   aorta: { annulusCm: number; sinusCm: number; ascendingCm: number };
   pericardium: { effusionCm: number; tamponade: number };
 }
@@ -191,6 +219,49 @@ const PLAX_DIR_X = -0.5;
 const PLAX_DIR_Y = Math.sqrt(3) / 2;
 /** Protocol level of LVIDd (cm below the mitral annulus at end diastole, matching `measureModel.ts`). */
 export const PLAX_EDD_Z_CM = 2.0;
+
+/** For cases without a prescribed mitral area, the flow solver sizes its EOA by stroke volume
+ * and velocity. The visible orifice can differ appreciably, particularly in a dilated annulus.
+ * Integrate the projected free margins, inset to the blood edge by the tip half-thickness
+ * (parallel-curve area approximation). Rheumatic fusion has its own calibrated case area. */
+function projectedMitralLumenCm2(mv: MitralValve): number {
+  const point = [0, 0, 0];
+  mitralFreeEdge(mv, 0, -1, point);
+  let x = point[0]!, y = point[1]!, twiceArea = 0, perimeter = 0;
+  const append = (side: 0 | 1, q: number) => {
+    mitralFreeEdge(mv, side, q, point);
+    const u = point[0]!, v = point[1]!;
+    twiceArea += x * v - y * u;
+    perimeter += Math.hypot(u - x, v - y);
+    x = u;
+    y = v;
+  };
+  for (let i = 1; i <= MV_BINS; i++) append(0, 2 * i / MV_BINS - 1);
+  for (let i = MV_BINS; i >= 0; i--) append(1, 2 * i / MV_BINS - 1);
+  append(0, -1);
+  const inset = mitralHalfThickness(mv.thickness, 1, 1) * mitralTipFeatherScale(mv.thickness, 1);
+  return Math.max(0, Math.abs(twiceArea) / 2 - inset * perimeter + Math.PI * inset * inset);
+}
+
+/** Sample the same short-axis direction as the parasternal LV dimensions, through the A2
+ * free margin at E. Measure blood gap only, from the last leaflet cell to the first septal
+ * cell. A missing intersection cannot support a numerical EPSS reference. */
+function geometricEpss(heart: HeartModel, pose: HeartPose): number | undefined {
+  const tip = [0, 0, 0];
+  mitralFreeEdge(pose.valves.mitral, 0, 0, tip);
+  const sample = makeSample();
+  const step = 0.005;
+  let lastLeaflet = -1;
+  for (let i = 0; i * step < 6; i++) {
+    const x = tip[0]! + pose.swingX + i * step * PLAX_DIR_X;
+    const y = tip[1]! + i * step * PLAX_DIR_Y;
+    if (!classifyHeart(heart, pose, x, y, tip[2]!, sample)) break;
+    if (sample.structure === Structure.MitralAnterior) lastLeaflet = i;
+    if (sample.structure === Structure.LvWallSeptal && lastLeaflet >= 0)
+      return (i - lastLeaflet - 1) * step;
+  }
+  return undefined;
+}
 
 /**
  * Measure the LV internal diameter (cm) along the PLAX anteroseptal–inferolateral axis at height `z`
@@ -565,12 +636,21 @@ export function computeGroundTruth(
   // EDD and ESD measured directly on the 3D heart SDF along the PLAX anteroseptal–inferolateral axis
   // (azimuth 120° / −60°, perpendicular to the LV long axis), matching the PLAX 2D / M-mode caliper.
   const heart = options.heart ?? createHeartModel(c.anatomy, c.physiology, undefined, c.seed);
+  if (!options.heart) {
+    calibrateAorticOpenings(heart, c);
+    heart.referenceBeat = t;
+  }
   const edPose = computeHeartPose(heart, { ...cycleStateAt(t, 0), lvVolumeMl: exp.edvMl });
   const esPose = computeHeartPose(heart, {
     ...cycleStateAt(t, t.endSystoleS / t.rrS),
     lvVolumeMl: exp.esvMl,
   });
   const edd = measurePlaxLvDiameter(heart, edPose, PLAX_EDD_Z_CM);
+  const rv = rvDimensions(heart, edPose);
+  const peakE = (t.timings.mitralOpenS + t.timings.eAccelS) / t.rrS;
+  const ePose = peakE < 1 ? computeHeartPose(heart, cycleStateAt(t, peakE)) : null;
+  const root = aorticRootProfile(c.anatomy);
+  const thickness = c.anatomy.aorticValve.cuspThicknessCm;
   const zEs = esPose.zAnn + (PLAX_EDD_Z_CM / heart.lv.lengthCm) * esPose.lengthNow;
   const esd = measurePlaxLvDiameter(heart, esPose, zEs);
   const tr = c.hemodynamics.trPresent
@@ -604,6 +684,7 @@ export function computeGroundTruth(
       cardiacOutputLpm: cardiacOutput(Math.max(0, m.forwardSvMl - m.arVolumeMl), effectiveHrBpm),
       mapseCm: c.physiology.mapseCm,
       mapseLateralCm: c.physiology.mapseCm + lateralMapseExtraCm(c.physiology),
+      epssCm: ePose ? geometricEpss(heart, ePose) : undefined,
     },
     lvot: {
       diameterCm: c.anatomy.aorta.lvotDiameterCm,
@@ -663,12 +744,13 @@ export function computeGroundTruth(
           : 'Motilidad segmentaria normal',
     },
     rv: {
-      basalDiameterCm: c.anatomy.rv.basalDiameterCm,
+      ...rv,
       freeWallThicknessCm: c.anatomy.rv.freeWallThicknessCm,
       septalFlattening: c.anatomy.rv.septalFlattening,
     },
     aorticValve: {
       effectiveAreaCm2: c.hemodynamics.avEffectiveAreaCm2,
+      geometricAreaCm2: aorticOrificeAreaCm2(buildAorticValve(root.count, heart.aorticOpening, thickness), root),
       vmaxMps: m.avVmaxMps,
       vtiCm: m.avVtiCm,
       peakGradientMmHg: simplifiedBernoulli(m.avVmaxMps),
@@ -688,6 +770,8 @@ export function computeGroundTruth(
       // with the E the report shows beside it and scores (end-expiratory), not the free-breathing mean
       eOverEPrimeAvg: (eEndExpiratory * 100) / ePrimeAvg,
       effectiveAreaCm2: t.mvEffectiveAreaCm2,
+      planimetryCm2: c.hemodynamics.mvEffectiveAreaCm2 ??
+        (ePose ? projectedMitralLumenCm2(ePose.valves.mitral) : undefined),
       vpCmps: flowPropagationCmps(c),
       prolapse: c.anatomy.mitral.prolapse > 0,
     },
@@ -709,7 +793,7 @@ export function computeGroundTruth(
     },
     aorta: {
       annulusCm: c.anatomy.aorta.annulusCm,
-      sinusCm: c.anatomy.aorta.sinusCm,
+      sinusCm: c.anatomy.aorta.sinusCm + AORTIC_ROOT_WALL_CM,
       ascendingCm: c.anatomy.aorta.ascendingCm,
     },
     pericardium: {

@@ -323,6 +323,7 @@ export class FrameCompositor {
       bitmap,
       sector,
       strip,
+      ...(frozen && strip.kind ? { stripEvidence: ctx.strips.frozenEvidence() } : {}),
       polar: {
         lines: fspec.lines,
         samples: fspec.samples,

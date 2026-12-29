@@ -94,13 +94,15 @@ function comparePhases(
  * Latest RV end-diastolic and end-systolic traces, as on the machine a repeated trace replaces the earlier
  * one of its phase. FEVD, stroke volume and FAC are derived only from `pair`.
  */
-export function rvVolumeStudy(measurements: readonly Measurement[]): RvVolumeStudy {
+export function rvVolumeStudy(measurements: readonly Measurement[], kind: 'volume' | 'area' = 'volume'): RvVolumeStudy {
+  const edId = kind === 'area' ? 'rv-eda' : 'rv-edv';
+  const esId = kind === 'area' ? 'rv-esa' : 'rv-esv';
   let ed: Measurement | null = null;
   let es: Measurement | null = null;
   for (const m of currentStudy(measurements)) {
     if (isTruncatedAutoVolume(m) || hasInvalidTechnique(m)) continue;
-    if (m.measurementId === 'rv-edv') ed = m;
-    else if (m.measurementId === 'rv-esv') es = m;
+    if (m.measurementId === edId) ed = m;
+    else if (m.measurementId === esId) es = m;
   }
   const started = ed !== null || es !== null;
   if (!ed || !es) {

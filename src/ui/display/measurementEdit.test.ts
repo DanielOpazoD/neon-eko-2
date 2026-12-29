@@ -555,7 +555,8 @@ describe('direct drag-to-edit on frozen measurements', () => {
         ],
         `${label} must keep multi-column x coordinates`,
       );
-      assert.equal(excEdit.patch.technique, undefined);
+      if (!measurementId) assert.equal(excEdit.patch.technique, undefined);
+      else assert.ok(excEdit.patch.technique?.findings.some(f => f.code === 'phase' && f.level === 'invalid'));
     }
   });
 

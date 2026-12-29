@@ -30,6 +30,7 @@ import { IAS_FOSSA_DESCENT_SHARE, IAS_FOSSA_EDGE_TO } from './laGeometry';
 import { bsaMosteller } from '@/clinical/formulas';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import { effectivePlaxLvpwdCm } from './lvWall';
+import { rvDimensions } from './rvDimensions';
 
 /**
  * Measures the geometric model of a case the way an echocardiographer would (chamber volumes by
@@ -264,29 +265,7 @@ export function measureModel(
   const apexT = runAt(edPose, [Structure.LvApex, ...myoStructs], [0, 0, L + 0.2], 2, 3);
   const lvLenED = maxZ(edPose, cav, [0, 0, 4]) - edPose.zAnn;
   const lvLenES = maxZ(longPose, cav, [0, 0, 4]) - longPose.zAnn;
-  const yA4C = -0.4;
-  // basal third, apical of the open tricuspid leaflet tips (which hang to z ≈ 2.2 in early diastole)
-  const rvBasal = runAt(
-    edPose,
-    [Structure.RvCavity],
-    [-(lvEpicardialRadiusAt(heart, edPose, Math.PI, 2.7) + 1.8), yA4C, 2.7],
-    0,
-  );
-  const rvMid = runAt(edPose, [Structure.RvCavity], [-5.0, yA4C, L * 0.5], 0);
-  // RV length in A4C: from the tricuspid annulus plane to the most apical RV cavity point in the A4C plane
-  const rvLen = ((): number => {
-    let zMax = -Infinity;
-    const structs = [...rvStructs, Structure.ModeratorBand];
-    for (let zz = A.tvCenter.z + 0.3; zz <= L; zz += 0.05) {
-      for (let xx = -8; xx <= 0; xx += 0.05) {
-        if (classifyHeart(heart, edPose, xx, yA4C, zz, s) && structs.includes(s.structure)) {
-          zMax = zz;
-          break;
-        }
-      }
-    }
-    return zMax - (A.tvCenter.z + 0.3);
-  })();
+  const { basalDiameterCm: rvBasal, midDiameterCm: rvMid, lengthCm: rvLen } = rvDimensions(heart, edPose);
   const lvBasalA4C =
     lvCavityRadiusAt(heart, edPose, 0, 2.2) + lvCavityRadiusAt(heart, edPose, Math.PI, 2.2);
   // RV free wall measured radially at the inflow (azimuth 180°, mid level) where the wall is perpendicular to x
@@ -515,8 +494,8 @@ export function measureModel(
     true,
   );
   add('rv-basal', 'RV basal diameter (A4C)', rvBasal, 'cm', 2.5, 4.1, RH);
-  add('rv-mid', 'RV mid diameter (A4C)', rvMid, 'cm', 1.9, 3.7, RH, true);
-  add('rv-length', 'RV length (A4C)', rvLen, 'cm', 5.6, 8.3, RH, true);
+  add('rv-mid', 'RV mid diameter (A4C)', rvMid, 'cm', 1.9, 3.5, RH);
+  add('rv-long', 'RV length (A4C)', rvLen, 'cm', 5.6, 8.3, RH);
   add(
     'rv-lv-basal-ratio',
     'RV/LV basal ratio (A4C)',

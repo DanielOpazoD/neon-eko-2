@@ -11,6 +11,7 @@ import { endocardialBoundary } from './endocardialBoundary';
 import { chamberCineRun, sameCineProbePosition } from './acquisitionPose';
 import { fractionalAreaChange, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import { Structure } from '@/simulator/anatomy/tissue';
+import { maximalBasalChord } from '@/simulator/anatomy/rvDimensions';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
 import type { FrameAcquisition, PhaseMarks } from '@/simulator/core/protocol';
 import { isStripModality } from '@/simulator/renderer/modality';
@@ -60,6 +61,12 @@ const MIN_APICAL_ALIGNMENT = 0.78;
 const MIN_BASE_HORIZONTAL = 0.72;
 const MAX_PHASE_DIST = 0.09;
 
+interface RvCaliperCm {
+  a: { x: number; y: number };
+  b: { x: number; y: number };
+  valueCm: number;
+}
+
 export interface ExtractedChamberContour {
   chamber: ChamberId;
   areaCm2: number;
@@ -71,12 +78,10 @@ export interface ExtractedChamberContour {
   cutByDepth: boolean;
   /** Fraction of the non-base cavity perimeter directly bordering lung or rib/sternum shadow (0..1). */
   shadowFraction: number;
-  /** For RV at ED: ASE basal third median transverse cavity diameter (cm), parallel to the tricuspid plane. */
-  rvBasalCm?: {
-    a: { x: number; y: number };
-    b: { x: number; y: number };
-    valueCm: number;
-  };
+  /** RV transverse measurements parallel to the tricuspid plane, and the annulus-to-apex length. */
+  rvBasalCm?: RvCaliperCm;
+  rvMidCm?: RvCaliperCm;
+  rvLongCm?: RvCaliperCm;
 }
 
 /**
@@ -178,8 +183,10 @@ export interface AutoChamberVolumeSuccess {
   rrS: number;
   ed: AutoChamberFrameSnapshot;
   es: AutoChamberFrameSnapshot;
-  /** For RV: ASE basal end-diastolic diameter caliper extracted on the same ED frame. */
+  /** RVD1, RVD2 and RVD3 on the same end-diastolic frame. */
   rvBasal?: AutoRvBasalCaliper;
+  rvMid?: AutoRvBasalCaliper;
+  rvLong?: AutoRvBasalCaliper;
 }
 
 export type AutoChamberVolumeResult = AutoChamberVolumeSuccess | AutoChamberVolumeFailure;
@@ -463,9 +470,8 @@ export function traceChamberContour(
   const volumeMl = chamber === 'lv' ? volumeFromProfileMl(prof) : rvVolumeFromAreaMl(areaCm2);
   if (!(volumeMl > 0) || !Number.isFinite(volumeMl)) return stoppedAt('outline');
 
-  // For RV, also locate the ASE basal-third transverse cavity diameter (parallel to the tricuspid plane,
-  // just apical to the open tricuspid leaflet tips, bounded by RV free wall and interventricular septum).
-  let rvBasalCm: ExtractedChamberContour['rvBasalCm'];
+  // Limit transverse measurements to chords between two visible compact walls.
+  let rvBasalCm: RvCaliperCm | undefined, rvMidCm: RvCaliperCm | undefined, rvLongCm: RvCaliperCm | undefined;
   if (chamber === 'rv') {
     const sampleSt = (x: number, y: number): number => {
       const r = Math.hypot(x, y);
@@ -497,11 +503,12 @@ export function traceChamberContour(
       nx = -nx;
       ny = -ny;
     }
-    const tLo = Math.min(Math.max(1.5, longAxisCm * 0.22), longAxisCm * 0.28);
-    const tHi = Math.min(longAxisCm * 0.34, Math.max(tLo + 0.6, 2.5));
+    rvLongCm = { a: { x: bx, y: by }, b: { x: apex.x, y: apex.y }, valueCm: longAxisCm };
+    // Project onto the annular normal so the fractional levels remain correct
+    // when the RV apex is displaced laterally.
+    const height = (apex.x - bx) * nx + (apex.y - by) * ny;
     const stepCm = 0.025;
-    const chords: NonNullable<ExtractedChamberContour['rvBasalCm']>[] = [];
-    for (let t = tLo; t <= tHi + 1e-6; t += 0.1) {
+    const chordAt = (t: number): RvCaliperCm | undefined => {
       const ox = bx + nx * t;
       const oy = by + ny * t;
       let inRun = false;
@@ -527,23 +534,21 @@ export function traceChamberContour(
       if (inRun && cavSamples >= 10 && (!widest || 4.5 - r0 > widest.s1 - widest.s0)) {
         widest = { s0: r0, s1: 4.5 };
       }
-      if (!widest) continue;
+      if (!widest) return;
       const len = widest.s1 - widest.s0;
-      if (len < 1.5 || len > 7.5) continue;
+      if (len < 1.5 || len > 7.5) return;
       // The outer probe can step past a thin RV free wall into lung.
       const wallAt = (s: number) => isWall(sampleSt(ox + tx * s, oy + ty * s));
-      if (!wallAt(widest.s0 - 0.06) && !wallAt(widest.s0 - 0.14)) continue;
-      if (!wallAt(widest.s1 + 0.06) && !wallAt(widest.s1 + 0.14)) continue;
-      chords.push({
+      if (!wallAt(widest.s0 - 0.06) && !wallAt(widest.s0 - 0.14)) return;
+      if (!wallAt(widest.s1 + 0.06) && !wallAt(widest.s1 + 0.14)) return;
+      return {
         a: { x: ox + tx * widest.s0, y: oy + ty * widest.s0 },
         b: { x: ox + tx * widest.s1, y: oy + ty * widest.s1 },
         valueCm: len,
-      });
-    }
-    if (chords.length > 0) {
-      chords.sort((u, v) => u.valueCm - v.valueCm);
-      rvBasalCm = chords[Math.floor(chords.length / 2)];
-    }
+      };
+    };
+    rvBasalCm = maximalBasalChord(height, chordAt, dr);
+    rvMidCm = chordAt(height / 2);
   }
 
   return {
@@ -558,6 +563,8 @@ export function traceChamberContour(
       cutByDepth: cutBySectorDepth({ structure, polar: spec }, [chamber === 'lv' ? Structure.LvCavity : Structure.RvCavity]),
       shadowFraction,
       ...(rvBasalCm ? { rvBasalCm } : {}),
+      ...(rvMidCm ? { rvMidCm } : {}),
+      ...(rvLongCm ? { rvLongCm } : {}),
     },
   };
 }
@@ -718,12 +725,13 @@ export function computeAutoChamberVolume(
       // Recognition runs every fifth frame. A score carried from a moving probe belongs to the earlier cut.
       if (expectedView && frame.analysis?.probe &&
           !sameCineProbePosition(frame.analysis.probe, frame.acquisition.probe, true)) continue;
-      const isSameEd = frame.phase <= MAX_PHASE_DIST;
-      const isPreEd = frame.phase >= 1 - MAX_PHASE_DIST;
+      const isEd = inPhase(frame, 'ed');
+      const isSameEd = isEd && frame.phase <= MAX_PHASE_DIST;
+      const isPreEd = isEd && frame.phase >= 1 - MAX_PHASE_DIST;
       const isEs = Math.abs(frame.phase - systolicPhase(frame)) <= MAX_PHASE_DIST;
       if (!isSameEd && !isPreEd && !isEs) continue;
       if (isPreEd) {
-        // Pre-QRS frames (phase >= 1 - MAX_PHASE_DIST) initiate the next cardiac cycle (beatIndex + 1).
+        // Only post-A, pre-QRS frames can initiate the next cardiac cycle (beatIndex + 1).
         bucketFor(frame.beatIndex + 1).eds.push({ offset, frame });
       }
       if (isSameEd || isEs) {
@@ -900,7 +908,7 @@ export function computeAutoChamberVolume(
   // Use the actual largest diastolic and smallest systolic cavity in the phase windows.
   // RV area can reach its minimum before a regurgitant LV finishes ejecting.
   const size = (ext: ExtractedChamberContour) => chamber === 'rv' ? ext.areaCm2 : ext.volumeMl;
-  // Frames inside the windows the technique check grades come first (ED up to 0.04, ES from aortic closure to the
+  // Frames inside the windows the technique check grades come first (ED before ejection, ES from aortic closure to the
   // smallest cavity, ±0.05): the AR ventricle keeps filling through isovolumic contraction, so its largest trace fell
   // at 0.08 and was told to use the cine. Size ranks within each group. Auto LV traces graded out of phase, 10 cases
   // A4C/A2C ED/ES: 10/40 -> 0/40 at 30 and 60 Hz, EDV/ESV changing by 4 mL or less.
@@ -915,7 +923,7 @@ export function computeAutoChamberVolume(
   for (let offset = 1 - cine.length; offset <= 0; offset++) {
     const frame = cine.select(offset)!;
     if (!matcher(frame) || frame === edFrame || frame === esFrame) continue;
-    const isEd =
+    const isEd = inPhase(frame, 'ed') &&
       ((frame.beatIndex === cycleBeat && frame.phase <= MAX_PHASE_DIST) ||
         (frame.beatIndex === cycleBeat - 1 && frame.phase >= 1 - MAX_PHASE_DIST)) &&
       offset < pair.es.offset &&
@@ -983,10 +991,9 @@ export function computeAutoChamberVolume(
   const efPct = (svMl / ed.volumeMl) * 100;
   const facPct = fractionalAreaChange(ed.areaCm2, es.areaCm2);
 
-  let rvBasal: AutoRvBasalCaliper | undefined;
-  if (chamber === 'rv' && edExt.rvBasalCm) {
-    const aPx = sectorCmToPixel(ed.sector, edExt.rvBasalCm.a);
-    const bPx = sectorCmToPixel(ed.sector, edExt.rvBasalCm.b);
+  const rvCaliper = (caliper: RvCaliperCm): AutoRvBasalCaliper => {
+    const aPx = sectorCmToPixel(ed.sector, caliper.a);
+    const bPx = sectorCmToPixel(ed.sector, caliper.b);
     const p = edFrame.spec;
     const atPx = (x: number, y: number): number => {
       const { rCm, thetaRad } = pixelToPolar(ed.sector, x, y);
@@ -1008,14 +1015,14 @@ export function computeAutoChamberVolume(
     const lenPx = Math.hypot(dx, dy) || 1;
     const ux = (dx / lenPx) * 3;
     const uy = (dy / lenPx) * 3;
-    rvBasal = {
-      valueCm: edExt.rvBasalCm.valueCm,
+    return {
+      valueCm: caliper.valueCm,
       aPx,
       bPx,
       segmentStructures: along,
       segmentEndsOutside: [atPx(aPx.x - ux, aPx.y - uy), atPx(bPx.x + ux, bPx.y + uy)],
     };
-  }
+  };
 
   return {
     ok: true,
@@ -1030,6 +1037,8 @@ export function computeAutoChamberVolume(
     rrS: esFrame.rrS,
     ed,
     es,
-    ...(rvBasal ? { rvBasal } : {}),
+    ...(edExt.rvBasalCm ? { rvBasal: rvCaliper(edExt.rvBasalCm) } : {}),
+    ...(edExt.rvMidCm ? { rvMid: rvCaliper(edExt.rvMidCm) } : {}),
+    ...(edExt.rvLongCm ? { rvLong: rvCaliper(edExt.rvLongCm) } : {}),
   };
 }

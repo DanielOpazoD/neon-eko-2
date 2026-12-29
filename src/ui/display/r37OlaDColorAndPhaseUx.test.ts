@@ -100,7 +100,7 @@ describe('R37 Ola D — Phase-congruent 2D/Color frozen chips, AMM guard, and Co
     );
 
     // 2. PLAX ES -> DTSVI & AI AP promoted ahead of ED calipers, and reflected in rendered FrozenMeasureStrip
-    const plaxEsHud = makeHud('plax', 0.39);
+    const plaxEsHud = makeHud('plax', 0.43);
     const plaxEs = frozenImageSpecs([], plaxEsHud, true, ['lv-edd', 'ivsd', 'lvpwd', 'lv-esd', 'la-ap']).map((s) => s.id);
     assert.deepEqual(plaxEs.slice(0, 2), ['lv-esd', 'la-ap']);
     staged(
@@ -119,10 +119,10 @@ describe('R37 Ola D — Phase-congruent 2D/Color frozen chips, AMM guard, and Co
       'lvot-diameter',
     );
 
-    // 4. PSAX-pm ES -> lv-esd promoted first
+    // 4. PSAX-pm ES excludes PLAX linear dimensions
     assert.equal(
       frozenImageSpecs([], makeHud('psax-pm', 0.39), true, ['lv-edd', 'ivsd', 'lvpwd'])[0]?.id,
-      'lv-esd',
+      undefined,
     );
 
     // 5. A4C & A2C ES vs pre-opening LA/RA windows (matching evaluateTechnique [mitralOpen-0.10, mitralOpen])
@@ -159,11 +159,11 @@ describe('R37 Ola D — Phase-congruent 2D/Color frozen chips, AMM guard, and Co
   });
 
   it('D2: suppresses mismatched VC IAo / VC IM on evaluated no-neck Color frames while preserving off-phase PISA IM guidance and active MR/AR flows', () => {
-    // 1. Diastolic A4C Color (e.g. mitral stenosis flame) with mitralNeck === null -> omits VC IM while keeping PISA IM off-phase cue + Área AD
+    // 1. Diastolic A4C Color (e.g. mitral stenosis flame) with mitralNeck === null -> omits VC IM while keeping PISA IM off-phase cue, without Área AD
     const msDiaA4c = makeHud('a4c', 0.6, 'color', { mitralNeck: null, aorticNeck: null });
     const msChips = frozenImageSpecs([], msDiaA4c, true, []).map((s) => s.id);
     assert.equal(msChips.includes('mr-vena-contracta'), false);
-    assert.ok(msChips.includes('mr-pisa-radius') && msChips.includes('ra-area'));
+    assert.ok(msChips.includes('mr-pisa-radius') && !msChips.includes('ra-area'));
 
     // 2. Systolic PLAX Color with aorticNeck === null -> omits diastolic VC IAo (never advertises AR on systolic MR/HOCM)
     const sysPlaxNoAr = makeHud('plax', 0.22, 'color', { mitralNeck: null, aorticNeck: null });

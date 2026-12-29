@@ -7,7 +7,8 @@ import type { SimOutput, StripInfo } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
-import { discProfileFromContour, volumeFromProfileMl } from '@/simulator/measurements/simpson';
+import { signedVelocityMps } from '@/simulator/measurements/stripPoint';
+import { discProfileFromContour, lvReferenceLengthCm, openAnnularTrace, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import { OBLIQUE_A2C, showsAorticOutflow } from '@/simulator/measurements/simpsonPlane';
 import type { Measurement } from '@/simulator/measurements/types';
 import { summarizeEnvelope } from '@/simulator/measurements/vti';
@@ -245,7 +246,7 @@ export function handleMeasurementToolClick(
   // both ends go on the same image: a second click on the other one starts the caliper there
   if (st.activeTool === 'caliper' && pend.points.length === 1 && (pend.captureSector === undefined) !== onTrace)
     pend.points = [];
-  const sectorTool = (st.activeTool === 'caliper' && !onTrace) || st.activeTool === 'simpson';
+  const sectorTool = (st.activeTool === 'caliper' && !onTrace) || st.activeTool === 'simpson' || st.activeTool === 'area';
   if (sectorTool) {
     pend.points = reprojectGeometry(pend.points, pend.captureSector, m);
     pend.captureSector = { ...m };
@@ -319,7 +320,7 @@ export function handleMeasurementToolClick(
       id: `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`,
       createdAt: new Date().toISOString(),
       frameId: hud.frameId,
-      phase: hud.phase,
+      phase: extras.phase ?? hud.phase,
       timeS: hud.timeS,
       sourceViewId: hud.view?.bestViewId ?? null,
       viewScore: hud.view?.score ?? null,
@@ -344,7 +345,7 @@ export function handleMeasurementToolClick(
         { kind: 'linear', label: 'Distancia (modo M)', value: computeMModeExcursionCm(a, b, strip), units: 'cm', modality,
           geometry: [a, b] },
         // ED/ES are judged on the column measured, not on the frozen frame
-        { phase: stripColumnPhase(hud, a.x) ?? undefined },
+        { phase: stripColumnPhase(hud, a.x) ?? undefined, stripPoints: [a, b] },
       );
     }
     redraw();
@@ -384,7 +385,8 @@ export function handleMeasurementToolClick(
   }
   if (st.activeTool === 'velocity') {
     if (strip.kind !== 'spectral' || p.y < strip.y) return;
-    const v = Math.abs(stripVelocityAtY(p.y, strip));
+    const signedMps = signedVelocityMps(hud, p.y);
+    const v = Math.abs(signedMps);
     commit(
       {
         kind: 'velocity',
@@ -393,9 +395,9 @@ export function handleMeasurementToolClick(
         units: velocityUnits,
         modality,
         geometry: [p],
-        ...(modality === 'tdi' ? {} : { derived: { gradientMmHg: 4 * v * v } }),
+        derived: { signedMps, ...(modality === 'tdi' ? {} : { gradientMmHg: 4 * v * v }) },
       },
-      { stripPoints: [p] },
+      { stripPoints: [p], phase: stripColumnPhase(hud, p.x) ?? undefined },
     );
     return;
   }
@@ -468,15 +470,15 @@ export function handleMeasurementToolClick(
         units: 'cm',
         modality,
         geometry: [a, b],
-      });
+      }, { stripPoints: [a, b], phase: stripColumnPhase(hud, a.x) ?? undefined });
     }
     redraw();
     return;
   }
-  if (st.activeTool === 'simpson') {
+  if (st.activeTool === 'simpson' || st.activeTool === 'area') {
     if (p.y >= m.height) return;
-    if (!pend.points.length && rejectObliqueSimpson(hud, pend, redrawOverlay)) return;
-    if (detail >= 2 && pend.points.length >= 5) {
+    if (st.activeTool === 'simpson' && !pend.points.length && rejectObliqueSimpson(hud, pend, redrawOverlay)) return;
+    if (detail >= 2 && pend.points.length >= (st.activeTool === 'area' ? 3 : 5)) {
       finalizePendingMeasurement(hud, pend, redrawOverlay);
       return;
     }
@@ -651,7 +653,7 @@ export function finalizePendingMeasurement(
       id: `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`,
       createdAt: new Date().toISOString(),
       frameId: hud.frameId,
-      phase: hud.phase,
+      phase: extras.phase ?? hud.phase,
       timeS: hud.timeS,
       sourceViewId: hud.view?.bestViewId ?? null,
       viewScore: hud.view?.score ?? null,
@@ -664,16 +666,17 @@ export function finalizePendingMeasurement(
     useHudStore.getState().setHud({ ...hud });
   };
 
+  if ((st.activeTool === 'area' || spec?.id === 'ra-area') && pend.points.length >= (st.activeTool === 'area' ? 3 : 5)) {
+    const pts = reprojectGeometry(pend.points, pend.captureSector, m);
+    const area = polygonAreaCm2(pts, m.pxPerCm);
+    if (!(area > 0)) return false;
+    commitMulti(true, { kind: 'area', label: 'Área', value: area, units: 'cm²', modality, geometry: pts }, { contour: pts });
+    return true;
+  }
   if (st.activeTool === 'simpson' && pend.points.length >= 5) {
     if (rejectObliqueSimpson(hud, pend, redrawOverlay)) return false;
-    const pts = reprojectGeometry([...pend.points], pend.captureSector, m);
-    if (spec?.id === 'ra-area') {
-      const area = polygonAreaCm2(pts, m.pxPerCm);
-      if (!(area > 0)) return false;
-      commitMulti(true, { kind: 'area', label: spec.label, value: area, units: spec.units, modality, geometry: pts }, { contour: pts });
-      return true;
-    }
-    const prof = discProfileFromContour(pts, m.pxPerCm);
+    const pts = [...openAnnularTrace(reprojectGeometry(pend.points, pend.captureSector, m))];
+    const prof = discProfileFromContour(pts, m.pxPerCm, 20, spec?.id === 'la-volume' ? 'annular-normal' : 'apex');
     if (!prof) {
       pend.points = [];
       redrawOverlay();
@@ -682,12 +685,8 @@ export function finalizePendingMeasurement(
     const isRv = spec?.id === 'rv-edv' || spec?.id === 'rv-esv';
     const areaCm2 = polygonAreaCm2(pts, m.pxPerCm);
     const vol = isRv && areaCm2 > 0 ? rvVolumeFromAreaMl(areaCm2) : volumeFromProfileMl(prof);
-    const trueL =
-      st.lvLengthCm !== null && spec?.id !== 'la-volume' && !isRv
-        ? spec?.phase === 'es'
-          ? st.lvLengthCm - 1.2
-          : st.lvLengthCm
-        : null;
+    const trueL = isRv || spec?.id === 'la-volume'
+      ? undefined : lvReferenceLengthCm(st.lvLengthCm, st.truth?.lv.mapseCm, spec?.phase);
     commitMulti(
       true,
       {

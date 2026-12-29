@@ -16,16 +16,16 @@ test('Auto PLAX withholds the marginal sinus chord and recovers it on the wider 
   // both walls of the widest sinus chord beyond the 40° half-aperture.
   for (const [file, degrees, lines, expectedCm, samples = 320, depthCm = 16] of [
     ['plax-tamponade-center-80', 80, 161, null, 358, 20],
-    ['plax-tamponade-center-100', 100, 202, 3.04, 358, 20],
+    ['plax-tamponade-center-100', 100, 202, 3.24, 358, 20],
     ['plax-ar-80', 80, 161, null],
-    ['plax-ar-100', 100, 202, 3.60],
+    ['plax-ar-100', 100, 202, 3.75],
     ['plax-ar-gap-80', 80, 161, null],
-    ['plax-ar-gap-100', 100, 202, 3.72],
+    ['plax-ar-gap-100', 100, 202, 3.78],
     ['plax-tamponade-root-edge-100', 100, 202, null],
     ['plax-ar-return-edge-100', 100, 202, null],
     ['plax-mvp-edge-80', 80, 161, null],
     ['plax-mvp-edge-100', 100, 202, null],
-    ['plax-mvp-centered-100', 100, 202, 3.36],
+    ['plax-mvp-centered-100', 100, 202, 3.52],
   ] as const) {
     const bytes = gunzipSync(await readFile(new URL('./fixtures/' + file + '.bin.gz', import.meta.url)));
     const size = samples * lines;
@@ -44,18 +44,14 @@ test('Auto PLAX withholds the marginal sinus chord and recovers it on the wider 
           }
         }
       }
-      // Changing the echo of the walls moves the best lumen chord to a different
-      // station in the tamponade cine. Its largely unobserved sinus stays clipped.
-      // The leading-edge reading at that station includes a thinner anterior wall.
-      const images = file.startsWith('plax-tamponade-center')
-        ? [display, Uint8ClampedArray.from(display, value => value * 0.85)]
-        : [display];
-      for (const [i, image] of images.entries()) {
-        const segment = extractPlaxAorticRoot(structure, spec, image);
-        const expected = i > 0 && expectedCm !== null ? 2.88 : expectedCm;
-        if (expected === null) assert.equal(segment, null, file);
-        else assert.ok(segment && Math.abs(segment.lengthCm - expected) < 0.04, file);
-      }
+      // L–L includes one anterior wall. Clipping, station and endpoints are
+      // determined by the acquired structure mask, independent of display gain.
+      const segment = extractPlaxAorticRoot(structure, spec, display);
+      if (expectedCm === null) assert.equal(segment, null, file);
+      else assert.ok(segment && Math.abs(segment.lengthCm - expectedCm) < 0.04, file);
+      assert.deepEqual(extractPlaxAorticRoot(structure, spec), segment, file);
+      const dimmed = Uint8ClampedArray.from(display, value => value * 0.85);
+      assert.deepEqual(extractPlaxAorticRoot(structure, spec, dimmed), segment, file);
     }
   }
 });

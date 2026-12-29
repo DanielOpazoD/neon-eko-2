@@ -797,7 +797,7 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
     assert.equal(res.es.beatIndex, 2);
   });
 
-  it('prioritizes bothInPhase in non-free-breathing beats and associates pre-QRS ED frames (phase >= 0.94) with the next cycle', () => {
+  it('prioritizes bothInPhase and only associates a pre-QRS ED frame with the next cycle after the A wave', () => {
     const edRender = renderSlice('normal-excellent-window', 'a4c', 0);
     const esPhase = edRender.tables.endSystoleS / edRender.tables.rrS;
     const esRender = renderSlice('normal-excellent-window', 'a4c', esPhase);
@@ -865,28 +865,32 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
     };
 
     // 1. bothInPhase beats lower raw phaseErr in non-free-breathing mode:
-    // Beat 1: ed=0.045 (outside ED <=0.04), es=esPhase -> phaseErr=0.045, bothInPhase=false
-    // Beat 2: ed=0.025 (inside ED), es=esPhase+0.03 (inside ES) -> phaseErr=0.055, bothInPhase=true
+    // Beat 1 has a smaller total timing error (0.06) but is too late for ES.
+    // Beat 2 has both frames inside their windows despite the larger error (0.08).
     const resBoth = runMock([
-      mkFrame(1, 1, 0.045, 0.04, edRender.frame.structure),
-      mkFrame(2, 1, esPhase, 0.35, esRender.frame.structure),
-      mkFrame(3, 2, 0.025, 0.94, edRender.frame.structure),
-      mkFrame(4, 2, esPhase + 0.03, 1.30, esRender.frame.structure),
+      mkFrame(1, 1, 0.0, 0.0, edRender.frame.structure),
+      mkFrame(2, 1, esPhase + 0.06, 0.40, esRender.frame.structure),
+      mkFrame(3, 2, 0.04, 0.94, edRender.frame.structure),
+      mkFrame(4, 2, esPhase + 0.04, 1.30, esRender.frame.structure),
     ]);
     assert.ok(resBoth.ok);
     assert.equal(resBoth.ed.beatIndex, 2);
     assert.equal(resBoth.es.beatIndex, 2);
-    assert.equal(resBoth.ed.phase, 0.025);
+    assert.equal(resBoth.ed.phase, 0.04);
 
-    // 2. Pre-QRS ED frame (beat 1, phase 0.97) initiates beat 2 when beat 2's first frame is outside ED (0.05)
-    const resPre = runMock([
-      mkFrame(10, 1, 0.97, 0.89, edRender.frame.structure),
-      mkFrame(11, 2, 0.05, 0.96, edRender.frame.structure),
+    // 2. Neither a mid-A-wave frame nor a late post-QRS frame can substitute for ED.
+    const outside = [
+      mkFrame(11, 2, 0.085, 0.98, edRender.frame.structure),
       mkFrame(12, 2, esPhase, 1.27, esRender.frame.structure),
-    ]);
+    ];
+    const midA = runMock([mkFrame(9, 1, 0.97, 0.87, edRender.frame.structure), ...outside]);
+    assert.ok(!midA.ok && midA.reason === 'incomplete-cycle');
+    const postA = (1 + Math.max(0.99, phaseMarks.aEnd)) / 2;
+    assert.ok(postA < 1);
+    const resPre = runMock([mkFrame(10, 1, postA, 0.89, edRender.frame.structure), ...outside]);
     assert.ok(resPre.ok);
     assert.equal(resPre.ed.frameId, 10);
-    assert.equal(resPre.ed.phase, 0.97);
+    assert.equal(resPre.ed.phase, postA);
     assert.equal(resPre.ed.beatIndex, 2);
     assert.equal(resPre.es.beatIndex, 2);
     const edTech = evaluateTechnique(getMeasurementSpec('lv-edv-simpson')!, {

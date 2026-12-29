@@ -1013,7 +1013,7 @@ describe('measurements offered on a frozen image and their sequence', () => {
     // M-mode PLAX: the same calipers without the 2D-only aortic root
     assert.deepEqual(
       ids(contextualSpecs('plax', 'm-mode', [taken('ivsd'), taken('lv-edd'), taken('lvpwd')])),
-      ['lv-esd', 'la-ap'],
+      ['lv-esd', 'la-ap', 'epss'],
     );
     assert.deepEqual(contextualSpecs(null, 'pw', []), []);
     // frozen PLAX colour: the two vena contractas, required first in the AR case; neither on A5C, where it is not read
@@ -1023,11 +1023,11 @@ describe('measurements offered on a frozen image and their sequence', () => {
       ['ar-vena-contracta', 'mr-vena-contracta', 'mr-pisa-radius'],
     );
     assert.deepEqual(ids(contextualSpecs('a5c', 'color', [])), []);
-    // the effusion caliper is never a chip (the panel offers it), however many calipers are already on the image
+    // no effusion chip without evidence, however many calipers are already on the image
     const psax = contextualSpecs('psax-pm', '2d', [taken('ivsd'), taken('lv-edd')]);
     assert.ok(!ids(psax).includes('pericardial-effusion'), ids(psax).join());
     const plax = contextualSpecs('plax', '2d', ['ivsd', 'lv-edd', 'lvpwd', 'aortic-root', 'lv-esd'].map((id) => taken(id)));
-    assert.deepEqual(ids(plax), ['la-ap', 'lvot-diameter']);
+    assert.deepEqual(ids(plax), ['la-ap', 'lvot-diameter', 'epss']);
     assert.deepEqual(ids(contextualSpecs('psax-pm', 'color', [])), []);
     assert.deepEqual(ids(contextualSpecs('subcostal-4c', '2d', [])), []);
   });
@@ -1103,7 +1103,7 @@ describe('measurements offered on a frozen image and their sequence', () => {
     assert.equal(nextChainSpecId('mr-pisa-radius', 'color', [], 'a4c'), null, 'not in a sequence');
     assert.equal(nextChainSpecId('lvpwd', '2d', [], null), 'aortic-root', 'without the view (exam)');
     const edTrio = [taken('ivsd'), taken('lv-edd'), taken('lvpwd')];
-    assert.equal(nextChainSpecId('lvpwd', '2d', edTrio, 'psax-pm'), 'lv-esd', 'the root is measured in PLAX');
+    assert.equal(nextChainSpecId('lvpwd', '2d', edTrio, 'psax-pm'), null, 'the LV dimensions require PLAX');
     assert.equal(nextChainSpecId('lvpwd', 'm-mode', edTrio, null), 'lv-esd', 'the root is a 2D caliper');
   });
 

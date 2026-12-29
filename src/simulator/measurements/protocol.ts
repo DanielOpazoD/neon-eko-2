@@ -11,9 +11,9 @@ import type { MeasurementKind } from './types';
  * report and the exam scorer match measurements by `id`, never by "closest number".
  */
 export type MeasurementTool =
-  'caliper' | 'velocity' | 'vti' | 'auto-vti' | 'time' | 'slope' | 'simpson' | 'tapse';
+  'caliper' | 'velocity' | 'vti' | 'auto-vti' | 'time' | 'slope' | 'area' | 'simpson' | 'tapse';
 export type PhaseRequirement =
-  'ed' | 'es' | 'mid-systole' | 'early-diastole' | 'late-diastole' | 'systole' | 'diastole' | 'any';
+  'ed' | 'es' | 'mid-systole' | 'mid-diastole' | 'early-diastole' | 'late-diastole' | 'systole' | 'diastole' | 'any';
 
 export interface PlacementRule {
   /** Structures the gate / segment midpoint / cursor line must touch. */
@@ -38,6 +38,8 @@ export interface MeasurementSpec {
   placement?: PlacementRule;
   /** Maximum beam–flow (or beam–motion) angle in degrees for velocity-type measurements. */
   maxAngleDeg?: number;
+  /** Physiological direction relative to the probe, before display inversion. */
+  direction?: 1 | -1;
   instruction: string;
   truth: (t: StructuredEchoTruth) => number | null;
   tolerancePct: number;
@@ -59,7 +61,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'cm',
     tool: 'caliper',
     modalities: ['2d'],
-    views: ['plax', 'a5c', 'a3c'],
+    views: ['plax'],
     phase: 'mid-systole',
     placement: {
       structures: [Structure.Lvot, Structure.AorticRoot],
@@ -67,7 +69,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'TSVI, 0,5 cm proximal al anillo, borde interno a borde interno',
     },
     instruction:
-      'En PLAX, amplía el TSVI y compara planos vecinos con un barrido corto. Mantén la sonda dos latidos en cada posición. Mide donde la luz sea más amplia y reproducible, en mesosístole, justo bajo la válvula abierta y paralelo al anillo, de borde interno a borde interno.',
+      'En PLAX ampliado, compara planos vecinos con un barrido corto de dos latidos por posición. En mesosístole, mide de borde interno a borde interno, perpendicular al eje del TSVI, en la inserción de las cúspides o 3–10 mm proximal a ella. Usa el nivel de la muestra PW.',
     truth: (t) => t.lvot.diameterCm,
     tolerancePct: 8,
     referenceIds: ['ase-tte-2019', 'ase-eacvi-aortic-stenosis-2017'],
@@ -81,7 +83,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'cm',
     tool: 'caliper',
     modalities: ['2d', 'm-mode'],
-    views: ['plax', 'psax-pm', 'psax-mv'],
+    views: ['plax'],
     phase: 'ed',
     placement: {
       structures: LV_CAVITY,
@@ -103,7 +105,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'cm',
     tool: 'caliper',
     modalities: ['2d', 'm-mode'],
-    views: ['plax', 'psax-pm', 'psax-mv'],
+    views: ['plax'],
     phase: 'es',
     placement: { structures: LV_CAVITY, segment: 'cavity', label: 'cavidad del VI en telesístole' },
     instruction:
@@ -121,7 +123,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'cm',
     tool: 'caliper',
     modalities: ['2d', 'm-mode'],
-    views: ['plax', 'psax-pm', 'psax-mv'],
+    views: ['plax'],
     phase: 'ed',
     placement: {
       structures: [Structure.LvWallSeptal, Structure.LvWallAnterior],
@@ -143,7 +145,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'cm',
     tool: 'caliper',
     modalities: ['2d', 'm-mode'],
-    views: ['plax', 'psax-pm', 'psax-mv'],
+    views: ['plax'],
     phase: 'ed',
     placement: {
       structures: [Structure.LvWallLateral, Structure.LvWallInferior],
@@ -173,7 +175,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'AI de pared anterior a posterior, a nivel de los senos de Valsalva',
     },
     instruction:
-      'PLAX en telesístole (AI máxima): caliper perpendicular a la pared posterior aórtica, de borde interno a borde interno.',
+      'En PLAX, mide la AI en telesístole, justo antes de la apertura mitral, de borde interno a borde interno y perpendicular al eje de la raíz aórtica.',
     truth: (t) => t.la.apDiameterCm,
     tolerancePct: 10,
     referenceIds: ['ase-eacvi-chamber-2015'],
@@ -184,7 +186,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     label: 'Área de la aurícula derecha',
     shortLabel: 'Área AD',
     kind: 'area', units: 'cm²', tool: 'simpson',
-    modalities: ['2d', 'color'], views: ['a4c', 'rv-focused'], phase: 'es',
+    modalities: ['2d'], views: ['a4c', 'rv-focused'], phase: 'es',
     placement: { structures: [Structure.RaCavity], label: 'endocardio de la AD de anillo a anillo' },
     instruction: 'En apical de cuatro cámaras enfocada en la AD, traza el borde interno justo antes de la apertura tricuspídea. Cierra entre las inserciones del anillo y excluye las cavas, el seno coronario y la orejuela.',
     truth: () => null, // Planimeter the actual slice. Case volume does not determine 2D area.
@@ -229,7 +231,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'raíz aórtica en los senos de Valsalva, perpendicular a su eje',
     },
     instruction:
-      'PLAX en telediástole, zoom sobre la raíz: caliper en la parte más ancha de los senos de Valsalva, perpendicular al eje de la aorta.',
+      'En PLAX ampliado y en telediástole, mide en la parte más ancha de los senos de Valsalva, perpendicular al eje de la raíz aórtica, de borde anterior a borde anterior (leading-edge a leading-edge).',
     truth: (t) => t.aorta.sinusCm,
     tolerancePct: 8,
     referenceIds: ['ase-eacvi-chamber-2015'],
@@ -330,6 +332,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
+    direction: -1,
     modalities: ['cw'],
     views: ['a5c', 'a3c'],
     phase: 'systole',
@@ -357,6 +360,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
+    direction: -1,
     modalities: ['cw', 'pw'],
     views: ['a5c', 'a3c'],
     phase: 'systole',
@@ -379,6 +383,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
+    direction: 1,
     // CW too: across a stenotic mitral valve PW read E 1.57-1.84 m/s against 2.01 (MS case, 3 beats), CW 2.03
     modalities: ['pw', 'cw'],
     views: ['a4c'],
@@ -389,7 +394,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     },
     maxAngleDeg: 20,
     instruction:
-      'A4C, Doppler pulsado con el volumen de muestra (1–3 mm) en las puntas de las valvas mitrales (continuo en estenosis mitral): marca el pico de la onda E en espiración.',
+      'En A4C, coloca una muestra PW de 1–3 mm en las puntas de las valvas mitrales abiertas. Marca el pico de la onda E en espiración. En estenosis mitral usa CW.',
     // end-expiratory E (ASE): in free breathing the mean of all beats failed a correct expiratory E in tamponade (−18 %)
     truth: (t) => t.mitral.ePeakEndExpiratoryMps ?? t.mitral.ePeakMps,
     tolerancePct: 8,
@@ -403,6 +408,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
+    direction: 1,
     modalities: ['pw'],
     views: ['a4c'],
     phase: 'late-diastole',
@@ -411,7 +417,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'las puntas de las valvas mitrales',
     },
     maxAngleDeg: 20,
-    instruction: 'Mismo registro que la onda E: marca el pico de la onda A (tras la P del ECG).',
+    instruction: 'En A4C, coloca una muestra PW de 1–3 mm en las puntas de las valvas mitrales abiertas. En el mismo registro que E, marca el pico de la onda A tras la P del ECG.',
     truth: (t) => t.mitral.aPeakMps,
     tolerancePct: 8,
     referenceIds: ['ase-diastolic-2025'],
@@ -432,7 +438,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'las puntas de las valvas mitrales',
     },
     instruction:
-      'Sobre la onda E: primer clic en el pico, segundo clic sobre la pendiente de desaceleración; el tiempo se extrapola hasta la línea de base.',
+      'En A4C, coloca una muestra PW de 1–3 mm en las puntas de las valvas mitrales abiertas. Marca el pico de E y la pendiente de desaceleración evitando la onda A. El tiempo se extrapola hasta velocidad cero.',
     truth: (t) => t.mitral.decelerationTimeMs,
     tolerancePct: 15,
     referenceIds: ['ase-diastolic-2025'],
@@ -466,6 +472,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'cm/s',
     tool: 'velocity',
+    direction: -1,
     modalities: ['tdi'],
     views: ['a4c'],
     phase: 'early-diastole',
@@ -488,6 +495,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'cm/s',
     tool: 'velocity',
+    direction: -1,
     modalities: ['tdi'],
     views: ['a4c'],
     phase: 'early-diastole',
@@ -519,7 +527,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'el llenado mitral',
     },
     instruction:
-      'Modo M color en A4C alineado con el llenado mitral, barrido 100 mm/s. Baja la escala hasta ver el borde de aliasing y marca su pendiente: clic en las puntas de los velos mitrales y clic unos 4 cm hacia el ápex.',
+      'En A4C, centra el cursor de modo M color en el llenado mitral a 100 mm/s. Desplaza la línea de base hacia el ápex hasta que el primer aliasing aparezca al 45–55 % de la velocidad pico de E. Traza su pendiente desde las puntas mitrales en los primeros 4 cm hacia el ápex.',
     truth: (t) => t.mitral.vpCmps,
     // the slope depends on the isovelocity the learner follows: on a beat with the M-mode line cache full, two clicks
     // from the mitral plane to 4 cm read about +10 % at half E (normal and HFrEF), the normal front -1 % at 0.6·E and
@@ -543,13 +551,12 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
         Structure.TricuspidAnnulus,
         Structure.RvWall,
         Structure.TricuspidValve,
-        Structure.RaWall,
       ],
       label: 'el anillo tricuspídeo lateral',
     },
     maxAngleDeg: 25,
     instruction:
-      'En A4C centrada en el VD, alinea el cursor de modo M con el movimiento longitudinal del anillo tricuspídeo lateral. Mide la excursión vertical entre telediástole y telesístole.',
+      'En A4C centrada en el VD, alinea el cursor de modo M con el movimiento longitudinal del anillo tricuspídeo lateral. Marca el anillo primero en telediástole y después en telesístole del mismo latido. Se mide la diferencia de profundidad.',
     truth: (t) => t.rightHeart.tapseCm,
     tolerancePct: 12,
     referenceIds: ['ase-right-heart-2025'],
@@ -573,7 +580,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'el anillo mitral lateral',
     },
     instruction:
-      'A4C, cursor de modo M sobre el anillo mitral lateral: caliper vertical entre su posición telediastólica y telesistólica.',
+      'En A4C, sitúa el cursor de modo M sobre el anillo mitral lateral. Marca su posición primero en telediástole y después en telesístole del mismo latido.',
     truth: (t) => t.lv.mapseLateralCm ?? null,
     tolerancePct: 20,
     referenceIds: ['ase-eacvi-chamber-2015'],
@@ -596,7 +603,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'tercio basal del VD, de la pared libre al septo',
     },
     instruction:
-      'Apical enfocada en el VD, telediástole: caliper en el tercio basal, de la pared libre al septo, paralelo al anillo tricuspídeo.',
+      'En apical enfocada en el VD y en telediástole, mide el diámetro transversal máximo del tercio basal (RVD1), de la pared libre al septo, paralelo al anillo tricuspídeo.',
     truth: (t) => t.rv.basalDiameterCm,
     tolerancePct: 10,
     referenceIds: ['ase-eacvi-chamber-2015', 'ase-right-heart-2025'],
@@ -642,10 +649,10 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     placement: {
       structures: [Structure.Ivc],
       segment: 'cavity',
-      label: 'VCI 1–2 cm antes de su unión con la AD, perpendicular a su eje',
+      label: 'VCI 1–2 cm proximal a la unión VCI–AD, perpendicular a su eje',
     },
     instruction:
-      'En subcostal, mide la VCI al final de la espiración, a 1–2 cm de la unión con la AD. Mide de borde interno a borde interno, perpendicular al eje largo de la VCI.',
+      'En subcostal, mide la VCI al final de la espiración, 1–2 cm proximal a la unión VCI–AD (evitando la confluencia de las venas hepáticas). Mide de borde interno a borde interno, perpendicular al eje de la VCI.',
     truth: (t) => t.rightHeart.ivcCm,
     tolerancePct: 12,
     referenceIds: ['ase-right-heart-2025'],
@@ -668,7 +675,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'VCI en el mismo sitio que en espiración, con el paciente en inspiración',
     },
     instruction:
-      'En subcostal, selecciona «Insp» (olfateo) y mide la VCI de borde interno a borde interno, perpendicular a su eje largo y en el mismo sitio que en espiración.',
+      'En subcostal, mide la VCI en inspiración («Insp», olfateo), en el mismo sitio que en espiración, 1–2 cm proximal a la unión VCI–AD (evitando la confluencia de las venas hepáticas). Mide de borde interno a borde interno, perpendicular al eje de la VCI.',
     truth: (t) => t.rightHeart.ivcCm * (1 - t.rightHeart.ivcCollapsePct / 100),
     tolerancePct: 15,
     referenceIds: ['ase-right-heart-2025'],
@@ -681,6 +688,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'cm/s',
     tool: 'velocity',
+    direction: 1,
     modalities: ['tdi'],
     views: ['a4c', 'rv-focused'],
     phase: 'systole',
@@ -712,7 +720,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     },
     maxAngleDeg: 20,
     instruction:
-      'En eje corto a nivel aórtico, coloca una muestra PW de 1–2 mm en el TSVD justo antes de la válvula pulmonar. Alinea el haz con el flujo (< 20°). Mide desde el inicio de la eyección hasta el pico de velocidad. Un tiempo menor de 105 ms apoya hipertensión pulmonar.',
+      'En eje corto a nivel aórtico, coloca una muestra PW de 1–2 mm en el TSVD inmediatamente proximal a la válvula pulmonar. Alinea el haz con el flujo (< 20°). Mide desde el inicio de la eyección hasta el pico de velocidad. Un tiempo menor de 105 ms apoya hipertensión pulmonar.',
     truth: (t) => t.rightHeart.rvotAccelerationTimeMs,
     tolerancePct: 15,
     referenceIds: ['ase-right-heart-2025'],
@@ -725,6 +733,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
+    direction: -1,
     modalities: ['cw'],
     views: ['a4c', 'rv-focused', 'psax-av', 'subcostal-4c'],
     phase: 'systole',
@@ -752,6 +761,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
+    direction: 1,
     modalities: ['pw'],
     views: ['a4c', 'rv-focused'],
     phase: 'early-diastole',
@@ -831,7 +841,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'cuello del chorro de IM en la zona de coaptación mitral',
     },
     instruction:
-      'PLAX (o A4C/A3C) con Doppler color y zoom sobre la válvula mitral, cuadro sistólico: mide con el caliper el ancho más estrecho del cuello del chorro justo distal al orificio regurgitante.',
+      'En PLAX, A4C o A3C durante la sístole, usa Doppler color con zoom y límite de Nyquist de 50–70 cm/s. Mide el ancho mínimo del cuello justo distal al orificio regurgitante, perpendicular al eje del chorro.',
     truth: (t) => t.regurgitation.mr?.expectedVenaContractaCm ?? null,
     tolerancePct: 20,
     referenceIds: ['ase-scmr-regurgitation-2017'],
@@ -844,6 +854,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
+    direction: -1,
     modalities: ['cw'],
     views: ['a4c', 'a3c', 'a2c'],
     phase: 'systole',
@@ -887,7 +898,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     },
     maxAngleDeg: 20,
     instruction:
-      'A4C/A3C/A2C, Doppler continuo alineado con el chorro de IM: traza la envolvente sistólica completa para cuantificar el volumen regurgitante (PISA × VTI).',
+      'A4C/A3C/A2C, Doppler continuo alineado con el chorro de IM: traza la envolvente sistólica completa para cuantificar el volumen regurgitante (ORE × VTI).',
     truth: (t) => t.regurgitation.mr?.vtiCm ?? null,
     tolerancePct: 12,
     referenceIds: ['ase-scmr-regurgitation-2017'],
@@ -967,7 +978,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'cuello del chorro de IAo justo bajo la válvula aórtica',
     },
     instruction:
-      'PLAX con Doppler color y zoom sobre la válvula aórtica, cuadro diastólico: mide con el caliper el ancho más estrecho del cuello del chorro justo bajo la válvula.',
+      'En PLAX durante la diástole, usa Doppler color con zoom y límite de Nyquist de 50–70 cm/s. Mide el ancho mínimo del cuello justo distal al orificio regurgitante, perpendicular al eje del chorro.',
     truth: (t) => t.regurgitation.ar?.expectedVenaContractaCm ?? null,
     tolerancePct: 20,
     referenceIds: ['ase-scmr-regurgitation-2017'],
@@ -995,7 +1006,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'hemisferio de convergencia proximal (PISA) en el lado ventricular del orificio mitral',
     },
     instruction:
-      'A4C (o A3C/PLAX) con Doppler color, desplaza la línea base en dirección del chorro hasta v_a ≈ 0,40 m/s y mide con el caliper el radio del hemisferio de aliasing en mesosístole. Con Vmax IM y VTI IM el informe calcula el ORE y el volumen regurgitante.',
+      'En A4C, A3C, A2C o PLAX con color, desplaza la línea de base hacia el chorro (v_a 30–40 cm/s). En mesosístole, mide el radio paralelo al haz de ultrasonido, del orificio mitral al primer borde de aliasing en el VI. Con Vmax y VTI de la IM se calculan el ORE y el volumen regurgitante.',
     truth: (t) => t.regurgitation.mr?.pisaRadius40Cm ?? null,
     tolerancePct: 20,
     referenceIds: ['ase-scmr-regurgitation-2017'],
@@ -1030,10 +1041,10 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     },
     maxAngleDeg: 20,
     instruction:
-      'A4C o A3C, Doppler continuo (o pulsado) alineado con el llenado transmitral: primer clic en el pico E y segundo sobre la pendiente de desaceleración; el informe deriva el área valvular mitral (220 / PHT).',
+      'En A4C o A3C con CW o PW alineado con el llenado mitral, marca el pico E y la pendiente de desaceleración para estimar el área mitral (220 / PHT). La IAo y los cambios de distensibilidad de la AI o del VI pueden alterar la estimación.',
     truth: (t) => (t.mitral.decelerationTimeMs > 0 ? t.mitral.decelerationTimeMs * 0.29 : null),
     tolerancePct: 15,
-    referenceIds: ['ase-tte-2019'],
+    referenceIds: ['ase-rheumatic-2023', 'ase-tte-2019'],
     group: 'valves',
   },
   {
@@ -1043,6 +1054,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
+    direction: 1,
     modalities: ['pw'],
     views: ['a4c'],
     phase: 'systole',
@@ -1065,6 +1077,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
+    direction: 1,
     modalities: ['pw'],
     views: ['a4c'],
     phase: 'early-diastole',
@@ -1081,9 +1094,75 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     group: 'diastole',
   },
   {
+    id: 'mva-planimetry',
+    label: 'Área mitral por planimetría', shortLabel: 'AVM 2D',
+    kind: 'area', units: 'cm²', tool: 'area',
+    modalities: ['2d'], views: ['psax-mv'], phase: 'mid-diastole',
+    placement: { structures: [Structure.LvCavity, Structure.Chordae], label: 'el orificio mitral' },
+    instruction: 'En PSAX-MV ampliado, busca en mesodiástole la máxima apertura mitral. Traza el borde interno del orificio a nivel de las puntas de ambas valvas, sin incluir el embudo subvalvular. Doble clic para cerrar.',
+    truth: (t) => t.mitral.planimetryCm2 ?? t.mitral.effectiveAreaCm2,
+    tolerancePct: 20, referenceIds: ['ase-rheumatic-2023', 'ase-eacvi-aortic-stenosis-2017'], group: 'valves',
+  },
+  {
+    id: 'ava-planimetry',
+    label: 'Área aórtica anatómica por planimetría', shortLabel: 'AVA 2D',
+    kind: 'area', units: 'cm²', tool: 'area',
+    modalities: ['2d'], views: ['psax-av'], phase: 'mid-systole',
+    placement: { structures: [Structure.AorticRoot], label: 'el orificio aórtico' },
+    instruction: 'En PSAX-AV ampliado, en mesosístole y con apertura máxima, traza el borde interno del orificio en las puntas de las cúspides. Doble clic para cerrar. Es una medida anatómica complementaria al área efectiva por continuidad. La calcificación puede ocultar los bordes.',
+    truth: (t) => t.aorticValve.geometricAreaCm2 ?? null,
+    tolerancePct: 20, referenceIds: ['ase-eacvi-aortic-stenosis-2017'], group: 'lvot-av',
+  },
+  {
+    id: 'epss',
+    label: 'Separación del punto E al septo', shortLabel: 'EPSS',
+    kind: 'linear', units: 'cm', tool: 'caliper',
+    modalities: ['m-mode', '2d'], views: ['plax'], phase: 'early-diastole',
+    placement: { structures: [Structure.MitralAnterior, Structure.LvWallSeptal], label: 'la valva mitral anterior y el septo' },
+    instruction: 'En PLAX, sitúa el cursor a nivel de las puntas mitrales. En diástole precoz mide la distancia mínima del punto E de la valva anterior al endocardio septal del VI. Normal < 0,7 cm. Un valor > 1,0 cm sugiere FEVI reducida. Interpreta con cautela si hay estenosis mitral o insuficiencia aórtica.',
+    truth: (t) => t.lv.epssCm ?? null,
+    tolerancePct: 25, referenceIds: ['ase-tte-2019'], group: 'lv',
+  },
+  {
+    id: 'rv-mid',
+    label: 'Diámetro medio del VD (RVD2)', shortLabel: 'RVD2',
+    kind: 'linear', units: 'cm', tool: 'caliper',
+    modalities: ['2d'], views: ['rv-focused', 'a4c'], phase: 'ed',
+    placement: { structures: [Structure.RvCavity], segment: 'cavity', label: 'tercio medio del VD' },
+    instruction: 'En apical enfocada en el VD y en telediástole, mide el diámetro transversal del tercio medio a nivel de los músculos papilares, entre el diámetro basal y el ápex. Referencia ≤ 3,5 cm.',
+    truth: (t) => t.rv.midDiameterCm ?? null,
+    tolerancePct: 12, referenceIds: ['ase-eacvi-chamber-2015'], group: 'right',
+  },
+  {
+    id: 'rv-long',
+    label: 'Longitud del VD (RVD3)', shortLabel: 'RVD3',
+    kind: 'linear', units: 'cm', tool: 'caliper',
+    modalities: ['2d'], views: ['rv-focused', 'a4c'], phase: 'ed',
+    placement: { structures: [Structure.RvCavity], segment: 'cavity', label: 'eje largo del VD' },
+    instruction: 'En apical enfocada en el VD y en telediástole, mide desde el punto medio del anillo tricuspídeo hasta el ápex del VD, sin acortamiento. Referencia ≤ 8,3 cm.',
+    truth: (t) => t.rv.lengthCm ?? null,
+    tolerancePct: 12, referenceIds: ['ase-eacvi-chamber-2015'], group: 'right',
+  },
+  {
+    id: 'rv-eda',
+    label: 'Área telediastólica del VD', shortLabel: 'ATD VD',
+    kind: 'area', units: 'cm²', tool: 'area',
+    modalities: ['2d'], views: ['rv-focused', 'a4c'], phase: 'ed',
+    placement: { structures: [Structure.RvCavity, Structure.RvPapillary, Structure.ModeratorBand], label: 'endocardio del VD' },
+    instruction: 'En apical enfocada en el VD, traza en telediástole el endocardio de anillo a anillo pasando por el ápex e incluyendo las trabéculas y la banda moderadora.',
+    truth: () => null, tolerancePct: 15, referenceIds: ['ase-right-heart-2025'], group: 'right',
+  },
+  {
+    id: 'rv-esa',
+    label: 'Área telesistólica del VD', shortLabel: 'ATS VD',
+    kind: 'area', units: 'cm²', tool: 'area',
+    modalities: ['2d'], views: ['rv-focused', 'a4c'], phase: 'es',
+    placement: { structures: [Structure.RvCavity, Structure.RvPapillary, Structure.ModeratorBand], label: 'endocardio del VD' },
+    instruction: 'En el mismo latido y plano que el área telediastólica, traza el endocardio del VD en telesístole, cuando la cavidad es mínima.',
+    truth: () => null, tolerancePct: 15, referenceIds: ['ase-right-heart-2025'], group: 'right',
+  },
+  {
     // ASE 2019 / ASE-EACVI 2013: the largest echo-free space at end-diastole; < 1 small, 1-2 moderate, > 2 cm large.
-    // No subcostal view and no colour: either would make it the only chip on a frozen subcostal 4C or colour PSAX in
-    // every case.
     id: 'pericardial-effusion',
     label: 'Derrame pericárdico (telediástole)',
     shortLabel: 'Derrame',
@@ -1091,7 +1170,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'cm',
     tool: 'caliper',
     modalities: ['2d'],
-    views: ['plax', 'psax-pm'],
+    views: ['plax', 'psax-pm', 'subcostal-4c', 'a4c'],
     phase: 'ed',
     placement: {
       structures: [Structure.PericardialEffusion],

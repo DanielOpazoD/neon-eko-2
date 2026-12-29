@@ -34,6 +34,8 @@ export function phaseTag(phase: PhaseRequirement): string | null {
       return 'TS';
     case 'mid-systole':
       return 'Mesosíst.';
+    case 'mid-diastole':
+      return 'Mesodiást.';
     case 'early-diastole':
       return 'Diást. temp.';
     case 'late-diastole':
@@ -55,6 +57,7 @@ export function isFreeToolCompatible(
   switch (tool) {
     case 'caliper':
       return modality === '2d' || modality === 'color' || modality === 'm-mode' || modality === 'cmm';
+    case 'area':
     case 'simpson':
       return modality === '2d' || modality === 'color';
     case 'velocity':
@@ -75,6 +78,7 @@ export function isFreeToolCompatible(
 export function defaultModalityForTool(tool: MeasurementTool): ImagingModality {
   switch (tool) {
     case 'caliper':
+    case 'area':
     case 'simpson':
       return '2d';
     case 'tapse':
@@ -109,7 +113,7 @@ export function captureModalityCheck(
 /**
  * Protocol measurements clinically applicable to the currently recognized view, ordered with
  * required measurements first, then measurements matching the active modality, then other
- * modalities on the same view (so e.g. on A5C in 2D, TSVI ⌀ appears before PW/CW VTI).
+ * modalities on the same view. LVOT diameter is offered only in PLAX.
  */
 export function specsForView(
   viewId: string | null,
@@ -210,6 +214,7 @@ export type ContextualGate = GateContext & {
 export interface FrozenContextEvidence {
   /** False in blind exam mode — strictly disables all neck, phase, PISA, and signal-based filtering. */
   showViewFeedback?: boolean;
+  effusionVisible?: boolean;
   /** Visible systolic MR jet neck on a frozen Color frame (`null` = evaluated & absent, `undefined` = unknown). */
   mitralNeck?: SimOutput['mitralNeck'];
   /** Visible diastolic AR jet neck on a frozen Color frame (`null` = evaluated & absent, `undefined` = unknown). */
@@ -235,7 +240,7 @@ const COLOR_MR_PRIORITY = ['mr-pisa-radius', 'mr-vena-contracta'] as const;
  */
 function specMatchesFramePhase(spec: MeasurementSpec, phase: number, marks: PhaseMarks): boolean {
   if (!Number.isFinite(phase)) return false;
-  if (spec.id === 'la-volume') return inWindow(phase, marks.mitralOpen - 0.1, marks.mitralOpen);
+  if (spec.id === 'la-volume' || spec.id === 'la-ap') return inWindow(phase, marks.mitralOpen - 0.1, marks.mitralOpen);
   if (spec.id === 'ra-area') {
     const tvOpen = marks.tricuspidOpen ?? marks.mitralOpen;
     return inWindow(phase, tvOpen - 0.1, tvOpen);
@@ -345,10 +350,10 @@ export function contextualSpecs(
   const chained = MEASURE_CHAINS.flat()
     .map((id) => getMeasurementSpec(id))
     .filter((spec): spec is MeasurementSpec => spec !== undefined && fitsImage(spec, viewId, modality));
-  // no effusion chip: offered on every PLAX/PSAX image it would cue an effusion the nine other cases lack (panel only);
-  // nor the A4C LV basal diameter, measured only for the RV/LV ratio
+  // Keep the effusion shortcut specific to a visible effusion or an explicit case objective.
+  const effusion = allowClinicalContext && (context?.effusionVisible || requiredIds.includes('pericardial-effusion'));
   const rest = specsForView(viewId, modality, []).filter(
-    (spec) => spec.modalities.includes(modality) && spec.group !== 'pericardium' && spec.id !== 'lv-basal-a4c',
+    (spec) => spec.modalities.includes(modality) && (spec.group !== 'pericardium' || effusion) && spec.id !== 'lv-basal-a4c',
   );
   let ordered = [...new Set([...chained, ...rest])];
 
@@ -406,8 +411,9 @@ export function contextualSpecs(
     ];
   }
 
+  if (effusion) ordered.sort((a, b) => Number(b.group === 'pericardium') - Number(a.group === 'pericardium'));
+
   if (modality === 'color') {
-    // Color-dedicated regurgitant specs precede dual 2D+Color planimetry (e.g. Área AD on A4C).
     const isColorOnly = (spec: MeasurementSpec) =>
       spec.modalities.length === 1 && spec.modalities[0] === 'color';
     ordered = [
@@ -489,6 +495,7 @@ export function frozenImageSpecs(
     requiredIds,
     {
       showViewFeedback,
+      effusionVisible: hud.structure?.includes(Structure.PericardialEffusion),
       mitralNeck: hud.mitralNeck,
       aorticNeck: hud.aorticNeck,
       phase: hud.phase,
@@ -599,6 +606,7 @@ export interface AutoPlaxSummary {
   lvotCm: number | null;
   aoRootCm: number | null;
   laApCm: number | null;
+  laApFrameId: number | null;
   fsPct: number | null;
   rwt: number | null;
   massG: number | null;
@@ -829,6 +837,7 @@ export function summarizeAutoEf(
       lvotCm: lvotM?.value ?? null,
       aoRootCm: aoRootM?.value ?? null,
       laApCm: laApM?.value ?? null,
+      laApFrameId: laApM?.frameId ?? null,
       fsPct,
       rwt,
       massG,

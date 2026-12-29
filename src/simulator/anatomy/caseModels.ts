@@ -44,6 +44,18 @@ export interface CaseModels {
   tables: BeatTables;
 }
 
+/** Shared by the rendered model and the standalone scoring model. Residual aortic opening
+ * in diastole also controls the regurgitant jet's impingement on the anterior mitral leaflet. */
+export function calibrateAorticOpenings(heart: HeartModel, caseDef: CaseDefinition): void {
+  const root = aorticRootProfile(caseDef.anatomy);
+  const thickness = caseDef.anatomy.aorticValve.cuspThicknessCm;
+  heart.aorticOpening = aorticOpeningForEoa(root, thickness, caseDef.hemodynamics.avEffectiveAreaCm2);
+  const ar = caseDef.hemodynamics.regurgitation.ar;
+  heart.aorticClosureOpening = ar && ar.eroaCm2 > 0
+    ? Math.min(heart.aorticOpening, aorticOpeningForEoa(root, thickness, ar.eroaCm2))
+    : 0;
+}
+
 export function buildCaseModels(caseDef: CaseDefinition, patient: PatientState): CaseModels {
   const thorax = createThoraxModel(
     caseDef.bodyHabitus,
@@ -74,14 +86,8 @@ export function buildCaseModels(caseDef: CaseDefinition, patient: PatientState):
   // the descending aorta pulses as much as the patient's age lets it (decision 272)
   thorax.descAortaAreaStrain = descendingAortaAreaStrain(caseDef.demographics.ageYears);
   heart.descAortaAreaStrain = thorax.descAortaAreaStrain;
-  // the aortic cusps open as far as the Doppler's effective orifice needs, so the 2D and the Doppler show one valve
-  const root = aorticRootProfile(caseDef.anatomy);
-  const thickness = caseDef.anatomy.aorticValve.cuspThicknessCm;
-  heart.aorticOpening = aorticOpeningForEoa(root, thickness, caseDef.hemodynamics.avEffectiveAreaCm2);
+  calibrateAorticOpenings(heart, caseDef);
   const ar = caseDef.hemodynamics.regurgitation.ar;
-  if (ar && ar.eroaCm2 > 0) {
-    heart.aorticClosureOpening = Math.min(heart.aorticOpening, aorticOpeningForEoa(root, thickness, ar.eroaCm2));
-  }
   const restBeat = (atrialVolumeReference: boolean) => buildBeatTables(
     60 / caseDef.rhythm.heartRateBpm,
     caseDef.physiology,

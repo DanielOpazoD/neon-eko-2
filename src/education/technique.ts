@@ -70,6 +70,14 @@ export interface MeasurementContext {
   userAssisted?: boolean;
   /** PW/TDI: a measured point (velocity click, VTI trace point) sits at the scale edge, where a pulsed spectrum wraps */
   atNyquistEdge?: boolean;
+  spectralPoint?: { signedMps: number; supported: boolean; reversedS: boolean };
+  excursion?: { onTarget: boolean; sameBeat: boolean; endPhase: number };
+  respiratoryPhase?: 'inspiration' | 'expiration' | 'intermediate';
+  cavityCoverage?: number;
+  valveRim?: boolean;
+  epssEndpoints?: boolean;
+  laApOblique?: boolean;
+  rvLongEndpoints?: boolean;
 }
 
 /** Canonical clinical beam–flow angle thresholds (ASE): ≤20° green (≤6% cos θ error), 21–32° amber, >32° red. */
@@ -203,7 +211,7 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
   // modality: Color overlays 2D, so 2D specs accept Color, while Color-only specs (e.g. vena contracta) require Color
   const modalityAllowed =
     spec.modalities.includes(ctx.modality as MeasurementSpec['modalities'][number]) ||
-    (ctx.modality === 'color' && spec.modalities.includes('2d'));
+    (ctx.modality === 'color' && spec.modalities.includes('2d') && spec.id !== 'ra-area' && spec.tool !== 'area');
   const modalityFamily = ctx.modality === 'color' ? '2d' : ctx.modality;
   if (!modalityAllowed)
     add(
@@ -237,17 +245,46 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
       'warn',
       `Vista ${viewLabel(ctx.viewId)} con calidad ${ctx.viewScore}/100: optimiza el plano antes de medir.`,
     );
+  else if (ctx.viewId === 'a4c' && ['rv-basal', 'rv-mid', 'rv-long'].includes(spec.id))
+    add('view', 'warn', 'Para medir el VD sin acortarlo usa la apical enfocada en el VD.');
   else add('view', 'ok', `Vista ${viewLabel(ctx.viewId)} con calidad ${ctx.viewScore}/100.`);
 
-  // phase (only for frame-based measurements; spectral tools pick their own instant)
+  if (ctx.respiratoryPhase && (spec.id === 'ivc-diameter' || spec.id === 'ivc-diameter-inspiration')) {
+    const inspiration = spec.id === 'ivc-diameter-inspiration';
+    const matches = ctx.respiratoryPhase === (inspiration ? 'inspiration' : 'expiration');
+    if (!matches) add('respiration', ctx.respiratoryPhase === 'intermediate' ? 'warn' : 'invalid',
+      inspiration ? 'Mide la VCI durante la inspiración.' : 'Mide la VCI al final de la espiración.');
+  }
+
+  if (ctx.spectralPoint && spec.direction) {
+    const { signedMps, supported, reversedS } = ctx.spectralPoint;
+    if (!(signedMps * (reversedS ? -1 : spec.direction) > 0))
+      add('polarity', 'invalid', 'La dirección del flujo o del movimiento no corresponde a la onda seleccionada. Revisa la inversión del espectro.');
+    if (!supported) add('signal', 'invalid', 'Marca el pico sobre la banda espectral de la columna adquirida.');
+    const w = ctx.phaseMarks && phaseWindow(spec.phase, ctx.phaseMarks);
+    const valid = w && inWindow(ctx.phase, w.lo, w.hi);
+    add('phase', valid ? 'ok' : 'invalid', valid ? `Columna en ${w.label}.`
+      : w ? `El pico debe estar en ${w.label}.` : 'No se identifica esa onda en este latido.');
+  }
+
+  if (ctx.excursion) {
+    const { sameBeat, endPhase } = ctx.excursion;
+    const ed = ctx.phaseMarks && phaseWindow('ed', ctx.phaseMarks);
+    const es = ctx.phaseMarks && phaseWindow('es', ctx.phaseMarks);
+    // The two columns refer to the same ventricular contraction, including a sweep wrap.
+    if (!sameBeat || !ed || !es || !inWindow(ctx.phase, ed.lo, ed.hi) || !inWindow(endPhase, es.lo, es.hi))
+      add('phase', 'invalid', 'Marca primero la telediástole y después la telesístole del mismo latido.');
+  }
+
+  // Frame or the selected vertical M-mode column.
   if (
     ctx.phaseMarks &&
     spec.phase !== 'any' &&
-    (spec.tool === 'caliper' || spec.tool === 'simpson')
+    (spec.tool === 'caliper' || spec.tool === 'simpson' || spec.tool === 'area')
   ) {
-    const opening = spec.id === 'la-volume' ? ctx.phaseMarks.mitralOpen
+    const opening = spec.id === 'la-volume' || spec.id === 'la-ap' ? ctx.phaseMarks.mitralOpen
       : spec.id === 'ra-area' ? ctx.phaseMarks.tricuspidOpen : undefined;
-    const valve = spec.id === 'la-volume' ? 'mitral' : 'tricuspídea';
+    const valve = spec.id === 'la-volume' || spec.id === 'la-ap' ? 'mitral' : 'tricuspídea';
     const w = opening !== undefined
       ? { lo: opening - 0.10, hi: opening, label: `telesístole previa a la apertura ${valve}` }
       : phaseWindow(spec.phase, ctx.phaseMarks);
@@ -264,7 +301,7 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
         );
         add(
           'phase',
-          dist > 0.12 ? 'invalid' : 'warn',
+          spec.phase === 'ed' || spec.tool === 'area' || spec.id === 'epss' || dist > 0.12 ? 'invalid' : 'warn',
           ctx.modality === 'm-mode'
             ? `Columna fuera de ${w.label} (fase ${(p * 100).toFixed(0)} % del ciclo): mide en la columna de ese instante del modo M.`
             : `Cuadro fuera de ${w.label} (fase ${(p * 100).toFixed(0)} % del ciclo): usa el cine para elegir el cuadro correcto.`,
@@ -281,6 +318,12 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
   else if (verifiedMitral) add('placement', 'ok', 'La envolvente diastólica procede de las puntas mitrales.');
   else if (verifiedLvot) add('placement', 'ok', 'La cresta de eyección procede del TSVI subaórtico.');
   else if (verifiedTr) add('placement', 'ok', 'La cresta sistólica procede del chorro que entra en la aurícula derecha.');
+  else if (ctx.epssEndpoints !== undefined)
+    add('placement', ctx.epssEndpoints ? 'ok' : 'invalid', ctx.epssEndpoints
+      ? 'Punto E y borde endocárdico del septo identificados.'
+      : 'Mide desde la punta de la valva mitral anterior hasta la cara del septo que mira al VI.');
+  else if (ctx.excursion && !ctx.excursion.onTarget)
+    add('placement', 'invalid', 'Ambos extremos deben seguir el anillo lateral o la pared libre adyacente.');
   else if (spec.placement) {
     const pl = spec.placement;
     // a caliper on the M-mode trace has no 2D segment: like the strip tools, it is placed by its cursor line
@@ -322,7 +365,13 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
       const seg = ctx.segmentStructures;
       const n = seg.length;
       const inTarget = seg.filter((s) => pl.structures.includes(s)).length / n;
-      if (pl.segment === 'cavity') {
+      if (spec.id === 'rv-long') {
+        if (ctx.rvLongEndpoints === undefined)
+          add('placement', 'warn', 'Incluye en la imagen el anillo tricuspídeo y el ápex del VD para comprobar la longitud.');
+        else if (!ctx.rvLongEndpoints)
+          add('placement', 'invalid', 'Une el centro del anillo tricuspídeo con el extremo endocárdico del ápex del VD.');
+        else add('placement', 'ok', 'Eje largo desde el anillo tricuspídeo hasta el ápex del VD.');
+      } else if (pl.segment === 'cavity') {
         const blood = seg.filter((s) => BLOOD_STRUCTURES.has(s)).length / n;
         if (inTarget < 0.5)
           add(
@@ -418,10 +467,18 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
           );
         else add('placement', 'ok', `Caliper a través de ${pl.label}.`);
       }
-    } else if (spec.tool === 'simpson' && ctx.segmentStructures && ctx.segmentStructures.length) {
+    } else if (ctx.valveRim !== undefined) {
+      const interior = ctx.segmentStructures ?? [];
+      const inOrifice = interior.filter(s => pl.structures.includes(s)).length;
+      const valid = ctx.valveRim && inOrifice > 0.6 * interior.length;
+      add('placement', valid ? 'ok' : 'invalid', valid ? `Trazado sobre ${pl.label}.`
+        : `Sigue el borde interno de las valvas para delimitar ${pl.label}.`);
+    } else if ((spec.tool === 'simpson' || spec.tool === 'area') && ctx.segmentStructures?.length) {
       const inside =
         ctx.segmentStructures.filter(
-          (s) => pl.structures.includes(s) || (pl.structures.includes(Structure.LvCavity) && s === Structure.PapillaryMuscle),
+          (s) => pl.structures.includes(s) || (pl.structures.includes(Structure.LvCavity) &&
+            (s === Structure.PapillaryMuscle || s === Structure.Chordae ||
+              (spec.phase === 'ed' && (s === Structure.MitralAnterior || s === Structure.MitralPosterior)))),
         ).length / ctx.segmentStructures.length;
       const chamber = pl.structures.includes(Structure.LaCavity)
         ? 'de la AI'
@@ -439,6 +496,9 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
       else add('placement', 'ok', `Trazado sobre el borde ${chamber}.`);
     }
   }
+
+  if (ctx.cavityCoverage !== undefined && ctx.cavityCoverage < 0.25)
+    add('coverage', 'invalid', `El trazado cubre solo el ${(100 * ctx.cavityCoverage).toFixed(0)} % de la cavidad visible. Sigue todo el endocardio.`);
 
   // alignment
   // a verified envelope is graded on its shape, not on a measured angle: no «dentro de 20°» it was never checked against
@@ -485,18 +545,22 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
   if (edge) findings.push(edge);
 
   // the chamber cut by the depth of the sector (Simpson, decision 180)
-  if (spec.tool === 'simpson' && ctx.cutByDepth) {
+  if ((spec.tool === 'simpson' || spec.tool === 'area') && ctx.cutByDepth) {
     const chamber = spec.placement?.structures.includes(Structure.LaCavity)
       ? 'La AI'
+      : spec.placement?.structures.includes(Structure.RaCavity) ? 'La AD'
       : spec.placement?.structures.includes(Structure.RvCavity)
         ? 'El VD'
         : 'El VI';
     add(
       'depth',
       'invalid',
-      `${chamber} se sale del sector por abajo: aumenta la profundidad hasta ver entero su borde profundo; el volumen trazado se subestima.`,
+      `${chamber} se sale del sector por abajo: aumenta la profundidad hasta ver entero su borde profundo; la medida se subestima.`,
     );
   }
+
+  if (ctx.laApOblique)
+    add('alignment', 'warn', 'Mide la AI perpendicular al eje de la raíz aórtica.');
 
   // foreshortening (Simpson)
   if (

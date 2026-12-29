@@ -27,7 +27,7 @@ export interface ActiveChamberPhasePair {
 }
 
 export interface FrozenPhaseStop {
-  key: 'ed' | 'mid' | 'es' | 'exp' | 'insp';
+  key: 'ed' | 'mid' | 'es' | 'la' | 'exp' | 'insp';
   label: string;
   valueLabel: string;
   frameId: number;
@@ -50,6 +50,7 @@ export interface ActiveFrozenPhaseGroup {
 const PLAX_ED_IDS = new Set(['ivsd', 'lv-edd', 'lvpwd', 'aortic-root']);
 const PLAX_MID_IDS = new Set(['lvot-diameter']);
 const PLAX_ES_IDS = new Set(['lv-esd', 'la-ap']);
+const RV_ED_DIMENSIONS = new Set(['rv-basal', 'rv-mid', 'rv-long']);
 
 function isMeasurementInCurrentCine(m: Measurement, hud: SimOutput): boolean {
   return (
@@ -61,7 +62,7 @@ function isMeasurementInCurrentCine(m: Measurement, hud: SimOutput): boolean {
 }
 
 /** Graded in a window of their own (the frames before a valve opens), not the one TD/TS jumps into. */
-const OWN_PHASE_WINDOW = new Set(['la-volume', 'ra-area']);
+const OWN_PHASE_WINDOW = new Set(['la-volume', 'la-ap', 'ra-area']);
 
 /**
  * The cine button (TD or TS) whose jump brings the frozen frame into the phase the armed measurement is graded in, while
@@ -190,18 +191,18 @@ export function activeFrozenPhaseGroup(
   // 1. LV Simpson & RV 2D
   const chamberPair = activeChamberPhasePair(measurements, hud, showViewFeedback);
   if (chamberPair) {
-    const rvBasalIds =
+    const rvDimensionIds =
       chamberPair.chamber === 'rv'
         ? measurements
             .filter(
               (m) =>
-                m.measurementId === 'rv-basal' &&
+                m.measurementId && RV_ED_DIMENSIONS.has(m.measurementId) &&
                 m.frameId === chamberPair.ed.frameId &&
                 isMeasurementInCurrentCine(m, hud),
             )
             .map((m) => m.id)
         : [];
-    const edMeasurementIds = [chamberPair.ed.id, ...rvBasalIds];
+    const edMeasurementIds = [chamberPair.ed.id, ...rvDimensionIds];
     groups.push({
       kind: chamberPair.chamber,
       missingPlane: chamberPair.missingPlane,
@@ -297,6 +298,7 @@ export function activeFrozenPhaseGroup(
       });
     }
     const esAnchor = lvesd ?? laAp ?? esRows[esRows.length - 1];
+    const separateLa = laAp && lvesd && laAp.frameId !== lvesd.frameId;
     if (esAnchor) {
       const esFrameRows = esRows.filter((m) => m.frameId === esAnchor.frameId);
       stops.push({
@@ -309,9 +311,22 @@ export function activeFrozenPhaseGroup(
             : `${esAnchor.value.toFixed(1)} cm`,
         frameId: esAnchor.frameId,
         jumpTarget: 'es',
-        tip: 'Mostrar calibres telesistólicos (DTSVI y AI)',
+        tip: separateLa ? 'Mostrar DTSVI en la cavidad mínima' : 'Mostrar calibres telesistólicos',
         active: hud.frameId === esAnchor.frameId,
         measurementIds: esFrameRows.map((m) => m.id),
+      });
+    }
+
+    if (separateLa) {
+      stops.push({
+        key: 'la',
+        label: 'AI',
+        valueLabel: `${laAp.value.toFixed(1)} cm`,
+        frameId: laAp.frameId,
+        jumpTarget: 'es',
+        tip: 'Mostrar diámetro de la AI justo antes de la apertura mitral',
+        active: hud.frameId === laAp.frameId,
+        measurementIds: [laAp.id],
       });
     }
 

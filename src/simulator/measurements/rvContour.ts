@@ -1,5 +1,21 @@
 import { Structure } from '@/simulator/anatomy/tissue';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
+import type { Point } from './endocardialBoundary';
+
+/** RVD3 joins the annular midpoint to the RV apex. A straight caliper can
+ * cross the septum distally in a crescent-shaped VD, so check the landmarks. */
+export function matchesRvLongAxis(
+  contour: readonly Point[], a: Point, b: Point, pxPerCm: number,
+): boolean {
+  if (contour.length < 5 || !(pxPerCm > 0)) return false;
+  const first = contour[0]!, last = contour[contour.length - 1]!;
+  const base = { x: (first.x + last.x) / 2, y: (first.y + last.y) / 2 };
+  const distance = (p: Point, q: Point) => Math.hypot(p.x - q.x, p.y - q.y);
+  const tip = contour.reduce((u, v) => distance(v, base) > distance(u, base) ? v : u);
+  // Allow two polar cells at the annulus, including the endocardial border.
+  const near = (p: Point, q: Point) => distance(p, q) <= 0.35 * pxPerCm;
+  return (near(a, base) && near(b, tip)) || (near(b, base) && near(a, tip));
+}
 
 export function connectRvApex(
   lumen: Uint8Array,

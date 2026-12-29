@@ -43,6 +43,8 @@ export function mmodePulsesPerColumn(columnsPerSecond: number): number {
 }
 
 export interface MmodeLine {
+  /** Structure IDs of the same pulse, before compression and display gain. */
+  structure?: Uint8Array;
   /** Linear pre-console envelope on the line samples. */
   amp: Float32Array;
   /** The pencil intersected a left leaflet, its hinge or the aortic root. */

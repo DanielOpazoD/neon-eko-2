@@ -530,6 +530,27 @@ describe('volumetric MR: Simpson SV − LVOT SV (ASE 2017)', () => {
 });
 
 describe('E/e′ in mitral stenosis (ASE 2025: not a filling-pressure index there)', () => {
+  it('uses valid mitral planimetry consistently without substituting it for pressure half-time', () => {
+    const filling = [meas('mitral-e', 1.6), meas('e-prime-septal', 7), meas('cmm-vp', 35)];
+    const area = meas('mva-planimetry', 1.1, { sourceViewId: 'psax-mv' });
+    const ms = [...filling, area];
+    const calculated = deriveCalculations(ms);
+    assert.ok(!calculated.some(d => ['e-eprime', 'e-vp', 'mva-pht'].includes(d.id)));
+    assert.match(conclusionLine('ms-present', calculated, ms), /AVM por planimetría/);
+    const invalid = { ...area, technique: { score: 0.3, findings: [
+      { code: 'placement', level: 'invalid' as const, message: 'Fuera del orificio.' },
+    ] } };
+    assert.ok(deriveCalculations([...filling, invalid]).some(d => d.id === 'e-eprime'));
+  });
+
+  it('pairs manual RV areas only within a single beat and does not infer volumes', () => {
+    const ed = meas('rv-eda', 20, { beatIndex: 3 }), es = meas('rv-esa', 12, { beatIndex: 3 });
+    const rows = deriveCalculations([ed, es]);
+    assert.equal(rows.find(d => d.id === 'rv-fac')?.num, 40);
+    assert.ok(!rows.some(d => d.id === 'ef-rv' || d.id === 'sv-rv'));
+    assert.ok(!deriveCalculations([ed, { ...es, beatIndex: 4 }]).some(d => d.id === 'rv-fac'));
+  });
+
   it('drops E/e′ once the learner\'s own MVA by PHT is ≤ 1.5 cm², and the headline with it', () => {
     const filling = [
       meas('mitral-e', 2.0, { modality: 'pw' }),

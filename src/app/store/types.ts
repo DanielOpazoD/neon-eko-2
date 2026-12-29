@@ -332,6 +332,7 @@ export interface EducationSlice {
     | 'auto-vti'
     | 'time'
     | 'slope'
+    | 'area'
     | 'simpson'
     | 'tapse';
   /** Semantic measurement being captured (protocol id) or null for a free measurement. */

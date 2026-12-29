@@ -63,6 +63,10 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
     male: { high: 4.0, referenceId: CHAMBER },
     female: { high: 3.6, referenceId: CHAMBER },
   },
+  'rv-mid': same({ high: 3.5, referenceId: CHAMBER }),
+  'rv-long': same({ high: 8.3, referenceId: CHAMBER }),
+  epss: same({ high: 0.7, highExclusive: true, referenceId: 'ase-tte-2019' }),
+  'mva-planimetry': same({ low: 1.5, lowExclusive: true, referenceId: 'ase-rheumatic-2023' }),
   'rv-basal': same({ high: 4.1, referenceId: CHAMBER }),
   tapse: same({ low: 1.7, referenceId: 'ase-right-heart-2025' }),
   // lateral MAPSE under 1.0 cm is abnormal (Hu 2013); under 0.8 cm suggests an EF under 50 % (Matos 2012)
