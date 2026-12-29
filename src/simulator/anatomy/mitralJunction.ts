@@ -1,6 +1,6 @@
 import type { classifyChambers } from './classify';
 import { setSample } from './classify/context';
-import { withSkipSurfaceNormals } from './classify/surfaceGradient';
+import { enterSkipSurfaceNormals, exitSkipSurfaceNormals } from './classify/surfaceGradient';
 import { LV_WALL_BASAL_OVERHANG_CM } from './heartFrame';
 import type { HeartModel } from './heartModel';
 import type { ChamberPose } from './heartPose';
@@ -84,7 +84,7 @@ function computeSectorRadius(
     if (structure !== Structure.LvCavity && structure !== Structure.LaCavity) break;
   }
   radii[i] = result;
-  return result;
+  return radii[i]!;
 }
 
 function radiusAt(
@@ -96,7 +96,12 @@ function radiusAt(
 ): number {
   const cached = entry.radii[i]!;
   if (cached >= 0) return cached;
-  return withSkipSurfaceNormals(() => computeSectorRadius(heart, pose, sampleNative, entry.fine, i, entry.radii));
+  const prevSkip = enterSkipSurfaceNormals();
+  try {
+    return computeSectorRadius(heart, pose, sampleNative, entry.fine, i, entry.radii);
+  } finally {
+    exitSkipSurfaceNormals(prevSkip);
+  }
 }
 
 /** The junction descends from the saddle towards the native atrial/ventricular wall.
@@ -110,11 +115,14 @@ export function mitralJunctionRadii(
   const entry = getRadiiEntry(heart, pose);
   if (!entry.complete) {
     const { radii, fine } = entry;
-    withSkipSurfaceNormals(() => {
+    const prevSkip = enterSkipSurfaceNormals();
+    try {
       for (let i = 0; i < radii.length; i++) {
         if (radii[i]! < 0) computeSectorRadius(heart, pose, sampleNative, fine, i, radii);
       }
-    });
+    } finally {
+      exitSkipSurfaceNormals(prevSkip);
+    }
     entry.complete = true;
   }
   return entry.radii;

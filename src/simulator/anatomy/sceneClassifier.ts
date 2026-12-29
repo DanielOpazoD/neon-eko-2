@@ -9,7 +9,12 @@ import {
   skinZ,
 } from '@/simulator/anatomy/thoraxModel';
 import { anchorsCached } from './anchors';
-import { setSurfaceNormal, Surface, withSkipSurfaceNormals } from './classify/surfaceGradient';
+import {
+  enterSkipSurfaceNormals,
+  exitSkipSurfaceNormals,
+  setSurfaceNormal,
+  Surface,
+} from './classify/surfaceGradient';
 import { torsoToHeart } from './heartFrame';
 import { PERICARDIUM_CM, sacSurface } from '@/simulator/anatomy/classify/pericardium';
 import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
@@ -66,11 +71,19 @@ export function sceneClassifier(
       (px - hf.origin.x) * hf.ey.x + (py - hf.origin.y) * hf.ey.y + (pz - hf.origin.z) * hf.ey.z;
     const hz =
       (px - hf.origin.x) * hf.ez.x + (py - hf.origin.y) * hf.ez.y + (pz - hf.origin.z) * hf.ez.z;
-    let inHeart = testHeartClassifier
-      ? testHeartClassifier(hx, hy, hz, q)
-      : skipNormals
-        ? withSkipSurfaceNormals(() => classifyHeart(heart, heartPose, hx, hy, hz, q))
-        : classifyHeart(heart, heartPose, hx, hy, hz, q);
+    let inHeart: boolean;
+    if (testHeartClassifier) {
+      inHeart = testHeartClassifier(hx, hy, hz, q);
+    } else if (skipNormals) {
+      const prevSkip = enterSkipSurfaceNormals();
+      try {
+        inHeart = classifyHeart(heart, heartPose, hx, hy, hz, q);
+      } finally {
+        exitSkipSurfaceNormals(prevSkip);
+      }
+    } else {
+      inHeart = classifyHeart(heart, heartPose, hx, hy, hz, q);
+    }
     if (
       inHeart &&
       heartPose.effusion > 0 &&

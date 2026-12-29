@@ -24,14 +24,25 @@ const probe: ClassifyCtx = {
 
 let skipSurfaceNormals = false;
 
-/** Run a label-only classification block without computing tetrahedral 3D surface normals. */
-export function withSkipSurfaceNormals<T>(fn: () => T): T {
+/** Enter label-only mode (no tetrahedral 3D surface normals) without closure allocation. */
+export function enterSkipSurfaceNormals(): boolean {
   const prev = skipSurfaceNormals;
   skipSurfaceNormals = true;
+  return prev;
+}
+
+/** Restore the prior surface-normal skip state returned by `enterSkipSurfaceNormals`. */
+export function exitSkipSurfaceNormals(prev: boolean): void {
+  skipSurfaceNormals = prev;
+}
+
+/** Run a label-only classification block without computing tetrahedral 3D surface normals. */
+export function withSkipSurfaceNormals<T>(fn: () => T): T {
+  const prev = enterSkipSurfaceNormals();
   try {
     return fn();
   } finally {
-    skipSurfaceNormals = prev;
+    exitSkipSurfaceNormals(prev);
   }
 }
 
