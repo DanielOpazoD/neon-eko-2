@@ -3,18 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
-import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
-import { selectMedianTapseCandidate } from '@/simulator/core/requestRouter';
+import { classifyStructurePolar, selectMedianTapseCandidate } from '@/simulator/core/requestRouter';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
-import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { findDopplerTargetFromPolar } from '@/simulator/measurements/autoDopplerTarget';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
-import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
-import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
-import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
+import { DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { autoMeasureTapse } from './autoMeasureTapse';
 
@@ -359,18 +355,19 @@ describe('R31.1 · Robust TAPSE targeting & multi-beat trajectory scoring', () =
 
   it('restricts TAPSE cine pooling to an uninterrupted stationary pose run (BLOCKING #1)', () => {
     const c = loadCaseById('pulmonary-hypertension-rv');
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
-    const inp = {
+    const init = {
       ...baseInput(),
-      probe: ctrl,
       modality: '2d' as const,
       quality: 'low' as const,
       rendererBackend: 'procedural' as const,
       display: { width: 320, height: 240 },
     };
-    const core = new SimulatorCore(c, inp);
+    const core = new SimulatorCore(c, init);
     try {
+      const { heart, thorax } = core.models;
+      const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
+      const inp = { ...init, probe: ctrl };
+      core.setInput(inp);
       // 1. Build 1.5 beats at base pose, then rock probe +1.8° (inside non-stationary ±2°, outside stationary 0.25°)
       for (let i = 0; i < 20; i++) core.step(0.05, false);
       const beforeAim = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
@@ -419,23 +416,22 @@ describe('R31.1 · Robust TAPSE targeting & multi-beat trajectory scoring', () =
 
   it('keeps pulmonary-hypertension-rv TAPSE strictly within [1.14, 1.46 cm] across >=5 starting phases in BOTH low and high quality, with single-frame fallback', () => {
     const c = loadCaseById('pulmonary-hypertension-rv');
-    const truth = computeGroundTruth(c).rightHeart.tapseCm;
-    assert.equal(truth, 1.3);
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
 
     // Single-frame cine fallback (< 3 near-ED frames)
     {
-      const inp = {
+      const init = {
         ...baseInput(),
-        probe: ctrl,
         modality: '2d' as const,
         quality: 'low' as const,
         rendererBackend: 'procedural' as const,
         display: { width: 320, height: 240 },
       };
-      const core = new SimulatorCore(c, inp);
+      const core = new SimulatorCore(c, init);
       try {
+        assert.equal(core.truth.rightHeart.tapseCm, 1.3);
+        const { heart, thorax } = core.models;
+        const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
+        core.setInput({ ...init, probe: ctrl });
         core.step(0.05, false);
         const dop = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
         assert.ok(dop?.kind === 'autoDopplerTarget' && dop.result.ok, 'single-frame fallback aim must succeed');
@@ -446,17 +442,20 @@ describe('R31.1 · Robust TAPSE targeting & multi-beat trajectory scoring', () =
 
     // Multi-phase sweep across BOTH low (5 full M-mode phases) and high (5 aimed phases + full end-to-end high M-mode)
     for (const quality of ['low', 'high'] as const) {
-      const inp = {
+      const init = {
         ...baseInput(),
-        probe: ctrl,
         modality: '2d' as const,
         quality,
-        rendererBackend: 'procedural' as const,
+        rendererBackend: 'atlas' as const,
         display: { width: 320, height: 240 },
       };
-      const core = new SimulatorCore(c, inp);
+      const core = new SimulatorCore(c, init);
       const aimed: { deg: number; thetaRad: number; rCm: number }[] = [];
       try {
+        const { heart, thorax } = core.models;
+        const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
+        const inp = { ...init, probe: ctrl };
+        core.setInput(inp);
         for (let i = 0; i < (quality === 'high' ? 14 : 18); i++) core.step(0.05, false);
         for (let p = 0; p < 5; p++) {
           if (p > 0) for (let i = 0; i < (quality === 'high' ? 1 : 2); i++) core.step(0.05, false);
@@ -499,7 +498,6 @@ describe('R31.1 · Robust TAPSE targeting & multi-beat trajectory scoring', () =
   });
 
   it('maintains accurate TAPSE across normal, PH, HFrEF, and tamponade in BOTH low and high quality', () => {
-    const renderer = new ProceduralSliceRenderer();
     const cases: {
       caseId: 'normal-excellent-window' | 'hfref-severe-mr' | 'pericardial-effusion-tamponade';
       mmSteps: number;
@@ -511,47 +509,44 @@ describe('R31.1 · Robust TAPSE targeting & multi-beat trajectory scoring', () =
 
     for (const { caseId, mmSteps } of cases) {
       const c = loadCaseById(caseId);
-      const truth = computeGroundTruth(c).rightHeart.tapseCm;
-      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
-      const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
-
-      // 1. High-quality multi-frame near-ED polar targeting (5 near-ED + 2 systolic high-res frames)
-      const settings = { ...DEFAULT_ACQUISITION, depthCm: 16 };
-      const hiSpec = polarSpecFor(settings, 'high');
-      const hiFrame = allocPolarFrame(hiSpec);
-      const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
-      const physics = scenePhysicsFor(c, settings);
-      const renderHighTarget = (ph: number) => {
-        renderer.render(
-          { heart, thorax, heartPose: computeHeartPose(heart, cycleStateAt(tables, ph)), physics },
-          beam,
-          hiSpec,
-          0,
-          hiFrame,
-        );
-        return findDopplerTargetFromPolar(hiFrame.structure, hiSpec, 'tapse');
-      };
-      const edCands = [0.0, 0.03, 0.05, 0.07, 0.1]
-        .map(renderHighTarget)
-        .filter((r): r is Extract<typeof r, { ok: true }> => r.ok);
-      assert.ok(edCands.length >= 3, `${caseId} [high]: expected >=3 near-ED targets`);
-      const sysThetas = [0.38, 0.45]
-        .map(renderHighTarget)
-        .filter((r): r is Extract<typeof r, { ok: true }> => r.ok)
-        .map((r) => r.thetaRad);
-      const highAim = selectMedianTapseCandidate(edCands, sysThetas);
-
-      // 2. End-to-end low-quality acquisition AND verification of the high-aimed cursor on the same M-mode engine
-      const base = {
+      const init = {
         ...baseInput(),
-        probe: ctrl,
         modality: '2d' as const,
         quality: 'low' as const,
-        rendererBackend: 'procedural' as const,
+        rendererBackend: 'atlas' as const,
         display: { width: 320, height: 240 },
       };
-      const core = new SimulatorCore(c, base);
+      const core = new SimulatorCore(c, init);
       try {
+        const truth = core.truth.rightHeart.tapseCm;
+        const { heart, thorax, tables } = core.models;
+        const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
+        const base = { ...init, probe: ctrl };
+        core.setInput(base);
+
+        // 1. High-quality multi-frame near-ED polar targeting (5 near-ED + 2 systolic high-res frames)
+        const settings = { ...DEFAULT_ACQUISITION, depthCm: 16 };
+        const hiSpec = polarSpecFor(settings, 'high');
+        const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
+        const renderHighTarget = (ph: number) => {
+          const structure = classifyStructurePolar(
+            { heart, thorax, heartPose: computeHeartPose(heart, cycleStateAt(tables, ph)) },
+            beam,
+            hiSpec,
+          );
+          return findDopplerTargetFromPolar(structure, hiSpec, 'tapse');
+        };
+        const edCands = [0.0, 0.03, 0.05, 0.07, 0.1]
+          .map(renderHighTarget)
+          .filter((r): r is Extract<typeof r, { ok: true }> => r.ok);
+        assert.ok(edCands.length >= 3, `${caseId} [high]: expected >=3 near-ED targets`);
+        const sysThetas = [0.38, 0.45]
+          .map(renderHighTarget)
+          .filter((r): r is Extract<typeof r, { ok: true }> => r.ok)
+          .map((r) => r.thetaRad);
+        const highAim = selectMedianTapseCandidate(edCands, sysThetas);
+
+        // 2. End-to-end low-quality acquisition AND verification of the high-aimed cursor on the same M-mode engine
         for (let i = 0; i < 16; i++) core.step(0.05, false);
         const dopLow = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
         assert.ok(dopLow?.kind === 'autoDopplerTarget' && dopLow.result.ok, `${caseId} [low]: aim failed`);
@@ -591,18 +586,19 @@ describe('R31.1 · Robust TAPSE targeting & multi-beat trajectory scoring', () =
     // 1. PH RV-focused nudge sweep including ±0.5°, -1°, +1.5° medial cliff
     {
       const c = loadCaseById('pulmonary-hypertension-rv');
-      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-      const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
-      const inp = {
+      const init = {
         ...baseInput(),
-        probe: ctrl,
         modality: '2d' as const,
         quality: 'low' as const,
-        rendererBackend: 'procedural' as const,
+        rendererBackend: 'atlas' as const,
         display: { width: 320, height: 240 },
       };
-      const core = new SimulatorCore(c, inp);
+      const core = new SimulatorCore(c, init);
       try {
+        const { heart, thorax } = core.models;
+        const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
+        const inp = { ...init, probe: ctrl };
+        core.setInput(inp);
         for (let i = 0; i < 16; i++) core.step(0.05, false);
         const dop = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
         assert.ok(dop?.kind === 'autoDopplerTarget' && dop.result.ok);
@@ -648,18 +644,19 @@ describe('R31.1 · Robust TAPSE targeting & multi-beat trajectory scoring', () =
     // 2. Normal RV-focused: 0° & +0.5° stay clean and accurate; lateral -2° off-annulus reliably flags review
     {
       const c = loadCaseById('normal-excellent-window');
-      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-      const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
-      const inp = {
+      const init = {
         ...baseInput(),
-        probe: ctrl,
         modality: '2d' as const,
         quality: 'low' as const,
-        rendererBackend: 'procedural' as const,
+        rendererBackend: 'atlas' as const,
         display: { width: 320, height: 240 },
       };
-      const core = new SimulatorCore(c, inp);
+      const core = new SimulatorCore(c, init);
       try {
+        const { heart, thorax } = core.models;
+        const ctrl = canonicalControl(getViewTarget('rv-focused')!, heart, thorax);
+        const inp = { ...init, probe: ctrl };
+        core.setInput(inp);
         for (let i = 0; i < 16; i++) core.step(0.05, false);
         const dop = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
         assert.ok(dop?.kind === 'autoDopplerTarget' && dop.result.ok);

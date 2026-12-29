@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
-import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { SimInput, SimOutput, StripInfo } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
@@ -71,25 +70,26 @@ describe('manual PW/TDI peak at the Nyquist edge', () => {
   // the point a learner clicks as the peak: the outermost envelope bin of the strip (click columns aside)
   function peakClick(caseId: string, view: string, target: 'mitral-inflow' | 'lvot', spectral: { scaleMps: number; baselineShiftMps: number }, sign: 1 | -1, dGateCm = 0) {
     const c = loadCaseById(caseId);
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const base: SimInput = {
+    const init: SimInput = {
       ...baseInput(),
-      probe: canonicalControl(getViewTarget(view), heart, thorax),
       modality: '2d',
-      quality: 'high',
+      quality: 'low',
       rendererBackend: 'procedural',
       display: { width: 480, height: 380 },
     };
-    const core = new SimulatorCore(c, base);
+    const core = new SimulatorCore(c, init);
     try {
-      for (let i = 0; i < 18; i++) core.step(0.05);
+      const { heart, thorax } = core.models;
+      const base: SimInput = { ...init, probe: canonicalControl(getViewTarget(view), heart, thorax) };
+      core.setInput(base);
+      for (let i = 0; i < 18; i++) core.step(0.05, false);
       const res = core.request({ kind: 'autoDopplerTarget', target });
       assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, `${caseId} ${target} gate`);
       const sp = { ...spectralDefaultsFor('pw'), ...spectral };
       const inp: SimInput = { ...base, modality: 'pw', spectral: sp, cursorThetaRad: res.result.thetaRad, gateDepthCm: res.result.rCm + dGateCm };
       core.setInput(inp);
-      let out: SimOutput | null = null;
-      for (let i = 0; i < 60; i++) out = core.step(0.05) ?? out;
+      for (let i = 0; i < 30; i++) core.step(0.10, false, { render2d: false });
+      const out = core.step(0.05, true);
       const st = core.spectralStrip!;
       const eff = effectiveSpectralSettings({ modality: 'pw', spectral: sp, color: inp.color, depthCm: inp.settings.depthCm,
         gateDepthCm: inp.gateDepthCm, frequencyMHz: inp.settings.frequencyMHz, aliasing: true } as Parameters<typeof effectiveSpectralSettings>[0]);

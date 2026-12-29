@@ -24,6 +24,21 @@ import {
   type OrchestratorDeps,
 } from './autoMeasureOrchestrator';
 
+function startPump(tick: () => void): () => void {
+  let active = true;
+  let id: ReturnType<typeof setImmediate> | null = null;
+  const run = () => {
+    if (!active) return;
+    tick();
+    if (active) id = setImmediate(run);
+  };
+  id = setImmediate(run);
+  return () => {
+    active = false;
+    if (id !== null) clearImmediate(id);
+  };
+}
+
 function makeHud(overrides: Partial<SimOutput> = {}): SimOutput {
   const st = useSimStore.getState();
   return {
@@ -252,17 +267,17 @@ describe('1-click guided auto-measurement orchestrator', () => {
         return { kind: request.kind, control: { ...before, tiltDeg: before.tiltDeg + 12 } };
       });
       let n = 0;
-      const pump = setInterval(() => {
+      const stopPump = startPump(() => {
         const timeS = (++n) * 0.08;
         useHudStore.getState().setHud(makeHud({ frameId: n, timeS, phase: (n % 10) / 10, beatIndex: Math.floor(n / 10) }));
-      }, 7);
+      });
       try {
         const result = await runGuidedAutoMeasure(actionId, undefined, stubDeps([]));
         assert.equal(result.ok, false, actionId);
         assert.equal(asked, 1, actionId);
         assert.deepEqual(useSimStore.getState().probe, before, actionId);
       } finally {
-        clearInterval(pump);
+        stopPump();
         t.mock.restoreAll();
         useSimStore.setState({ sessionEpoch: original.sessionEpoch });
       }
@@ -301,7 +316,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
 
     let frame = 10;
     let timeS = 1.0;
-    const pump = setInterval(() => {
+    const stopPump = startPump(() => {
       const s = useSimStore.getState();
       frame++;
       timeS += 0.08;
@@ -345,7 +360,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
           },
         }),
       );
-    }, 8);
+    });
 
     try {
       const res = await runGuidedAutoMeasure('lvot-vti', undefined, deps);
@@ -354,7 +369,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.equal(useSimStore.getState().modality, 'pw');
       assert.deepEqual(calls, ['runAutoLvotGate', 'runAutoSpectralVti:lvot-vti']);
     } finally {
-      clearInterval(pump);
+      stopPump();
     }
   });
 
@@ -388,19 +403,19 @@ describe('1-click guided auto-measurement orchestrator', () => {
       return null;
     });
     let n = 0;
-    const pump = setInterval(() => {
+    const stopPump = startPump(() => {
       const state = useSimStore.getState();
       const timeS = (++n) * 0.08, base = makeHud();
       useHudStore.getState().setHud(makeHud({frameId: n, timeS, phase: (n % 10) / 10, beatIndex: Math.floor(n/10),
         strip: { ...base.strip, kind: state.modality === 'cw' ? 'spectral' : null } }));
-    }, 7);
+    });
     try {
       const result = await runGuidedAutoMeasure('av-vti', undefined, deps);
       assert.ok(result.ok, result.message);
       assert.deepEqual(views, ['a5c', 'a3c']);
       assert.deepEqual(cursorRequests, ['a5c', 'a3c']);
       assert.equal(finalView, 'a3c');
-    } finally { clearInterval(pump); }
+    } finally { stopPump(); }
   });
 
   it('orchestrates full IVC expiration + inspiratory sniff in subcostal-supine posture in 1 click', async () => {
@@ -417,7 +432,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
 
     let frame = 1;
     let timeS = 0;
-    const pump = setInterval(() => {
+    const stopPump = startPump(() => {
       frame++;
       timeS += 0.05;
       const s = useSimStore.getState();
@@ -435,7 +450,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
           } as unknown as SimOutput['view'],
         }),
       );
-    }, 6);
+    });
 
     try {
       const res = await runGuidedAutoMeasure('ivc-full', undefined, deps);
@@ -448,7 +463,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.equal(isGuidedAutoMeasureRunning(), false, 'ivc-full clears shared running state on completion');
       assert.equal(getAutoMeasureProgress(), null, 'ivc-full clears shared progress on completion');
     } finally {
-      clearInterval(pump);
+      stopPump();
     }
   });
 
@@ -504,7 +519,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
         });
         const pending = runGuidedAutoMeasure(actionId, undefined, stubDeps([]));
         // Let microtasks settle so delegated async pipeline enters its first await
-        await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setImmediate(r));
         assert.equal(
           isGuidedAutoMeasureRunning(),
           true,
@@ -545,12 +560,40 @@ describe('1-click guided auto-measurement orchestrator', () => {
         presetCalled = true;
       },
     });
+    let frame = 1;
+    let timeS = 0;
+    let acqId = 1;
+    let lastKey = '';
+    const stopPump = startPump(() => {
+      frame++;
+      timeS += 0.08;
+      const s = useSimStore.getState();
+      const key = `${s.settings.depthCm}|${s.spectral.sweepSpeedMmPerS}`;
+      if (lastKey && key !== lastKey) acqId++;
+      lastKey = key;
+      const base = makeHud({
+        frameId: frame,
+        timeS,
+        phase: (timeS % 0.8) / 0.8,
+        beatIndex: Math.floor(timeS / 0.8) + 1,
+        frozen: s.frozen,
+      });
+      useHudStore.getState().setHud({
+        ...base,
+        strip: { ...base.strip, kind: 'm-mode', acquisitionId: acqId, sweepSpeedMmPerS: s.spectral.sweepSpeedMmPerS },
+        acquisition: { ...base.acquisition!, modality: s.modality, settings: s.settings, spectral: s.spectral, stripAcquisitionId: acqId },
+      });
+    });
 
-    const res = await runGuidedAutoMeasure('tapse', undefined, deps);
-    assert.equal(res.ok, true);
-    assert.equal(presetCalled, false, 'Exam mode must never invoke startPresetView');
-    assert.equal(useSimStore.getState().modality, 'm-mode');
-    assert.deepEqual(calls, ['runAutoStripMeasure:tapse:']);
+    try {
+      const res = await runGuidedAutoMeasure('tapse', undefined, deps);
+      assert.equal(res.ok, true);
+      assert.equal(presetCalled, false, 'Exam mode must never invoke startPresetView');
+      assert.equal(useSimStore.getState().modality, 'm-mode');
+      assert.deepEqual(calls, ['runAutoStripMeasure:tapse:']);
+    } finally {
+      stopPump();
+    }
   });
 
   it('adds the PHT to the mitral gradient from the same CW strip, and keeps the gradient alone without stenosis', async () => {
@@ -829,7 +872,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
     };
     let n = 10;
     onRv(n);
-    const pump = setInterval(() => onRv(++n), 5);
+    const stopPump = startPump(() => onRv(++n));
     try {
       const res = await runGuidedAutoMeasure('ra-area', undefined, deps);
       assert.equal(res.ok, true, res.message);
@@ -858,7 +901,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['ra-area'], frozenRv(rvPreset, 'a4c', 100), true), false);
       assert.equal(measuresAcquiredImage(AUTO_MEASURE_SPECS['rv-2d'], frozenRv(rvPreset, 'a4c', 100), true), false);
     } finally {
-      clearInterval(pump);
+      stopPump();
       resetOneClickAim();
       useSimStore.setState(original);
     }
@@ -930,7 +973,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
     });
 
     const promise = runGuidedAutoMeasure('rv-2d', undefined, deps);
-    setTimeout(() => cancelGuidedAutoMeasure(), 15);
+    setImmediate(() => cancelGuidedAutoMeasure());
     const res = await promise;
     assert.equal(res.ok, false);
     assert.equal(res.cancelled, true);
@@ -1012,7 +1055,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
     };
     let n = 10;
     onA2c(n);
-    const pump = setInterval(() => onA2c(++n), 5);
+    const stopPump = startPump(() => onA2c(++n));
     try {
       const res = await runGuidedAutoMeasure('la-a2c', undefined, deps);
       assert.equal(res.ok, true, res.message);
@@ -1037,7 +1080,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.equal(requests.length, 1);
       assert.deepEqual(measuredAt, [focused.rotationDeg, preset.rotationDeg]);
     } finally {
-      clearInterval(pump);
+      stopPump();
       resetOneClickAim();
       useSimStore.setState(original);
     }
@@ -1317,7 +1360,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
     };
 
     let n = 10;
-    const pump = setInterval(() => {
+    const stopPump = startPump(() => {
       n++;
       const st = useSimStore.getState();
       const base = makeHud({
@@ -1347,7 +1390,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
           stripAcquisitionId: st.modality === 'cw' ? 2 : 1,
         },
       });
-    }, 5);
+    });
 
     try {
       useSimStore.setState({ mode: 'sandbox', modality: '2d', frozen: false });
@@ -1416,7 +1459,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
         'ar-pht still reuses learner-acquired frozen A5C CW strip',
       );
     } finally {
-      clearInterval(pump);
+      stopPump();
       resetOneClickAim();
       useSimStore.setState(original);
     }
@@ -1603,7 +1646,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
       const basePw = makeHud();
       useHudStore.getState().setHud(makeHud({ frozen: false, strip: { ...basePw.strip, kind: 'spectral' } }));
       const liveRun = runGuidedAutoMeasure('mitral-ea', undefined, stubDeps([]));
-      await new Promise((r) => setTimeout(r, 5));
+      await new Promise((r) => setImmediate(r));
       cancelGuidedAutoMeasure();
       const liveRes = await liveRun;
       assert.equal(liveRes.ok, false);
@@ -1621,7 +1664,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
           }),
       );
       const adaptRun = runGuidedAutoMeasure('mitral-ea', undefined, stubDeps([]));
-      await new Promise((r) => setTimeout(r, 5));
+      await new Promise((r) => setImmediate(r));
       cancelGuidedAutoMeasure();
       finishScale();
       const adaptRes = await adaptRun;
@@ -1652,7 +1695,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
           runAutoStripMeasure: waitPromise,
         };
         const run = runGuidedAutoMeasure(actionId, undefined, deps);
-        await new Promise((r) => setTimeout(r, 5));
+        await new Promise((r) => setImmediate(r));
         cancelGuidedAutoMeasure();
         release();
         const res = await run;
@@ -1745,7 +1788,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
     });
 
     let frameId = 1;
-    const pump = setInterval(() => {
+    const emitHud = () => {
       frameId++;
       const s = useSimStore.getState();
       if (!s.spectral.hprf && acqId === 10) acqId = 11;
@@ -1779,7 +1822,9 @@ describe('1-click guided auto-measurement orchestrator', () => {
           stripAcquisitionId: acqId,
         },
       });
-    }, 5);
+    };
+    emitHud();
+    const stopPump = startPump(emitHud);
 
     try {
       const deps: OrchestratorDeps = {
@@ -1794,8 +1839,6 @@ describe('1-click guided auto-measurement orchestrator', () => {
             dt: { peakXPx: 40, peakVelocityMps: 1.75, slopeXPx: 60, slopeVelocityMps: 1.1, dtMs: 180 },
           }) as never,
       };
-      // Wait for initial HUD with hprfActive=true, then measure the current HPRF PW strip
-      await new Promise((r) => setTimeout(r, 20));
       const res = await runGuidedAutoMeasure('mitral-ea', undefined, deps, 'current');
       assert.equal(res.ok, true, res.message);
       assert.ok(scaleReqs.length >= 1, 'expected at least one autoStripScale request');
@@ -1807,7 +1850,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
       assert.equal(useSimStore.getState().spectral.hprf, false, 'HPRF must be disabled on store');
       assert.equal(useSimStore.getState().settings.frequencyMHz, 1.5, 'f0 must drop to 1.5 MHz from hprf:false recommendation');
     } finally {
-      clearInterval(pump);
+      stopPump();
       reqSpy.mock.restore();
       cancelGuidedAutoMeasure();
       useSimStore.setState(original);

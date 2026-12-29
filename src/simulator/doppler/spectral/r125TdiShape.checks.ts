@@ -44,7 +44,7 @@ for (const { id } of listCases()) test(`30D · ${id} · fixed A4C septal and lat
     const core = new SimulatorCore(c, input);
     try {
       // Keep the first beat's landmarks even if the clock advances into a new AF beat.
-      core.step(0.1, false);
+      core.step(0.1, false, { render2d: false });
       const m = computePhaseMarks(core.models.tables);
       // Sinus variability makes this beat's actual RR differ from the
       // nominal table duration. Measure the column spacing in beat phase.
@@ -54,7 +54,7 @@ for (const { id } of listCases()) test(`30D · ${id} · fixed A4C septal and lat
       assert.ok(dp > 0 && dt > 0);
       const phLateral = id === 'pulmonary-hypertension-rv' && site === 'lateral';
       const until = (phLateral ? 1 : m.ejectionEnd) * dt / dp + dt;
-      for (let t = 0.1; t < until; t += 0.1) core.step(0.1, false);
+      for (let t = 0.1; t < until; t += 0.1) core.step(0.1, false, { render2d: false });
       const { head, cols } = core.spectralStrip;
       assert.ok(head > 0 && head < cols);
       const ridge = tdiRidge(core.spectralStrip, input.spectral);

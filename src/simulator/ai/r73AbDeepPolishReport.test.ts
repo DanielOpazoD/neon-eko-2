@@ -32,9 +32,9 @@ import {
 } from '@/simulator/probe/pose';
 import { applyConsole, createConsoleState } from '@/simulator/renderer/postprocess/consolePipeline';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
-import { computeSectorMapping, scanConvert } from '@/simulator/renderer/scanConvert';
+import { buildScanLut, computeSectorMapping, scanConvertLut } from '@/simulator/renderer/scanConvert';
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
-import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
+import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor, type PolarFrame } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { AiBullseyeSvg, buildBullseyeWedges } from '@/ui/AiBullseyeSvg';
 import { clearLiveAiSnapshot, getLiveAiSnapshots, publishLiveAiSnapshot } from '@/ui/aiLiveSnapshots';
@@ -69,15 +69,24 @@ import { AiPlaxBeatTracker, type AiPlaxKeypoints } from './plaxKeypointHead';
 import { StrainWorkerClient } from './strainWorkerClient';
 import { Structure } from '@/simulator/anatomy/tissue';
 
+const sharedHighRenderer = new ProceduralSliceRenderer();
+const sharedHighRgba = new Uint8ClampedArray(512 * 400 * 4);
+let sharedHighDisplay = new Uint8ClampedArray(0);
+
 function renderHighCrop(
   caseId: string,
   ctrl: ProbeControl,
   at: number | 'ed',
-  opts: { depthCm?: number; sectorDeg?: number; style?: 'vivid' | 'epiq' | 'pocus'; neuralRefiner?: number } = {},
+  opts: {
+    depthCm?: number;
+    sectorDeg?: number;
+    style?: 'vivid' | 'epiq' | 'pocus';
+    neuralRefiner?: number;
+    reuseFrame?: PolarFrame;
+  } = {},
 ) {
   const c = loadCaseById(caseId);
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
-  const renderer = new ProceduralSliceRenderer();
   const acq = {
     ...DEFAULT_ACQUISITION,
     depthCm: opts.depthCm ?? 16,
@@ -87,19 +96,28 @@ function renderHighCrop(
     neuralStyle: opts.style ?? 'vivid',
   };
   const spec = polarSpecFor(acq, 'high');
-  const frame = allocPolarFrame(spec);
-  const display = new Uint8ClampedArray(spec.lines * spec.samples);
+  const frame =
+    opts.reuseFrame &&
+    opts.reuseFrame.spec.lines === spec.lines &&
+    opts.reuseFrame.spec.samples === spec.samples
+      ? opts.reuseFrame
+      : allocPolarFrame(spec);
+  frame.spec = spec;
+  const nPolar = spec.lines * spec.samples;
+  if (sharedHighDisplay.length !== nPolar) sharedHighDisplay = new Uint8ClampedArray(nPolar);
+  const display = sharedHighDisplay;
   const phase = at === 'ed' ? tables.timings.mvcS / tables.rrS : at;
   const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
   const bm = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
-  renderer.render({ heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq) }, bm, spec, phase, frame);
+  sharedHighRenderer.render({ heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq) }, bm, spec, phase, frame);
   applyConsole(frame, acq, createConsoleState(c.seed), display);
 
   const W = 512;
   const H = 400;
   const layout = computeSectorMapping(spec, W, H, false, 1);
-  const rgba = new Uint8ClampedArray(W * H * 4);
-  scanConvert(display, spec, layout, rgba);
+  const lut = buildScanLut(spec, layout);
+  const rgba = sharedHighRgba;
+  scanConvertLut(display, lut, rgba);
   const crop = sectorCropBox(layout);
 
   const gray128 = new Float32Array(AI_INPUT_SIZE * AI_INPUT_SIZE);
@@ -220,7 +238,7 @@ describe('R73 · Deep Polish A2 + B2 + B1 + 1-Click GLS/IA Report Bridge', () =>
     const phases = [edPhase];
     for (let k = 1; k <= 12; k++) {
       const phase = k === 12 ? 1 + edPhase : k === Math.round(12 * ejectionEnd) ? ejectionEnd : k / 12;
-      const fk = renderHighCrop('normal-excellent-window', ctrl, phase % 1);
+      const fk = renderHighCrop('normal-excellent-window', ctrl, phase % 1, { reuseFrame: f0.frame });
       frames96.push(fk.gray96);
       phases.push(phase);
     }

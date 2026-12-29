@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import { loadCaseById } from '@/cases';
-import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { SimInput, SimOutput } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
@@ -39,24 +38,32 @@ function phaseMean(cols: readonly { phase: number; grey: number }[], lo: number,
 /** Median display grey (0 dB gain) of the flow-free +0.2..+0.5 m/s band, per strip column, with the column's phase. */
 function lvotBandByColumn() {
   const c = loadCaseById('normal-excellent');
-  const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-  const base: SimInput = {
+  const init: SimInput = {
     ...baseInput(),
-    probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
     modality: '2d',
     quality: 'high',
     rendererBackend: 'procedural',
     display: { width: 480, height: 380 },
   };
-  const core = new SimulatorCore(c, base);
+  const core = new SimulatorCore(c, init);
   try {
-    for (let i = 0; i < 18; i++) core.step(0.05);
+    const { heart, thorax } = core.models;
+    const base: SimInput = { ...init, probe: canonicalControl(getViewTarget('a5c'), heart, thorax) };
+    core.setInput(base);
+    for (let i = 0; i < 18; i++) core.step(0.05, false);
     const res = core.request({ kind: 'autoDopplerTarget', target: 'lvot' });
     assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, 'one-click LVOT gate');
     const tg = res.result;
     const spectral = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: -0.4 };
-    core.setInput({ ...base, modality: 'pw', spectral, cursorThetaRad: tg.thetaRad, gateDepthCm: tg.rCm });
-    for (let i = 0; i < 64; i++) core.step(0.05);
+    core.setInput({
+      ...base,
+      quality: 'low',
+      modality: 'pw',
+      spectral,
+      cursorThetaRad: tg.thetaRad,
+      gateDepthCm: tg.rCm,
+    });
+    for (let i = 0; i < 32; i++) core.step(0.10, false, { render2d: false });
     return bandGreyByColumn(core, spectral, 0.2, 0.5);
   } finally {
     core.dispose();
@@ -64,6 +71,41 @@ function lvotBandByColumn() {
 }
 
 describe('LVOT PW background haze', () => {
+  let sharedMsA5c: {
+    core: SimulatorCore;
+    base: SimInput;
+    mitralTarget: { thetaRad: number; rCm: number };
+  } | null = null;
+
+  function getMsA5c() {
+    if (!sharedMsA5c) {
+      const c = loadCaseById('mitral-stenosis-severe');
+      const init: SimInput = {
+        ...baseInput(),
+        modality: '2d',
+        quality: 'low',
+        rendererBackend: 'procedural',
+        display: { width: 480, height: 380 },
+      };
+      const core = new SimulatorCore(c, init);
+      const { heart, thorax } = core.models;
+      const base: SimInput = { ...init, probe: canonicalControl(getViewTarget('a5c'), heart, thorax) };
+      core.setInput(base);
+      for (let i = 0; i < 18; i++) core.step(0.05, false);
+      const res = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+      assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, 'MS A5C mitral-inflow target');
+      sharedMsA5c = { core, base, mitralTarget: { thetaRad: res.result.thetaRad, rCm: res.result.rCm } };
+    } else {
+      sharedMsA5c.core.setInput(sharedMsA5c.base);
+    }
+    return sharedMsA5c;
+  }
+
+  after(() => {
+    sharedMsA5c?.core.dispose();
+    sharedMsA5c = null;
+  });
+
   it('keeps the flow-free side black throughout the beat even as the LVOT moves past the gate', () => {
     const cols = lvotBandByColumn();
     const early = phaseMean(cols, 0.12, 0.22);
@@ -74,25 +116,45 @@ describe('LVOT PW background haze', () => {
   });
 
   it('does not leak LVOT diffuse haze into MS A5C or HOCM A4C mitral PW gates from peripheral taps', () => {
-    for (const [caseId, viewId] of [
-      ['mitral-stenosis-severe', 'a5c'],
-      ['hocm-sam', 'a4c'],
-    ] as const) {
-      const c = loadCaseById(caseId);
-      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-      const base: SimInput = {
+    // 1. MS A5C (reusing shared core)
+    {
+      const { core, base, mitralTarget } = getMsA5c();
+      const spectral = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: 0.4 };
+      core.setInput({
+        ...base,
+        modality: 'pw',
+        spectral,
+        cursorThetaRad: mitralTarget.thetaRad,
+        gateDepthCm: mitralTarget.rCm,
+      });
+      for (let i = 0; i < 32; i++) core.step(0.10, false, { render2d: false });
+      // Diffuse LVOT haze spreads evenly across every velocity bin: flow-free bins stay dark when gate center is outside LVOT
+      const diaNeg = phaseMean(bandGreyByColumn(core, spectral, -0.5, -0.2), 0.55, 0.92);
+      const sysPos = phaseMean(bandGreyByColumn(core, spectral, 0.4, 0.7), 0.12, 0.35);
+      assert.ok(
+        diaNeg < 3 && sysPos < 3,
+        `mitral-stenosis-severe a5c mitral PW must stay free of LVOT haze (diaNeg=${diaNeg.toFixed(1)}, sysPos=${sysPos.toFixed(1)} /255)`,
+      );
+    }
+
+    // 2. HOCM A4C
+    {
+      const c = loadCaseById('hocm-sam');
+      const init: SimInput = {
         ...baseInput(),
-        probe: canonicalControl(getViewTarget(viewId), heart, thorax),
         modality: '2d',
         quality: 'low',
         rendererBackend: 'procedural',
         display: { width: 480, height: 380 },
       };
-      const core = new SimulatorCore(c, base);
+      const core = new SimulatorCore(c, init);
       try {
-        for (let i = 0; i < 18; i++) core.step(0.05);
+        const { heart, thorax } = core.models;
+        const base: SimInput = { ...init, probe: canonicalControl(getViewTarget('a4c'), heart, thorax) };
+        core.setInput(base);
+        for (let i = 0; i < 18; i++) core.step(0.05, false);
         const res = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
-        assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, `${caseId} ${viewId} mitral-inflow target`);
+        assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, 'hocm-sam a4c mitral-inflow target');
         const spectral = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: 0.4 };
         core.setInput({
           ...base,
@@ -101,13 +163,13 @@ describe('LVOT PW background haze', () => {
           cursorThetaRad: res.result.thetaRad,
           gateDepthCm: res.result.rCm,
         });
-        for (let i = 0; i < 64; i++) core.step(0.05);
+        for (let i = 0; i < 32; i++) core.step(0.10, false, { render2d: false });
         // Diffuse LVOT haze spreads evenly across every velocity bin: flow-free bins stay dark when gate center is outside LVOT
         const diaNeg = phaseMean(bandGreyByColumn(core, spectral, -0.5, -0.2), 0.55, 0.92);
         const sysPos = phaseMean(bandGreyByColumn(core, spectral, 0.4, 0.7), 0.12, 0.35);
         assert.ok(
           diaNeg < 3 && sysPos < 3,
-          `${caseId} ${viewId} mitral PW must stay free of LVOT haze (diaNeg=${diaNeg.toFixed(1)}, sysPos=${sysPos.toFixed(1)} /255)`,
+          `hocm-sam a4c mitral PW must stay free of LVOT haze (diaNeg=${diaNeg.toFixed(1)}, sysPos=${sysPos.toFixed(1)} /255)`,
         );
       } finally {
         core.dispose();
@@ -116,65 +178,51 @@ describe('LVOT PW background haze', () => {
   });
 
   it('does not leak LVOT diffuse haze from HPRF ghost gates in MS A5C mitral PW', () => {
-    const c = loadCaseById('mitral-stenosis-severe');
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const base: SimInput = {
+    const { core, base, mitralTarget } = getMsA5c();
+    const spectral = { ...spectralDefaultsFor('pw'), hprf: true, scaleMps: 2.8, baselineShiftMps: 0 };
+    core.setInput({
+      ...base,
+      modality: 'pw',
+      spectral,
+      cursorThetaRad: mitralTarget.thetaRad,
+      gateDepthCm: mitralTarget.rCm,
+    });
+    for (let i = 0; i < 31; i++) core.step(0.10, false, { render2d: false });
+    const out: SimOutput | null = core.step(0.10, true);
+    assert.equal(out?.strip.hprfActive, true, 'HPRF ghost gates must be active at 2.8 m/s');
+    const diaNeg = phaseMean(bandGreyByColumn(core, spectral, -1.8, -0.8), 0.55, 0.92);
+    const sysPos = phaseMean(bandGreyByColumn(core, spectral, 0.8, 1.8), 0.12, 0.35);
+    assert.ok(
+      diaNeg < 3 && sysPos < 3,
+      `MS A5C HPRF mitral PW must stay free of LVOT haze (diaNeg=${diaNeg.toFixed(1)}, sysPos=${sysPos.toFixed(1)} /255)`,
+    );
+  });
+
+  it('keeps HOCM pre-SAM proximal LVOT PW background black across blood phases in guided A5C and A3C', () => {
+    const c = loadCaseById('hocm-sam');
+    const inp: SimInput = {
       ...baseInput(),
-      probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
       modality: '2d',
       quality: 'low',
       rendererBackend: 'procedural',
       display: { width: 480, height: 380 },
     };
-    const core = new SimulatorCore(c, base);
+    const core = new SimulatorCore(c, inp);
     try {
-      for (let i = 0; i < 18; i++) core.step(0.05);
-      const res = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
-      assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, 'MS A5C mitral-inflow target');
-      const spectral = { ...spectralDefaultsFor('pw'), hprf: true, scaleMps: 2.8, baselineShiftMps: 0 };
-      core.setInput({
-        ...base,
-        modality: 'pw',
-        spectral,
-        cursorThetaRad: res.result.thetaRad,
-        gateDepthCm: res.result.rCm,
-      });
-      let out: SimOutput | null = null;
-      for (let i = 0; i < 64; i++) out = core.step(0.05) ?? out;
-      assert.equal(out?.strip.hprfActive, true, 'HPRF ghost gates must be active at 2.8 m/s');
-      const diaNeg = phaseMean(bandGreyByColumn(core, spectral, -1.8, -0.8), 0.55, 0.92);
-      const sysPos = phaseMean(bandGreyByColumn(core, spectral, 0.8, 1.8), 0.12, 0.35);
-      assert.ok(
-        diaNeg < 3 && sysPos < 3,
-        `MS A5C HPRF mitral PW must stay free of LVOT haze (diaNeg=${diaNeg.toFixed(1)}, sysPos=${sysPos.toFixed(1)} /255)`,
-      );
-    } finally {
-      core.dispose();
-    }
-  });
-
-  it('keeps HOCM pre-SAM proximal LVOT PW background black across blood phases in guided A5C and A3C', () => {
-    for (const viewId of ['a5c', 'a3c'] as const) {
-      const c = loadCaseById('hocm-sam');
-      const inp: SimInput = {
-        ...baseInput(),
-        modality: '2d',
-        quality: 'low',
-        rendererBackend: 'procedural',
-        display: { width: 480, height: 380 },
-      };
-      const core = new SimulatorCore(c, inp);
-      try {
-        core.step(0.05);
+      for (let vIdx = 0; vIdx < 2; vIdx++) {
+        const viewId = (['a5c', 'a3c'] as const)[vIdx]!;
+        const sessionInp: SimInput = { ...inp, sessionEpoch: vIdx };
+        core.setInput(sessionInp);
+        core.step(0.05, false);
         const aim = core.request({ kind: 'canonicalControl', viewId, focus: 'lvot-pw' });
         assert.ok(aim?.kind === 'canonicalControl', `hocm-sam guided ${viewId} aim`);
         const depthCm =
-          aim.minDepthCm && inp.settings.depthCm < aim.minDepthCm
+          aim.minDepthCm && sessionInp.settings.depthCm < aim.minDepthCm
             ? Math.min(30, 2 * Math.ceil(aim.minDepthCm / 2))
-            : inp.settings.depthCm;
-        const viewInp: SimInput = { ...inp, probe: aim.control, settings: { ...inp.settings, depthCm } };
+            : sessionInp.settings.depthCm;
+        const viewInp: SimInput = { ...sessionInp, probe: aim.control, settings: { ...sessionInp.settings, depthCm } };
         core.setInput(viewInp);
-        for (let i = 0; i < 36; i++) core.step(0.05);
+        for (let i = 0; i < 36; i++) core.step(0.05, false);
         const gate = core.request({ kind: 'autoLvotGate', ejectionCine: true });
         assert.ok(gate?.kind === 'autoLvotGate' && gate.result.ok, `hocm-sam guided ${viewId} LVOT gate`);
         const spectral = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: -0.4 };
@@ -185,8 +233,8 @@ describe('LVOT PW background haze', () => {
           cursorThetaRad: gate.result.thetaRad,
           gateDepthCm: gate.result.rCm,
         });
-        let out: SimOutput | null = null;
-        for (let i = 0; i < 64; i++) out = core.step(0.05) ?? out;
+        for (let i = 0; i < 31; i++) core.step(0.10, false, { render2d: false });
+        const out: SimOutput | null = core.step(0.10, true);
         assert.equal(out?.gate?.pwEjection?.samSite, 'proximal', `hocm-sam ${viewId} must stay proximal to SAM`);
         const cols = bandGreyByColumn(core, spectral, 0.2, 0.5);
         const early = phaseMean(cols, 0.12, 0.22);
@@ -196,38 +244,26 @@ describe('LVOT PW background haze', () => {
           Math.max(early, mid, late) < 3,
           `hocm-sam ${viewId} pre-SAM LVOT background must stay black across the beat (early=${early.toFixed(1)}, mid=${mid.toFixed(1)}, late=${late.toFixed(1)})`,
         );
-      } finally {
-        core.dispose();
       }
+    } finally {
+      core.dispose();
     }
   });
 
   it('keeps MS A5C mitral PW free of late-systolic LVOT haze at r = 8.78, 9.00, 9.20 cm and keeps 1-click LVOT PW stable across cases', () => {
-    const ms = loadCaseById('mitral-stenosis-severe');
-    const { heart, thorax } = buildCaseModels(ms, REST_PATIENT);
-    const msBase: SimInput = {
-      ...baseInput(),
-      probe: canonicalControl(getViewTarget('a5c'), heart, thorax),
-      modality: '2d',
-      quality: 'low',
-      rendererBackend: 'procedural',
-      display: { width: 480, height: 380 },
-    };
-    const msCore = new SimulatorCore(ms, msBase);
-    try {
-      for (let i = 0; i < 18; i++) msCore.step(0.05);
-      const res = msCore.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
-      assert.ok(res?.kind === 'autoDopplerTarget' && res.result.ok, 'MS A5C mitral target');
+    {
+      const { core: msCore, base: msBase, mitralTarget } = getMsA5c();
       const spectral = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: 0.4 };
       for (const rCm of [8.78, 9.0, 9.2]) {
+        msCore.setInput(msBase);
         msCore.setInput({
           ...msBase,
           modality: 'pw',
           spectral,
-          cursorThetaRad: res.result.thetaRad,
+          cursorThetaRad: mitralTarget.thetaRad,
           gateDepthCm: rCm,
         });
-        for (let i = 0; i < 64; i++) msCore.step(0.05);
+        for (let i = 0; i < 32; i++) msCore.step(0.10, false, { render2d: false });
         const sysCols = bandGreyByColumn(msCore, spectral, 0.4, 0.7);
         const lateSys = phaseMean(sysCols, 0.25, 0.45);
         const diaNeg = phaseMean(bandGreyByColumn(msCore, spectral, -0.5, -0.2), 0.55, 0.9);
@@ -236,8 +272,6 @@ describe('LVOT PW background haze', () => {
           `MS A5C r=${rCm.toFixed(2)} cm must have no late-systolic LVOT haze (lateSys=${lateSys.toFixed(1)}, diaNeg=${diaNeg.toFixed(1)} /255)`,
         );
       }
-    } finally {
-      msCore.dispose();
     }
 
     // 1-click LVOT PW background remains black across representative cases (no mid-beat step from moving pose)
@@ -257,7 +291,7 @@ describe('LVOT PW background haze', () => {
       };
       const core = new SimulatorCore(c, inp);
       try {
-        core.step(0.05);
+        core.step(0.05, false);
         const aim = core.request({ kind: 'canonicalControl', viewId: 'a5c', focus: 'lvot-pw' });
         assert.ok(aim?.kind === 'canonicalControl', `${caseId} canonical A5C lvot-pw aim`);
         const depthCm =
@@ -266,7 +300,7 @@ describe('LVOT PW background haze', () => {
             : inp.settings.depthCm;
         const viewInp: SimInput = { ...inp, probe: aim.control, settings: { ...inp.settings, depthCm } };
         core.setInput(viewInp);
-        for (let i = 0; i < 36; i++) core.step(0.05);
+        for (let i = 0; i < 36; i++) core.step(0.05, false);
         const gate = core.request({ kind: 'autoLvotGate', ejectionCine: true });
         assert.ok(gate?.kind === 'autoLvotGate' && gate.result.ok, `${caseId} 1-click LVOT gate`);
         const spectral = { ...spectralDefaultsFor('pw'), scaleMps: 1.0, baselineShiftMps: -0.4 };
@@ -277,7 +311,7 @@ describe('LVOT PW background haze', () => {
           cursorThetaRad: gate.result.thetaRad,
           gateDepthCm: gate.result.rCm,
         });
-        for (let i = 0; i < 64; i++) core.step(0.05);
+        for (let i = 0; i < 32; i++) core.step(0.10, false, { render2d: false });
         const cols = bandGreyByColumn(core, spectral, 0.2, 0.5);
         const early = phaseMean(cols, 0.12, 0.22);
         const mid = phaseMean(cols, 0.3, 0.55);

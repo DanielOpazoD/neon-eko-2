@@ -43,7 +43,7 @@ export function runInflowChecks() {
             baselineShiftMps: recommendedBaselineShiftMps ?? 0,
           },
         });
-        for (let i = 0; i < 11; i++) core.step(0.1, false);
+        for (let i = 0; i < 11; i++) core.step(0.1, false, { render2d: false });
         const result = core.request({ kind: 'autoMeasureStrip', target });
         assert.equal(result?.kind, 'autoMeasureStrip', id);
         return result.result;

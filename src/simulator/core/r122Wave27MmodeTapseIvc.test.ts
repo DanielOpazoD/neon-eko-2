@@ -175,7 +175,9 @@ it('27A · live M and AMM use the sub-bin pulse time, exact beam and current res
   }
 });
 
-function plaxLines(id: string) {
+const plaxLinesCache = new Map<string, ReturnType<typeof buildPlaxLines>>();
+
+function buildPlaxLines(id: string) {
   const c = loadCaseById(id);
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
   const beam = beamFrameFromPose(poseFromControl(thorax, canonicalControl(getViewTarget('plax'), heart, thorax)));
@@ -198,6 +200,15 @@ function plaxLines(id: string) {
     return { ...line, grey };
   };
   return { at, trace, beam, dr, spec, renderer, tables };
+}
+
+function plaxLines(id: string) {
+  let cached = plaxLinesCache.get(id);
+  if (!cached) {
+    cached = buildPlaxLines(id);
+    plaxLinesCache.set(id, cached);
+  }
+  return cached;
 }
 
 it('27B · fixed PLAX cursors preserve the central ray and resolve in-beam leaflets and cusp edges across a beat', () => {
@@ -358,12 +369,17 @@ it('27C · material, projected and echogenic TAPSE agree and the cursor tolerate
     ['hfref-severe-mr', 24], ['pericardial-effusion-tamponade', 21],
   ] as const) {
     const c = loadCaseById(id);
-    const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
-    const probe = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
-    const beam = beamFrameFromPose(poseFromControl(thorax, probe));
-    const input = baseInput({ probe, display: { width: 160, height: 240 } });
-    const core = new SimulatorCore(c, input);
+    const init = baseInput({
+      rendererBackend: id === 'hfref-severe-mr' ? 'procedural' : 'atlas',
+      display: { width: 160, height: 240 },
+    });
+    const core = new SimulatorCore(c, init);
     try {
+      const { heart, thorax, tables } = core.models;
+      const probe = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
+      const beam = beamFrameFromPose(poseFromControl(thorax, probe));
+      const input = { ...init, probe };
+      core.setInput(input);
       for (let i = 0; i < 16; i++) core.step(0.05, false);
       const aim = core.request({ kind: 'autoDopplerTarget', target: 'tapse' });
       assert.ok(aim?.kind === 'autoDopplerTarget' && aim.result.ok);
@@ -465,13 +481,15 @@ it('27D · fixed subcostal IVC walls pulsate, collapse over two breaths and trac
     const acquire = (respiration: 'expiration' | 'inspiration' | 'free-breathing') => {
       const free = respiration === 'free-breathing';
       const patient = { ...REST_PATIENT, position: 'subcostal-supine' as const, respiration };
-      const { heart, thorax } = buildCaseModels(c, patient);
-      const probe = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
-      const input = baseInput({ probe, patient, display: { width: 120, height: 180 } });
-      input.settings.persistence = 0;
-      input.spectral.sweepSpeedMmPerS = 25;
-      const core = new SimulatorCore(c, input);
+      const init = baseInput({ patient, display: { width: 120, height: 180 } });
+      init.settings.persistence = 0;
+      init.spectral.sweepSpeedMmPerS = 25;
+      const core = new SimulatorCore(c, init);
       try {
+        const { heart, thorax } = core.models;
+        const probe = canonicalControl(getViewTarget('subcostal-ivc'), heart, thorax);
+        const input = { ...init, probe };
+        core.setInput(input);
         core.step(0, false);
         const cine = (core as unknown as { cine: CineBuffer }).cine;
         const first = cine.newest!;

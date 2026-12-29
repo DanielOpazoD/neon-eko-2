@@ -15,8 +15,10 @@ import { buildChainedBeatTables, computePhaseMarks } from '@/simulator/core/beat
 import { inPhaseWindow } from '@/simulator/measurements/phaseWindow';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { autoTraceSpectralEnvelope } from '@/simulator/core/strip/autoTrace';
-import { sampleSpectralColumn } from '@/simulator/core/strip/spectralSampler';
+import { SpectralRayCache } from '@/simulator/core/strip/spectralRayCache';
 import type { StripCtx } from '@/simulator/core/stripEngine';
+import { createSpectralFrameTiming } from '@/simulator/doppler/dopplerPerf';
+import { clampCursorTheta } from '@/simulator/renderer/beamGeometry';
 import { buildFlowParams, sampleFlow } from '@/simulator/doppler/flow-primitives/flowField';
 import {
   lvIsoTransientCmps,
@@ -40,11 +42,12 @@ import { eWaveShape } from './timing';
 // Locate the sample on the acquired sector. A fixed screen angle refers to a different jet after recentering a preset.
 function locateDopplerCursor(caseId: string, viewId: 'a4c' | 'a5c', target: 'av-cw' | 'lvot-pw') {
   const c = loadCaseById(caseId);
-  const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-  const probe = canonicalControl(getViewTarget(viewId), heart, thorax);
-  const core = new SimulatorCore(c, baseInput({ probe, modality: '2d', quality: 'low' }));
+  const core = new SimulatorCore(c, baseInput({ modality: '2d', quality: 'low' }));
   try {
-    for (let i = 0; i < 16; i++) core.step(0.05);
+    const { heart, thorax } = core.models;
+    const probe = canonicalControl(getViewTarget(viewId), heart, thorax);
+    core.setInput(baseInput({ probe, modality: '2d', quality: 'low' }));
+    for (let i = 0; i < 16; i++) core.step(0.05, false);
     const result = target === 'lvot-pw'
       ? core.request({ kind: 'autoLvotGate' })
       : core.request({ kind: 'autoDopplerTarget', target });
@@ -388,8 +391,8 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       inp.probe = canonicalControl(getViewTarget(viewId), core.models.heart, core.models.thorax);
       core.setInput(inp);
       // Sweep ~1.75 s (< 2.0 s strip width) so beat 1 is complete and never wraps across the sweep head
-      let frame = core.step(1 / 30);
-      for (let i = 0; i < 52; i++) frame = core.step(1 / 30);
+      for (let i = 0; i < 52; i++) core.step(1 / 30, false, { render2d: false });
+      const frame = core.step(1 / 30);
       assert.ok(frame !== null, 'Expected rendered frame after stepping PW strip');
       const res = core.request({ kind: 'autoTrace', x0: 0, x1: frame.strip.width - 1 });
       core.dispose();
@@ -489,8 +492,8 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       inp.probe = canonicalControl(getViewTarget('a4c'), core.models.heart, core.models.thorax);
       core.setInput(inp);
       const steps = sweepMmPerS === 25 ? 85 : 52;
-      let frame = core.step(1 / 30);
-      for (let i = 0; i < steps; i++) frame = core.step(1 / 30);
+      for (let i = 0; i < steps; i++) core.step(1 / 30, false, { render2d: false });
+      const frame = core.step(1 / 30);
       assert.ok(frame !== null);
       const st = core.spectralStrip;
       const res = core.request({ kind: 'autoTrace', x0: 0, x1: frame.strip.width - 1 });
@@ -516,6 +519,7 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
   });
 
   it('achieves ASE outer-envelope CW fidelity across severe AS, HOCM dagger, and severe MR with gain and sweep invariance', () => {
+    const cwCaches = new WeakMap<SimulatorCore, SpectralRayCache>();
     const sampleCwBeat = (
       core: SimulatorCore,
       viewId: 'a5c' | 'a4c',
@@ -542,15 +546,37 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
         focusCm: inp.settings.focusCm,
         elevationSamples: 1,
       };
+      let cache = cwCaches.get(core);
+      if (!cache) {
+        cache = new SpectralRayCache();
+        cwCaches.set(core, cache);
+      }
+      const theta = clampCursorTheta(inp.cursorThetaRad, spec.sectorRad);
+      const ct = Math.cos(theta), sn = Math.sin(theta);
+      const rayDir = {
+        x: beam.forward.x * ct + beam.lateral.x * sn,
+        y: beam.forward.y * ct + beam.lateral.y * sn,
+        z: beam.forward.z * ct + beam.lateral.z * sn,
+      };
       const cols = 160;
       const spc = (100 / sweepMmPerS) / cols;
       const strip = new Float32Array(cols * SPECTRAL_BINS);
       const fs = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
       const ts = makeSample();
+      const timing = createSpectralFrameTiming();
       for (let col = 0; col < cols; col++) {
         const t = col * spc;
         const phase = (t % tables.rrS) / tables.rrS;
-        const { column } = sampleSpectralColumn(beam, spec, phase, col, col, t, ctx, fs, ts);
+        const moment = {
+          phase,
+          rrS: tables.rrS,
+          beatIndex: 0,
+          tablesVersion: ctx.tablesVersion,
+          tables,
+          flow: ctx.flow,
+          scene: ctx.scene(phase),
+        };
+        const { column } = cache.sampleColumn(beam, rayDir, spec, phase, col, col, t, moment, ctx, fs, ts, timing);
         strip.set(column, col * SPECTRAL_BINS);
       }
       const trace = autoTraceSpectralEnvelope(strip, cols, cols, inp.spectral, 0, cols - 1, false);
@@ -646,149 +672,185 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
   });
 
   it('reproduces clinically accurate, gain-invariant TDI mitral and tricuspid annular velocities across normal and HFrEF', () => {
-    const measureTdi = (caseId: 'normal-excellent-window' | 'hfref-severe-mr', side: 'septal' | 'lateral' | 'rv', gainDb: number) => {
-      const c = loadCaseById(caseId);
-      const core = new SimulatorCore(c, baseInput());
-      const { heart, thorax, tables } = core.models;
-      const ctrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
-      const beam = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
-      const A = heartAnchors(heart);
-      const hf = heart.frame;
-      const ctx = (core as unknown as { stripCtx(): StripCtx }).stripCtx();
-      const ts = makeSample();
-      const hp0 = computeHeartPose(heart, cycleStateAt(tables, 0.5));
-      const sign = side === 'lateral' ? 1 : -1;
-      const cx = side === 'rv' ? A.tvCenter.x : A.mvCenter.x;
-      const cy = side === 'rv' ? A.tvCenter.y : A.mvCenter.y;
-      const r0 = side === 'rv' ? A.tvR : A.mvR;
-      let bestPt = { x: cx + sign * (r0 + 0.5), y: cy, z: hp0.zAnn + 0.8 };
-      let bestHits = -1;
-      for (let dz = 0.4; dz <= 1.6; dz += 0.2) {
-        for (let dr = 0.25; dr <= 1.2; dr += 0.1) {
-          const hx = cx + sign * (r0 + dr);
-          const hz = (side === 'rv' ? A.tvCenter.z : 0) + hp0.zAnn * 0.5 + dz;
-          const wx = hf.origin.x + hf.ex.x * hx + hf.ey.x * cy + hf.ez.x * hz;
-          const wy = hf.origin.y + hf.ex.y * hx + hf.ey.y * cy + hf.ez.y * hz;
-          const wz = hf.origin.z + hf.ex.z * hx + hf.ey.z * cy + hf.ez.z * hz;
-          let hits = 0;
-          for (const ph of [0.15, 0.25, 0.52, 0.62, 0.88]) {
-            if (sceneClassifier(ctx.scene(ph))(wx, wy, wz, ts) !== 0 && ts.tissue === Tissue.Myocardium)
-              hits++;
+    const cores = new Map<'normal-excellent-window' | 'hfref-severe-mr', SimulatorCore>();
+    const bestPts = new Map<string, { x: number; y: number; z: number }>();
+    const tdiCaches = new Map<string, SpectralRayCache>();
+    try {
+      const measureTdi = (caseId: 'normal-excellent-window' | 'hfref-severe-mr', side: 'septal' | 'lateral' | 'rv', gainDb: number) => {
+        let core = cores.get(caseId);
+        if (!core) {
+          core = new SimulatorCore(loadCaseById(caseId), baseInput());
+          cores.set(caseId, core);
+        }
+        const { heart, thorax, tables } = core.models;
+        const ctrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
+        const beam = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
+        const A = heartAnchors(heart);
+        const hf = heart.frame;
+        const ts = makeSample();
+        const ptKey = `${caseId}:${side}`;
+        let bestPt = bestPts.get(ptKey);
+        if (!bestPt) {
+          const ctx = (core as unknown as { stripCtx(): StripCtx }).stripCtx();
+          const hp0 = computeHeartPose(heart, cycleStateAt(tables, 0.5));
+          const sign = side === 'lateral' ? 1 : -1;
+          const cx = side === 'rv' ? A.tvCenter.x : A.mvCenter.x;
+          const cy = side === 'rv' ? A.tvCenter.y : A.mvCenter.y;
+          const r0 = side === 'rv' ? A.tvR : A.mvR;
+          bestPt = { x: cx + sign * (r0 + 0.5), y: cy, z: hp0.zAnn + 0.8 };
+          let bestHits = -1;
+          for (let dz = 0.4; dz <= 1.6; dz += 0.2) {
+            for (let dr = 0.25; dr <= 1.2; dr += 0.1) {
+              const hx = cx + sign * (r0 + dr);
+              const hz = (side === 'rv' ? A.tvCenter.z : 0) + hp0.zAnn * 0.5 + dz;
+              const wx = hf.origin.x + hf.ex.x * hx + hf.ey.x * cy + hf.ez.x * hz;
+              const wy = hf.origin.y + hf.ex.y * hx + hf.ey.y * cy + hf.ez.y * hz;
+              const wz = hf.origin.z + hf.ex.z * hx + hf.ey.z * cy + hf.ez.z * hz;
+              let hits = 0;
+              for (const ph of [0.15, 0.25, 0.52, 0.62, 0.88]) {
+                if (sceneClassifier(ctx.scene(ph))(wx, wy, wz, ts) !== 0 && ts.tissue === Tissue.Myocardium)
+                  hits++;
+              }
+              if (hits > bestHits) {
+                bestHits = hits;
+                bestPt = { x: hx, y: cy, z: hz };
+              }
+            }
           }
-          if (hits > bestHits) {
-            bestHits = hits;
-            bestPt = { x: hx, y: cy, z: hz };
+          bestPts.set(ptKey, bestPt);
+        }
+        const wx = hf.origin.x + hf.ex.x * bestPt.x + hf.ey.x * bestPt.y + hf.ez.x * bestPt.z;
+        const wy = hf.origin.y + hf.ex.y * bestPt.x + hf.ey.y * bestPt.y + hf.ez.y * bestPt.z;
+        const wz = hf.origin.z + hf.ex.z * bestPt.x + hf.ey.z * bestPt.y + hf.ez.z * bestPt.z;
+        const vx = wx - beam.origin.x;
+        const vy = wy - beam.origin.y;
+        const vz = wz - beam.origin.z;
+        const fwd = vx * beam.forward.x + vy * beam.forward.y + vz * beam.forward.z;
+        const lat = vx * beam.lateral.x + vy * beam.lateral.y + vz * beam.lateral.z;
+
+        const inp = baseInput();
+        inp.modality = 'tdi';
+        inp.probe = ctrl;
+        inp.gateDepthCm = Math.hypot(fwd, lat);
+        inp.cursorThetaRad = Math.atan2(lat, fwd);
+        inp.spectral = { ...spectralDefaultsFor('tdi'), gainDb, sweepSpeedMmPerS: 50 };
+        core.setInput(inp);
+        const tdiCtx = (core as unknown as { stripCtx(): StripCtx }).stripCtx();
+        const spec = {
+          lines: 128,
+          samples: 256,
+          depthCm: inp.settings.depthCm,
+          sectorRad: (inp.settings.sectorDeg * Math.PI) / 180,
+          focusCm: inp.settings.focusCm,
+          elevationSamples: 1,
+        };
+        let cache = tdiCaches.get(ptKey);
+        if (!cache) {
+          cache = new SpectralRayCache();
+          tdiCaches.set(ptKey, cache);
+        }
+        const theta = clampCursorTheta(inp.cursorThetaRad, spec.sectorRad);
+        const ct = Math.cos(theta), sn = Math.sin(theta);
+        const rayDir = {
+          x: beam.forward.x * ct + beam.lateral.x * sn,
+          y: beam.forward.y * ct + beam.lateral.y * sn,
+          z: beam.forward.z * ct + beam.lateral.z * sn,
+        };
+        const cols = 140;
+        const spc = (100 / 50) / cols;
+        const { vMin, vMax } = spectralRange(inp.spectral);
+        const beatCols = Math.min(cols, Math.round(tables.rrS / spc));
+        const fs = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+        const timing = createSpectralFrameTiming();
+        const tm = tables.timings;
+        let sPrime = 0;
+        let ePrime = 0;
+        let aPrime = 0;
+        for (let col = 0; col < beatCols; col++) {
+          const t = col * spc;
+          const phase = (t % tables.rrS) / tables.rrS;
+          const moment = {
+            phase,
+            rrS: tables.rrS,
+            beatIndex: 0,
+            tablesVersion: tdiCtx.tablesVersion,
+            tables,
+            flow: tdiCtx.flow,
+            scene: tdiCtx.scene(phase),
+          };
+          const { column } = cache.sampleColumn(beam, rayDir, spec, phase, col, col, t, moment, tdiCtx, fs, ts, timing);
+          let maxVal = 0;
+          let bestV = 0;
+          for (let b = 0; b < SPECTRAL_BINS; b++) {
+            const val = column[b]!;
+            const v = vMax - ((b + 0.5) / SPECTRAL_BINS) * (vMax - vMin);
+            if (Math.abs(v) > 0.015 && val > maxVal) {
+              maxVal = val;
+              bestV = v;
+            }
+          }
+          if (maxVal > 0.35) {
+            if (t >= tm.ejectionStartS && t <= tm.ejectionEndS + 0.02 && bestV > sPrime) sPrime = bestV;
+            if (t >= tm.mitralOpenS && t < tm.aStartS && -bestV > ePrime) ePrime = -bestV;
+            if (t >= tm.aStartS && -bestV > aPrime) aPrime = -bestV;
           }
         }
-      }
-      const wx = hf.origin.x + hf.ex.x * bestPt.x + hf.ey.x * bestPt.y + hf.ez.x * bestPt.z;
-      const wy = hf.origin.y + hf.ex.y * bestPt.x + hf.ey.y * bestPt.y + hf.ez.y * bestPt.z;
-      const wz = hf.origin.z + hf.ex.z * bestPt.x + hf.ey.z * bestPt.y + hf.ez.z * bestPt.z;
-      const vx = wx - beam.origin.x;
-      const vy = wy - beam.origin.y;
-      const vz = wz - beam.origin.z;
-      const fwd = vx * beam.forward.x + vy * beam.forward.y + vz * beam.forward.z;
-      const lat = vx * beam.lateral.x + vy * beam.lateral.y + vz * beam.lateral.z;
-
-      const inp = baseInput();
-      inp.modality = 'tdi';
-      inp.probe = ctrl;
-      inp.gateDepthCm = Math.hypot(fwd, lat);
-      inp.cursorThetaRad = Math.atan2(lat, fwd);
-      inp.spectral = { ...spectralDefaultsFor('tdi'), gainDb, sweepSpeedMmPerS: 50 };
-      core.setInput(inp);
-      const tdiCtx = (core as unknown as { stripCtx(): StripCtx }).stripCtx();
-      const spec = {
-        lines: 128,
-        samples: 256,
-        depthCm: inp.settings.depthCm,
-        sectorRad: (inp.settings.sectorDeg * Math.PI) / 180,
-        focusCm: inp.settings.focusCm,
-        elevationSamples: 1,
+        return { sCmps: sPrime * 100, eCmps: ePrime * 100, aCmps: aPrime * 100 };
       };
-      const cols = 140;
-      const spc = (100 / 50) / cols;
-      const { vMin, vMax } = spectralRange(inp.spectral);
-      const beatCols = Math.min(cols, Math.round(tables.rrS / spc));
-      const fs = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
-      const tm = tables.timings;
-      let sPrime = 0;
-      let ePrime = 0;
-      let aPrime = 0;
-      for (let col = 0; col < beatCols; col++) {
-        const t = col * spc;
-        const phase = (t % tables.rrS) / tables.rrS;
-        const { column } = sampleSpectralColumn(beam, spec, phase, col, col, t, tdiCtx, fs, ts);
-        let maxVal = 0;
-        let bestV = 0;
-        for (let b = 0; b < SPECTRAL_BINS; b++) {
-          const val = column[b]!;
-          const v = vMax - ((b + 0.5) / SPECTRAL_BINS) * (vMax - vMin);
-          if (Math.abs(v) > 0.015 && val > maxVal) {
-            maxVal = val;
-            bestV = v;
-          }
-        }
-        if (maxVal > 0.35) {
-          if (t >= tm.ejectionStartS && t <= tm.ejectionEndS + 0.02 && bestV > sPrime) sPrime = bestV;
-          if (t >= tm.mitralOpenS && t < tm.aStartS && -bestV > ePrime) ePrime = -bestV;
-          if (t >= tm.aStartS && -bestV > aPrime) aPrime = -bestV;
-        }
-      }
-      core.dispose();
-      return { sCmps: sPrime * 100, eCmps: ePrime * 100, aCmps: aPrime * 100 };
-    };
 
-    const normSepLow = measureTdi('normal-excellent-window', 'septal', -8);
-    const normSepHigh = measureTdi('normal-excellent-window', 'septal', 8);
-    const normLat = measureTdi('normal-excellent-window', 'lateral', 0);
-    const normRv = measureTdi('normal-excellent-window', 'rv', 0);
+      const normSepLow = measureTdi('normal-excellent-window', 'septal', -8);
+      const normSepHigh = measureTdi('normal-excellent-window', 'septal', 8);
+      const normLat = measureTdi('normal-excellent-window', 'lateral', 0);
+      const normRv = measureTdi('normal-excellent-window', 'rv', 0);
 
-    assert.ok(
-      normSepLow.eCmps >= 9.8 && normSepLow.eCmps <= 11.4,
-      `Normal septal e' should read ~10.5 cm/s (target 11.0), got ${normSepLow.eCmps.toFixed(1)} cm/s`,
-    );
-    assert.ok(
-      normLat.eCmps >= 12.4 && normLat.eCmps <= 14.3 && normLat.eCmps > normSepLow.eCmps + 1.5,
-      `Normal lateral e' (${normLat.eCmps.toFixed(1)}) should exceed septal e' (${normSepLow.eCmps.toFixed(1)})`,
-    );
-    assert.ok(
-      normSepLow.sCmps >= 6.0 && normSepLow.aCmps >= 6.0,
-      `Normal septal s' (${normSepLow.sCmps.toFixed(1)}) and a' (${normSepLow.aCmps.toFixed(1)}) should be clearly preserved`,
-    );
-    assert.ok(
-      Math.abs(normSepHigh.eCmps - normSepLow.eCmps) < 0.3 &&
-        Math.abs(normSepHigh.sCmps - normSepLow.sCmps) < 0.3,
-      `TDI septal e'/s' must be gain-invariant (-8 dB vs +8 dB)`,
-    );
-    const avgEPrime = 0.5 * (normSepLow.eCmps + normLat.eCmps);
-    const eOverEPrime = 80 / avgEPrime;
-    assert.ok(eOverEPrime < 8.0, `Normal average E/e' should be < 8, got ${eOverEPrime.toFixed(1)}`);
-    assert.ok(
-      normRv.sCmps >= 11.5 && normRv.sCmps <= 13.5,
-      `Normal RV tricuspid S' should read ~12.3 cm/s (target 13.0), got ${normRv.sCmps.toFixed(1)} cm/s`,
-    );
+      assert.ok(
+        normSepLow.eCmps >= 9.8 && normSepLow.eCmps <= 11.4,
+        `Normal septal e' should read ~10.5 cm/s (target 11.0), got ${normSepLow.eCmps.toFixed(1)} cm/s`,
+      );
+      assert.ok(
+        normLat.eCmps >= 12.4 && normLat.eCmps <= 14.3 && normLat.eCmps > normSepLow.eCmps + 1.5,
+        `Normal lateral e' (${normLat.eCmps.toFixed(1)}) should exceed septal e' (${normSepLow.eCmps.toFixed(1)})`,
+      );
+      assert.ok(
+        normSepLow.sCmps >= 6.0 && normSepLow.aCmps >= 6.0,
+        `Normal septal s' (${normSepLow.sCmps.toFixed(1)}) and a' (${normSepLow.aCmps.toFixed(1)}) should be clearly preserved`,
+      );
+      assert.ok(
+        Math.abs(normSepHigh.eCmps - normSepLow.eCmps) < 0.3 &&
+          Math.abs(normSepHigh.sCmps - normSepLow.sCmps) < 0.3,
+        `TDI septal e'/s' must be gain-invariant (-8 dB vs +8 dB)`,
+      );
+      const avgEPrime = 0.5 * (normSepLow.eCmps + normLat.eCmps);
+      const eOverEPrime = 80 / avgEPrime;
+      assert.ok(eOverEPrime < 8.0, `Normal average E/e' should be < 8, got ${eOverEPrime.toFixed(1)}`);
+      assert.ok(
+        normRv.sCmps >= 11.5 && normRv.sCmps <= 13.5,
+        `Normal RV tricuspid S' should read ~12.3 cm/s (target 13.0), got ${normRv.sCmps.toFixed(1)} cm/s`,
+      );
 
-    const hfSepLow = measureTdi('hfref-severe-mr', 'septal', -8);
-    const hfSepHigh = measureTdi('hfref-severe-mr', 'septal', 8);
-    const hfLat = measureTdi('hfref-severe-mr', 'lateral', 0);
-    const hfRv = measureTdi('hfref-severe-mr', 'rv', 0);
-    assert.ok(
-      hfSepLow.eCmps >= 3.4 && hfSepLow.eCmps <= 4.5,
-      `HFrEF septal e' at -8 dB should read ~3.9 cm/s (target 4.0), got ${hfSepLow.eCmps.toFixed(1)} cm/s`,
-    );
-    assert.ok(
-      Math.abs(hfSepHigh.eCmps - hfSepLow.eCmps) < 0.3,
-      `HFrEF deep-gate TDI e' must stay gain-invariant (-8 dB: ${hfSepLow.eCmps.toFixed(1)} vs +8 dB: ${hfSepHigh.eCmps.toFixed(1)} cm/s)`,
-    );
-    assert.ok(
-      hfLat.eCmps >= 4.2 && hfLat.eCmps <= 5.5 && hfLat.eCmps > hfSepLow.eCmps,
-      `HFrEF lateral e' (${hfLat.eCmps.toFixed(1)}) should reflect reduced ~4.8 cm/s relaxation`,
-    );
-    assert.ok(
-      hfRv.sCmps >= 7.5 && hfRv.sCmps <= 9.5,
-      `HFrEF RV S' should reflect impaired RV systolic velocity (~8.3 cm/s), got ${hfRv.sCmps.toFixed(1)} cm/s`,
-    );
+      const hfSepLow = measureTdi('hfref-severe-mr', 'septal', -8);
+      const hfSepHigh = measureTdi('hfref-severe-mr', 'septal', 8);
+      const hfLat = measureTdi('hfref-severe-mr', 'lateral', 0);
+      const hfRv = measureTdi('hfref-severe-mr', 'rv', 0);
+      assert.ok(
+        hfSepLow.eCmps >= 3.4 && hfSepLow.eCmps <= 4.5,
+        `HFrEF septal e' at -8 dB should read ~3.9 cm/s (target 4.0), got ${hfSepLow.eCmps.toFixed(1)} cm/s`,
+      );
+      assert.ok(
+        Math.abs(hfSepHigh.eCmps - hfSepLow.eCmps) < 0.3,
+        `HFrEF deep-gate TDI e' must stay gain-invariant (-8 dB: ${hfSepLow.eCmps.toFixed(1)} vs +8 dB: ${hfSepHigh.eCmps.toFixed(1)} cm/s)`,
+      );
+      assert.ok(
+        hfLat.eCmps >= 4.2 && hfLat.eCmps <= 5.5 && hfLat.eCmps > hfSepLow.eCmps,
+        `HFrEF lateral e' (${hfLat.eCmps.toFixed(1)}) should reflect reduced ~4.8 cm/s relaxation`,
+      );
+      assert.ok(
+        hfRv.sCmps >= 7.5 && hfRv.sCmps <= 9.5,
+        `HFrEF RV S' should reflect impaired RV systolic velocity (~8.3 cm/s), got ${hfRv.sCmps.toFixed(1)} cm/s`,
+      );
+    } finally {
+      for (const core of cores.values()) core.dispose();
+    }
 
     // Biphasic IVC/IVR annular transients exist cleanly in both LV and RV TDI, scale down in HFrEF, and stay 0 outside isovolumic windows
     const normModels = buildCaseModels(loadCaseById('normal-excellent-window'), REST_PATIENT);

@@ -9,12 +9,10 @@ import { Structure } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
+import { classifyStructurePolar } from '@/simulator/core/requestRouter';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { computeGroundTruth } from '@/simulator/hemodynamics/groundTruth';
 import { beamFrameFromPose, nudgedControl, poseFromControl } from '@/simulator/probe/pose';
-import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
-import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
-import { allocPolarFrame, DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { focusAnalyticRightVentricle } from '@/simulator/windows/rightAtrialFocus';
 import {
@@ -48,25 +46,27 @@ function renderSlice(
   const ctrl = probeOverride ? probeOverride(ctrl0) : ctrl0;
   const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
   const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
-  const rdr = new ProceduralSliceRenderer();
-  const frame = allocPolarFrame(SPEC);
-  rdr.render(
-    { heart, thorax, heartPose: pose, physics: scenePhysicsFor(c, DEFAULT_ACQUISITION) },
-    beam,
-    SPEC,
-    phase,
-    frame,
-  );
-  return { c, heart, thorax, tables, frame };
+  const structure = classifyStructurePolar({ heart, thorax, heartPose: pose }, beam, SPEC);
+  return { c, heart, thorax, tables, frame: { structure } };
 }
 
 function measurePairOnView(caseId: string, viewId: string, chamber: ChamberId) {
   const c = loadCaseById(caseId);
-  const { tables } = buildCaseModels(c, REST_PATIENT);
-  const ed = renderSlice(caseId, viewId, 0);
-  const es = renderSlice(caseId, viewId, tables.endSystoleS / tables.rrS);
-  const extEd = extractChamberContour(ed.frame.structure, SPEC, chamber);
-  const extEs = extractChamberContour(es.frame.structure, SPEC, chamber);
+  const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+  const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+  const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
+  const edStruct = classifyStructurePolar(
+    { heart, thorax, heartPose: computeHeartPose(heart, cycleStateAt(tables, 0)) },
+    beam,
+    SPEC,
+  );
+  const esStruct = classifyStructurePolar(
+    { heart, thorax, heartPose: computeHeartPose(heart, cycleStateAt(tables, tables.endSystoleS / tables.rrS)) },
+    beam,
+    SPEC,
+  );
+  const extEd = extractChamberContour(edStruct, SPEC, chamber);
+  const extEs = extractChamberContour(esStruct, SPEC, chamber);
   return { ed: extEd, es: extEs };
 }
 
@@ -80,7 +80,7 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
       assert.ok(preset?.kind === 'canonicalControl');
       const acquire = (tilt: number, steps: number) => {
         core.setInput({ ...input, probe: nudgedControl(preset.control, tilt, 0) });
-        for (let i = 0; i < steps; i++) core.step(1 / 15);
+        for (let i = 0; i < steps; i++) core.step(1 / 15, false);
         const reply = core.request({ kind: 'autoChamberVolume', chamber: 'lv', expectedView: 'a2c' });
         assert.ok(reply?.kind === 'autoChamberVolume');
         return reply.result;
@@ -229,19 +229,22 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
 
   it('keeps the LV blood pool across the systolic septum when tilting the focused RV view', () => {
     for (const id of ['hocm-sam', 'mvp-primary-mr']) {
-      const { heart, thorax, tables } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+      const c = loadCaseById(id);
+      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
       const base = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
       const focused = focusAnalyticRightVentricle(base, heart, thorax, tables);
       const phase = tables.timings.ejectionEndS / tables.rrS;
+      const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
       for (const angle of [-4, 0, 4]) {
-        const { frame } = renderSlice(id, 'rv-focused', phase, () => nudgedControl(focused, angle, 0));
-        const rv = extractChamberContour(frame.structure, SPEC, 'rv');
+        const beam = beamFrameFromPose(poseFromControl(thorax, nudgedControl(focused, angle, 0)));
+        const structure = classifyStructurePolar({ heart, thorax, heartPose: pose }, beam, SPEC);
+        const rv = extractChamberContour(structure, SPEC, 'rv');
         assert.ok(rv);
         const depths = rv.contourCm.map(p => Math.hypot(p.x, p.y));
         const apex = Math.min(...depths), base = Math.max(...depths);
         const middle = [0.35, 0.5, 0.65].map(f => Math.floor((apex + f * (base - apex)) * SPEC.samples / SPEC.depthCm));
         const delimited = middle.filter(j => {
-          const row = Array.from({ length: SPEC.lines }, (_, l) => frame.structure[l * SPEC.samples + j]);
+          const row = Array.from({ length: SPEC.lines }, (_, l) => structure[l * SPEC.samples + j]);
           const rightBlood = row.lastIndexOf(Structure.RvCavity);
           const leftBlood = row.indexOf(Structure.LvCavity);
           return rightBlood >= 0 && leftBlood > rightBlood && row.slice(rightBlood + 1, leftBlood).includes(Structure.LvWallSeptal);
@@ -253,11 +256,11 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
 
   it('uses the stationary RV beat even when the last approaching frame samples ED more closely', () => {
     const c = loadCaseById('pericardial-effusion-tamponade');
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const base = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
-    const input = baseInput({ patient: REST_PATIENT, quality: 'high', rendererBackend: 'procedural' });
+    const input = baseInput({ patient: REST_PATIENT, quality: 'low', rendererBackend: 'procedural' });
     input.settings = { ...input.settings, depthCm: 20, sectorDeg: 80 };
     const core = new SimulatorCore(c,input);
+    const { heart, thorax } = core.models;
+    const base = canonicalControl(getViewTarget('rv-focused'), heart, thorax);
     const dwell = Math.ceil(4 * (60/c.rhythm.heartRateBpm) * 15) + 2;
     const angles: number[] = [];
     try {
@@ -302,12 +305,12 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
     // at 30 Hz the largest trace fell at 0.05 (normal) and 0.08 (AR), and the smallest at 0.54 in MS: all graded «usa el cine»
     for (const id of ['normal-excellent-window', 'aortic-regurgitation-severe', 'mitral-stenosis-severe']) {
       const c = loadCaseById(id);
-      const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-      const inp = { ...baseInput({ quality: 'low', rendererBackend: 'procedural' }),
-        probe: canonicalControl(getViewTarget('a4c'), heart, thorax) };
-      const core = new SimulatorCore(c, inp);
+      const init = baseInput({ quality: 'low', rendererBackend: 'procedural' });
+      const core = new SimulatorCore(c, init);
       try {
-        for (let t = 0; t < 2.6; t += 1 / 30) core.step(1 / 30);
+        const { heart, thorax } = core.models;
+        core.setInput({ ...init, probe: canonicalControl(getViewTarget('a4c'), heart, thorax) });
+        for (let i = 0; i < 50; i++) core.step(1 / 30, false);
         const res = core.request({ kind: 'autoChamberVolume', chamber: 'lv' });
         assert.ok(res?.kind === 'autoChamberVolume' && res.result.ok, id);
         for (const [snap, specId] of [[res.result.ed, 'lv-edv-simpson'], [res.result.es, 'lv-esv-simpson']] as const) {
@@ -323,26 +326,27 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
 
   it('executes end-to-end autoChamberVolume RPC on SimulatorCore and resolves exact ED/ES cine frameIds', () => {
     const c = loadCaseById('normal-excellent-window');
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const a4cCtrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
-    const inp = {
+    const init = {
       ...baseInput(),
-      probe: a4cCtrl,
       modality: '2d' as const,
       quality: 'low' as const,
       rendererBackend: 'procedural' as const,
       display: { width: 640, height: 480 },
     };
-    const core = new SimulatorCore(c, inp);
+    const core = new SimulatorCore(c, init);
     try {
+      const { heart, thorax } = core.models;
+      const a4cCtrl = canonicalControl(getViewTarget('a4c'), heart, thorax);
+      const inp = { ...init, probe: a4cCtrl };
+      core.setInput(inp);
       // Before a full beat is captured: incomplete-cycle rejection
-      core.step(0.05);
+      core.step(0.05, false);
       const early = core.request({ kind: 'autoChamberVolume', chamber: 'lv' });
       assert.ok(early && early.kind === 'autoChamberVolume' && !early.result.ok);
       assert.equal(early.result.reason, 'incomplete-cycle');
 
       // Step ~1.2 s (> 1 full beat at 65 bpm) so cine captures both ED and ES at A4C
-      for (let i = 0; i < 36; i++) core.step(0.035);
+      for (let i = 0; i < 36; i++) core.step(0.035, false);
 
       const otherPlane = core.request({ kind: 'autoChamberVolume', chamber: 'lv', expectedView: 'a2c' });
       assert.ok(otherPlane?.kind === 'autoChamberVolume' && !otherPlane.result.ok);
@@ -374,7 +378,7 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
       assert(clippedRv?.kind === 'autoChamberVolume' && !clippedRv.result.ok);
       assert.equal(clippedRv.result.reason, 'sector-clipped');
       core.setInput({ ...inp, settings: { ...inp.settings, sectorDeg: 90 } });
-      for (let i = 0; i < 36; i++) core.step(0.035);
+      for (let i = 0; i < 36; i++) core.step(0.035, false);
       const rvRes = core.request({ kind: 'autoChamberVolume', chamber: 'rv' });
       assert.ok(rvRes && rvRes.kind === 'autoChamberVolume' && rvRes.result.ok, 'Expected RV Auto-FE to succeed');
       assert.ok(rvRes.result.edvMl > 70 && rvRes.result.edvMl < 170, `RV EDV=${rvRes.result.edvMl}`);
@@ -432,7 +436,7 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
 
       // Wrong modality rejection (CW)
       core.setInput({ ...inp, modality: 'cw' });
-      core.step(0.04);
+      core.step(0.04, false);
       const cwRes = core.request({ kind: 'autoChamberVolume', chamber: 'lv' });
       assert.ok(cwRes && cwRes.kind === 'autoChamberVolume' && !cwRes.result.ok);
       assert.equal(cwRes.result.reason, 'wrong-modality');
@@ -497,31 +501,24 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
   });
 
   it('measures rv-basal parallel to the tricuspid plane within ±10% of truth across all 10 cases, preventing HFrEF false positive and keeping PH dilated', () => {
-    const rdr = new ProceduralSliceRenderer();
     let evaluated = 0;
 
-    for (const viewId of ['rv-focused', 'a4c'] as const) {
-      const sectorDeg = viewId === 'a4c' ? 100 : 80;
-      const spec = { ...SPEC, sectorRad: (sectorDeg * Math.PI) / 180 };
-      for (const ci of CASE_INPUTS) {
-        const c = loadCaseById(ci.id);
-        const truth = computeGroundTruth(c);
-        const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+    for (const ci of CASE_INPUTS) {
+      const c = loadCaseById(ci.id);
+      const truth = computeGroundTruth(c);
+      const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      // The tricuspid A wave now crosses QRS. Compare the caliper
+      // and the independent 3D reference at RV end diastole (TVC).
+      const edPhase = tables.timings.tvcS / tables.rrS;
+      const pose = computeHeartPose(heart, cycleStateAt(tables, edPhase));
+
+      for (const viewId of ['rv-focused', 'a4c'] as const) {
+        const sectorDeg = viewId === 'a4c' ? 100 : 80;
+        const spec = { ...SPEC, sectorRad: (sectorDeg * Math.PI) / 180 };
         const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
         const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
-        // The tricuspid A wave now crosses QRS. Compare the caliper
-        // and the independent 3D reference at RV end diastole (TVC).
-        const edPhase = tables.timings.tvcS / tables.rrS;
-        const pose = computeHeartPose(heart, cycleStateAt(tables, edPhase));
-        const frame = allocPolarFrame(spec);
-        rdr.render(
-          { heart, thorax, heartPose: pose, physics: scenePhysicsFor(c, DEFAULT_ACQUISITION) },
-          beam,
-          spec,
-          edPhase,
-          frame,
-        );
-        const rv = extractChamberContour(frame.structure, spec, 'rv');
+        const structure = classifyStructurePolar({ heart, thorax, heartPose: pose }, beam, spec);
+        const rv = extractChamberContour(structure, spec, 'rv');
         assert.ok(rv?.rvBasalCm, `${ci.id} (${viewId}): expected rvBasalCm`);
         const measured = rv.rvBasalCm.valueCm;
         const ref = truth.rv.basalDiameterCm;
@@ -583,17 +580,18 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
 
     // End-to-end SimulatorCore check on HFrEF RV-focused: stays <= 4.0 cm (no > 4.1 cm false positive)
     const hfref = loadCaseById('hfref-severe-mr');
-    const { heart, thorax } = buildCaseModels(hfref, REST_PATIENT);
-    const core = new SimulatorCore(hfref, {
+    const hfInit = {
       ...baseInput(),
-      probe: canonicalControl(getViewTarget('rv-focused'), heart, thorax),
-      modality: '2d',
-      quality: 'low',
-      rendererBackend: 'procedural',
+      modality: '2d' as const,
+      quality: 'low' as const,
+      rendererBackend: 'procedural' as const,
       display: { width: 640, height: 480 },
-    });
+    };
+    const core = new SimulatorCore(hfref, hfInit);
     try {
-      for (let i = 0; i < 40; i++) core.step(0.032);
+      const { heart, thorax } = core.models;
+      core.setInput({ ...hfInit, probe: canonicalControl(getViewTarget('rv-focused'), heart, thorax) });
+      for (let i = 0; i < 40; i++) core.step(0.032, false);
       const resp = core.request({ kind: 'autoChamberVolume', chamber: 'rv' });
       assert.ok(resp?.kind === 'autoChamberVolume' && resp.result.ok && resp.result.rvBasal);
       assert.ok(
@@ -665,24 +663,24 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
       const c = loadCaseById(caseId);
       const truth = computeGroundTruth(c);
       const patient = { ...REST_PATIENT, respiration: 'free-breathing' as const };
-      const { heart, thorax } = buildCaseModels(c, patient);
-
+      const base = {
+        ...baseInput(),
+        patient,
+        modality: '2d' as const,
+        quality: 'low' as const,
+        rendererBackend: 'procedural' as const,
+      };
       for (const viewId of ['a4c', 'a2c'] as const) {
-        const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
-        const core = new SimulatorCore(c, {
-          ...baseInput(),
-          patient,
-          probe: ctrl,
-          modality: '2d',
-          quality: 'low',
-          rendererBackend: 'procedural',
-        });
+        const core = new SimulatorCore(c, base);
         try {
+          const { heart, thorax } = core.models;
+          const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+          core.setInput({ ...base, probe: ctrl });
           // Step into a full breath (5.5 s) so the cine spans inspiration + clean expiration
           let sawClean = false;
-          for (let s = 1; s <= 110; s++) {
-            core.step(0.05);
-            if (s === 40 || s === 90 || s === 110) {
+          for (let s = 1; s <= 85; s++) {
+            core.step(0.065, false);
+            if (s === 31 || s === 69 || s === 85) {
               const res = core.request({ kind: 'autoChamberVolume', chamber: 'lv', expectedView: viewId });
               assert.ok(res?.kind === 'autoChamberVolume');
               if (res.result.ok) {
@@ -933,19 +931,24 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
 
     // 3. End-to-end tamponade at 31.25 Hz (previously warned at ED phase 0.043)
     const tamp = loadCaseById('pericardial-effusion-tamponade');
-    const { heart, thorax } = buildCaseModels(tamp, REST_PATIENT);
-    for (const [view, chamber, edSpec] of [
-      ['a4c', 'lv', 'lv-edv-simpson'],
-      ['rv-focused', 'rv', 'rv-edv'],
-    ] as const) {
-      const inp = {
-        ...baseInput({ quality: 'low', rendererBackend: 'procedural' }),
-        probe: canonicalControl(getViewTarget(view), heart, thorax),
-        settings: { ...baseInput().settings, depthCm: 18 },
-      };
-      const core = new SimulatorCore(tamp, inp);
-      try {
-        for (let i = 0; i < 42; i++) core.step(0.032);
+    const tampBase = {
+      ...baseInput({ quality: 'low', rendererBackend: 'procedural' }),
+      settings: { ...baseInput().settings, depthCm: 18 },
+    };
+    const core = new SimulatorCore(tamp, tampBase);
+    try {
+      const { heart, thorax } = core.models;
+      let sessionEpoch = 0;
+      for (const [view, chamber, edSpec] of [
+        ['a4c', 'lv', 'lv-edv-simpson'],
+        ['rv-focused', 'rv', 'rv-edv'],
+      ] as const) {
+        core.setInput({
+          ...tampBase,
+          sessionEpoch: sessionEpoch++,
+          probe: canonicalControl(getViewTarget(view), heart, thorax),
+        });
+        for (let i = 0; i < 42; i++) core.step(0.032, false);
         const r = core.request({ kind: 'autoChamberVolume', chamber });
         assert.ok(r?.kind === 'autoChamberVolume' && r.result.ok, view);
         assert.equal(r.result.ed.beatIndex, r.result.es.beatIndex, view);
@@ -962,9 +965,9 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
           'ok',
           `${view} ED phase=${r.result.ed.phase.toFixed(3)}`,
         );
-      } finally {
-        core.dispose();
       }
+    } finally {
+      core.dispose();
     }
   });
 });

@@ -191,7 +191,8 @@ test('50 · real frozen manual CW mitral trace and LVOT point feed gradients, ex
         cw.spectral.sweepSpeedMmPerS = 25;
       }
       core.setInput(cw);
-      for (let i = 0; i < 48; i++) core.step(0.05, false);
+      for (let i = 0; i < 47; i++) core.step(0.05, false, { render2d: false });
+      core.step(0.05, false);
       core.setInput({ ...cw, frozen: true });
       const hud = core.step(0)!;
       const target = mitral ? 'mitral-mean-gradient' : 'lvot-peak-velocity';

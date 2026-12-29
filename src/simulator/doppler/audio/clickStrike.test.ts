@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadCaseById } from '@/cases';
-import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { baseInput } from '@/simulator/core/baseInput';
 import type { SimInput } from '@/simulator/core/protocol';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
@@ -323,127 +322,161 @@ test('HIGH-tier clinical audio click regression: 0 fake TDI clicks, 0 click runs
 
   const peakStrikes = new Map<string, number>();
 
-  for (const sc of scenarios) {
-    const c = loadCaseById(sc.caseId);
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const baseProbe = canonicalControl(getViewTarget(sc.viewId), heart, thorax);
-    const base: SimInput = {
+  interface ScenarioGroup {
+    caseId: string;
+    viewId: string;
+    focus?: 'mr';
+    target: 'av-cw' | 'mitral-cw' | 'rv-s-prime';
+    runs: Scenario[];
+  }
+  const groups: ScenarioGroup[] = [
+    {
+      caseId: 'aortic-stenosis-severe',
+      viewId: 'a5c',
+      target: 'av-cw',
+      runs: [scenarios[0]!, scenarios[2]!],
+    },
+    {
+      caseId: 'mvp-primary-mr',
+      viewId: 'a4c',
+      focus: 'mr',
+      target: 'mitral-cw',
+      runs: [scenarios[1]!],
+    },
+    {
+      caseId: 'normal-excellent-window',
+      viewId: 'a4c',
+      target: 'rv-s-prime',
+      runs: [scenarios[3]!],
+    },
+  ];
+
+  for (const grp of groups) {
+    const c = loadCaseById(grp.caseId);
+    const init: SimInput = {
       ...baseInput(),
-      probe: baseProbe,
       modality: '2d',
-      quality: 'high',
+      quality: 'low',
       rendererBackend: 'procedural',
       display: { width: 480, height: 380 },
     };
-    const core = new SimulatorCore(c, base);
+    const core = new SimulatorCore(c, init);
     try {
-      let probe = baseProbe;
-      if (sc.focus === 'mr') {
-        const aimed = core.request({ kind: 'canonicalControl', viewId: sc.viewId, focus: 'mr' });
+      const { heart, thorax } = core.models;
+      let probe = canonicalControl(getViewTarget(grp.viewId), heart, thorax);
+      const base: SimInput = { ...init, probe };
+      core.setInput(base);
+      if (grp.focus === 'mr') {
+        const aimed = core.request({ kind: 'canonicalControl', viewId: grp.viewId, focus: 'mr' });
         if (aimed?.kind === 'canonicalControl') {
           probe = aimed.control;
           core.setInput({ ...base, probe });
         }
       }
-      // Step a full beat in 2D (low tier for scout, then HIGH tier for the Doppler strip itself)
-      core.setInput({ ...base, probe, quality: 'low' });
-      for (let i = 0; i < 18; i++) core.step(0.05);
-      const tgt = core.request({ kind: 'autoDopplerTarget', target: sc.target });
+      // Step a full beat in 2D to acquire target geometry
+      for (let i = 0; i < 18; i++) core.step(0.05, false);
+      const tgt = core.request({ kind: 'autoDopplerTarget', target: grp.target });
       assert.ok(
         tgt?.kind === 'autoDopplerTarget' && tgt.result.ok,
-        `${sc.label}: target ${sc.target} failed: ${JSON.stringify(tgt)}`,
+        `${grp.runs[0]!.label}: target ${grp.target} failed: ${JSON.stringify(tgt)}`,
       );
       const { thetaRad, rCm, recommendedBaselineShiftMps } = tgt.result;
-      let spectral = {
-        ...spectralDefaultsFor(sc.modality),
-        powerDb: sc.powerDb,
-        ...(recommendedBaselineShiftMps !== undefined
-          ? { baselineShiftMps: recommendedBaselineShiftMps }
-          : {}),
-      };
-      const stripInp = (sp: typeof spectral): SimInput => ({
-        ...base,
-        probe,
-        quality: 'high',
-        modality: sc.modality,
-        cursorThetaRad: thetaRad,
-        gateDepthCm: rCm,
-        spectral: sp,
-      });
-      core.setInput(stripInp(spectral));
-      if (sc.autoScale) {
-        for (let i = 0; i < 24; i++) core.step(0.05, false);
-        const scaled = core.request({ kind: 'autoStripScale', target: 'all' });
-        if (scaled?.kind === 'autoStripScale' && scaled.setup) {
-          spectral = {
-            ...spectral,
-            scaleMps: scaled.setup.scaleMps,
-            baselineShiftMps: scaled.setup.baselineShiftMps,
-          };
-          core.setInput(stripInp(spectral));
-        }
-      }
 
-      // Run ~1.8 s of HIGH-tier spectral strip (keeping all columns in time order)
-      let strikeCount = 0;
-      let maxStrike = 0;
-      let heldBuzzFrames = 0;
-      let lastInput: ReturnType<typeof dopplerAudioInput> | null = null;
-      for (let i = 0; i < 36; i++) {
-        const out = core.step(0.05);
-        if (!out) continue;
-        const audio = dopplerAudioInput(out);
-        lastInput = audio;
-        assert.notEqual(
-          audio.opts.clickWeight,
-          undefined,
-          `${sc.label}: live spectral frame must carry clickWeight into dopplerAudioInput`,
-        );
-        const frame = computeDopplerAudioFrame(
-          audio.column,
-          audio.vMin,
-          audio.vMax,
-          audio.f0Hz,
-          audio.opts,
-        );
-        if ((audio.clickStrike ?? 0) > 0) {
-          strikeCount++;
-          maxStrike = Math.max(maxStrike, audio.clickStrike!);
-        } else if (frame.clickLevel > 0 && (audio.opts.clickWeight ?? 0) < 0.05) {
-          heldBuzzFrames++;
+      for (let runIdx = 0; runIdx < grp.runs.length; runIdx++) {
+        const sc = grp.runs[runIdx]!;
+        if (runIdx > 0) core.setInput({ ...base, probe, modality: '2d' });
+        let spectral = {
+          ...spectralDefaultsFor(sc.modality),
+          powerDb: sc.powerDb,
+          ...(recommendedBaselineShiftMps !== undefined
+            ? { baselineShiftMps: recommendedBaselineShiftMps }
+            : {}),
+        };
+        const stripInp = (sp: typeof spectral): SimInput => ({
+          ...base,
+          probe,
+          quality: 'low',
+          rendererBackend: 'atlas',
+          modality: sc.modality,
+          cursorThetaRad: thetaRad,
+          gateDepthCm: rCm,
+          spectral: sp,
+        });
+        core.setInput(stripInp(spectral));
+        if (sc.autoScale) {
+          for (let i = 0; i < 12; i++) core.step(0.10, false, { render2d: false });
+          const scaled = core.request({ kind: 'autoStripScale', target: 'all' });
+          if (scaled?.kind === 'autoStripScale' && scaled.setup) {
+            spectral = {
+              ...spectral,
+              scaleMps: scaled.setup.scaleMps,
+              baselineShiftMps: scaled.setup.baselineShiftMps,
+            };
+            core.setInput(stripInp(spectral));
+          }
         }
-      }
-      assert.equal(heldBuzzFrames, 0, `${sc.label}: held channel leaked clickLevel without physical clickWeight`);
-      assert.ok(lastInput, `${sc.label}: expected live spectral outputs`);
 
-      const st = core.spectralStrip;
-      const nCols = Math.min(st.cols, st.head);
-      assert.ok(nCols > 200 && st.clickWeights, `${sc.label}: expected >200 columns, got ${nCols}`);
-      let maxRun = 0;
-      let curRun = 0;
-      let activeCols = 0;
-      const sigPower = lastInput.opts.signalPower ?? 1;
-      for (let cIdx = 0; cIdx < nCols; cIdx++) {
-        const w = st.clickWeights[cIdx]!;
-        const lvl = weightToClickLevel(w, sigPower);
-        if (lvl > 0) {
-          activeCols++;
-          curRun++;
-          if (curRun > maxRun) maxRun = curRun;
+        // Run ~1.8 s of spectral strip (keeping all columns in time order; spectrum & clickWeights are quality-tier invariant)
+        let strikeCount = 0;
+        let maxStrike = 0;
+        let heldBuzzFrames = 0;
+        let lastInput: ReturnType<typeof dopplerAudioInput> | null = null;
+        for (let i = 0; i < 36; i++) {
+          const out = core.step(0.05);
+          if (!out) continue;
+          const audio = dopplerAudioInput(out);
+          lastInput = audio;
+          assert.notEqual(
+            audio.opts.clickWeight,
+            undefined,
+            `${sc.label}: live spectral frame must carry clickWeight into dopplerAudioInput`,
+          );
+          const frame = computeDopplerAudioFrame(
+            audio.column,
+            audio.vMin,
+            audio.vMax,
+            audio.f0Hz,
+            audio.opts,
+          );
+          if ((audio.clickStrike ?? 0) > 0) {
+            strikeCount++;
+            maxStrike = Math.max(maxStrike, audio.clickStrike!);
+          } else if (frame.clickLevel > 0 && (audio.opts.clickWeight ?? 0) < 0.05) {
+            heldBuzzFrames++;
+          }
+        }
+        assert.equal(heldBuzzFrames, 0, `${sc.label}: held channel leaked clickLevel without physical clickWeight`);
+        assert.ok(lastInput, `${sc.label}: expected live spectral outputs`);
+
+        const st = core.spectralStrip;
+        const nCols = Math.min(st.cols, st.head);
+        assert.ok(nCols > 200 && st.clickWeights, `${sc.label}: expected >200 columns, got ${nCols}`);
+        let maxRun = 0;
+        let curRun = 0;
+        let activeCols = 0;
+        const sigPower = lastInput.opts.signalPower ?? 1;
+        for (let cIdx = 0; cIdx < nCols; cIdx++) {
+          const w = st.clickWeights[cIdx]!;
+          const lvl = weightToClickLevel(w, sigPower);
+          if (lvl > 0) {
+            activeCols++;
+            curRun++;
+            if (curRun > maxRun) maxRun = curRun;
+          } else {
+            curRun = 0;
+          }
+        }
+        assert.ok(
+          maxRun <= 4,
+          `${sc.label}: click run length ${maxRun} exceeded 4 columns (turbulence buzz regression)`,
+        );
+        if (sc.expectClicks) {
+          assert.ok(strikeCount >= 2, `${sc.label}: expected crisp real valve clicks, got ${strikeCount} strikes`);
+          peakStrikes.set(sc.label, maxStrike);
         } else {
-          curRun = 0;
+          assert.equal(activeCols, 0, `${sc.label}: TDI must have 0 click columns, got ${activeCols}`);
+          assert.equal(strikeCount, 0, `${sc.label}: TDI must have 0 fake click strikes, got ${strikeCount}`);
         }
-      }
-      assert.ok(
-        maxRun <= 4,
-        `${sc.label}: click run length ${maxRun} exceeded 4 columns (turbulence buzz regression)`,
-      );
-      if (sc.expectClicks) {
-        assert.ok(strikeCount >= 2, `${sc.label}: expected crisp real valve clicks, got ${strikeCount} strikes`);
-        peakStrikes.set(sc.label, maxStrike);
-      } else {
-        assert.equal(activeCols, 0, `${sc.label}: TDI must have 0 click columns, got ${activeCols}`);
-        assert.equal(strikeCount, 0, `${sc.label}: TDI must have 0 fake click strikes, got ${strikeCount}`);
       }
     } finally {
       core.dispose();

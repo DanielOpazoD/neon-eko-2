@@ -4,15 +4,23 @@ import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { SPECTRAL_BINS, spectralRange, type SpectralSettings } from './spectrum';
 
-export function tdiPreset(id: string, viewId: 'a4c' | 'rv-focused') {
-  const core = new SimulatorCore(loadCaseById(id), baseInput());
+type PresetAim = Extract<NonNullable<ReturnType<SimulatorCore['request']>>, { kind: 'canonicalControl' }>;
+const presetCache = new Map<string, PresetAim>();
+
+export function tdiPreset(id: string, viewId: 'a4c' | 'rv-focused', core?: SimulatorCore): PresetAim {
+  const key = `${id}:${viewId}`;
+  const cached = presetCache.get(key);
+  if (cached) return cached;
+  const owned = !core;
+  const c = core ?? new SimulatorCore(loadCaseById(id), baseInput({ quality: 'low' }));
   try {
-    core.step(0.025, false);
-    const aim = core.request({ kind: 'canonicalControl', viewId });
+    if (owned) c.step(0.025, false);
+    const aim = c.request({ kind: 'canonicalControl', viewId });
     assert.ok(aim?.kind === 'canonicalControl');
+    presetCache.set(key, aim);
     return aim;
   } finally {
-    core.dispose();
+    if (owned) c.dispose();
   }
 }
 

@@ -42,15 +42,12 @@ function specById(id: string) {
 function runCoreCine(
   caseId: string | ReturnType<typeof loadCaseById>,
   viewId: string,
-  opts?: { depthCm?: number; sectorDeg?: number; steps?: number; stepS?: number; startAtQrs?: boolean; quality?: 'low' | 'high' },
+  opts?: { depthCm?: number; sectorDeg?: number; steps?: number; stepS?: number; startAtQrs?: boolean; quality?: 'low' | 'high'; present?: boolean },
 ) {
   const c = typeof caseId === 'string' ? loadCaseById(caseId) : caseId;
-  const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-  const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
   const base = baseInput();
-  const inp = {
+  const init = {
     ...base,
-    probe: ctrl,
     modality: '2d' as const,
     quality: opts?.quality ?? ('low' as const),
     rendererBackend: 'procedural' as const,
@@ -61,11 +58,16 @@ function runCoreCine(
       ...(opts?.sectorDeg !== undefined ? { sectorDeg: opts.sectorDeg } : {}),
     },
   };
-  const core = new SimulatorCore(c, inp);
+  const core = new SimulatorCore(c, init);
+  const { heart, thorax } = core.models;
+  const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
+  const inp = { ...init, probe: ctrl };
+  core.setInput(inp);
   const steps = opts?.steps ?? 42;
   const stepS = opts?.stepS ?? 0.032;
-  if (opts?.startAtQrs) core.step(0);
-  for (let i = 0; i < steps; i++) core.step(stepS);
+  const present = opts?.present ?? false;
+  if (opts?.startAtQrs) core.step(0, present);
+  for (let i = 0; i < steps; i++) core.step(stepS, present);
   return { core, inp, truth: computeGroundTruth(c) };
 }
 
@@ -128,7 +130,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         let resp = core.request({ kind: 'autoPlax' });
         if (resp?.kind === 'autoPlax' && resp.result.ok && resp.result.aorticRootClipped) {
           core.setInput({ ...inp, settings: { ...inp.settings, sectorDeg: 100 } });
-          for (let i = 0; i < 42; i++) core.step(0.032);
+          for (let i = 0; i < 42; i++) core.step(0.032, false);
           resp = core.request({ kind: 'autoPlax' });
         }
         assert.ok(
@@ -243,15 +245,25 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
 
   it('measures the subvalvular blood in HFrEF on the same mesosystolic frame at two sector widths', () => {
     const readings: number[] = [];
-    for (const sectorDeg of [80, 100]) {
-      const { core, inp, truth } = runCoreCine('hfref-severe-mr', 'plax', { sectorDeg });
-      try {
+    const { core, inp, truth } = runCoreCine('hfref-severe-mr', 'plax', { sectorDeg: 80, steps: 0 });
+    try {
+      let sessionEpoch = 0;
+      for (const sectorDeg of [80, 100]) {
+        const curInp = {
+          ...inp,
+          sessionEpoch: sessionEpoch++,
+          frozen: false,
+          cineOffset: 0,
+          settings: { ...inp.settings, sectorDeg },
+        };
+        core.setInput(curInp);
+        for (let i = 0; i < 42; i++) core.step(0.032, false);
         const result = core.request({ kind: 'autoPlax' });
         assert(result?.kind === 'autoPlax' && result.result.ok);
         const cal = result.result.calipers.find(c => c.measurementId === 'lvot-diameter');
         assert(cal && Math.abs(cal.valueCm / truth.lvot.diameterCm - 1) < 0.08);
         readings.push(cal.valueCm);
-        core.setInput({ ...inp, frozen: true, cineOffset: cal.offset });
+        core.setInput({ ...curInp, frozen: true, cineOffset: cal.offset });
         const hud = core.step(0.04);
         assert(hud && hud.phase === cal.phase && hud.beatIndex === cal.beatIndex);
         for (const fraction of [0.08, 0.25, 0.5, 0.75, 0.92]) {
@@ -283,9 +295,9 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         assert.equal(extractPlaxLvotDiameter(oneCusp, polar), null);
         const anonymous = Uint8Array.from(structure, s => s === Structure.Lvot ? Structure.LvCavity : s);
         assert.equal(extractPlaxLvotDiameter(anonymous, polar), null);
-      } finally {
-        core.dispose();
       }
+    } finally {
+      core.dispose();
     }
     assert(Math.max(...readings) - Math.min(...readings) < 0.08);
   });
@@ -299,7 +311,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
     };
     const acquire = (tilt: number, count: number, session = 0) => {
       core.setInput({...inp, sessionEpoch:session, probe:nudgedControl(inp.probe,tilt,0)});
-      for (let i = 0; i < count; i++) core.step(1 / 15);
+      for (let i = 0; i < count; i++) core.step(1 / 15, false);
     };
     try {
       const centre = read();
@@ -335,12 +347,12 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       assert(narrow.result.calipers.some(c => c.measurementId === 'lv-edd'));
 
       core.setInput({ ...inp, settings: { ...inp.settings, sectorDeg: 100 } });
-      core.step(0.032);
+      core.step(0.032, false);
       const early = core.request({ kind: 'autoPlax' });
       assert(early?.kind === 'autoPlax' && !early.result.ok);
       assert.equal(early.result.reason, 'incomplete-cycle');
 
-      for (let i = 0; i < 42; i++) core.step(0.032);
+      for (let i = 0; i < 42; i++) core.step(0.032, false);
       const wide = core.request({ kind: 'autoPlax' });
       assert(wide?.kind === 'autoPlax' && wide.result.ok);
       assert(!wide.result.aorticRootClipped);
@@ -408,7 +420,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
     try {
       let measured = 0;
       for (let i = 1; i <= 50; i++) {
-        core.step(1 / 15);
+        core.step(1 / 15, false);
         if (i < 20 || i % 3) continue;
         const reply = core.request({ kind: 'autoPlax' });
         assert(reply?.kind === 'autoPlax' && reply.result.ok);
@@ -446,7 +458,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       assert.equal(a4cRes.result.reason, 'not-plax');
 
       core.setInput({ ...inp, modality: 'pw' });
-      core.step(0.04);
+      core.step(0.04, false);
       const pwRes = core.request({ kind: 'autoPlax' });
       assert.ok(pwRes && pwRes.kind === 'autoPlax' && !pwRes.result.ok);
       assert.equal(pwRes.result.reason, 'wrong-modality');
@@ -459,7 +471,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
     const { core, inp } = runCoreCine('normal-excellent-window', 'a4c', { depthCm: 18, sectorDeg: 100, steps: 0 });
     const acquire = (tilt: number, frames: number) => {
       core.setInput({ ...inp, probe: nudgedControl(inp.probe, tilt, 0) });
-      for (let i = 0; i < frames; i++) core.step(1 / 15);
+      for (let i = 0; i < frames; i++) core.step(1 / 15, false);
     };
     try {
       acquire(0, 43);
@@ -479,28 +491,45 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
   it('traces end-systolic LA volume & biplane LAVI in LA-focused A4C and A2C planes in every case', () => {
     // The one-click LA volume re-aims the LV presets at the LA (canonicalControl focus 'la'); on the presets the biplane
     // LAVI read 8–25 % low, HOCM 33.1 for 36.8 mL/m², under the 34 cut-off.
-    const laFocusedCine = (caseId: string, viewId: 'a4c' | 'a2c', depthCm: number) => {
-      const run = runCoreCine(caseId, viewId, { depthCm, steps: 0 });
-      const aim = run.core.request({ kind: 'canonicalControl', viewId, focus: 'la' });
-      assert(aim?.kind === 'canonicalControl');
-      // A4C: tilt within ±6° plus at most ±4° of turn; A2C: a turn of at most ±8°.
-      const tilt = aim.control.tiltDeg - run.inp.probe.tiltDeg;
-      const turn = ((aim.control.rotationDeg - run.inp.probe.rotationDeg + 540) % 360) - 180;
-      assert(Math.abs(tilt) <= (viewId === 'a4c' ? 6 : 0) && Math.abs(turn) <= (viewId === 'a4c' ? 4 : 8),
-        `${caseId} ${viewId}: LA focus moved tilt ${tilt}°, turn ${turn}°`);
-      run.core.setInput({ ...run.inp, probe: aim.control });
-      for (let i = 0; i < 42; i++) run.core.step(0.032);
-      return run;
+    const stepThroughMitralOpen = (core: SimulatorCore) => {
+      const opening = core.phaseMarks().mitralOpen;
+      const rrS = core.models.tables.rrS;
+      let dPhase = (((opening - core.currentPhase) % 1) + 1) % 1;
+      if (dPhase < 0.04) dPhase += 1;
+      while (dPhase > 0.12) {
+        const dt = Math.max(0.032, Math.min(0.1, (dPhase - 0.08) * rrS));
+        core.step(dt, false);
+        dPhase -= dt / rrS;
+      }
+      const fineDt = Math.min(0.04, 0.045 * rrS);
+      while (dPhase > -0.02) {
+        core.step(fineDt, false);
+        dPhase -= fineDt / rrS;
+      }
     };
     const cases = CASE_INPUTS.map((c) => ({ id: c.id, depthCm: c.id === 'normal-excellent-window' ? 16 : 18 }));
     assert.equal(cases.length, 11);
 
     for (const { id: caseId, depthCm } of cases) {
-      const a4cRun = laFocusedCine(caseId, 'a4c', depthCm);
-      const a2cRun = laFocusedCine(caseId, 'a2c', depthCm);
+      const run = runCoreCine(caseId, 'a4c', { depthCm, steps: 0 });
       try {
-        const r4 = a4cRun.core.request({ kind: 'autoLaVolume' });
-        const r2 = a2cRun.core.request({ kind: 'autoLaVolume' });
+        const { heart, thorax } = run.core.models;
+        const acquireLaView = (viewId: 'a4c' | 'a2c') => {
+          const baseProbe = canonicalControl(getViewTarget(viewId), heart, thorax);
+          const aim = run.core.request({ kind: 'canonicalControl', viewId, focus: 'la' });
+          assert(aim?.kind === 'canonicalControl');
+          // A4C: tilt within ±6° plus at most ±4° of turn; A2C: a turn of at most ±8°.
+          const tilt = aim.control.tiltDeg - baseProbe.tiltDeg;
+          const turn = ((aim.control.rotationDeg - baseProbe.rotationDeg + 540) % 360) - 180;
+          assert(Math.abs(tilt) <= (viewId === 'a4c' ? 6 : 0) && Math.abs(turn) <= (viewId === 'a4c' ? 4 : 8),
+            `${caseId} ${viewId}: LA focus moved tilt ${tilt}°, turn ${turn}°`);
+          run.core.setInput({ ...run.inp, probe: aim.control });
+          stepThroughMitralOpen(run.core);
+          return run.core.request({ kind: 'autoLaVolume' });
+        };
+
+        const r4 = acquireLaView('a4c');
+        const r2 = acquireLaView('a2c');
         assert.ok(
           r4 && r4.kind === 'autoLaVolume' && r4.result.ok,
           `${caseId} A4C: autoLaVolume should succeed, got ${JSON.stringify(r4)}`,
@@ -564,7 +593,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         const bi = biplaneVolume(ms, 'la-volume');
         assert.ok(bi, `${caseId}: biplane LA volume should compute from auto A4C + A2C contours`);
 
-        const truth = a4cRun.truth;
+        const truth = run.truth;
         const lavi = bi.volumeMl / truth.bsaM2;
         const errPct = (100 * (lavi - truth.la.volumeIndexMlM2)) / truth.la.volumeIndexMlM2;
         const detail = `${caseId}: biplane LAVI ${lavi.toFixed(1)} mL/m² (A4C ${r4.result.volumeMl.toFixed(1)}, ` +
@@ -574,12 +603,11 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         // guard for the A2C turn: it stays below at +8° and crosses at +12–16°.
         assert.equal(lavi > 34, truth.la.volumeIndexMlM2 > 34, detail);
 
-        const derived = deriveCalculations(ms, a4cRun.truth.bsaM2);
+        const derived = deriveCalculations(ms, run.truth.bsaM2);
         assert.ok(derived.some((d) => d.id === 'la-volume-biplane'));
         assert.ok(derived.some((d) => d.id === 'la-volume-index'));
       } finally {
-        a4cRun.core.dispose();
-        a2cRun.core.dispose();
+        run.core.dispose();
       }
     }
   });
@@ -608,7 +636,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       assert(clipped?.kind === 'autoLaVolume' && !clipped.result.ok);
       assert.equal(clipped.result.reason, 'insufficient-depth');
       core.setInput({ ...inp, settings: { ...inp.settings, depthCm: 18 } });
-      for (let i = 0; i < 24; i++) core.step(0.045);
+      for (let i = 0; i < 24; i++) core.step(0.045, false);
       const full = core.request({ kind: 'autoLaVolume' });
       assert(full?.kind === 'autoLaVolume' && full.result.ok);
       const r = full.result;
@@ -647,7 +675,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       assert.equal(plaxRes.result.reason, 'chamber-not-visible');
 
       core.setInput({ ...inp, modality: 'cw' });
-      core.step(0.04);
+      core.step(0.04, false);
       const cwRes = core.request({ kind: 'autoLaVolume' });
       assert.ok(cwRes && cwRes.kind === 'autoLaVolume' && !cwRes.result.ok);
       assert.equal(cwRes.result.reason, 'wrong-modality');
@@ -805,13 +833,15 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       def: ReturnType<typeof loadCaseById>,
       label: string,
       pred: (v: number) => boolean,
-      opts?: { sectorDeg?: number; quality?: 'low' | 'high' },
+      opts?: { sectorDeg?: number; quality?: 'low' | 'high'; steps?: number; stepS?: number; startAtQrs?: boolean },
     ) => {
       const { core } = runCoreCine(def, 'plax', {
         sectorDeg: opts?.sectorDeg ?? 100,
         quality: opts?.quality ?? 'low',
+        steps: opts?.steps,
+        stepS: opts?.stepS,
         // A slow high-quality sweep can step over the entire first ED window.
-        startAtQrs: opts?.quality === 'high',
+        startAtQrs: opts?.startAtQrs ?? opts?.quality === 'high',
       });
       try {
         const resp = core.request({ kind: 'autoPlax' });
@@ -823,29 +853,29 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         core.dispose();
       }
     };
-    checkAnalytic(loadCaseById('mvp-primary-mr'), 'mvp-primary-mr', (v) => v >= 3.85 && v <= 4.7);
+    checkAnalytic(loadCaseById('mvp-primary-mr'), 'mvp-primary-mr', (v) => v >= 3.85 && v <= 4.7, { steps: 26, stepS: 0.04, startAtQrs: true });
     checkAnalytic(makeAfTestCase(), 'fixture-af-diastolic', (v) => v > 3.85 && v <= 4.8);
-    checkAnalytic(loadCaseById('normal-excellent-window'), 'normal', (v) => v <= 4.0);
-    checkAnalytic(loadCaseById('aortic-regurgitation-severe'), 'ar', (v) => v <= 4.0);
-    checkAnalytic(loadCaseById('inferior-rwma'), 'inferior-rwma', (v) => v <= 4.0);
+    checkAnalytic(loadCaseById('normal-excellent-window'), 'normal', (v) => v <= 4.0, { steps: 26, stepS: 0.04, startAtQrs: true });
+    checkAnalytic(loadCaseById('aortic-regurgitation-severe'), 'ar', (v) => v <= 4.0, { steps: 26, stepS: 0.04, startAtQrs: true });
+    checkAnalytic(loadCaseById('inferior-rwma'), 'inferior-rwma', (v) => v <= 4.0, { steps: 26, stepS: 0.04, startAtQrs: true });
     // Regression guard: tamponade must remain normal (<= 4.00 cm) in HIGH quality at both 80° and 100°
     checkAnalytic(
       loadCaseById('pericardial-effusion-tamponade'),
       'tamponade-high-80',
       (v) => v <= 4.0,
-      { quality: 'high', sectorDeg: 80 },
+      { quality: 'high', sectorDeg: 80, steps: 18, stepS: 0.035 },
     );
     checkAnalytic(
       loadCaseById('pericardial-effusion-tamponade'),
       'tamponade-high-100',
       (v) => v <= 4.0,
-      { quality: 'high', sectorDeg: 100 },
+      { quality: 'high', sectorDeg: 100, steps: 18, stepS: 0.035 },
     );
     checkAnalytic(
       loadCaseById('pericardial-effusion-tamponade'),
       'tamponade-low-100',
       (v) => v <= 4.0,
-      { quality: 'low', sectorDeg: 100 },
+      { quality: 'low', sectorDeg: 100, steps: 18, stepS: 0.035, startAtQrs: true },
     );
   });
 });

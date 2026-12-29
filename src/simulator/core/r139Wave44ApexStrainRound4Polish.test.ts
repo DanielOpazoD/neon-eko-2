@@ -38,7 +38,7 @@ import { colorMap, colorMapDefinesGlsl, colorMapGlsl } from '@/simulator/rendere
 import { applyConsole, createConsoleState } from '@/simulator/renderer/postprocess/consolePipeline';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import {
-  buildScanLut, computeSectorMapping, pixelToPolar, scanConvert, scanConvertLut,
+  buildScanLut, computeSectorMapping, pixelToPolar, scanConvertLut,
 } from '@/simulator/renderer/scanConvert';
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { DEFAULT_ACQUISITION, allocPolarFrame, polarSpecFor } from '@/simulator/renderer/types';
@@ -249,18 +249,11 @@ function radialJitter(points: KnotPt[], aspect: number) {
   }));
 }
 
-function renderStrainBeat(id: string, view: 'a4c' | 'a2c' | 'a3c', W: number, H: number, maxAspect = Infinity) {
+function renderStrainPolarBeat(id: string, view: 'a4c' | 'a2c' | 'a3c') {
   const renderer = new ProceduralSliceRenderer();
   const acq = { ...DEFAULT_ACQUISITION, persistence: 0, neuralRefiner: 1, neuralStyle: 'vivid' as const };
   const spec = polarSpecFor(acq, 'high');
   const frame = allocPolarFrame(spec);
-  const display = new Uint8ClampedArray(spec.lines * spec.samples);
-  const M = AI_INPUT_SIZE;
-  const rgba = new Uint8ClampedArray(W * H * 4);
-  const layout = computeSectorMapping(spec, W, H, false, 1);
-  const box = sectorCropBox(layout);
-  const sw = Math.min(box.sw, Math.round(maxAspect * box.sh));
-  const crop = { ...box, sw, sx: box.sx + (box.sw - sw) / 2 };
   const phases = Array.from({ length: 13 }, (_, i) => i / 12);
   const c = loadCaseById(id);
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
@@ -271,11 +264,32 @@ function renderStrainBeat(id: string, view: 'a4c' | 'a2c' | 'a3c', W: number, H:
   phases[0] = tables.timings.mvcS / tables.rrS;
   phases[12] = 1 + phases[0]!;
   phases[Math.round(12 * ejectionEnd)] = ejectionEnd;
-  const frames = phases.map(ph => {
+  const displays = phases.map(ph => {
     const heartPose = computeHeartPose(heart, cycleStateAt(tables, ph % 1));
     renderer.render({ heart, thorax, heartPose, physics: scenePhysicsFor(c, acq) }, beam, spec, ph % 1, frame);
+    const display = new Uint8ClampedArray(spec.lines * spec.samples);
     applyConsole(frame, acq, state, display);
-    scanConvert(display, spec, layout, rgba);
+    return display;
+  });
+  return { spec, frame, displays, phases, ejectionEnd };
+}
+
+function cropStrainBeat(
+  polar: ReturnType<typeof renderStrainPolarBeat>,
+  W: number,
+  H: number,
+  maxAspect = Infinity,
+) {
+  const { spec, frame, displays, phases, ejectionEnd } = polar;
+  const M = AI_INPUT_SIZE;
+  const rgba = new Uint8ClampedArray(W * H * 4);
+  const layout = computeSectorMapping(spec, W, H, false, 1);
+  const lut = buildScanLut(spec, layout);
+  const box = sectorCropBox(layout);
+  const sw = Math.min(box.sw, Math.round(maxAspect * box.sh));
+  const crop = { ...box, sw, sx: box.sx + (box.sw - sw) / 2 };
+  const frames = displays.map(display => {
+    scanConvertLut(display, lut, rgba);
     return Float32Array.from({ length: M * M }, (_, i) => {
       const x = Math.floor(crop.sx + (i % M + 0.5) * crop.sw / M);
       const y = Math.floor(crop.sy + (Math.floor(i / M) + 0.5) * crop.sh / M);
@@ -286,10 +300,15 @@ function renderStrainBeat(id: string, view: 'a4c' | 'a2c' | 'a3c', W: number, H:
   return { spec, frame, layout, crop, aspect: crop.sw / crop.sh, frames, phases, mask, ejectionEnd };
 }
 
+function renderStrainBeat(id: string, view: 'a4c' | 'a2c' | 'a3c', W: number, H: number, maxAspect = Infinity) {
+  return cropStrainBeat(renderStrainPolarBeat(id, view), W, H, maxAspect);
+}
+
 test('44 · HFrEF A2C at 16 cm starts tracking across the ED dropout in both crops', t => {
   const toMask = (v: number) => Math.floor((v + 0.5) * AI_INPUT_SIZE / FLOW_INPUT_SIZE);
+  const polar = renderStrainPolarBeat('hfref-severe-mr', 'a2c');
   for (const [w, h, limit] of [[868, 810, 6 / 5], [512, 400, Infinity]] as const) {
-    const { spec, frames, phases, mask, aspect, ejectionEnd } = renderStrainBeat('hfref-severe-mr', 'a2c', w, h, limit);
+    const { spec, frames, phases, mask, aspect, ejectionEnd } = cropStrainBeat(polar, w, h, limit);
     assert.equal(spec.depthCm, 16);
     const knots = extractLvWallKnotsFromMask(mask, aspect);
     assert.ok(knots && knots.length === 37, 'a rejected ED arch leaves the overlay in waiting-ed');
@@ -364,6 +383,10 @@ test('44 · C8 crosses the surveyed AR neck and AML tip, C11 resolves early SAM 
   const map = glslMirrors([colorMapDefinesGlsl() + '\n' + source]).find(m => m.glslName === 'colorMap')?.glsl;
   assert.ok(map);
   const rgb: [number, number, number] = [0, 0, 0];
+  const renderer = new ProceduralSliceRenderer();
+  const frame = allocPolarFrame(spec);
+  const gray = new Uint8ClampedArray(spec.lines * spec.samples);
+  const rgba = new Uint8ClampedArray(width * height * 4);
   let gates = 0, mismatches = 0, inversions = 0;
   for (const view of ['plax', 'a3c'] as const) {
     const ar = view === 'plax';
@@ -380,8 +403,7 @@ test('44 · C8 crosses the surveyed AR neck and AML tip, C11 resolves early SAM 
     for (const phase of ar ? [0.58, 0.61, 0.64, 0.67, 0.69] : [0.20, 0.29]) {
       const heartPose = computeHeartPose(heart, cycleStateAt(tables, phase, flow.flowPeaks));
       const scene = { heart, thorax, heartPose, physics: scenePhysicsFor(c, acq) };
-      const frame = allocPolarFrame(spec);
-      new ProceduralSliceRenderer().render(scene, beam, spec, phase, frame);
+      renderer.render(scene, beam, spec, phase, frame);
       const ctx = { frame, scene, heart, flow, tables, beam, spec, phase, probe, color, sweepS,
         frequencyMHz: acq.frequencyMHz, harmonics: acq.harmonics, modelVersion: 1, timeS: 0,
         frameIntervalS: 1 / 30, seed: c.seed };
@@ -420,7 +442,6 @@ test('44 · C8 crosses the surveyed AR neck and AML tip, C11 resolves early SAM 
         gates++;
       }
 
-      const gray = new Uint8ClampedArray(vel.length), rgba = new Uint8ClampedArray(width * height * 4);
       applyConsole(frame, acq, createConsoleState(c.seed), gray);
       scanConvertLut(gray, lut, rgba, acq.tintMap);
       overlayColorField(rgba, lut, vel, variance, color, power, acq.tintMap, gray, frame.tissue);
@@ -473,7 +494,7 @@ function mmodeSweep(id: string, cursorThetaRad: number) {
   input.spectral.sweepSpeedMmPerS = 50;
   const core = new SimulatorCore(c, input);
   try {
-    for (let i = 0; i < Math.ceil(10 * tables.rrS); i++) core.step(0.1, false);
+    for (let i = 0; i < Math.ceil(10 * tables.rrS); i++) core.step(0.1, false, { render2d: false });
     const { cols, samples, head, grey, phase } = core.mmodeStrip!;
     const dr = input.settings.depthCm / samples;
     const { ejectionStartS, ejectionEndS } = tables.timings;
