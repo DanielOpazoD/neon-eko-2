@@ -180,6 +180,8 @@ const PIN_BINS = [40, 70, 150, 215];
 
 function presentPin(k: PinCase): { envelope: Float32Array; display: Float32Array; s: SpectralSettings } {
   const s = { ...spectralDefaultsFor(k.mode), gainDb: k.gainDb, invert: k.invert ?? false, baselineShiftMps: k.shift ?? 0 };
+  // The fixed TDI bins and audio references at 17f45c4 were acquired at ±20 cm/s.
+  if (k.mode === 'tdi') s.scaleMps = 0.2;
   const envelope = pinRaw(k.raw);
   if (k.tissue) for (let b = 0; b < SPECTRAL_BINS; b++) envelope[b] = envelope[b]! * k.tissue;
   const display = new Float32Array(SPECTRAL_BINS);

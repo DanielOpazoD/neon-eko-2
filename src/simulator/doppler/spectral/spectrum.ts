@@ -86,7 +86,7 @@ export const TR_CW_SETUP: Readonly<SpectralVelocitySetup> = {
 export const SPECTRAL_MODE_DEFAULTS: Readonly<Record<SpectralModality, SpectralVelocitySetup>> = {
   pw: { scaleMps: 1.0, baselineShiftMps: 0, wallFilterMps: 0.08, gainDb: 0 },
   cw: { scaleMps: 6.0, baselineShiftMps: 0, wallFilterMps: 0.2, gainDb: 0 },
-  tdi: { scaleMps: 0.2, baselineShiftMps: 0, wallFilterMps: 0.01, gainDb: 0 },
+  tdi: { scaleMps: 0.28, baselineShiftMps: 0, wallFilterMps: 0.01, gainDb: 0 },
 };
 
 /** The velocity scale each mode's slider offers (m/s, ± Nyquist for pulsed wave and tissue Doppler). */

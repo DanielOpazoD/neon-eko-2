@@ -17,8 +17,8 @@ function variance(span: number, sigma: number) {
   return m2 / p;
 }
 
-function shearSpectrum(gate: number, axial: number, lateral = 0, elevation = 0) {
-  const settings = { ...spectralDefaultsFor('tdi'), gateLengthCm: gate };
+function shearSpectrum(gate: number, axial: number, lateral = 0, elevation = 0, scaleMps = spectralDefaultsFor('tdi').scaleMps) {
+  const settings = { ...spectralDefaultsFor('tdi'), gateLengthCm: gate, scaleMps };
   const v = (r: number, u: number, w: number) => 0.08 + axial * r + lateral * u + elevation * w;
   const gradient = tdiGateGradient(v, gate, 0.2, 0.2);
   const samples = TDI_CELLS.map(cell => {
@@ -43,7 +43,7 @@ function shearSpectrum(gate: number, axial: number, lateral = 0, elevation = 0) 
   for (let seed = 0; seed < 32; seed++) {
     accumulatePulsedSpectrum(samples, settings, 2.5, seed, 0, column, 9, 9, true);
     for (let b = 0; b < N; b++) {
-      const delta = 0.2 - (b + 0.5) * 0.4 / N - 0.08;
+      const delta = settings.scaleMps * (1 - 2 * (b + 0.5) / N) - 0.08;
       power += column[b]!;
       m1 += column[b]! * delta;
       m2 += column[b]! * delta * delta;
@@ -54,12 +54,21 @@ function shearSpectrum(gate: number, axial: number, lateral = 0, elevation = 0) 
 }
 
 test('30C · affine 3D tissue shear adds just the intravoxel variance missing from the resolved gate', () => {
+  // The 3.6 mm/s limit was measured at ±20 cm/s. At the new PRF only the
+  // Blackman window's own variance changes with the velocity per active bin.
+  const windowVariance = (scale: number) => {
+    const pulses = activeSamplesFor(pulsedPacketTiming(scale, 2.5).prfHz, 'tdi');
+    const secondMoment = (0.5 ** 2 + 4 * 0.08 ** 2) / (2 * 0.42 ** 2 + 0.5 ** 2 + 0.08 ** 2);
+    return secondMoment * (2 * scale / pulses) ** 2;
+  };
+  const extraVariance = windowVariance(spectralDefaultsFor('tdi').scaleMps) - windowVariance(0.2);
   let last = 0, lastSpatial = 0;
   for (const gate of [0.2, 0.4, 0.8]) {
     const rigid = shearSpectrum(gate, 0);
     const mild = shearSpectrum(gate, 0.02);
     const steep = shearSpectrum(gate, 0.04);
-    assert.ok(Math.sqrt(rigid.variance) < 0.0036);
+    assert.ok(Math.sqrt(shearSpectrum(gate, 0, 0, 0, 0.2).variance) < 0.0036);
+    assert.ok(rigid.variance < 0.0036 ** 2 + extraVariance);
     assert.ok(rigid.variance < mild.variance && mild.variance < steep.variance && last < steep.variance);
     assert.ok(mild.variance - rigid.variance > lastSpatial);
     lastSpatial = mild.variance - rigid.variance;
@@ -78,7 +87,8 @@ test('30C · a small acceleration broadens long tissue packets continuously', ()
   for (const accelMps2 of [0, 0.5, 1, 1.06, 2]) {
     const sample = { v: 0.08, weight: 1, dispersion: 0, accelMps2 };
     accumulatePulsedSpectrum([sample], settings, 2.5, 827, 0, column, 9, 9, true);
-    const m2 = column.reduce((sum, p, b) => sum + p * (0.2 - (b + 0.5) * 0.4 / N - sample.v) ** 2, 0);
+    const m2 = column.reduce((sum, p, b) =>
+      sum + p * (settings.scaleMps * (1 - 2 * (b + 0.5) / N) - sample.v) ** 2, 0);
     const width = Math.sqrt(m2 / column.reduce((a, b) => a + b, 0));
     assert.ok(width > previous);
     if (accelMps2 === 1.06) assert.ok(width - previous < 0.0001);
