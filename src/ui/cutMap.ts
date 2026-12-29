@@ -10,6 +10,7 @@ import {
 import { ammEndpointsPx } from '@/simulator/core/anatomicalMmode';
 import type { FrameAcquisition, GateInfo } from '@/simulator/core/protocol';
 import { MODALITIES } from '@/simulator/renderer/modality';
+import { clampColorBox, clampCursorTheta, clampGateDepth } from '@/simulator/renderer/beamGeometry';
 import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 
@@ -1838,13 +1839,14 @@ function gateSegment(acq: BeamAcquisition, seg: GateSegments): number {
   const p = seg.polar;
   if (seg.segment.length !== p.lines * p.samples) return 0;
   const half = p.sectorRad / 2;
-  const th = acq.cursorThetaRad;
-  if (!(th >= -half && th <= half)) return 0;
+  const th = clampCursorTheta(acq.cursorThetaRad, p.sectorRad);
+  if (!Number.isFinite(th)) return 0;
   const li = Math.min(p.lines - 1, Math.max(0, Math.round(((th + half) / p.sectorRad) * p.lines - 0.5)));
   const at = (r: number) => Math.min(p.samples - 1, Math.max(0, Math.round((r / p.depthCm) * p.samples - 0.5)));
   const gh = Number.isFinite(acq.spectral.gateLengthCm) ? acq.spectral.gateLengthCm / 2 : 0;
+  const depth = clampGateDepth(acq.gateDepthCm, p.depthCm);
   const votes = new Map<number, number>();
-  for (let si = at(acq.gateDepthCm - gh), s1 = at(acq.gateDepthCm + gh); si <= s1; si++) {
+  for (let si = at(depth - gh), s1 = at(depth + gh); si <= s1; si++) {
     const s = lv16FromCode(seg.segment[li * p.samples + si]!);
     if (s) votes.set(s, (votes.get(s) ?? 0) + 1);
   }
@@ -1898,7 +1900,8 @@ export function beamMarks(
   if (!acq) return marks;
   const mode = MODALITIES[acq.modality];
   if (!mode) return marks;
-  const th = acq.cursorThetaRad;
+  const th = clampCursorTheta(acq.cursorThetaRad, m.sectorRad);
+  const depth = clampGateDepth(acq.gateDepthCm, m.depthCm);
   if (acq.modality === 'm-mode' && acq.anatomicalMmode?.enabled) {
     const { p0, p1 } = ammEndpointsPx(m, acq.anatomicalMmode);
     marks.line = { x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y, kind: 'm-mode' };
@@ -1907,21 +1910,22 @@ export function beamMarks(
     const b = polarToPixel(m, m.depthCm, th);
     marks.line = { x0: a.x, y0: a.y, x1: b.x, y1: b.y, kind: mode.strip };
     const half = acq.spectral.gateLengthCm / 2;
-    if (mode.gate && Number.isFinite(acq.gateDepthCm) && Number.isFinite(half)) {
+    if (mode.gate && Number.isFinite(depth) && Number.isFinite(half)) {
       const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
       const ux = -(b.y - a.y) / len;
       const uy = (b.x - a.x) / len;
       const nx = ux * GATE_BAR_HALF_PX;
       const ny = uy * GATE_BAR_HALF_PX;
-      for (const r of [acq.gateDepthCm - half, acq.gateDepthCm + half]) {
+      for (const r of [depth - half, depth + half]) {
         const g = polarToPixel(m, r, th);
         marks.gate.push({ x0: g.x - nx, y0: g.y - ny, x1: g.x + nx, y1: g.y + ny });
       }
       const text = gate ? gateTagText(acq, gate, segments) : null;
-      if (text) marks.tag = gateTag(m, polarToPixel(m, acq.gateDepthCm, th), ux, uy, text, measure(text));
+      if (text) marks.tag = gateTag(m, polarToPixel(m, depth, th), ux, uy, text, measure(text));
     }
   } else if (mode.colorField && !mode.strip) {
-    const { boxThetaMinRad: t0, boxThetaMaxRad: t1, boxRMinCm: r0, boxRMaxCm: r1 } = acq.color;
+    const { boxThetaMinRad: t0, boxThetaMaxRad: t1, boxRMinCm: r0, boxRMaxCm: r1 } =
+      clampColorBox(acq.color, m.sectorRad, m.depthCm);
     if ([t0, t1, r0, r1].every(Number.isFinite)) {
       const box: MapPoint[] = [];
       for (let i = 0; i <= BOX_ARC_STEPS; i++)

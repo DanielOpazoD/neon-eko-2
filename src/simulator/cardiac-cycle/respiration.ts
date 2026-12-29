@@ -1,3 +1,5 @@
+import type { Vec3 } from '@/core/vec3';
+
 /**
  * Free breathing (decision 108). A breath at rest lasts BREATH_PERIOD_S, 15 breaths per minute, with inspiration taking
  * INSPIRATION_FRACTION of it; both are declared values within the adult resting range (12–20 per minute).
@@ -6,6 +8,17 @@ export const BREATH_PERIOD_S = 4;
 export const INSPIRATION_FRACTION = 0.4;
 /** Peak medial shift (cm) of the left lung border during free-breathing inspiration. */
 export const FREE_BREATHING_LUNG_SHIFT_CM = 1.15;
+
+/** Translate a resting heart origin or offset in torso cm. Use the same axes as held inspiration. */
+export function inspiredHeartOrigin(base: Vec3, depth: number): Vec3 {
+  return { x: base.x, y: base.y - 0.8 * depth, z: base.z - 0.4 * depth };
+}
+
+/** Quiet breathing uses a quarter of the held inspiration excursion (2 mm inferior, 1 mm posterior).
+ * This model parameter keeps the fixed subcostal M-mode line across the collapsing cava. */
+export function tidalHeartOrigin(base: Vec3, depth: number): Vec3 {
+  return inspiredHeartOrigin(base, depth * 0.25);
+}
 
 /** Depth of inspiration at `timeS`: 0 at end-expiration, 1 at end-inspiration, rising and falling as half cosines. */
 export function respiratoryDepth(timeS: number): number {

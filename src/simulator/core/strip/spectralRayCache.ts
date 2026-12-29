@@ -6,6 +6,7 @@ import type { FlowSample } from '@/simulator/doppler/flow-primitives/flowField';
 import { presentSpectralColumn, SPECTRAL_BINS } from '@/simulator/doppler/spectral/spectrum';
 import { valveClickSignal } from '@/simulator/doppler/spectral/valveClicks';
 import type { BeamFrame } from '@/simulator/probe/pose';
+import { clampCursorTheta } from '@/simulator/renderer/beamGeometry';
 import { DUPLEX_BMODE_SHARE } from '@/simulator/renderer/pulseTiming';
 import { dopplerSignalPowerGain } from '../acousticOutputModes';
 import type { PolarFrameSpec } from '@/simulator/renderer/types';
@@ -117,7 +118,7 @@ export class SpectralRayCache {
     const rayBin = Math.floor((((phase % 1) + 1) % 1) * 128) & 127;
     let received = this.rayAccessBins[rayBin];
     if (!received) {
-      const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
+      const theta = clampCursorTheta(inp.cursorThetaRad, spec.sectorRad);
       const ct = Math.cos(theta), sn = Math.sin(theta);
       received = relativeEchoAmplitude(
         sc,
@@ -200,7 +201,7 @@ export class SpectralRayCache {
           clickSig.instantWeight,
           2,
           this.packets.acquireCw(density, inp.spectral, inp.settings.frequencyMHz,
-            timeS, ctx.caseDef.seed, inp.cursorThetaRad, exchange),
+            timeS, ctx.caseDef.seed, clampCursorTheta(inp.cursorThetaRad, spec.sectorRad), exchange),
         );
         stepTiming.spectrumPresentMs += performance.now() - tPres;
         stepTiming.columns += 1;

@@ -157,7 +157,7 @@ function sameInterval(a: MmodeInstant, b: MmodeInstant, maxBracketS = MMODE_MAX_
   const sa = a.scene;
   const sb = b.scene;
   if (
-    sa.heart !== sb.heart ||
+    (sa.referenceHeart ?? sa.heart) !== (sb.referenceHeart ?? sb.heart) ||
     sa.imageFormation !== sb.imageFormation ||
     sa.physics.timeS !== a.timeS ||
     sb.physics.timeS !== b.timeS

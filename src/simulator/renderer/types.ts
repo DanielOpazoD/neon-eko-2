@@ -160,6 +160,8 @@ export interface ScenePhysics {
 
 export interface Scene {
   heart: HeartModel;
+  /** Identity of the resting model when respiration translates the heart separately for each pulse. */
+  referenceHeart?: HeartModel;
   heartPose: HeartPose;
   thorax: ThoraxModel;
   physics: ScenePhysics;

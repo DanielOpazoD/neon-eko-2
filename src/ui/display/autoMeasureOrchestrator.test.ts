@@ -54,6 +54,7 @@ function makeHud(overrides: Partial<SimOutput> = {}): SimOutput {
     },
     strip: {
       kind: null,
+      acquisitionId: 1,
       x: 0,
       y: 360,
       width: 400,
@@ -66,6 +67,7 @@ function makeHud(overrides: Partial<SimOutput> = {}): SimOutput {
     },
     acquisition: {
       modality: st.modality,
+      caseId: st.caseId,
       sessionEpoch: st.sessionEpoch,
       probe: st.probe,
       patient: st.patient,
@@ -137,7 +139,7 @@ function stubDeps(calls: string[]): OrchestratorDeps {
     },
     runAutoLvotGate: async () => {
       calls.push('runAutoLvotGate');
-      useSimStore.getState().setModality('pw');
+      useSimStore.getState().setModality('pw', { cursorThetaRad: 0.05, gateDepthCm: 8.5 });
       return { ok: true, thetaRad: 0.05, rCm: 8.5, distToAvCm: 0.5 } as never;
     },
     runAutoDopplerTarget: async (target) => {
@@ -323,6 +325,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
           } as unknown as SimOutput['view'],
           strip: {
             kind: mod === 'pw' || mod === 'cw' || mod === 'tdi' ? 'spectral' : mod === 'm-mode' ? 'm-mode' : null,
+            acquisitionId: mod === 'pw' ? 7 : 1,
             x: 0,
             y: 360,
             width: 400,
@@ -358,9 +361,9 @@ describe('1-click guided auto-measurement orchestrator', () => {
     const views: string[] = [];
     const deps = stubDeps([]);
     let finalView: string | null = null;
-    deps.runAutoDopplerTarget = async () => {
+    deps.runAutoSpectralVti = async () => {
       finalView = useSimStore.getState().targetViewId;
-      return { ok: false, target: 'av-cw', reason: 'no-frame', message: 'cursor requested' };
+      return { ok: true, vtiCm: 20.5, vmaxMps: 4.2, meanGradientMmHg: 3 } as never;
     };
     const cursorRequests: string[] = [];
     t.mock.method(frameBus, 'request', async (request: Parameters<typeof frameBus.request>[0]) => {
@@ -391,7 +394,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
     }, 7);
     try {
       const result = await runGuidedAutoMeasure('av-vti', undefined, deps);
-      assert.equal(result.message, 'cursor requested');
+      assert.ok(result.ok, result.message);
       assert.deepEqual(views, ['a5c', 'a3c']);
       assert.deepEqual(cursorRequests, ['a5c', 'a3c']);
       assert.equal(finalView, 'a3c');
@@ -1105,7 +1108,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
           assert.equal(useSimStore.getState().settings.depthCm, 12);
           assert.equal(useSimStore.getState().frozen, false);
           for (let i = 0; i <= 9; i++) {
-            const next = makeHud({ frameId: 2 + i, timeS: i * 0.08, phase: i * 0.1, strip });
+            const next = makeHud({ frameId: 2 + i, timeS: i * 0.08, phase: i * 0.1, strip: { ...strip, acquisitionId: 2 } });
             next.acquisition = { ...next.acquisition!, stripAcquisitionId: 2 };
             useHudStore.getState().setHud(next);
           }
@@ -1328,6 +1331,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
         strip: {
           ...base.strip,
           kind: st.modality === 'cw' ? 'spectral' : null,
+          acquisitionId: st.modality === 'cw' ? 2 : 1,
           topValue: 5.05,
           bottomValue: -0.65,
           sweepSpeedMmPerS: 50,
@@ -1352,7 +1356,9 @@ describe('1-click guided auto-measurement orchestrator', () => {
         { viewId: 'a3c', focus: 'ar-cw' },
       ]);
       assert.deepEqual(arChecks, ['a5c', 'a3c']);
-      assert.ok(calls.includes('runAutoDopplerTarget:av-cw'));
+      assert.ok(!calls.includes('runAutoDopplerTarget:av-cw'), 'reuse the measured AR ray without solving it again');
+      assert.equal(useSimStore.getState().cursorThetaRad, 0.04);
+      assert.equal(useSimStore.getState().gateDepthCm, 8.5);
       assert.ok(calls.includes('measure:ar-pht:a3c'), `expected A3C winner, got ${JSON.stringify(calls)}`);
       assert.equal(res.message, 'IAo CW: Vmáx 3.96 m/s · PHT 180 ms.');
 

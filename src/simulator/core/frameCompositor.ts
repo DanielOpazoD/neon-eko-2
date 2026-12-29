@@ -314,6 +314,7 @@ export class FrameCompositor {
     const output: SimOutput = {
       ...(frozen && cf && modality==='color' ? {mitralNeck:visibleMitralNeck(cf,sector,colorSettings),
         aorticNeck:visibleAorticNeck(cf,sector,colorSettings)} : {}),
+      ...(frozen && cf && inp.needFrozenHeart ? { frozenHeartState: cf.scene.heartPose.state } : {}),
       acquisition: displayedFrame?.acquisition,
       frameId,
       width: W,

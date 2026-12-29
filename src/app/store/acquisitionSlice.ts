@@ -171,8 +171,19 @@ export function isUntouchedPresetPose(anchor: ProbeControl, current: ProbeContro
   return Math.abs(diff.twist) < 0.5 && Math.abs(diff.fan) < 0.5 && Math.abs(diff.rock) < 0.5;
 }
 
-function constrainWithAmm(s: SimStore): SimStore {
+function constrainWithCursor(s: SimStore): SimStore {
   const next = constrainAcquisition(s);
+  // A recalled cursor must point at the same site the console actually acquired after clipping.
+  const { modality, cursorThetaRad, gateDepthCm } = next;
+  if (isCursorModality(modality) && next.cursorByMode[modality] &&
+      (cursorThetaRad !== s.cursorThetaRad || gateDepthCm !== s.gateDepthCm)) {
+    next.cursorByMode = { ...next.cursorByMode, [modality]: { cursorThetaRad, gateDepthCm } };
+  }
+  return next;
+}
+
+function constrainWithAmm(s: SimStore): SimStore {
+  const next = constrainWithCursor(s);
   const sectorRad = (next.settings.sectorDeg * Math.PI) / 180;
   const clamped = clampAnatomicalMmode(next.anatomicalMmode, next.settings.depthCm, sectorRad);
   if (
@@ -632,7 +643,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         console.warn('autoOpt request failed', e instanceof Error ? e.message : e);
       });
   },
-  setModality: (m) => {
+  setModality: (m, placement) => {
     type PendingPwAlign = {
       viewId: 'a5c' | 'psax-av';
       focus: 'lvot-pw-intercostal' | 'rvot-pw';
@@ -653,7 +664,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     };
     set((s) => {
       // a modality acquires live: a finished exam keeps the frozen image it was finished on
-      if (examClosed(s)) return s;
+      if (examClosed(s) || (placement && s.mode === 'exam')) return s;
       const out: Partial<SimStore> = {
         ...(m === '2d' ? {} : restorePresetFrequency(s)),
         modality: m,
@@ -668,7 +679,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       // transitions to PW/CW still use the ordinary spectral alignment path.
       const active = s.presetAnim?.to ?? s.probe;
       const pair = s.a5cFramedPreset;
-      const leaveColor = s.modality === 'color' && m !== 'color' && s.mode !== 'exam' &&
+      const leaveColor = !placement && s.modality === 'color' && m !== 'color' && s.mode !== 'exam' &&
         !s.ui.reviewMode && pair?.color && isUntouchedPresetPose(pair.color, active);
       const activePoseForResolve = leaveColor ? pair.framed : active;
       if (leaveColor) {
@@ -731,7 +742,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 return Math.hypot(ang.twist, ang.fan, ang.rock) <= 15;
               })())),
       );
-      const resolvedViewId =
+      const resolvedViewId = placement?.targetViewId !== undefined ? placement.targetViewId :
         untouchedPresetViewId ?? (hudMatchesPose ? hudView!.bestViewId : (s.targetViewId ?? null));
       // each spectral mode opens with its own velocity window, or with the one the learner left it with (decision 230)
       const from = isSpectralModality(s.modality) ? (s.modality as SpectralModality) : null;
@@ -761,6 +772,44 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       const sweepView = currentPresetToken()?.viewId === s.targetViewId
         ? s.targetViewId : hudMatchesPose ? resolvedViewId : null;
       Object.assign(out, presetSweep({ ...s, ...out }, sweepView));
+      // Remember the outgoing cursor before a guided target can replace it.
+      const fromCursor = isCursorModality(s.modality) ? s.modality : null;
+      const toCursor = isCursorModality(m) ? m : null;
+      let nextCursorByMode = s.cursorByMode ?? {};
+      if (fromCursor && fromCursor !== toCursor && s.cursorCustom) {
+        nextCursorByMode = {
+          ...nextCursorByMode,
+          [fromCursor]: { cursorThetaRad: s.cursorThetaRad, gateDepthCm: s.gateDepthCm },
+        };
+        out.cursorByMode = nextCursorByMode;
+      }
+      if (placement) {
+        // Publish one input to the worker. Never expose a new pose with the previous
+        // window's ray, or queue a preset alignment behind an explicit placement.
+        cancelPendingPresets();
+        const next = constrainWithAmm({
+          ...s, ...out,
+          ...(placement.probe && {
+            probe: placement.probe, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
+          }),
+          ...(placement.targetViewId !== undefined && { targetViewId: placement.targetViewId }),
+          ...(placement.settings && {
+            settings: clampSettings({ ...(out.settings ?? s.settings), ...placement.settings }),
+            presetFrequency: null, presetDepthCm: null,
+          }),
+          ...(placement.colorBox && { color: { ...s.color, ...placement.colorBox }, colorBoxCustom: true }),
+          ...(placement.spectral && { spectral: { ...(out.spectral ?? s.spectral), ...placement.spectral } }),
+          presetAnim: null,
+          cursorThetaRad: placement.cursorThetaRad,
+          gateDepthCm: placement.gateDepthCm,
+          cursorCustom: true,
+        });
+        if (toCursor) next.cursorByMode = {
+          ...nextCursorByMode,
+          [toCursor]: { cursorThetaRad: next.cursorThetaRad, gateDepthCm: next.gateDepthCm },
+        };
+        return next;
+      }
       // Frame the Color ROI over the active view's anatomical structures unless the learner positioned it manually
       // (skipped in exam mode so auto-framing never hints the recognised view).
       if (m === 'color' && s.modality !== 'color' && !s.colorBoxCustom && s.mode !== 'exam' && !s.ui.reviewMode) {
@@ -986,16 +1035,6 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       // Remember each cursor modality's manually placed cursor independently (like spectralByMode):
       // returning to PW/CW/TDI/M-mode restores where the clinician left it, while switching to an unvisited
       // modality places its view-specific clinical default (strictly skipped in exam mode).
-      const fromCursor = isCursorModality(s.modality) ? s.modality : null;
-      const toCursor = isCursorModality(m) ? m : null;
-      let nextCursorByMode = s.cursorByMode ?? {};
-      if (fromCursor && fromCursor !== toCursor && s.cursorCustom) {
-        nextCursorByMode = {
-          ...nextCursorByMode,
-          [fromCursor]: { cursorThetaRad: s.cursorThetaRad, gateDepthCm: s.gateDepthCm },
-        };
-        out.cursorByMode = nextCursorByMode;
-      }
       if (toCursor && s.modality !== m) {
         const savedCursor = nextCursorByMode[toCursor];
         if (savedCursor) {
@@ -1213,7 +1252,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   fitPresetColorBox: (angles) =>
     set((s) => {
       if (s.modality !== 'color' || s.colorBoxCustom || s.frozen || s.presetAnim || s.mode === 'exam' || s.ui.reviewMode) return s;
-      return { color: { ...s.color, ...angles } };
+      return constrainAcquisition({ ...s, color: { ...s.color, ...angles } });
     }),
   resetColorBox: () =>
     set((s) => {
@@ -1257,7 +1296,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         s.modality === 'cw' && s.trCwPreset?.viewId === 'a4c'
           ? { ...s.trCwPreset, preferredValve: s.trCwPreset.alignedForTr ? ('tricuspid' as const) : ('mitral' as const) }
           : s.trCwPreset;
-      return constrainAcquisition({
+      return constrainWithCursor({
         ...s,
         trCwPreset,
         cursorThetaRad: theta,
@@ -1400,7 +1439,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   setArtifactLab: (v) => set({ artifactLab: v }),
 
   startPresetView: (viewId, opts) => {
-    if (get().mode === 'exam') return;
+    if (get().mode === 'exam' || opts?.signal?.aborted) return;
     const prevViewId = get().targetViewId;
     const token = nextPresetToken(viewId);
     // Recording targetViewId synchronously prevents an in-flight caseReady -> openOnStartView() from overriding
@@ -1747,7 +1786,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           get().modality === 'pw';
         if (!needA5cCw && !needDirectPwAlign) {
           return frameBus
-            .request({ kind: 'canonicalControl', viewId, focus })
+            .request({ kind: 'canonicalControl', viewId, focus }, opts?.signal)
             .then((base) => ({ base, cw: null as typeof base, pw: null as typeof base }));
         }
         const a5cCwFocus =
@@ -1755,9 +1794,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             ? ('ar-cw' as const)
             : ('av-cw' as const);
         return Promise.all([
-          frameBus.request({ kind: 'canonicalControl', viewId, focus }),
+          frameBus.request({ kind: 'canonicalControl', viewId, focus }, opts?.signal),
           needA5cCw
-            ? frameBus.request({ kind: 'canonicalControl', viewId, focus: a5cCwFocus }).catch(() => null)
+            ? frameBus.request({ kind: 'canonicalControl', viewId, focus: a5cCwFocus }, opts?.signal).catch(() => null)
             : Promise.resolve(null),
           needDirectPwAlign
             ? frameBus
@@ -1765,7 +1804,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                   kind: 'canonicalControl',
                   viewId,
                   focus: viewId === 'a5c' ? 'lvot-pw-intercostal' : 'rvot-pw',
-                })
+                }, opts?.signal)
                 .catch(() => null)
             : Promise.resolve(null),
         ]).then(([base, cw, pw]) => ({ base, cw, pw }));

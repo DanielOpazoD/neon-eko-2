@@ -431,7 +431,7 @@ it('33F · subcostal IVC breathes by default, respects manual holds and moves th
         travel = -dy;
         const a = scene.heartPose.respiratoryAnchors!;
         const base = heartToTorso(heart.frame, anchorsCached(heart).ivcB);
-        assert.ok(Math.abs(heartToTorso(heart.frame, a.ivcB).y - base.y - dy) < 1e-6);
+        assert.ok(Math.abs(heartToTorso(scene.heart.frame, a.ivcB).y - base.y - dy) < 1e-6);
         const packed = allocPacked();
         packScene(scene, beam, spec, packed);
         assert.equal(packed.data[PARAM_OFFSET.TH_DIAPH_DY!], Math.fround(dy));

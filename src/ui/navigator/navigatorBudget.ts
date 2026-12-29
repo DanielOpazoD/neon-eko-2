@@ -208,9 +208,8 @@ export function navigatorHudChanged(
 }
 
 /**
- * The patient state the 3D scene is built for, which keys its rebuild. Free breathing keeps the expiratory anatomy
- * (`createThoraxModel` has no branch for it; only the inflows vary breath by breath), so it gets the expiratory scene
- * and switching between them no longer tears down and rebuilds the torso and the heart.
+ * The base patient the worker builds. Free breathing translates that expiratory frame on each draw,
+ * so switching between expiration and free breathing keeps the existing torso and live cache.
  */
 export function navigatorScenePatient(p: PatientState): PatientState {
   return p.respiration === 'free-breathing' ? { ...p, respiration: 'expiration' } : p;

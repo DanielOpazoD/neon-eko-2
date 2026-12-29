@@ -18,6 +18,7 @@ import { resolveFrozenColorSettings, resolveFrozenDisplaySettings } from '@/simu
 import { ammEndpointsPx, type AmmHandleId } from '@/simulator/core/anatomicalMmode';
 import type { AnatomicalMmodeLine, GateInfo, SimOutput, StripInfo } from '@/simulator/core/protocol';
 import type { ImagingModality } from '@/simulator/renderer/types';
+import { clampColorBox, clampCursorTheta, clampGateDepth } from '@/simulator/renderer/beamGeometry';
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
 import { spectralRange } from '@/simulator/doppler/spectral/spectrum';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
@@ -744,15 +745,14 @@ export function drawOverlay(
   if (outDeleteTargets) outDeleteTargets.length = 0;
   const dopplerControl = composingForExport ? null : activeDopplerControl;
   const { ui, activeTool, measurements, reviewMarkers } = st;
-  const {
-    modality,
-    color: acqColor,
-    settings,
-    cursorThetaRad: cursorTheta,
-    gateDepthCm: gateDepth,
-    spectral,
-    anatomicalMmode,
-  } = hud.frozen && hud.acquisition ? hud.acquisition : st;
+  // The console may already be ahead of this frame. Draw the same ray and box as its CutMap,
+  // including when reviewing older acquisitions which kept out-of-sector coordinates.
+  const m = hud.sector;
+  const acq = hud.acquisition ?? st;
+  const { modality, settings, spectral, anatomicalMmode } = acq;
+  const cursorTheta = clampCursorTheta(acq.cursorThetaRad, m.sectorRad);
+  const gateDepth = clampGateDepth(acq.gateDepthCm, m.depthCm);
+  const acqColor = modality === 'color' ? clampColorBox(acq.color, m.sectorRad, m.depthCm) : acq.color;
   const color =
     hud.frozen && hud.acquisition ? resolveFrozenColorSettings(acqColor, st.color) : acqColor;
   const displaySettings =
@@ -776,7 +776,6 @@ export function drawOverlay(
   else resetAiStrainOverlay();
   if (imageAnatomyLabelsOn(st)) drawAnatomyLabelsLayer(ctx, hud, st);
   if (modePolicy(st.mode).hintsEnabled) drawStructureOutline(ctx, hud);
-  const m = hud.sector;
   ctx.font = canvasFont(11);
   ctx.textBaseline = 'middle';
   const sectorH = m.height;

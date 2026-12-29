@@ -1,16 +1,19 @@
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
+import { clampColorBox, clampCursorTheta, clampGateDepth } from '@/simulator/renderer/beamGeometry';
 import { DUPLEX_BMODE_SHARE, pulsedAcquisition } from '@/simulator/renderer/pulseTiming';
 import type { SimInput } from './protocol';
 
 type AcquisitionInput = Pick<
   SimInput,
   'settings' | 'color' | 'spectral' | 'modality' | 'gateDepthCm'
->;
+> & Partial<Pick<SimInput, 'cursorThetaRad'>>;
 
 /** Shared by the console store and the headless/worker boundary. No UI-only physics. */
 export function acquisitionLimits(input: AcquisitionInput) {
-  const { settings, spectral, color } = input;
-  const gateDepthCm = Math.max(0.1, Math.min(settings.depthCm, input.gateDepthCm));
+  const { settings, spectral } = input;
+  const sectorRad = settings.sectorDeg * Math.PI / 180;
+  const gateDepthCm = clampGateDepth(input.gateDepthCm, settings.depthCm);
+  const colorBox = clampColorBox(input.color, sectorRad, settings.depthCm);
   const hprf = input.modality === 'pw' && Boolean(spectral.hprf);
   const specAcq = depthLimitedPulsedAcquisition(
     gateDepthCm,
@@ -21,11 +24,13 @@ export function acquisitionLimits(input: AcquisitionInput) {
     hprf,
   );
   return {
+    cursorThetaRad: input.cursorThetaRad === undefined ? undefined : clampCursorTheta(input.cursorThetaRad, sectorRad),
     gateDepthCm,
+    colorBox,
     color: pulsedAcquisition(
-      input.modality === 'cmm' ? settings.depthCm : Math.min(settings.depthCm, color.boxRMaxCm),
+      input.modality === 'cmm' ? settings.depthCm : colorBox.boxRMaxCm,
       settings.frequencyMHz,
-      color.scaleMps,
+      colorBox.scaleMps,
     ),
     spectral: {
       scaleMps: specAcq.effectiveScaleMps,
@@ -44,7 +49,7 @@ function clampBaselineShift(baselineShiftMps: number, scaleMps: number): number 
 }
 
 /**
- * The input as it can be acquired: Nyquist scales and baselines within what the PRF allows, the gate within the depth.
+ * The input as it can be acquired: the ray, gate and ROI within the sector, scales and baselines within the PRF.
  * The colour wall filter is kept as asked: what filters is that request bounded to what the packet allows at the
  * acquired Nyquist, by each consumer (`colorWallFilterCutoffMps`). Bounded here, it went back to the store and stayed
  * lowered after any drop of Nyquist (a lower scale, a deeper box, CMM at depth).
@@ -58,11 +63,12 @@ export function constrainAcquisition<T extends AcquisitionInput>(input: T): T {
   const spectralShift = clampBaselineShift(input.spectral.baselineShiftMps, spectralScale);
   return {
     ...input,
+    ...(limits.cursorThetaRad === undefined ? {} : { cursorThetaRad: limits.cursorThetaRad }),
     gateDepthCm: limits.gateDepthCm,
     color:
       colorScale === input.color.scaleMps && colorShift === input.color.baselineShiftMps
-        ? input.color
-        : { ...input.color, scaleMps: colorScale, baselineShiftMps: colorShift },
+        ? limits.colorBox
+        : { ...limits.colorBox, scaleMps: colorScale, baselineShiftMps: colorShift },
     spectral:
       spectralScale === input.spectral.scaleMps &&
       spectralShift === input.spectral.baselineShiftMps

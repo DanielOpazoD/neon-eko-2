@@ -3,6 +3,7 @@ import { makeSample, Structure, Tissue, type TissueSample } from './tissue';
 import { sdCapsule } from './sdf';
 import type { Vec3 } from '@/core/vec3';
 import { normalize, smoothstep, v3 } from '@/core/vec3';
+import { inspiredHeartOrigin } from '@/simulator/cardiac-cycle/respiration';
 
 /**
  * Simplified thorax (spec 23, 58, 76). TORSO FRAME (cm): origin on the skin over the sternum at
@@ -11,7 +12,7 @@ import { normalize, smoothstep, v3 } from '@/core/vec3';
  */
 export interface PatientState {
   position: 'left-lateral' | 'supine' | 'subcostal-supine';
-  /** 'free-breathing' keeps the expiratory anatomy and varies the inflows breath by breath (decision 108). */
+  /** Free breathing uses expiration as the static reference. The scene applies motion at acquisition time. */
   respiration: 'inspiration' | 'expiration' | 'breath-hold' | 'free-breathing';
   headElevationDeg: number;
 }
@@ -157,14 +158,12 @@ export function createThoraxModel(
 ): ThoraxModel {
   const ribRadius = Math.max(0.35, (habitus.ribSpacingCm - habitus.intercostalWidthCm) / 2);
   let lungShift = window.lungOverlapCm;
-  const heartOffset = v3(0, 0, 0);
+  const heartOffset = inspiredHeartOrigin(v3(), patient.respiration === 'inspiration' ? 1 : 0);
   let abdomenSlope = 0.18;
   let diaphragmRise = 0;
   let ivcCollapse = 0;
   if (patient.respiration === 'inspiration') {
     lungShift += 1.4;
-    heartOffset.y -= 0.8;
-    heartOffset.z -= 0.4;
     diaphragmRise -= 0.6; // the diaphragm descends
     ivcCollapse = ivcCollapsePct / 100;
   } else if (patient.respiration === 'breath-hold') {

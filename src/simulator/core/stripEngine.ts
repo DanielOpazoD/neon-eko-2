@@ -23,6 +23,7 @@ import {
 } from '@/simulator/doppler/dopplerPerf';
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
 import type { BeamFrame } from '@/simulator/probe/pose';
+import { clampCursorTheta } from '@/simulator/renderer/beamGeometry';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import { MMODE_DRIFT_PULSES } from '@/simulator/renderer/pulseTiming';
 import { APICAL_BEAM_COS } from '@/simulator/renderer/procedural/mmodeBeam';
@@ -318,7 +319,7 @@ export class StripEngine {
   private stripKind: 'spectral' | 'm-mode' | null = null;
   private acquisitionKey = '';
   /** Calibration belongs to the stored signal, never to pending console input. */
-  private acquired: AcquiredStripCalibration | null = null;
+  private acquired: (AcquiredStripCalibration & { cursorThetaRad: number }) | null = null;
   private calibrationKey: string | null = null;
   /** Strip time the cursor or gate took its position, when the strip kept columns from an earlier one (`StripInfo`). */
   private positionSinceS: number | undefined;
@@ -685,8 +686,9 @@ export class StripEngine {
       ? `${stripAcquisitionKey(inp)}|span:${stripDepthCm.toFixed(3)}`
       : stripAcquisitionKey(inp);
     if (key !== this.acquisitionKey || !this.acquired) {
-      const next: AcquiredStripCalibration = {
+      const next = {
         modality: inp.modality,
+        cursorThetaRad: inp.cursorThetaRad,
         spectral: { ...inp.spectral },
         color: { ...inp.color },
         depthCm: stripDepthCm,
@@ -695,7 +697,11 @@ export class StripEngine {
         aliasing: MODALITIES[inp.modality].aliasing,
       };
       const calibration = stripCalibrationKey(inp, next);
-      if (this.acquired && this.stripKind !== null && calibration !== null && calibration === this.calibrationKey) {
+      // Discard a ray excluded by a narrower sector even at unchanged PRF. The depth key
+      // already resets pulsed strips. A CW focus-only move invalidates the acquisition
+      // but preserves visible history, as CW still receives over the same full line.
+      if (this.acquired && Math.abs(this.acquired.cursorThetaRad) <= spec.sectorRad / 2 &&
+          this.stripKind !== null && calibration !== null && calibration === this.calibrationKey) {
         this.keepHistoryOnMove(ctx.timeS - dt);
         // the kept columns were stored in the acquired colour convention (sign and baseline wrap), which the strip key
         // leaves out for colour M-mode: the new ones keep it, and the painter applies the live invert and baseline to
@@ -786,7 +792,7 @@ export class StripEngine {
       }
       return;
     }
-    const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
+    const theta = clampCursorTheta(inp.cursorThetaRad, spec.sectorRad);
     const ct = Math.cos(theta);
     const sn = Math.sin(theta);
     const rayDir = {
@@ -859,7 +865,7 @@ export class StripEngine {
   ): void {
     if (!times.length) return;
     const inp = ctx.input;
-    const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
+    const theta = clampCursorTheta(inp.cursorThetaRad, spec.sectorRad);
     const cmm = inp.modality === 'cmm';
     const amm = this.mmodeAnatomical;
     const bins = mmodePhaseBins(cps, 60 / Math.max(20, ctx.caseDef.rhythm.heartRateBpm));
@@ -919,7 +925,8 @@ export class StripEngine {
     this.mmode.acquire(due, dense, m => {
       const frame = polar && acquired && polar.amplitudeAvailable !== false &&
         polar.timeS === acquired.timeS && acquired.scene.physics.timeS === acquired.timeS &&
-        acquired.acquisition.modelVersion === ctx.modelVersion && acquired.scene.heart === m.scene.heart &&
+        acquired.acquisition.modelVersion === ctx.modelVersion &&
+        (acquired.scene.referenceHeart ?? acquired.scene.heart) === (m.scene.referenceHeart ?? m.scene.heart) &&
         acquired.scene.imageFormation === m.scene.imageFormation && acquired.tables === m.tables &&
         acquired.beatIndex === m.beatIndex && acquired.rrS === m.rrS &&
         acquired.acquisition.tablesVersion === m.tablesVersion &&

@@ -48,7 +48,7 @@ export function useSimulation(
     });
     clientRef.current = client;
     frameBus.recycle = (b) => client.recycle(b);
-    frameBus.request = (req) => client.request(req);
+    frameBus.request = (req, signal) => client.request(req, undefined, signal);
     const caseDef = loadCaseById(store.caseId);
     loadedCaseRef.current = store.caseId;
     void client.loadCase(caseDef, buildInput(sizeRef.current));
@@ -152,6 +152,7 @@ export function buildInput(display: { width: number; height: number }): SimInput
       s.ui.segmentsOpen ||
       s.ui.reviewMode ||
       imageAnatomyLabelsOn(s),
+    needFrozenHeart: s.frozen && modePolicy(s.mode).navigatorAnatomy,
     needStructure:
       s.frozen ||
       imageAnatomyLabelsOn(s) ||

@@ -42,6 +42,7 @@ import { cwMitralJetOccupancy } from '@/simulator/doppler/spectral/mitralJetOccu
 import { inMitralPocket, mitralRegurgitantOrigin } from '@/simulator/doppler/flow-primitives/regurgitantJets';
 import { valveClickSignal, valveClickWeight } from '@/simulator/doppler/spectral/valveClicks';
 import type { BeamFrame } from '@/simulator/probe/pose';
+import { clampCursorTheta, clampGateDepth } from '@/simulator/renderer/beamGeometry';
 import {
   beamHalfWidthCm,
   elementPhaseK,
@@ -75,7 +76,7 @@ const TDI_DISPLAY_POWER = 15.5 / TDI_TISSUE_POWER;
  * theirs to the gate shifts the auto-measured restrictive mitral DT and low-power TDI e′, which would need retuning.
  */
 export function spectralFocusCm(inp: Pick<StripCtx['input'], 'modality' | 'gateDepthCm'>, spec: PolarFrameSpec): number {
-  return inp.modality === 'cw' ? Math.max(1, Math.min(spec.depthCm, inp.gateDepthCm)) : spec.focusCm;
+  return inp.modality === 'cw' ? clampGateDepth(inp.gateDepthCm, spec.depthCm) : spec.focusCm;
 }
 
 /**
@@ -199,7 +200,8 @@ export function sampleSpectralColumn(
   clickWeight: number;
 } {
   const inp = ctx.input;
-  const hf = ctx.heart.frame;
+  const scene = ctx.scene(phase);
+  const hf = scene.heart.frame;
   const f0MHz = inp.settings.frequencyMHz;
   const focusCm = spectralFocusCm(inp, spec);
   const isTdi = inp.modality === 'tdi';
@@ -209,8 +211,9 @@ export function sampleSpectralColumn(
   // PW keeps only the diastolic filling and AR returns of its gate: an AR jet there contaminates the mitral E/A
   const origins = isCw || inp.modality === 'pw' ? new Float32Array(CwSite.MitralOpenPhase + 1) : undefined;
   const gateLenOrNull = isCw ? null : inp.spectral.gateLengthCm;
+  const gateDepthCm = clampGateDepth(inp.gateDepthCm, spec.depthCm);
   const backscatterScale = rayleighBackscatterGain(f0MHz, isTdi);
-  const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
+  const theta = clampCursorTheta(inp.cursorThetaRad, spec.sectorRad);
   const ct = Math.cos(theta),
     sn = Math.sin(theta);
   // Phased-array two-way element directivity (matches B-mode & Color Doppler): steered spectral
@@ -228,7 +231,6 @@ export function sampleSpectralColumn(
     ? { dx: dhx, dy: dhy, dz: dhz, mitral: 0, aorticRegurgitation: 0 }
     : undefined;
   if (origins) origins[CwSite.MitralOpenPhase] = ctx.tables.timings.mitralOpenS / ctx.tables.rrS;
-  const scene = ctx.scene(phase);
   const hp = scene.heartPose;
   const av = ctx.flow.avCenter;
   const axis = ctx.flow.avAxis;
@@ -294,7 +296,7 @@ export function sampleSpectralColumn(
     const dPhase = dtAcc / ctx.tables.rrS;
     const pPrev = (((phase - dPhase) % 1) + 1) % 1;
     const pNext = (((phase + dPhase) % 1) + 1) % 1;
-    const r0 = inp.gateDepthCm;
+    const r0 = gateDepthCm;
     const px0 = beam.origin.x + dx * r0;
     const py0 = beam.origin.y + dy * r0;
     const pz0 = beam.origin.z + dz * r0;
@@ -347,7 +349,7 @@ export function sampleSpectralColumn(
     tapNorm: number,
     isPrimaryGate = true,
     cell?: (typeof TDI_CELLS)[number],
-    gDepth = inp.gateDepthCm,
+    gDepth = gateDepthCm,
   ): number => {
     const px = beam.origin.x + dx * r + lx * du + beam.normal.x * dv;
     const py = beam.origin.y + dy * r + ly * du + beam.normal.y * dv;
@@ -655,7 +657,7 @@ export function sampleSpectralColumn(
   const hprfEnabled = inp.modality === 'pw' && Boolean(inp.spectral.hprf);
   const pulsedAcq = aliasing
     ? depthLimitedPulsedAcquisition(
-        inp.gateDepthCm,
+        gateDepthCm,
         inp.spectral.gateLengthCm,
         f0MHz,
         inp.spectral.scaleMps,
@@ -707,8 +709,8 @@ export function sampleSpectralColumn(
     const g = inp.spectral.gateLengthCm;
     const gateDepths =
       pulsedAcq && pulsedAcq.ghostDepthsCm.length > 0
-        ? [inp.gateDepthCm, ...pulsedAcq.ghostDepthsCm]
-        : [inp.gateDepthCm];
+        ? [gateDepthCm, ...pulsedAcq.ghostDepthsCm]
+        : [gateDepthCm];
     // Deterministic stratified 3D sample-volume quadrature (4 axial x 3 lateral x 2 elevation = 24 taps)
     // with static low-discrepancy intra-cell stagger (constant across columns so adjacent 4 ms columns
     // never suffer random tap-jitter vertical barcode striping).
@@ -792,7 +794,7 @@ export function sampleSpectralColumn(
       ctx.caseDef.seed,
       timeS,
       column,
-      inp.gateDepthCm,
+      gateDepthCm,
       focusCm,
       isTdi,
       tdi && tissueMass > 0 ? Math.sqrt(tdi.shearEnergy / tissueMass) : 0,
@@ -803,7 +805,7 @@ export function sampleSpectralColumn(
     const acquisition = isTdi
       ? {
           measured: packets.measure(column, 'tdi', effectiveSpectral, f0MHz, timeS, ctx.caseDef.seed, 2),
-          tdiGateVolume: pulsedCellVolume(inp.gateDepthCm, focusCm, inp.spectral.gateLengthCm,
+          tdiGateVolume: pulsedCellVolume(gateDepthCm, focusCm, inp.spectral.gateLengthCm,
             TDI_LATERAL_SPAN, TDI_ELEVATION_SPAN),
         }
       : packets.acquirePw(column, effectiveSpectral, f0MHz, timeS, ctx.caseDef.seed, pulmonaryPeak);
@@ -875,7 +877,7 @@ export function sampleSpectralColumn(
       clickSig.instantWeight,
       2,
       packets.acquireCw(display, inp.spectral, f0MHz, timeS, ctx.caseDef.seed,
-        inp.cursorThetaRad, packets.cwExchange),
+        theta, packets.cwExchange),
     );
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   }
@@ -898,7 +900,7 @@ export function computeGateInfo(
     inp.modality === 'm-mode' && inp.anatomicalMmode?.enabled
       ? resolveAnatomicalMmodeSegment(inp.anatomicalMmode, spec.depthCm, spec.sectorRad)
       : null;
-  const theta = Math.max(-spec.sectorRad / 2, Math.min(spec.sectorRad / 2, inp.cursorThetaRad));
+  const theta = clampCursorTheta(inp.cursorThetaRad, spec.sectorRad);
   const li = Math.min(
     spec.lines - 1,
     Math.max(0, Math.round(((theta + spec.sectorRad / 2) / spec.sectorRad) * spec.lines - 0.5)),
@@ -948,21 +950,22 @@ export function computeGateInfo(
   }
   const ct = Math.cos(theta),
     sn = Math.sin(theta);
-  const r = inp.gateDepthCm;
+  const r = clampGateDepth(inp.gateDepthCm, spec.depthCm);
   const dx = beam.forward.x * ct + beam.lateral.x * sn;
   const dy = beam.forward.y * ct + beam.lateral.y * sn;
   const dz = beam.forward.z * ct + beam.lateral.z * sn;
   const px = beam.origin.x + dx * r,
     py = beam.origin.y + dy * r,
     pz = beam.origin.z + dz * r;
-  const hf = ctx.heart.frame;
+  const gateScene = ctx.scene(phase);
+  const hf = gateScene.heart.frame;
   const hx =
     (px - hf.origin.x) * hf.ex.x + (py - hf.origin.y) * hf.ex.y + (pz - hf.origin.z) * hf.ex.z;
   const hy =
     (px - hf.origin.x) * hf.ey.x + (py - hf.origin.y) * hf.ey.y + (pz - hf.origin.z) * hf.ey.z;
   const hz =
     (px - hf.origin.x) * hf.ez.x + (py - hf.origin.y) * hf.ez.y + (pz - hf.origin.z) * hf.ez.z;
-  const inScene = sceneClassifier(ctx.scene(phase))(px, py, pz, tissueSample) !== 0;
+  const inScene = sceneClassifier(gateScene)(px, py, pz, tissueSample) !== 0;
   let flowPresent = false;
   let flowAngleDeg: number | null = null;
   let phaseAngleDeg: GateInfo['phaseAngleDeg'];
@@ -984,7 +987,10 @@ export function computeGateInfo(
     // projected axial speed |v·d| so the angle badge and technique checks match the jet that
     // actually drives the CW envelope.
     const cwRangeCm = cwReceiveRangeCm(spec);
-    const cwKey = `cw|${beam.origin.x.toFixed(4)},${beam.origin.y.toFixed(4)},${beam.origin.z.toFixed(4)}|${dhx.toFixed(5)},${dhy.toFixed(5)},${dhz.toFixed(5)}|${lhx.toFixed(4)},${lhy.toFixed(4)},${lhz.toFixed(4)}|${focusCm.toFixed(2)}|${cwRangeCm.toFixed(2)}|${ctx.modelVersion}|${ctx.tablesVersion}`;
+    const cwKey = `cw|${beam.origin.x.toFixed(4)},${beam.origin.y.toFixed(4)},${beam.origin.z.toFixed(4)}` +
+      `|${hf.origin.x},${hf.origin.y},${hf.origin.z}` +
+      `|${dhx.toFixed(5)},${dhy.toFixed(5)},${dhz.toFixed(5)}|${lhx.toFixed(4)},${lhy.toFixed(4)},${lhz.toFixed(4)}` +
+      `|${focusCm.toFixed(2)}|${cwRangeCm.toFixed(2)}|${ctx.modelVersion}|${ctx.tablesVersion}`;
     if (gateFlow.key !== cwKey) {
       let best = 0;
       let bestAxial = -1;

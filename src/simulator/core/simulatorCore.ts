@@ -546,7 +546,7 @@ export class SimulatorCore {
     const pre = this.clock.current;
     const previousTablesVersion = this.tablesVersion;
     this.rememberBeat();
-    this.clock.advance(dt);
+    const post = this.clock.advance(dt);
     this.timeS += dt;
     this.syncBeatTables();
     this.rememberBeat();
@@ -558,8 +558,9 @@ export class SimulatorCore {
       this.timeS,
       this.cine.oldest?.timeS,
       this.caseDef.rhythm,
-      this.clock.current.beatIndex,
+      pre.beatIndex,
       this.caseDef.seed,
+      post.beatIndex !== pre.beatIndex ? post : undefined,
     );
     const ammActive = inp.modality === 'm-mode' && Boolean(inp.anatomicalMmode?.enabled);
     const curFrameKey = ammActive
@@ -613,7 +614,9 @@ export class SimulatorCore {
     const due = parallelColor
       ? this.frameAccumulator + 1e-9 >= frameInterval
       : this.frameAccumulator >= frameInterval * 0.85;
-    if (!produced && (due || !this.frame || (present && this.probeFramePending))) {
+    // The strip can advance between B-mode ticks. Never composite its new ray over a prior sector.
+    const sectorChanged = !this.frame || this.frame.spec.sectorRad !== spec.sectorRad || this.frame.spec.depthCm !== spec.depthCm;
+    if (!produced && (due || sectorChanged || (present && this.probeFramePending))) {
       renderBmode();
     }
     // Independent Deferred Doppler Re-shading: if Doppler-only console settings changed between
@@ -931,7 +934,7 @@ export class SimulatorCore {
       const colorCtx = buildColorStepCtx({
         frame: this.frame,
         scene,
-        heart: this.heart,
+        heart: scene.heart,
         flow: this.flow,
         tables: this.tables,
         beam,

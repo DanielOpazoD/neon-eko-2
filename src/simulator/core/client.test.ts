@@ -76,6 +76,25 @@ describe('SimClient announces only the latest case load', () => {
     scope.Worker = saved;
   });
 
+  it('clears the worker deadline on a cancelled preset and ignores its late reply', async t => {
+    const client = new SimClient({ onFrame() {}, onReady() {}, onError() {} });
+    const schedule = t.mock.method(globalThis, 'setTimeout');
+    const clear = t.mock.method(globalThis, 'clearTimeout');
+    try {
+      const controller = new AbortController();
+      const request = client.request({ kind: 'canonicalControl', viewId: 'a4c' }, 12000, controller.signal);
+      const worker = FakeWorker.last!;
+      const posted = worker.posted[0];
+      assert.ok(posted?.type === 'request');
+      controller.abort();
+      assert.equal(await request, null);
+      assert.equal(schedule.mock.callCount(), 1);
+      assert.equal(clear.mock.calls[0]?.arguments[0], schedule.mock.calls[0]?.result);
+      worker.reply({ type: 'response', id: posted.id, res: null });
+      assert.equal(clear.mock.callCount(), 1);
+    } finally { client.dispose(); }
+  });
+
   it('drops the ready of a load superseded before its core was announced', () => {
     const ready: string[] = [];
     const client = new SimClient({
