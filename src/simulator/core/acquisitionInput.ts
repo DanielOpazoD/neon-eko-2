@@ -1,4 +1,4 @@
-import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
+import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/spectralSettings';
 import { clampColorBox, clampCursorTheta, clampGateDepth } from '@/simulator/renderer/beamGeometry';
 import { DUPLEX_BMODE_SHARE, pulsedAcquisition } from '@/simulator/renderer/pulseTiming';
 import type { SimInput } from './protocol';

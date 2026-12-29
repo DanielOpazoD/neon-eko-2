@@ -27,7 +27,7 @@ import {
   DEFAULT_COLOR,
   type ColorBoxBounds,
   type ColorSettings,
-} from '@/simulator/doppler/color/colorDoppler';
+} from '@/simulator/doppler/color/colorSettings';
 import {
   DEFAULT_SPECTRAL,
   MITRAL_INFLOW_GATE_CM,
@@ -38,7 +38,7 @@ import {
   spectralVelocitySetup,
   type SpectralModality,
   type SpectralVelocitySetup,
-} from '@/simulator/doppler/spectral/spectrum';
+} from '@/simulator/doppler/spectral/spectralSettings';
 import { DEFAULT_QUALITY, type SimOutput } from '@/simulator/core/protocol';
 import {
   clampAnatomicalMmode,
@@ -47,7 +47,7 @@ import {
 import { easeInOut, lerpControl, presetGlideMs } from '@/simulator/probe/interpolate';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { loadCaseById } from '@/cases';
-import { effusionPosteriorShiftCm } from '@/simulator/anatomy/thoraxModel';
+import { effusionPosteriorShiftCm } from '@/simulator/anatomy/anatomyConstants';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { frameBus } from '../frameBus';

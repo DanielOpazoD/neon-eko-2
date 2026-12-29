@@ -318,5 +318,4 @@ export function papillaryFluting(mx: number, my: number, mz: number): number {
 }
 
 
-/** Shared PLAX caliper level in this model, in cm below the end-diastolic mitral annulus. */
-export const PLAX_EDD_Z_CM = 2.0;
+export { PLAX_EDD_Z_CM } from './anatomyConstants';

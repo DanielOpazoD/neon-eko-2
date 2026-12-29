@@ -58,6 +58,8 @@ jobs:
         run: npm run lint
       - name: Production Vite build
         run: npm run build
+      - name: Bundle size budget check
+        run: npm run check:bundle
 
   test-pr:
     name: PR Suite (Shard ${{ matrix.shard }}/5)

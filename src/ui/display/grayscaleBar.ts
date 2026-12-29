@@ -3,7 +3,7 @@ import {
   HIGH_CONTRAST_GAMMA,
   S_CURVE_MIX,
   vividGrayCurve,
-} from '@/simulator/renderer/postprocess/consolePipeline';
+} from '@/simulator/renderer/postprocess/grayCurves';
 import { tintGrayFloat } from '@/simulator/renderer/postprocess/tintMap';
 import type { AcquisitionSettings } from '@/simulator/renderer/types';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
@@ -84,6 +84,71 @@ export function computeGrayscaleBarGeometry(
   return { visible: true, bx, by, bw, bh, drLabel };
 }
 
+type RampCanvas = HTMLCanvasElement | OffscreenCanvas;
+type RampContext2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+const GRAY_RAMP_CACHE_MAX = 4;
+const grayRampCache = new Map<string, RampCanvas>();
+
+function createOffscreenRamp(w: number, h: number): { canvas: RampCanvas; ctx: RampContext2D } | null {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    try {
+      const canvas = new OffscreenCanvas(w, h);
+      const ctx = canvas.getContext('2d');
+      if (ctx) return { canvas, ctx };
+    } catch {
+      // Fall back to HTMLCanvasElement if OffscreenCanvas 2D is unavailable.
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (ctx) return { canvas, ctx };
+  }
+  return null;
+}
+
+function drawCachedGrayscaleRamp(
+  ctx: CanvasRenderingContext2D,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+  grayMap: AcquisitionSettings['grayMap'],
+  tintMap: AcquisitionSettings['tintMap'],
+): boolean {
+  if (typeof ctx.drawImage !== 'function' || bw <= 0 || bh <= 0) return false;
+  const key = `${bw}|${bh}|${grayMap}|${tintMap}`;
+  let cached = grayRampCache.get(key);
+  if (cached) {
+    // Refresh LRU order
+    grayRampCache.delete(key);
+    grayRampCache.set(key, cached);
+  } else {
+    const cw = Math.ceil(bw);
+    const ch = Math.ceil(bh);
+    const offscreen = createOffscreenRamp(cw, ch);
+    if (!offscreen) return false;
+    const ramp = sampleGrayscaleRamp(bh, grayMap, tintMap);
+    for (let py = 0; py < bh; py++) {
+      // Top of bar = peak white (index bh - 1), bottom = black (index 0)
+      const c = ramp[bh - 1 - py]!;
+      offscreen.ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+      offscreen.ctx.fillRect(0, py, bw, 1);
+    }
+    cached = offscreen.canvas;
+    grayRampCache.set(key, cached);
+    if (grayRampCache.size > GRAY_RAMP_CACHE_MAX) {
+      const oldestKey = grayRampCache.keys().next().value;
+      if (oldestKey !== undefined) grayRampCache.delete(oldestKey);
+    }
+  }
+  ctx.drawImage(cached, bx, by);
+  return true;
+}
+
 /** Draws a clinical B-mode luminance & tint calibration bar with 25/50/75% reference ticks. */
 export function drawGrayscaleBar(
   ctx: CanvasRenderingContext2D,
@@ -96,12 +161,14 @@ export function drawGrayscaleBar(
   const g = computeGrayscaleBarGeometry(sector, width, sectorH, tgcActive, settings.dynamicRangeDb);
   if (!g.visible) return;
 
-  const ramp = sampleGrayscaleRamp(g.bh, settings.grayMap, settings.tintMap);
-  for (let py = 0; py < g.bh; py++) {
-    // Top of bar = peak white (index bh - 1), bottom = black (index 0)
-    const c = ramp[g.bh - 1 - py]!;
-    ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
-    ctx.fillRect(g.bx, g.by + py, g.bw, 1);
+  if (!drawCachedGrayscaleRamp(ctx, g.bx, g.by, g.bw, g.bh, settings.grayMap, settings.tintMap)) {
+    const ramp = sampleGrayscaleRamp(g.bh, settings.grayMap, settings.tintMap);
+    for (let py = 0; py < g.bh; py++) {
+      // Top of bar = peak white (index bh - 1), bottom = black (index 0)
+      const c = ramp[g.bh - 1 - py]!;
+      ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+      ctx.fillRect(g.bx, g.by + py, g.bw, 1);
+    }
   }
 
   // Dark outer backing keeps the calibration wedge legible even over bright zoomed myocardium

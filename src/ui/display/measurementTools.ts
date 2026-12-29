@@ -6,7 +6,7 @@ import { useHudStore, useSimStore } from '@/app/store';
 import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
 import type { SimOutput, StripInfo } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
-import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
+import { polygonAreaCm2 } from '@/simulator/measurements/contourMath';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { signedVelocityMps, velocityReadingMps } from '@/simulator/measurements/stripPoint';
 import { discProfileFromContour, lvReferenceLengthCm, openAnnularTrace, volumeFromProfileMl } from '@/simulator/measurements/simpson';

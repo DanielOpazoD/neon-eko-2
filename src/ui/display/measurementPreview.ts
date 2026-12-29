@@ -1,5 +1,5 @@
 import type { SimOutput } from '@/simulator/core/protocol';
-import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
+import { polygonAreaCm2 } from '@/simulator/measurements/contourMath';
 import type { MeasurementTool } from '@/simulator/measurements/protocol';
 import { signedVelocityMps, velocityReadingMps } from '@/simulator/measurements/stripPoint';
 import { discProfileFromContour, volumeFromProfileMl } from '@/simulator/measurements/simpson';

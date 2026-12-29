@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { PLAX_DIMENSION_IDS } from '@/simulator/measurements/protocol';
 import type { AutoPlaxSuccess } from '@/simulator/measurements/autoPlax';
-import { specFor } from '@/app/measurementCapture';
+import { specFor } from '@/simulator/measurements/contourMath';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AutoLvotGateSuccess } from '@/simulator/measurements/autoLvotGate';
 import { LVOT_PW_LABELS, lvotSurveySequence, pwShowsSubvalvularRise, type LvotView, type LvotSurvey, type LvotPwSample } from '@/simulator/measurements/lvotSurveyFormat';
@@ -30,7 +30,7 @@ import type { DopplerTargetId } from '@/simulator/measurements/autoDopplerTarget
 import {
   adaptSpectralWallFilterMps,
   type SpectralModality,
-} from '@/simulator/doppler/spectral/spectrum';
+} from '@/simulator/doppler/spectral/spectralSettings';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import {

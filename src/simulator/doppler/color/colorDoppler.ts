@@ -58,6 +58,13 @@ import {
   type TemporalStepOutput,
 } from './spatiotemporalFilter';
 import { colorGainNoiseAt, colorGainNoiseProbability, type ColorNoiseCell } from './colorGainNoise';
+import {
+  colorBoxForView,
+  DEFAULT_COLOR,
+  VIEW_COLOR_BOX_PRESETS,
+  type ColorBoxBounds,
+  type ColorSettings,
+} from './colorSettings';
 
 export {
   CLUTTER_BLOOD_RATIO_POW,
@@ -69,134 +76,19 @@ export {
   colorSpectralWidthMps,
   DEFAULT_COLOR_SMOOTHING,
   KASAI_QUAD_BASIS,
+  colorBoxForView,
+  DEFAULT_COLOR,
+  VIEW_COLOR_BOX_PRESETS,
   type ColorEstimate,
+  type ColorBoxBounds,
+  type ColorSettings,
 };
-
-export interface ColorSettings {
-  boxThetaMinRad: number;
-  boxThetaMaxRad: number;
-  boxRMinCm: number;
-  boxRMaxCm: number;
-  scaleMps: number; // Nyquist
-  baselineShiftMps: number;
-  /**
-   * Wall filter −3 dB cutoff as asked (m/s). What filters is this request bounded to what the 8-pulse packet allows at
-   * the acquired scale (`colorWallFilterCutoffMps`), so a scale lowered and raised again gives the asked filter back.
-   */
-  wallFilterMps: number;
-  gainDb: number;
-  persistence: number;
-  /** Spatiotemporal adaptive smoothing strength in [0, 1] (0 = off, 0.6 = clinical default). */
-  smoothing: number;
-  /** Two receive lines share each colour transmit ensemble. Missing in older, single-line acquisitions. */
-  parallelReceive?: boolean;
-  showVariance: boolean;
-  invert: boolean;
-  /** Clinical Color Doppler LUT palette (presentation-only; never invalidates Kasai acquisition). */
-  palette?: ColorPaletteId;
-  /** Frozen only (`resolveFrozenColorSettings`): the live invert differs from the acquired one, so paint −v. */
-  flipSign?: boolean;
-}
-
-export interface ColorBoxBounds {
-  boxThetaMinRad: number;
-  boxThetaMaxRad: number;
-  boxRMinCm: number;
-  boxRMaxCm: number;
-}
 
 export const COLOR_GAIN_MAX_DB = 20;
 
 /** Radial blood-blooming dilation radius (polar samples) driven by console colour gain. */
 export function colorBloomSamples(gainDb: number): number {
   return Math.max(0, Math.round((gainDb - 2) * 0.6));
-}
-
-export const DEFAULT_COLOR: ColorSettings = {
-  boxThetaMinRad: -0.32,
-  boxThetaMaxRad: 0.32,
-  boxRMinCm: 5,
-  boxRMaxCm: 13,
-  scaleMps: 0.68,
-  baselineShiftMps: 0,
-  // the filter the default always had, now labelled with its real cutoff: the old "6 cm/s" removed mean + trend + 55 % of
-  // the quadratic and cut at 0.205 m/s, which keeps 6–8 cm/s myocardium out of the colour at 0 dB
-  wallFilterMps: 0.2,
-  gainDb: 0,
-  persistence: 0.35,
-  smoothing: DEFAULT_COLOR_SMOOTHING,
-  parallelReceive: true,
-  showVariance: true,
-  invert: false,
-  palette: COLOR_PALETTE_DEFAULT,
-};
-
-/**
- * Anatomically fitted default Color Doppler ROI bounds per canonical TTE view at standard depth (`depthCm <= 16`).
- * Derived from the polar footprint of each view's target chambers/valves/great vessels, capped at 15.5 cm depth so
- * 2.5 MHz Color PRF sustains the default 0.68 m/s Nyquist limit; `colorBoxForView` extends `boxRMaxCm` smoothly
- * when `depthCm > 16` for dilated hearts.
- */
-export const VIEW_COLOR_BOX_PRESETS: Readonly<Record<string, ColorBoxBounds>> = {
-  plax: { boxRMinCm: 4.2, boxRMaxCm: 13.8, boxThetaMinRad: -0.38, boxThetaMaxRad: 0.64 },
-  'psax-av': { boxRMinCm: 4.0, boxRMaxCm: 12.2, boxThetaMinRad: -0.44, boxThetaMaxRad: 0.62 },
-  'psax-mv': { boxRMinCm: 3.2, boxRMaxCm: 11.4, boxThetaMinRad: -0.52, boxThetaMaxRad: 0.28 },
-  'psax-pm': { boxRMinCm: 2.2, boxRMaxCm: 9.6, boxThetaMinRad: -0.5, boxThetaMaxRad: 0.34 },
-  'psax-apex': { boxRMinCm: 3.2, boxRMaxCm: 8.4, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.34 },
-  a4c: { boxRMinCm: 2.6, boxRMaxCm: 14.8, boxThetaMinRad: -0.52, boxThetaMaxRad: 0.38 },
-  a5c: { boxRMinCm: 3.5, boxRMaxCm: 15.5, boxThetaMinRad: -0.3, boxThetaMaxRad: 0.46 },
-  a2c: { boxRMinCm: 3.5, boxRMaxCm: 14.6, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.38 },
-  a3c: { boxRMinCm: 3.5, boxRMaxCm: 15.5, boxThetaMinRad: -0.36, boxThetaMaxRad: 0.4 },
-  'rv-focused': { boxRMinCm: 4.2, boxRMaxCm: 15.2, boxThetaMinRad: -0.45, boxThetaMaxRad: 0.18 },
-  'subcostal-4c': { boxRMinCm: 5.0, boxRMaxCm: 14.4, boxThetaMinRad: -0.46, boxThetaMaxRad: 0.52 },
-  'subcostal-ivc': { boxRMinCm: 5.6, boxRMaxCm: 13.0, boxThetaMinRad: -0.62, boxThetaMaxRad: 0.4 },
-  'suprasternal-arch': {
-    boxRMinCm: 3.6,
-    boxRMaxCm: 15.2,
-    boxThetaMinRad: -0.5,
-    boxThetaMaxRad: 0.48,
-  },
-};
-
-/**
- * Resolve anatomically framed Color ROI bounds for a canonical view, safely clamped to the
- * active sector width and imaging depth so the box always stays inside the display sector.
- */
-export function colorBoxForView(
-  viewId: string | null | undefined,
-  depthCm = 16,
-  sectorRad = (80 * Math.PI) / 180,
-  plaxOffsetDeg = 0,
-  rvBasalDiameterCm?: number,
-): ColorBoxBounds {
-  const shift = viewId === 'plax' ? plaxOffsetDeg * Math.PI / 180 : 0;
-  const base = (viewId ? VIEW_COLOR_BOX_PRESETS[viewId] : undefined) ?? DEFAULT_COLOR;
-  const maxR = Math.max(3.2, depthCm - 0.5);
-  // Extend boxRMaxCm smoothly for deeper dilated-heart imaging.
-  const deepExtension = Math.max(0, depthCm - 16) * 0.85;
-  const boxRMaxCm = Math.max(3.2, Math.min(maxR, base.boxRMaxCm + deepExtension));
-  const boxRMinCm = Math.max(1.2, Math.min(boxRMaxCm - 2.0, base.boxRMinCm));
-  const half = Math.max(0.18, sectorRad / 2 - 0.04);
-  // The septal hinge stays medial. Project the excess basal width over the
-  // near RV free wall (~7 cm), splitting it across both edges when the RV
-  // is already centred. Without anatomy, allow half a cm per extra cm of
-  // survey depth at the tricuspid plane (~10 cm).
-  const widening = rvBasalDiameterCm === undefined
-    ? Math.atan2(Math.max(0, depthCm - 16) * 0.5, 10)
-    : Math.atan2(Math.max(0, rvBasalDiameterCm - 3.4), 7);
-  // Wider PLAX sectors include the ascending aorta past the STJ.
-  // Keep the standard 80° rays and track the physical edge on steering.
-  const right = viewId === 'plax' ? Math.max(0, sectorRad / 2 - 40 * Math.PI / 180)
-    : viewId === 'rv-focused' ? widening / 2 : 0;
-  const left = viewId === 'a4c' ? widening : viewId === 'rv-focused' ? right : 0;
-  let boxThetaMinRad = Math.max(-half, Math.min(half - 0.12, base.boxThetaMinRad - shift - left));
-  let boxThetaMaxRad = Math.min(half, Math.max(-half + 0.12, base.boxThetaMaxRad - shift + right));
-  if (boxThetaMaxRad - boxThetaMinRad < 0.24) {
-    const mid = 0.5 * (boxThetaMinRad + boxThetaMaxRad);
-    boxThetaMinRad = Math.max(-half, mid - 0.12);
-    boxThetaMaxRad = Math.min(half, mid + 0.12);
-  }
-  return { boxRMinCm, boxRMaxCm, boxThetaMinRad, boxThetaMaxRad };
 }
 
 /** Acquisition the colour field was formed with: the expected tissue attenuation depends on it. */

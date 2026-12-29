@@ -9,7 +9,10 @@ import {
   inPlaneSteerDeg,
 } from '@/app/store/acquisitionSlice';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
-import { adaptSpectralWallFilterMps, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
+import {
+  adaptSpectralWallFilterMps,
+  type SpectralModality,
+} from '@/simulator/doppler/spectral/spectralSettings';
 import { useShallow } from 'zustand/shallow';
 import { showsIvcSniffToggle } from './console/AcquireTab';
 import { autoOptimizeSpectralScale } from './console/spectralAutoOpt';

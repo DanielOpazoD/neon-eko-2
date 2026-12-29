@@ -7,8 +7,9 @@ import { loadCaseById } from '@/cases';
 import { frameBus } from './frameBus';
 
 /**
- * Drives the simulator from requestAnimationFrame: snapshots the store into a SimInput, sends it,
- * and publishes outputs back (the HUD state). The heavy work happens in the worker.
+ * Drives the simulator from store subscriptions: snapshots the store into a SimInput, sends it,
+ * and publishes outputs back (the HUD state). The heavy work happens in the worker, and
+ * requestAnimationFrame runs only while a preset probe animation is active.
  */
 export function useSimulation(
   displaySize: { width: number; height: number },
@@ -54,7 +55,30 @@ export function useSimulation(
     void client.loadCase(caseDef, buildInput(sizeRef.current));
     // Inputs are pushed on simulation-relevant store changes (ignoring fpsUi/HUD-only updates).
     const push = () => client.send(buildInput(sizeRef.current));
+    let raf = 0;
+    let disposed = false;
+    const ensurePresetAnimLoop = () => {
+      if (!disposed && raf === 0 && useSimStore.getState().presetAnim !== null) {
+        raf = requestAnimationFrame(stepPresetAnim);
+      }
+    };
+    const stepPresetAnim = (now: number) => {
+      raf = 0;
+      if (disposed) return;
+      const s = useSimStore.getState();
+      if (s.presetAnim === null) return;
+      s.tickPresetAnimation(now);
+      ensurePresetAnimLoop();
+    };
     const unsub = useSimStore.subscribe((next, prev) => {
+      if (next.presetAnim !== prev.presetAnim) {
+        if (next.presetAnim !== null) {
+          ensurePresetAnimLoop();
+        } else if (raf !== 0) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      }
       if (
         next.probe === prev.probe &&
         next.patient === prev.patient &&
@@ -89,22 +113,13 @@ export function useSimulation(
     }, 500);
     // a hidden tab pauses the simulator and a visible one wakes it (`SimInput.paused`)
     document.addEventListener('visibilitychange', push);
-    let raf = 0;
-    let frames = 0;
-    let fpsT = performance.now();
-    const loop = (now: number) => {
-      raf = requestAnimationFrame(loop);
-      if (useSimStore.getState().presetAnim) useSimStore.getState().tickPresetAnimation(now);
-      frames++;
-      if (now - fpsT > 1000) {
-        useSimStore.getState().setFpsUi(frames);
-        frames = 0;
-        fpsT = now;
-      }
-    };
-    raf = requestAnimationFrame(loop);
+    ensurePresetAnimLoop();
     return () => {
-      cancelAnimationFrame(raf);
+      disposed = true;
+      if (raf !== 0) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       clearInterval(safety);
       document.removeEventListener('visibilitychange', push);
       unsub();

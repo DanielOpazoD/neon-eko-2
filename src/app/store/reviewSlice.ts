@@ -1,6 +1,6 @@
 import { constrainAcquisition } from '@/simulator/core/acquisitionInput';
 import { DEFAULT_ANATOMICAL_MMODE } from '@/simulator/core/anatomicalMmode';
-import { isNeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralRefiner';
+import { isNeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralStyle';
 import { renumberMarkers } from '../review';
 import { modePolicy } from '../modePolicy';
 import { cancelPendingPresets } from './helpers';

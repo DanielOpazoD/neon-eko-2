@@ -5,18 +5,19 @@ import {
   REFINER_TEX_W,
   REFINER_WEIGHTS_TEXELS,
 } from './neuralRefinerWeights';
+import {
+  NEURAL_SCANNER_STYLES,
+  isNeuralScannerStyle,
+  neuralStyleIndex,
+  type NeuralScannerStyle,
+} from './neuralStyle';
 
-/** Supported real-scanner FiLM tone/texture profiles for EchoRealNet-GL v10. */
-export const NEURAL_SCANNER_STYLES = ['vivid', 'epiq', 'pocus'] as const;
-export type NeuralScannerStyle = (typeof NEURAL_SCANNER_STYLES)[number];
-
-export function isNeuralScannerStyle(v: unknown): v is NeuralScannerStyle {
-  return v === 'vivid' || v === 'epiq' || v === 'pocus';
-}
-
-export function neuralStyleIndex(style: NeuralScannerStyle | undefined): 0 | 1 | 2 {
-  return style === 'epiq' ? 1 : style === 'pocus' ? 2 : 0;
-}
+export {
+  NEURAL_SCANNER_STYLES,
+  isNeuralScannerStyle,
+  neuralStyleIndex,
+  type NeuralScannerStyle,
+};
 
 /**
  * Polar-domain 2-level multiscale EchoRealNet-GL v10 sim-to-real micro-refiner:

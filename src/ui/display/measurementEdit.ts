@@ -2,7 +2,7 @@ import { evaluateCapture, specFor } from '@/app/measurementCapture';
 import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import { mitralPhtArea } from '@/education/report';
 import type { FrameAcquisition, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
-import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
+import { polygonAreaCm2 } from '@/simulator/measurements/contourMath';
 import { signedVelocityMps, velocityReadingMps } from '@/simulator/measurements/stripPoint';
 import { discProfileFromContour, lvReferenceLengthCm, openAnnularTrace, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import type { Measurement } from '@/simulator/measurements/types';

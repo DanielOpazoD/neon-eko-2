@@ -3,7 +3,7 @@ import { useSimStore } from '@/app/store';
 import {
   adaptSpectralWallFilterMps,
   type SpectralModality,
-} from '@/simulator/doppler/spectral/spectrum';
+} from '@/simulator/doppler/spectral/spectralSettings';
 
 /** Spectral Auto leaves a gain this close to 0 dB alone: the learner's own fine adjustment. */
 export const SPECTRAL_AUTO_GAIN_KEEP_DB = 6;

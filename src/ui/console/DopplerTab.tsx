@@ -14,7 +14,7 @@ import {
   PW_HPRF_MAX_SCALE_MPS,
   SPECTRAL_SCALE_RANGE,
   type SpectralModality,
-} from '@/simulator/doppler/spectral/spectrum';
+} from '@/simulator/doppler/spectral/spectralSettings';
 import {
   COLOR_PALETTE_DEFAULT,
   COLOR_PALETTE_OPTIONS,

@@ -11,6 +11,7 @@ import {
   useSimStore,
   useStructureHover,
 } from '@/app/store';
+import { frameBus } from '@/app/frameBus';
 import { frameOfSession } from '@/app/store/helpers';
 import { modePolicy } from '@/app/modePolicy';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
@@ -28,6 +29,7 @@ import { poseFromControl } from '@/simulator/probe/pose';
 import {
   isSoftwareWebglContext,
   MESH_PHASE_ORDER,
+  MIN_BEATING_PHASES,
   navigatorHudChanged,
   navigatorStoreChanged,
   shouldRenderNavigatorFrame,
@@ -190,13 +192,61 @@ export function mountNavigatorScene(
   eicTag.append(eicDot, eicText);
   badgeLayer.appendChild(eicTag);
 
-  // render-on-change bookkeeping
+  // render-on-change & event-driven rAF bookkeeping
   let dirty = true;
   let contextLost = false;
+  let disposed = false;
+  let started = false;
   let lastRenderAt = 0;
   let lastCostMs = 0;
   let shownPhaseIdx = -1;
   let shownPhasesReady = -1;
+  let containerW = 0;
+  let containerH = 0;
+  let raf = 0;
+  let cooldownTimer: ReturnType<typeof setTimeout> | null = null;
+  let busFrame: SimOutput | null = null;
+
+  const cancelScheduledRender = () => {
+    if (raf !== 0) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    if (cooldownTimer !== null) {
+      clearTimeout(cooldownTimer);
+      cooldownTimer = null;
+    }
+  };
+
+  const requestRender = () => {
+    if (!started || disposed || contextLost || document.hidden || containerW <= 0 || containerH <= 0) {
+      return;
+    }
+    if (cooldownTimer !== null) {
+      clearTimeout(cooldownTimer);
+      cooldownTimer = null;
+    }
+    if (raf === 0) {
+      raf = requestAnimationFrame(tick);
+    }
+  };
+
+  const currentFrame = (): SimOutput | null => {
+    const st = useSimStore.getState();
+    const fromNav = navigatorFrame();
+    if (busFrame && frameOfSession(busFrame.acquisition, st)) {
+      if (
+        (st.frozen && (busFrame.frozen || fromNav?.frozen)) ||
+        (!st.frozen &&
+          !busFrame.frozen &&
+          st.patient.respiration === 'free-breathing' &&
+          busFrame.acquisition?.patient.respiration === 'free-breathing')
+      ) {
+        return busFrame;
+      }
+    }
+    return fromNav;
+  };
 
   // Hoisted scratch math objects so `tick()` allocates nothing per draw.
   const axisOrigin = new THREE.Vector3();
@@ -300,6 +350,7 @@ export function mountNavigatorScene(
     probe.visible = true;
     dirty = true;
     forceImmediate = true;
+    requestRender();
   };
 
   // 16 cardiac phases (~19 Hz geometric beat): fluid contraction while staying fast via thoracic-aorta reuse; asked for
@@ -324,8 +375,11 @@ export function mountNavigatorScene(
     }
     if (ev.data.frozenFrameId !== undefined) {
       frozenInFlight = false;
-      const current = frozenMeshRequest(navigatorFrame(), useSimStore.getState());
-      if (!current || current.caseId !== caseId || current.frameId !== ev.data.frozenFrameId) return;
+      const current = frozenMeshRequest(currentFrame(), useSimStore.getState());
+      if (!current || current.caseId !== caseId || current.frameId !== ev.data.frozenFrameId) {
+        if (current && current.caseId === caseId) requestRender();
+        return;
+      }
       if ('error' in ev.data) failedFrozenId = current.frameId;
     }
     if ('error' in ev.data) {
@@ -336,6 +390,7 @@ export function mountNavigatorScene(
     heart.addPhase(ev.data, heartFrame);
     if (ghost) ghost.visible = false;
     dirty = true;
+    requestRender();
   };
   meshWorker.postMessage({
     caseDef: loadCaseById(caseId),
@@ -392,6 +447,7 @@ export function mountNavigatorScene(
     () => thorax,
     () => {
       dirty = true;
+      requestRender();
     },
     cameraStateRef?.current,
   );
@@ -400,16 +456,23 @@ export function mountNavigatorScene(
   const onContextLost = (e: Event) => {
     e.preventDefault();
     contextLost = true;
+    cancelScheduledRender();
   };
   const onContextRestored = () => {
     contextLost = false;
     dirty = true;
+    requestRender();
   };
   dom.addEventListener('webglcontextlost', onContextLost, false);
   dom.addEventListener('webglcontextrestored', onContextRestored, false);
 
   const onVisibility = () => {
-    if (!document.hidden) dirty = true;
+    if (document.hidden) {
+      cancelScheduledRender();
+    } else {
+      dirty = true;
+      requestRender();
+    }
   };
   document.addEventListener('visibilitychange', onVisibility);
 
@@ -428,6 +491,7 @@ export function mountNavigatorScene(
       if (hoveredGroup !== gid) {
         hoveredGroup = gid;
         dirty = true;
+        requestRender();
       }
     },
     body: () => ({ thorax, heartFrame, skin, skeleton, ghost }),
@@ -494,10 +558,23 @@ export function mountNavigatorScene(
   const resize = () => {
     const rawW = el.clientWidth;
     const rawH = el.clientHeight;
-    if (lastW > 0 && (rawW <= 0 || rawH <= 0)) return;
+    const wasCollapsed = containerW <= 0 || containerH <= 0;
+    containerW = rawW;
+    containerH = rawH;
+    if (rawW <= 0 || rawH <= 0) {
+      cancelScheduledRender();
+      if (lastW > 0) return;
+    }
     const w = rawW > 0 ? rawW : 300;
     const h = rawH > 0 ? rawH : 300;
-    if (w === lastW && h === lastH) return;
+    if (w === lastW && h === lastH) {
+      if (wasCollapsed && rawW > 0 && rawH > 0) {
+        dirty = true;
+        forceImmediate = true;
+        requestRender();
+      }
+      return;
+    }
     lastW = w;
     lastH = h;
     renderer.setSize(w, h, false);
@@ -509,24 +586,86 @@ export function mountNavigatorScene(
     if (!contextLost && !document.hidden && rawW > 0 && rawH > 0) {
       renderer.render(scene, camera);
     }
+    if (rawW > 0 && rawH > 0) requestRender();
   };
-  const ro = new ResizeObserver(resize);
-  ro.observe(el);
+  let ro: ResizeObserver | null = null;
+  let onWindowResize: (() => void) | null = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(resize);
+    ro.observe(el);
+  } else if (typeof window !== 'undefined') {
+    onWindowResize = resize;
+    window.addEventListener('resize', onWindowResize);
+  }
   resize();
 
-  let raf = 0;
+  const unsubFrameBus = frameBus.subscribe((out) => {
+    if (disposed || contextLost) return;
+    const st = useSimStore.getState();
+    if (!frameOfSession(out.acquisition, st)) return;
+    if (out.frozen) {
+      busFrame = out;
+      if (out.frameId !== shownFrozenId) requestRender();
+      return;
+    }
+    if (out.acquisition?.patient.respiration === 'free-breathing') {
+      busFrame = out;
+      requestRender();
+      return;
+    }
+    if (busFrame !== null) {
+      busFrame = null;
+      dirty = true;
+      requestRender();
+    }
+  });
   const unsubHover = useSegmentHover.subscribe(() => {
     dirty = true;
+    requestRender();
   });
   const unsubStructureHover = useStructureHover.subscribe(() => {
     dirty = true;
+    requestRender();
   });
   const unsubDirty = useSimStore.subscribe((next, prev) => {
-    if (navigatorStoreChanged(prev, next)) dirty = true;
-    if (next.mode !== prev.mode && !modePolicy(next.mode).navigatorAnatomy) forceImmediate = true;
+    if (next.frozen !== prev.frozen && !next.frozen) busFrame = null;
+    if (next.patient.respiration !== 'free-breathing' && prev.patient.respiration === 'free-breathing') {
+      busFrame = null;
+    }
+    const layoutChanged =
+      next.ui.railMini !== prev.ui.railMini ||
+      next.ui.showTorso !== prev.ui.showTorso ||
+      next.ui.screen !== prev.ui.screen;
+    if (navigatorStoreChanged(prev, next)) {
+      dirty = true;
+      if (next.mode !== prev.mode && !modePolicy(next.mode).navigatorAnatomy) forceImmediate = true;
+      if (layoutChanged) resize();
+      else requestRender();
+      return;
+    }
+    if (layoutChanged) {
+      resize();
+    }
   });
   const unsubHud = useHudStore.subscribe((next, prev) => {
-    if (navigatorHudChanged(prev, next)) dirty = true;
+    if (navigatorHudChanged(prev, next)) {
+      dirty = true;
+      requestRender();
+      return;
+    }
+    if (next.hud !== prev.hud && next.hud && !next.hud.frozen) {
+      const st = useSimStore.getState();
+      const resp = next.hud.acquisition?.patient.respiration ?? st.patient.respiration;
+      if (
+        resp === 'free-breathing' ||
+        (thorax !== null &&
+          modePolicy(st.mode).navigatorAnatomy &&
+          heart.phasesReady() >= Math.min(MESH_PHASES.length, MIN_BEATING_PHASES) &&
+          heart.slotFor(next.hud.phase, undefined) !== shownPhaseIdx)
+      ) {
+        requestRender();
+      }
+    }
   });
   const setAxisEndpoints = (
     line: THREE.Line,
@@ -618,9 +757,9 @@ export function mountNavigatorScene(
   };
 
   const tick = () => {
-    raf = requestAnimationFrame(tick);
-    if (contextLost) return;
-    const hud = navigatorFrame();
+    raf = 0;
+    if (disposed || contextLost || document.hidden || containerW <= 0 || containerH <= 0) return;
+    const hud = currentFrame();
     const st = navigatorState(hud);
     const anatomy = modePolicy(st.mode).navigatorAnatomy;
     const layers = navigatorLayers(st);
@@ -652,8 +791,8 @@ export function mountNavigatorScene(
     const now = performance.now();
     const decision = shouldRenderNavigatorFrame({
       hidden: document.hidden,
-      width: el.clientWidth,
-      height: el.clientHeight,
+      width: containerW,
+      height: containerH,
       hasThorax: thorax !== null,
       anatomy,
       dirty,
@@ -669,7 +808,16 @@ export function mountNavigatorScene(
       forceImmediate,
     });
     dirty = decision.nextDirty;
-    if (!decision.shouldRender) return;
+    if (!decision.shouldRender) {
+      if (decision.nextDirty && decision.minIntervalMs > 0 && cooldownTimer === null) {
+        const waitMs = Math.max(16, Math.ceil(decision.minIntervalMs - (now - lastRenderAt)));
+        cooldownTimer = setTimeout(() => {
+          cooldownTimer = null;
+          requestRender();
+        }, waitMs);
+      }
+      return;
+    }
     forceImmediate = false;
 
     lastRenderAt = now;
@@ -779,12 +927,16 @@ export function mountNavigatorScene(
     } satisfies UpdatePatientRequest);
   };
 
-  tick();
+  started = true;
+  requestRender();
   const dispose = () => {
-    cancelAnimationFrame(raf);
+    disposed = true;
+    busFrame = null;
+    cancelScheduledRender();
     document.removeEventListener('visibilitychange', onVisibility);
     dom.removeEventListener('webglcontextlost', onContextLost);
     dom.removeEventListener('webglcontextrestored', onContextRestored);
+    unsubFrameBus();
     unsubDirty();
     unsubHud();
     unsubHover();
@@ -793,7 +945,10 @@ export function mountNavigatorScene(
     meshWorker.onmessage = null;
     meshWorker.onerror = null;
     meshWorker.terminate();
-    ro.disconnect();
+    ro?.disconnect();
+    if (onWindowResize && typeof window !== 'undefined') {
+      window.removeEventListener('resize', onWindowResize);
+    }
     if (cameraStateRef) cameraStateRef.current = rig.state();
     if (skin) disposeObject3D(skin);
     if (skeleton) disposeObject3D(skeleton);

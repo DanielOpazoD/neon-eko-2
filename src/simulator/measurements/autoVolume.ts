@@ -12,7 +12,7 @@ import { endocardialBoundary } from './endocardialBoundary';
 import { chamberCineRun, sameCineProbePosition } from './acquisitionPose';
 import { fractionalAreaChange, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import { Structure } from '@/simulator/anatomy/tissue';
-import { maximalBasalChord } from '@/simulator/anatomy/rvDimensions';
+import { maximalBasalChord, polygonAreaCm2, sectorCmToPixel } from './contourMath';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
 import type { FrameAcquisition, PhaseMarks } from '@/simulator/core/protocol';
 import { isStripModality } from '@/simulator/renderer/modality';
@@ -193,31 +193,7 @@ export interface AutoChamberVolumeSuccess {
 
 export type AutoChamberVolumeResult = AutoChamberVolumeSuccess | AutoChamberVolumeFailure;
 
-/** Shoelace polygon area in cm² from display-pixel vertices and `pxPerCm`. */
-export function polygonAreaCm2(
-  points: readonly { x: number; y: number }[],
-  pxPerCm: number,
-): number {
-  if (points.length < 3 || !(pxPerCm > 0)) return 0;
-  let twice = 0;
-  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
-    const a = points[j]!;
-    const b = points[i]!;
-    twice += a.x * b.y - b.x * a.y;
-  }
-  return Math.abs(twice) * 0.5 / (pxPerCm * pxPerCm);
-}
-
-/** Map an un-inverted sector-cm contour point to display pixels using `SectorMapping`. */
-export function sectorCmToPixel(
-  m: SectorMapping,
-  p: { x: number; y: number },
-): { x: number; y: number } {
-  return {
-    x: m.apexX + p.x * m.pxPerCm * (m.invertLR ? -1 : 1),
-    y: m.apexY + p.y * m.pxPerCm,
-  };
-}
+export { polygonAreaCm2, sectorCmToPixel };
 
 /** Extract the largest 4-connected cavity component on a polar slice and trace its endocardial border. */
 export function extractChamberContour(

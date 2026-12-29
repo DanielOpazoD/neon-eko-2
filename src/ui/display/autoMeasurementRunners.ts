@@ -1,4 +1,4 @@
-import { LVOT_GATE_LENGTH_CM } from '@/simulator/doppler/lvotSection';
+import { LVOT_GATE_LENGTH_CM } from '@/simulator/doppler/lvotConstants';
 
 import { loadCaseById } from '@/cases';
 import { displayedUltrasound } from '@/app/measurementEvidence';

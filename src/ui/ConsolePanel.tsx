@@ -3,13 +3,19 @@ import { keepFocusOffTab } from '@/app/shortcuts';
 import { useSimStore, type ConsoleTab } from '@/app/store';
 import { type KeyboardEvent, type ReactNode, lazy, Suspense, useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/shallow';
-import { AcousticOutputCard } from './console/AcousticOutputCard';
 import { AcquireTab } from './console/AcquireTab';
-import { DopplerTab } from './console/DopplerTab';
-import { ImageTab } from './console/ImageTab';
-import { MeasureTab } from './console/MeasureTab';
 import { IconAcquire, IconImage, IconLab, IconMeasure, IconReview } from './icons';
 
+const AcousticOutputCard = lazy(() =>
+  import('./console/AcousticOutputCard').then((m) => ({ default: m.AcousticOutputCard })),
+);
+const DopplerTab = lazy(() =>
+  import('./console/DopplerTab').then((m) => ({ default: m.DopplerTab })),
+);
+const ImageTab = lazy(() => import('./console/ImageTab').then((m) => ({ default: m.ImageTab })));
+const MeasureTab = lazy(() =>
+  import('./console/MeasureTab').then((m) => ({ default: m.MeasureTab })),
+);
 const LabTab = lazy(() => import('./console/LabTab').then((m) => ({ default: m.LabTab })));
 const ReviewPanel = lazy(() =>
   import('./ReviewPanel').then((m) => ({ default: m.ReviewPanel })),
@@ -141,12 +147,16 @@ export function ConsolePanel() {
         >
           {active === 'adquirir' && <AcquireTab />}
           {active === 'imagen' && (
-            <>
+            <Suspense fallback={<div className="small">Cargando ajustes…</div>}>
               {mod === '2d' ? <ImageTab /> : <DopplerTab />}
               <AcousticOutputCard />
-            </>
+            </Suspense>
           )}
-          {active === 'medir' && <MeasureTab />}
+          {active === 'medir' && (
+            <Suspense fallback={<div className="small">Cargando mediciones…</div>}>
+              <MeasureTab />
+            </Suspense>
+          )}
           {active === 'lab' && (
             <Suspense fallback={<div className="small">Cargando laboratorio…</div>}>
               <LabTab />

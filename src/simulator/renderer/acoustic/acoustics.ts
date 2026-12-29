@@ -8,6 +8,25 @@ import { valueNoise3 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import type { ScenePhysics } from '../types';
+import {
+  ELEVATION_FOCUS_CM,
+  FOCUS_HALF_APERTURE_MM,
+  FOCUS_HALF_ELEVATION_MM,
+  FOCUS_WAIST_ELEVATION_MM,
+  FOCUS_WAIST_LATERAL_MM,
+  beamHalfWidthCm,
+  sliceHalfWidthCm,
+} from './beamWidth';
+
+export {
+  ELEVATION_FOCUS_CM,
+  FOCUS_HALF_APERTURE_MM,
+  FOCUS_HALF_ELEVATION_MM,
+  FOCUS_WAIST_ELEVATION_MM,
+  FOCUS_WAIST_LATERAL_MM,
+  beamHalfWidthCm,
+  sliceHalfWidthCm,
+};
 
 /**
  * Acoustic constants shared by the CPU tracer and its WebGL2 port (acoustic image formation, decision 52).
@@ -1216,44 +1235,8 @@ export const CLUTTER_IM_B: readonly [number, number, number] = [21.1, 44.4, 9.9]
  * side to fall, as the images do: CAMUS Good shows the chest wall at 119–138 with the first 2.5 mm
  * at 152 where the renderer, with a beam of constant sensitivity, saturated the first centimetre.
  */
-export const FOCUS_HALF_APERTURE_MM = 7;
 /** Maximum in-plane steering angle of the two lateral compound looks. */
 export const COMPOUND_STEER_RAD = 14 * Math.PI / 180;
-export const FOCUS_HALF_ELEVATION_MM = 6.5;
-export const FOCUS_WAIST_LATERAL_MM = 2;
-export const FOCUS_WAIST_ELEVATION_MM = 2;
-/**
- * Depth (cm) of the elevation focus (decision 252). A one-dimensional phased array steers and focuses only in the image
- * plane; across it the slice is focused by the cylindrical lens on the face, at one depth whatever the console's
- * transmit focus. Both the slice thickness and the beam's elevation taper followed the transmit focus, so moving the
- * focus marker thinned the slice where it went. 9 cm, the console's default focus: an adult cardiac lens focuses in
- * the mid field, and the default image does not change (the depth is an assumption; no figure for a given probe here).
- */
-export const ELEVATION_FOCUS_CM = 9;
-/** Lateral half-width of the transmit beam at depth r (cm): the aperture tapering to the waist at the focus. */
-export function beamHalfWidthCm(rCm: number, focusCm: number): number {
-  const taper = 1 - rCm / Math.max(1, focusCm);
-  return (
-    Math.sqrt(
-      FOCUS_HALF_APERTURE_MM * FOCUS_HALF_APERTURE_MM * taper * taper +
-        FOCUS_WAIST_LATERAL_MM * FOCUS_WAIST_LATERAL_MM,
-    ) / 10
-  );
-}
-/**
- * Elevational slice half-width (cm) at depth r: smooth hyperbolic profile of the fixed cylindrical lens
- * tapering from FOCUS_HALF_ELEVATION_MM at the face to FOCUS_WAIST_ELEVATION_MM at ELEVATION_FOCUS_CM
- * (unified with `focusingGain`, decisions 48 and 252).
- */
-export function sliceHalfWidthCm(rCm: number): number {
-  const taper = 1 - rCm / ELEVATION_FOCUS_CM;
-  return (
-    Math.sqrt(
-      FOCUS_HALF_ELEVATION_MM * FOCUS_HALF_ELEVATION_MM * taper * taper +
-        FOCUS_WAIST_ELEVATION_MM * FOCUS_WAIST_ELEVATION_MM,
-    ) / 10
-  );
-}
 /** Lateral width ratio of `focusingGain` (waist over width, before the square root): the console's transmit focus. */
 export function lateralFocusRatio(rCm: number, focusCm: number): number {
   return FOCUS_WAIST_LATERAL_MM / (beamHalfWidthCm(rCm, focusCm) * 10);

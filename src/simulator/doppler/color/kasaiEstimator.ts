@@ -2,6 +2,35 @@ import { smoothstep } from '@/core/vec3';
 import { hash3 } from '@/core/random';
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import { APERTURE_MM } from '@/simulator/probe/transducer';
+import {
+  COLOR_PACKET,
+  KASAI_LIN_BASIS,
+  KASAI_QUAD_BASIS,
+  WF_MAX_NYQUIST,
+  WF_MIN_NYQUIST,
+  colorWallFilterCutoffMps,
+  colorWallFilterRangeMps,
+  wallFilterCutoffNyquist,
+  wallFilterPowerResponse,
+  wallFilterShares,
+  wallLagBias,
+  type WallFilterShares,
+} from './colorSettings';
+
+export {
+  COLOR_PACKET,
+  KASAI_LIN_BASIS,
+  KASAI_QUAD_BASIS,
+  WF_MAX_NYQUIST,
+  WF_MIN_NYQUIST,
+  colorWallFilterCutoffMps,
+  colorWallFilterRangeMps,
+  wallFilterCutoffNyquist,
+  wallFilterPowerResponse,
+  wallFilterShares,
+  wallLagBias,
+  type WallFilterShares,
+};
 
 /**
  * The colour field as a scanner estimates it (decision 116). Each update the velocity comes from the autocorrelation of a short
@@ -25,9 +54,6 @@ export interface KasaiResult {
   /** Fraction of received packet energy retained by the wall filter, over the same resolution cell as R0. */
   passband: Float32Array;
 }
-
-/** Pulses per colour line: the packet of the frame-rate model (decision 178). */
-export const COLOR_PACKET = 8;
 
 /**
  * Receiver noise power normalized to an unshadowed blood echo. White transit
@@ -268,211 +294,8 @@ export interface ColorPolarGeometry {
   invert?: boolean;
 }
 
-/** Precomputed orthonormal linear Legendre basis (P1) over the fixed packet length COLOR_PACKET. */
-export const KASAI_LIN_BASIS = (() => {
-  const lin = new Float64Array(COLOR_PACKET);
-  let normSq = 0;
-  for (let p = 0; p < COLOR_PACKET; p++) {
-    lin[p] = p - (COLOR_PACKET - 1) / 2;
-    normSq += lin[p]! * lin[p]!;
-  }
-  const invNorm = 1 / Math.sqrt(normSq);
-  for (let p = 0; p < COLOR_PACKET; p++) lin[p]! *= invNorm;
-  return lin;
-})();
 const LIN_BASIS = KASAI_LIN_BASIS;
-
-/** Precomputed orthonormal quadratic Legendre basis (P2) over COLOR_PACKET, orthogonal to P0 and P1. */
-export const KASAI_QUAD_BASIS = (() => {
-  const quad = new Float64Array(COLOR_PACKET);
-  const mid = (COLOR_PACKET - 1) / 2;
-  let meanU2 = 0;
-  for (let p = 0; p < COLOR_PACKET; p++) {
-    const u = p - mid;
-    meanU2 += u * u;
-  }
-  meanU2 /= COLOR_PACKET;
-  let normSq = 0;
-  for (let p = 0; p < COLOR_PACKET; p++) {
-    const u = p - mid;
-    const q = u * u - meanU2;
-    quad[p] = q;
-    normSq += q * q;
-  }
-  const invNorm = 1 / Math.sqrt(normSq);
-  for (let p = 0; p < COLOR_PACKET; p++) quad[p]! *= invNorm;
-  return quad;
-})();
 const QUAD_BASIS = KASAI_QUAD_BASIS;
-
-/**
- * Share of a unit tone's packet power that lies on the Legendre components P0 (mean), P1 and P2, for a tone turning by
- * `w` rad per pulse (π·v/Nyquist). A regression filter that removes the share s_k of each component leaves the tone
- * 1 − Σ (2·s_k − s_k²)·a_k of its power: the filter's response, computed instead of guessed.
- */
-function legendreTonePower(w: number, out: Float64Array): Float64Array {
-  let r0 = 0;
-  let i0 = 0;
-  let r1 = 0;
-  let i1 = 0;
-  let r2 = 0;
-  let i2 = 0;
-  for (let p = 0; p < COLOR_PACKET; p++) {
-    const c = Math.cos(w * p);
-    const s = Math.sin(w * p);
-    r0 += c;
-    i0 += s;
-    r1 += c * LIN_BASIS[p]!;
-    i1 += s * LIN_BASIS[p]!;
-    r2 += c * QUAD_BASIS[p]!;
-    i2 += s * QUAD_BASIS[p]!;
-  }
-  out[0] = (r0 * r0 + i0 * i0) / (COLOR_PACKET * COLOR_PACKET);
-  out[1] = (r1 * r1 + i1 * i1) / COLOR_PACKET;
-  out[2] = (r2 * r2 + i2 * i2) / COLOR_PACKET;
-  return out;
-}
-
-const TONE_POWER = new Float64Array(3);
-
-/** Shares of the packet's mean (P0), linear trend (P1) and quadratic (P2) a regression wall filter removes. */
-export interface WallFilterShares {
-  mean: number;
-  trend: number;
-  quad: number;
-}
-
-/** What a tone with Legendre powers `a` keeps through a filter removing these shares: 1 − Σ (2·s_k − s_k²)·a_k. */
-function keptPower(a: Float64Array, s: WallFilterShares): number {
-  return Math.max(
-    0,
-    1 -
-      (2 * s.mean - s.mean * s.mean) * a[0]! -
-      (2 * s.trend - s.trend * s.trend) * a[1]! -
-      (2 * s.quad - s.quad * s.quad) * a[2]!,
-  );
-}
-
-/**
- * Expected share of its power a laminar flow at `vMps` keeps through the regression wall filter with these shares: the
- * response of the 8-pulse packet to a tone turning by π·v/Nyquist per pulse. It acts on the sampled phase, so it is
- * periodic in the PRF (a flow aliasing to near zero is rejected as a slow one) and even in v. The estimator's power
- * follows it above the cutoff; below, the transit jitter keeps a floor near −9 dB (`TRANSIT_JITTER_RAD`).
- */
-export function wallFilterPowerResponse(
-  vMps: number,
-  scaleMps: number,
-  shares: WallFilterShares,
-): number {
-  return keptPower(legendreTonePower((Math.PI * vMps) / Math.max(1e-3, scaleMps), TONE_POWER), shares);
-}
-
-/**
- * −3 dB cutoff, as a fraction of Nyquist, of the regression wall filter with these shares: the first speed at which a
- * tone keeps half its power (scanned by 0.01 Nyquist, then bisected). 0 when a tone at rest keeps half already, a
- * filter that by this measure cuts nothing (a partial mean removal under 1 − √½ = 29 %).
- */
-export function wallFilterCutoffNyquist(shares: WallFilterShares): number {
-  const kept = (c: number) => keptPower(legendreTonePower(Math.PI * c, TONE_POWER), shares);
-  if (kept(0) >= 0.5) return 0;
-  let lo = 0;
-  let hi = 0.01;
-  while (hi < 1 && kept(hi) < 0.5) {
-    lo = hi;
-    hi += 0.01;
-  }
-  for (let it = 0; it < 60; it++) {
-    const mid = 0.5 * (lo + hi);
-    if (kept(mid) < 0.5) lo = mid;
-    else hi = mid;
-  }
-  return 0.5 * (lo + hi);
-}
-
-/**
- * Range of the colour wall filter's −3 dB cutoff, as fractions of Nyquist, that an 8-pulse packet allows. The lower bound
- * is physics: a filter that cancels stationary echo and amplifies nothing passes at most what the mean removal passes
- * (|F·x|² = |F·(x − x̄)|² ≤ |x − x̄|²), so no such filter cuts below the mean removal's −3 dB, 0.1115 Nyquist. The upper
- * bound is the steepest filter here, mean + trend + quadratic removed, 0.321 Nyquist; a higher cutoff would need a longer
- * packet or a higher-order regression. What filters is bounded to this range (`colorWallFilterCutoffMps`).
- */
-export const WF_MIN_NYQUIST = wallFilterCutoffNyquist({ mean: 1, trend: 0, quad: 0 });
-export const WF_MAX_NYQUIST = wallFilterCutoffNyquist({ mean: 1, trend: 1, quad: 1 });
-
-/** The −3 dB cutoffs (m/s) the colour wall filter can have at a Nyquist scale: 7.6 to 21.8 cm/s at 0.68 m/s. */
-export function colorWallFilterRangeMps(scaleMps: number): { min: number; max: number } {
-  const scale = Math.max(1e-3, scaleMps);
-  return { min: WF_MIN_NYQUIST * scale, max: WF_MAX_NYQUIST * scale };
-}
-
-/**
- * The −3 dB cutoff (m/s) the colour wall filter has for a requested one at the Nyquist it acquires with: bounded to what
- * the packet allows, 0 = off. The request is what the store and the review reports keep (`ColorSettings.wallFilterMps`);
- * each consumer bounds it here: the estimator's shares (CPU 2D, GPU Pass D1, and colour M-mode, via `wallFilterShares`)
- * and the console's readout. Bounded where it was kept, a lowered scale lowered it for good: back at
- * 0.68 m/s after 0.35 the 20 cm/s default stayed 11.2 cm/s, and the moving myocardium of an A4C (CPU, 44 frames) went
- * from 112 coloured samples to 7073.
- */
-export function colorWallFilterCutoffMps(wallFilterMps: number, scaleMps: number): number {
-  if (!(wallFilterMps > 0)) return 0;
-  const scale = Math.max(1e-3, scaleMps);
-  return Math.min(WF_MAX_NYQUIST * scale, Math.max(WF_MIN_NYQUIST * scale, wallFilterMps));
-}
-
-/** Share s of a component holding power `ak` at the cutoff whose removal takes `taken` of it: (2s − s²)·ak = taken. */
-function shareTaking(taken: number, ak: number): number {
-  return 1 - Math.sqrt(1 - Math.min(1, Math.max(0, taken / Math.max(1e-12, ak))));
-}
-
-/**
- * Shares of the packet's mean, linear trend and quadratic the regression wall filter removes so that its −3 dB point
- * falls on the requested cutoff, bounded to what the packet allows (`colorWallFilterCutoffMps`): the mean always whole,
- * then the trend, then the quadratic, each solved in closed form from the tone powers at the cutoff. One function for the
- * CPU estimator, the GPU pass (a uniform) and the colour M-mode, so all three filter alike. Through the estimator
- * (jitter and noise included; uniform laminar flow, 16×16 cells, 6 updates, scales 0.3–1 m/s) the power is −2.4 to
- * −2.9 dB at the cutoff and the velocity reads +4 to +8 % fast at twice it: the edge of any filter reads fast, the more
- * so over the jitter's floor (`TRANSIT_JITTER_RAD`). The shares used to be ramps in WF/Nyquist never checked against
- * the response: the default 6 cm/s at 0.68 m/s removed mean + trend + 55 % of the quadratic and cut at 0.205 m/s, 3.4
- * times the label, read 0.15 m/s as 0.32, and every setting from 8 cm/s up gave the same filter.
- */
-export function wallFilterShares(
-  wallFilterMps: number,
-  scaleMps: number,
-  out: WallFilterShares = { mean: 0, trend: 0, quad: 0 },
-): WallFilterShares {
-  out.mean = 0;
-  out.trend = 0;
-  out.quad = 0;
-  const cutMps = colorWallFilterCutoffMps(wallFilterMps, scaleMps);
-  if (cutMps <= 0) return out;
-  const a = legendreTonePower((Math.PI * cutMps) / Math.max(1e-3, scaleMps), TONE_POWER);
-  // a tone at the cutoff must lose half its power: the mean takes a0, the trend and the quadratic what is left
-  out.mean = 1;
-  if (a[0]! + a[1]! >= 0.5) {
-    out.trend = shareTaking(0.5 - a[0]!, a[1]!);
-  } else {
-    out.trend = 1;
-    out.quad = shareTaking(0.5 - a[0]! - a[1]!, a[2]!);
-  }
-  return out;
-}
-
-/**
- * For unit white input the filtered covariance is FFᵀ = I − Σ s(2−s) bbᵀ.
- * Return its lag-one sum divided by its trace (same normalization as the packet sums).
- * Compute this once per acquisition, including partial projections, for CPU and D1.
- */
-export function wallLagBias({ mean, trend, quad }: WallFilterShares): number {
-  const dc = mean * (2 - mean);
-  const lin = trend * (2 - trend);
-  const sq = quad * (2 - quad);
-  let lag = 0;
-  for (let i = 1; i < COLOR_PACKET; i++) {
-    lag -= dc / COLOR_PACKET + lin * LIN_BASIS[i]! * LIN_BASIS[i - 1]!
-      + sq * QUAD_BASIS[i]! * QUAD_BASIS[i - 1]!;
-  }
-  return lag / (COLOR_PACKET - dc - lin - sq);
-}
 
 /** Only detrending rejects a moving wall. At the minimum cutoff the
  * mean-only filter deliberately passes its motion (the low-WF flash).

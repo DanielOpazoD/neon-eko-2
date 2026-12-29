@@ -165,6 +165,115 @@ function drawColorBarText(ctx: CanvasRenderingContext2D, text: string, x: number
   ctx.strokeStyle = prevStroke;
 }
 
+type RampCanvas = HTMLCanvasElement | OffscreenCanvas;
+type RampContext2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+const COLOR_RAMP_CACHE_MAX = 4;
+const colorRampCache = new Map<string, RampCanvas>();
+
+function createOffscreenColorRamp(w: number, h: number): { canvas: RampCanvas; ctx: RampContext2D } | null {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    try {
+      const canvas = new OffscreenCanvas(w, h);
+      const ctx = canvas.getContext('2d');
+      if (ctx) return { canvas, ctx };
+    } catch {
+      // Fall back to HTMLCanvasElement if OffscreenCanvas 2D is unavailable.
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (ctx) return { canvas, ctx };
+  }
+  return null;
+}
+
+function paintHorizontalColorRamp(
+  ctx: RampContext2D,
+  ox: number,
+  oy: number,
+  g: ColorBarGeometry,
+  color: ColorSettings,
+  rgb: [number, number, number],
+): void {
+  for (let x = 0; x < g.bw; x++) {
+    const v = g.vBot + ((x + 0.5) / g.bw) * 2 * g.scale;
+    colorMap(v, g.scale, 0, false, rgb, g.baseline, color.palette);
+    ctx.fillStyle = `rgb(${Math.round(rgb[0])},${Math.round(rgb[1])},${Math.round(rgb[2])})`;
+    ctx.fillRect(ox + x, oy, 1, 7);
+    if (color.showVariance) {
+      colorMap(v, g.scale, 0.85, true, rgb, g.baseline, color.palette);
+      ctx.fillStyle = `rgb(${Math.round(rgb[0])},${Math.round(rgb[1])},${Math.round(rgb[2])})`;
+      ctx.fillRect(ox + x, oy + 7, 1, g.bh - 7);
+    }
+  }
+}
+
+function paintVerticalColorRamp(
+  ctx: RampContext2D,
+  ox: number,
+  oy: number,
+  g: ColorBarGeometry,
+  color: ColorSettings,
+  rgb: [number, number, number],
+): void {
+  for (let py = 0; py < g.bh; py++) {
+    const frac = (py + 0.5) / g.bh;
+    const v = g.vTop - frac * 2 * g.scale;
+    if (Math.abs(v) < 0.025 * g.scale) {
+      ctx.fillStyle = '#05070a';
+      ctx.fillRect(ox, oy + py, g.bw, 1);
+    } else {
+      colorMap(v, g.scale, 0, false, rgb, g.baseline, color.palette);
+      ctx.fillStyle = `rgb(${Math.round(rgb[0])},${Math.round(rgb[1])},${Math.round(rgb[2])})`;
+      ctx.fillRect(ox, oy + py, g.velW, 1);
+      if (color.showVariance) {
+        colorMap(v, g.scale, 0.85, true, rgb, g.baseline, color.palette);
+        ctx.fillStyle = `rgb(${Math.round(rgb[0])},${Math.round(rgb[1])},${Math.round(rgb[2])})`;
+        ctx.fillRect(ox + g.velW, oy + py, g.bw - g.velW, 1);
+      }
+    }
+  }
+}
+
+function drawCachedColorRamp(
+  ctx: CanvasRenderingContext2D,
+  g: ColorBarGeometry,
+  color: ColorSettings,
+  rgb: [number, number, number],
+): boolean {
+  if (typeof ctx.drawImage !== 'function' || g.bw <= 0 || g.bh <= 0) return false;
+  const key = `${g.horizontal ? 1 : 0}|${g.bw}|${g.bh}|${g.velW}|${g.scale}|${g.baseline}|${color.invert ? 1 : 0}|${color.showVariance ? 1 : 0}|${color.palette ?? ''}`;
+  let cached = colorRampCache.get(key);
+  if (cached) {
+    // Refresh LRU order
+    colorRampCache.delete(key);
+    colorRampCache.set(key, cached);
+  } else {
+    const offscreen = createOffscreenColorRamp(Math.ceil(g.bw), Math.ceil(g.bh));
+    if (!offscreen) return false;
+    if (g.horizontal) {
+      paintHorizontalColorRamp(offscreen.ctx, 0, 0, g, color, rgb);
+    } else {
+      paintVerticalColorRamp(offscreen.ctx, 0, 0, g, color, rgb);
+    }
+    cached = offscreen.canvas;
+    colorRampCache.set(key, cached);
+    if (colorRampCache.size > COLOR_RAMP_CACHE_MAX) {
+      const oldestKey = colorRampCache.keys().next().value;
+      if (oldestKey !== undefined) colorRampCache.delete(oldestKey);
+    }
+  }
+  const prevSmooth = ctx.imageSmoothingEnabled;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(cached, g.bx, g.by);
+  ctx.imageSmoothingEnabled = prevSmooth;
+  return true;
+}
+
 /** Draw the physical Color Doppler / CMM velocity & variance legend bar directly from `colorMap`. */
 export function drawColorBar(
   ctx: CanvasRenderingContext2D,
@@ -195,16 +304,8 @@ export function drawColorBar(
   if (g.horizontal) {
     // Keep the signed Nyquist limits in the narrow margin above the M-mode strip.
     // A short second row, when enabled, still shows the variance palette.
-    for (let x = 0; x < g.bw; x++) {
-      const v = g.vBot + ((x + 0.5) / g.bw) * 2 * g.scale;
-      colorMap(v, g.scale, 0, false, rgb, g.baseline, color.palette);
-      ctx.fillStyle = `rgb(${Math.round(rgb[0])},${Math.round(rgb[1])},${Math.round(rgb[2])})`;
-      ctx.fillRect(g.bx + x, g.by, 1, 7);
-      if (color.showVariance) {
-        colorMap(v, g.scale, 0.85, true, rgb, g.baseline, color.palette);
-        ctx.fillStyle = `rgb(${Math.round(rgb[0])},${Math.round(rgb[1])},${Math.round(rgb[2])})`;
-        ctx.fillRect(g.bx + x, g.by + 7, 1, g.bh - 7);
-      }
+    if (!drawCachedColorRamp(ctx, g, color, rgb)) {
+      paintHorizontalColorRamp(ctx, g.bx, g.by, g, color, rgb);
     }
     // Dark outer backing + subtle border so the horizontal CMM bar stays crisp even over zoomed bright myocardium.
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.82)';
@@ -247,22 +348,8 @@ export function drawColorBar(
     return;
   }
 
-  for (let py = 0; py < g.bh; py++) {
-    const frac = (py + 0.5) / g.bh;
-    const v = g.vTop - frac * 2 * g.scale;
-    if (Math.abs(v) < 0.025 * g.scale) {
-      ctx.fillStyle = '#05070a';
-      ctx.fillRect(g.bx, g.by + py, g.bw, 1);
-    } else {
-      colorMap(v, g.scale, 0, false, rgb, g.baseline, color.palette);
-      ctx.fillStyle = `rgb(${Math.round(rgb[0])},${Math.round(rgb[1])},${Math.round(rgb[2])})`;
-      ctx.fillRect(g.bx, g.by + py, g.velW, 1);
-      if (color.showVariance) {
-        colorMap(v, g.scale, 0.85, true, rgb, g.baseline, color.palette);
-        ctx.fillStyle = `rgb(${Math.round(rgb[0])},${Math.round(rgb[1])},${Math.round(rgb[2])})`;
-        ctx.fillRect(g.bx + g.velW, g.by + py, g.bw - g.velW, 1);
-      }
-    }
+  if (!drawCachedColorRamp(ctx, g, color, rgb)) {
+    paintVerticalColorRamp(ctx, g.bx, g.by, g, color, rgb);
   }
 
   ctx.strokeStyle = 'rgba(0, 0, 0, 0.82)';

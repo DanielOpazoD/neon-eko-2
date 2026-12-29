@@ -6,9 +6,12 @@ import {
   focusingGain,
   sliceHalfWidthCm,
 } from '@/simulator/renderer/acoustic/acoustics';
-import { DUPLEX_BMODE_SHARE, pulsedAcquisition } from '@/simulator/renderer/pulseTiming';
+import {
+  depthLimitedPulsedAcquisition,
+  type DepthPulsedAcquisition,
+} from './spectralSettings';
 
-export { sliceHalfWidthCm };
+export { depthLimitedPulsedAcquisition, sliceHalfWidthCm, type DepthPulsedAcquisition };
 
 /** Reference transmit fundamental (MHz) against which Rayleigh scattering gain is normalised. */
 export const RAYLEIGH_REF_MHZ = 2.5;
@@ -138,98 +141,6 @@ export function transitBroadeningMps(
   if (!Number.isFinite(tau) || tau <= 0) return 0;
   const lambdaM = SPEED_OF_SOUND_MPS / Math.max(1e5, frequencyMHz * 1e6);
   return lambdaM / (2 * Math.sqrt(2 * Math.PI) * tau);
-}
-
-/** Depth-dependent pulsed Doppler timing and Nyquist ceiling (conventional or HPRF). */
-export interface DepthPulsedAcquisition {
-  effectiveScaleMps: number;
-  maxScaleMps: number;
-  prfHz: number;
-  maxPrfHz: number;
-  nyquistHz: number;
-  depthLimited: boolean;
-  effectiveDepthCm: number;
-  /** True when High-PRF mode is actively firing above the unambiguous round-trip PRF. */
-  hprfActive: boolean;
-  /** Shallower range-ambiguity ghost sample-volume depths (cm) sampled concurrently in HPRF. */
-  ghostDepthsCm: number[];
-}
-
-/** Maximum physical HPRF repetition rate (Hz) on clinical cardiac phased-array scanners. */
-const HPRF_MAX_HZ = 26000;
-/** Maximum HPRF multiplier over unambiguous round-trip PRF (primary + up to 2 shallower ghost gates). */
-const HPRF_MAX_MULT = 3;
-
-/**
- * Computes the physical depth-dependent PRF and Nyquist ceiling for a PW/TDI gate centred at
- * `gateDepthCm` with axial length `gateLengthCm`. Moving the gate deeper increases round-trip echo
- * time 2*(z + L_g/2)/c, reducing maxPrfHz and forcing aliasing at progressively lower velocities.
- *
- * When `hprf = true` and `requestedScaleMps` exceeds the unambiguous depth limit, High-PRF fires
- * up to 3× faster (capped at 26 kHz) at the physical cost of range ambiguity: shallower ghost
- * sample volumes appear at `gateDepthCm - k * c / (2 * prfHz)` (`k = 1, 2`).
- */
-export function depthLimitedPulsedAcquisition(
-  gateDepthCm: number,
-  gateLengthCm: number,
-  frequencyMHz: number,
-  requestedScaleMps: number,
-  activeFraction = 1 - DUPLEX_BMODE_SHARE,
-  hprf = false,
-): DepthPulsedAcquisition {
-  const effectiveDepthCm = Math.max(0.5, gateDepthCm + Math.max(0, gateLengthCm) / 2);
-  const acq = pulsedAcquisition(effectiveDepthCm, frequencyMHz, requestedScaleMps, activeFraction);
-  if (!hprf) {
-    return {
-      effectiveScaleMps: acq.scaleMps,
-      maxScaleMps: acq.maxScaleMps,
-      prfHz: acq.prfHz,
-      maxPrfHz: acq.maxPrfHz,
-      nyquistHz: acq.prfHz / 2,
-      depthLimited: requestedScaleMps > acq.maxScaleMps + 1e-4,
-      effectiveDepthCm,
-      hprfActive: false,
-      ghostDepthsCm: [],
-    };
-  }
-  const f0Hz = Math.max(1e5, frequencyMHz * 1e6);
-  const hprfCapHz = Math.max(acq.maxPrfHz, Math.min(HPRF_MAX_HZ, acq.maxPrfHz * HPRF_MAX_MULT));
-  const maxScaleMps = (hprfCapHz * SPEED_OF_SOUND_MPS) / (4 * f0Hz);
-  // Even when HPRF is enabled, stay in single-gate mode until the requested scale exceeds unambiguous PRF,
-  // while still reporting the expanded HPRF maxScaleMps so the Escala slider unlocks immediately at any depth.
-  if (requestedScaleMps <= acq.maxScaleMps + 1e-4) {
-    return {
-      effectiveScaleMps: acq.scaleMps,
-      maxScaleMps,
-      prfHz: acq.prfHz,
-      maxPrfHz: hprfCapHz,
-      nyquistHz: acq.prfHz / 2,
-      depthLimited: false,
-      effectiveDepthCm,
-      hprfActive: false,
-      ghostDepthsCm: [],
-    };
-  }
-  const reqPrfHz = (4 * f0Hz * requestedScaleMps) / SPEED_OF_SOUND_MPS;
-  const prfHz = Math.min(reqPrfHz, hprfCapHz);
-  const effectiveScaleMps = (prfHz * SPEED_OF_SOUND_MPS) / (4 * f0Hz);
-  const rUnambigCm = (SPEED_OF_SOUND_MPS * 100) / (2 * prfHz);
-  const ghostDepthsCm: number[] = [];
-  for (let k = 1; k < HPRF_MAX_MULT; k++) {
-    const rGhost = gateDepthCm - k * rUnambigCm;
-    if (rGhost >= 1.2) ghostDepthsCm.push(rGhost);
-  }
-  return {
-    effectiveScaleMps,
-    maxScaleMps,
-    prfHz,
-    maxPrfHz: hprfCapHz,
-    nyquistHz: prfHz / 2,
-    depthLimited: requestedScaleMps > maxScaleMps + 1e-4,
-    effectiveDepthCm,
-    hprfActive: prfHz > acq.maxPrfHz + 1e-3,
-    ghostDepthsCm,
-  };
 }
 
 /** Fifth-order high-pass on the live receiver. Use reciprocal powers on

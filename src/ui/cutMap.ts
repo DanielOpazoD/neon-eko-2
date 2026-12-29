@@ -12,7 +12,7 @@ import type { FrameAcquisition, GateInfo } from '@/simulator/core/protocol';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import { clampColorBox, clampCursorTheta, clampGateDepth } from '@/simulator/renderer/beamGeometry';
 import { cwFocusDiamond, orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
-import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
+import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/spectralSettings';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 

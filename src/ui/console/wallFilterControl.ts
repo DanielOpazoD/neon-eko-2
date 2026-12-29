@@ -1,7 +1,7 @@
 import {
   colorWallFilterCutoffMps,
   colorWallFilterRangeMps,
-} from '@/simulator/doppler/color/kasaiEstimator';
+} from '@/simulator/doppler/color/colorSettings';
 
 /** A wall filter cutoff as the console shows it: to 0.1 cm/s, or off. */
 export function wallFilterText(mps: number): string {

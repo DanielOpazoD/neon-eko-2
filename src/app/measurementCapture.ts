@@ -3,15 +3,18 @@ import { Structure } from '@/simulator/anatomy/tissue';
 import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
 import { evidenceColumn, signedVelocityMps, stripTimeAtX } from '@/simulator/measurements/stripPoint';
 import { ivcProbeStepsCm, FREE_BREATHING_EXPIRATORY_DEPTH_MAX, FREE_BREATHING_INSPIRATORY_DEPTH_MIN } from '@/simulator/measurements/autoIvc';
-import { pisaPlacement, venaContractaPlacement } from '@/simulator/measurements/mitralVenaContracta';
-import type { GateInfo, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
+import { pisaPlacement, venaContractaPlacement } from '@/simulator/measurements/mitralPlacementMath';
+import type { PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
-import { getMeasurementSpec, type MeasurementSpec } from '@/simulator/measurements/protocol';
-import { extractChamberContour, sectorCmToPixel } from '@/simulator/measurements/autoVolume';
+import type { MeasurementSpec } from '@/simulator/measurements/protocol';
+import { extractChamberContour } from '@/simulator/measurements/autoVolume';
+import { phaseFlowAngleDeg, sectorCmToPixel, specFor } from '@/simulator/measurements/contourMath';
 import { matchesRvLongAxis } from '@/simulator/measurements/rvContour';
 import { cutBySectorDepth } from '@/simulator/measurements/simpson';
 import { evaluateTechnique, LEVEL_FACTOR, nyquistEdgeFinding, type MeasurementContext } from '@/education/technique';
 import { pixelToPolar } from '@/simulator/renderer/scanConvert';
+
+export { phaseFlowAngleDeg, specFor };
 
 /**
  * Builds the technique context of a measurement from the frame it was taken on (structure map,
@@ -264,25 +267,6 @@ export function regradeNyquistEdge(
   return { score, findings };
 }
 
-/**
- * Beam–flow (CW) or wall-motion (TDI) angle in degrees for `spec`'s own half of the cardiac beat,
- * or null when the modality/spec has no phase-specific angle (caller falls back to `gate.flowAngleDeg`).
- * Shared between technique evaluation (`evaluateCapture`) and the live HUD angle badge (`overlayDraw`).
- */
-export function phaseFlowAngleDeg(
-  spec: Pick<MeasurementSpec, 'id' | 'phase' | 'modalities'> | undefined,
-  modality: string,
-  gate: Pick<GateInfo, 'phaseAngleDeg'> | null | undefined,
-): number | null {
-  if (!spec || !gate?.phaseAngleDeg) return null;
-  if (modality !== 'cw' && modality !== 'tdi') return null;
-  if (!spec.modalities.includes(modality)) return null;
-  const mitralVti = spec.id === 'mitral-vti';
-  if (spec.phase === 'any' && !mitralVti) return null;
-  const angle = /diastole/.test(spec.phase) || mitralVti ? gate.phaseAngleDeg.diastole : gate.phaseAngleDeg.systole;
-  return angle != null && Number.isFinite(angle) ? angle : null;
-}
-
 /** Technique evaluation for a measurement taken on `hud`; null when the measurement has no protocol id. */
 export function evaluateCapture(
   spec: MeasurementSpec | undefined,
@@ -394,8 +378,4 @@ export function evaluateCapture(
   if (extras.longAxisCm !== undefined) ctx.longAxisCm = extras.longAxisCm;
   if (extras.trueLongAxisCm) ctx.trueLongAxisCm = extras.trueLongAxisCm;
   return evaluateTechnique(spec, ctx);
-}
-
-export function specFor(id: string | null): MeasurementSpec | undefined {
-  return id ? getMeasurementSpec(id) : undefined;
 }

@@ -1,6 +1,6 @@
 import { examClosed } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
-import type { NeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralRefiner';
+import type { NeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralStyle';
 import { TINT_MAP_OPTIONS } from '@/simulator/renderer/postprocess/tintMap';
 import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { useShallow } from 'zustand/shallow';

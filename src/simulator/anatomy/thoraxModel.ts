@@ -4,6 +4,12 @@ import { sdCapsule } from './sdf';
 import type { Vec3 } from '@/core/vec3';
 import { normalize, smoothstep, v3 } from '@/core/vec3';
 import { inspiredHeartOrigin } from '@/simulator/cardiac-cycle/respiration';
+import {
+  EFFUSION_POSTERIOR_SHIFT_RATIO,
+  effusionPosteriorShiftCm,
+} from './anatomyConstants';
+
+export { EFFUSION_POSTERIOR_SHIFT_RATIO, effusionPosteriorShiftCm };
 
 /**
  * Simplified thorax (spec 23, 58, 76). TORSO FRAME (cm): origin on the skin over the sternum at
@@ -130,12 +136,7 @@ export const LLD_NOTCH_WIDENING_CM = 1.6;
  * apical windows (and its two-way attenuation) while preserving a prominent anterior & posterior circumferential
  * effusion, heart-to-column geometry (decision 273), and zero change for non-effusion cases.
  */
-export const EFFUSION_POSTERIOR_SHIFT_RATIO = 0.58;
 export const EFFUSION_CHEST_WALL_SHARE = 0.85;
-
-export function effusionPosteriorShiftCm(effusionCm: number): number {
-  return Math.max(0, effusionCm) * EFFUSION_POSTERIOR_SHIFT_RATIO;
-}
 
 /**
  * Posterior column accommodation (cm) for left atrial anteroposterior enlargement beyond 4.0 cm:

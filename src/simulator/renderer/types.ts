@@ -5,7 +5,7 @@ import type { TissueSample } from '@/simulator/anatomy/tissue';
 import type { PsfKernels } from './acoustic/psf';
 import type { ScatterField } from './acoustic/scatterers';
 import type { ConsoleState } from './postprocess/consolePipeline';
-import type { NeuralScannerStyle } from './postprocess/neuralRefiner';
+import type { NeuralScannerStyle } from './postprocess/neuralStyle';
 import { TINT_DEFAULT, type TintMapId } from './postprocess/tintMap';
 
 export type { NeuralScannerStyle, TintMapId };
