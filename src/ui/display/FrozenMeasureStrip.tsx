@@ -16,7 +16,7 @@ import { IconBolt, IconMeasure } from '../icons';
 import {
   AUTO_MEASURE_SPECS,
   cancelGuidedAutoMeasure,
-  measuresAcquiredImage,
+  matchesAcquisition,
   runGuidedAutoMeasure,
   useAutoMeasureProgress,
   type AutoMeasureActionId,
@@ -46,6 +46,8 @@ const FROZEN_AUTO_BY_MEASUREMENT: Partial<Record<string, AutoMeasureActionId>> =
   'mitral-dt': 'mitral-ea',
   'mitral-vti': 'mitral-mean-gradient',
   'mitral-pht': 'mitral-mean-gradient',
+  'mr-vti': 'mr-cw',
+  'mr-vmax': 'mr-cw',
   'e-prime-septal': 'tdi-septal',
   'e-prime-lateral': 'tdi-lateral',
   'ra-area': 'ra-area',
@@ -62,7 +64,7 @@ const FROZEN_AUTO_BY_MEASUREMENT: Partial<Record<string, AutoMeasureActionId>> =
 
 /**
  * Resolves the highest-priority 1-click automatic measurement that can measure THIS exact frozen frame in place
- * (`measuresAcquiredImage === true`, never unexpectedly unfreezing or moving the probe). Iterates `specs` in
+ * without unfreezing or moving the probe. Iterates `specs` in
  * `frozenImageSpecs` priority order so phase/orientation/clipping filtering is strictly inherited, and always
  * returns `null` in blind exam mode (`!presetsEnabled`) or Color/CMM.
  */
@@ -73,7 +75,7 @@ export function frozenAutoActionFor(
   presetsEnabled: boolean,
 ): AutoMeasureSpec | null {
   const viewId = hud?.view?.bestViewId ?? null;
-  if (!presetsEnabled || !hud || !viewId || specs.length === 0) return null;
+  if (!presetsEnabled || !hud?.frozen || hud.acquisition?.modality !== modality || !viewId || specs.length === 0) return null;
   if (modality === 'color' || modality === 'cmm') return null;
   for (const primary of specs) {
     let actionId = FROZEN_AUTO_BY_MEASUREMENT[primary.id];
@@ -82,7 +84,7 @@ export function frozenAutoActionFor(
     else if (viewId === 'a2c' && actionId === 'la-a4c') actionId = 'la-a2c';
     const autoSpec = AUTO_MEASURE_SPECS[actionId];
     if (!autoSpec) continue;
-    if (measuresAcquiredImage(autoSpec, hud, true)) return autoSpec;
+    if (matchesAcquisition(autoSpec, hud, true)) return autoSpec;
   }
   return null;
 }
@@ -177,11 +179,12 @@ export function FrozenMeasureStrip() {
   if (specs.length === 0) return null;
   const runningAuto = progress !== null;
   const runningThis = autoAction !== null && progress?.actionId === autoAction.id;
+  const autoLabel = autoAction?.id === 'ivc-full' ? 'el diámetro de la VCI' : autoAction?.label;
   const runFrozenAuto = async (action: AutoMeasureSpec) => {
     if (useSimStore.getState().mode === 'exam' || examClosed(useSimStore.getState())) return;
     setAutoNotice(null);
     const beforeIds = new Set(useSimStore.getState().measurements.map((m) => m.id));
-    const res = await runGuidedAutoMeasure(action.id, undefined, undefined, 'current');
+    const res = await runGuidedAutoMeasure(action.id, undefined, undefined, 'frozen-in-place');
     if (res.cancelled) return;
     if (!res.ok) {
       setAutoNotice({ kind: 'err', text: res.message });
@@ -219,12 +222,12 @@ export function FrozenMeasureStrip() {
               className={`frozen-measure-btn is-auto${runningThis ? ' running' : ''}`}
               data-auto-frozen={autoAction.id}
               disabled={runningAuto}
-              aria-label={`Auto-medir ${autoAction.label}`}
-              data-tip={`1 clic automático sobre este cuadro: ${autoAction.tip}`}
+              aria-label={`Auto-medir ${autoLabel}`}
+              data-tip={`Medir ${autoLabel} en esta adquisición`}
               onClick={() => void runFrozenAuto(autoAction)}
             >
               <IconBolt size={12} />
-              {runningThis ? 'Midiendo…' : `Auto ${autoAction.shortLabel}`}
+              {runningThis ? 'Midiendo…' : `Auto ${autoAction.id === 'ivc-full' ? 'VCI' : autoAction.shortLabel}`}
             </button>
             <i className="frozen-measure-sep" aria-hidden="true" />
           </>

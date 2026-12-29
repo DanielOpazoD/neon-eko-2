@@ -164,7 +164,7 @@ describe('R68 · Minimalist 1-click UX (docked ModeBar, FrozenMeasureStrip Auto,
     });
   });
 
-  it('surfaces in-place 1-click Auto in FrozenMeasureStrip (incl. CW MS & PW HOCM) while blocking ACQUIRING_ACTIONS, Color, MR CW, and Exam', () => {
+  it('surfaces in-place 1-click Auto in FrozenMeasureStrip and blocks mismatched gates, Color, CMM and exam', () => {
     // In-place measurable actions across 2D, PW, CW, M-mode
     assert.equal(frozenAutoActionFor([specOf('lv-edd'), specOf('ivsd')], makeHud('plax', '2d', 0), '2d', true)?.id, 'plax-all');
     assert.equal(frozenAutoActionFor([specOf('lv-esv-simpson'), specOf('la-volume')], makeHud('a4c', '2d', 0.38), '2d', true)?.id, 'lv-a4c');
@@ -202,16 +202,29 @@ describe('R68 · Minimalist 1-click UX (docked ModeBar, FrozenMeasureStrip Auto,
     const plaxSpecs = frozenImageSpecs([], plaxHud, true, ['lv-edd', 'ivsd', 'lvpwd']);
     assert.equal(frozenAutoActionFor(plaxSpecs, plaxHud, '2d', true)?.id, 'plax-all');
 
-    // Blocker #5 regression lock: ACQUIRING_ACTIONS (tdi-septal, tdi-lateral, ivc-full, tr-vmax, lvot-peak-velocity)
-    // must NOT appear inside «Medir en esta imagen» because they unfreeze and re-acquire instead of measuring the frozen frame
-    assert.equal(frozenAutoActionFor([specOf('e-prime-septal')], makeHud('a4c', 'tdi', 0.6), 'tdi', true), null);
-    assert.equal(frozenAutoActionFor([specOf('ivc-diameter')], makeHud('subcostal-ivc', '2d', 0.0), '2d', true), null);
-    assert.equal(frozenAutoActionFor([specOf('tr-vmax')], makeHud('a4c', 'cw', 0.2), 'cw', true), null);
-    assert.equal(frozenAutoActionFor([specOf('lvot-peak-velocity')], makeHud('a5c', 'cw', 0.2), 'cw', true), null);
-
-    // Never leaks on Color/CMM, MR CW, mismatched view, or blind exam
+    // The overlay reads a single acquisition, even when the practice tile compares multiple windows.
+    for (const [id, action, view, mode, structure] of [
+      ['e-prime-septal', 'tdi-septal', 'a4c', 'tdi', Structure.LvWallSeptal],
+      ['e-prime-lateral', 'tdi-lateral', 'a4c', 'tdi', Structure.LvWallLateral],
+      ['tr-vmax', 'tr-vmax', 'a4c', 'cw', Structure.TricuspidValve],
+      ['lvot-peak-velocity', 'lvot-peak-velocity', 'a5c', 'cw', Structure.Lvot],
+      ['mr-vmax', 'mr-cw', 'a4c', 'cw', Structure.LaCavity],
+      ['mr-vti', 'mr-cw', 'a3c', 'cw', Structure.MitralPosterior],
+    ] as const) {
+      const gate = { ...arGate!, structure, lineStructures: [structure] };
+      const frame = makeHud(view, mode, 0.2, { gate });
+      const specs = [specOf(id)];
+      assert.equal(frozenAutoActionFor(specs, frame, mode, true)?.id, action);
+      assert.equal(frozenAutoActionFor(specs, { ...frame, gate: null }, mode, true), null);
+      assert.equal(frozenAutoActionFor(specs, { ...frame, gate: { ...gate, structure: Structure.Lung, lineStructures: [Structure.Lung] } }, mode, true), null);
+      assert.equal(frozenAutoActionFor(specs, frame, mode, false), null);
+      assert.equal(frozenAutoActionFor(specs, frame, 'color', true), null);
+      assert.equal(frozenAutoActionFor(specs, frame, 'cmm', true), null);
+    }
+    const ivc = makeHud('subcostal-ivc', '2d');
+    assert.equal(frozenAutoActionFor([specOf('ivc-diameter')], ivc, '2d', true)?.id, 'ivc-full');
+    assert.equal(frozenAutoActionFor([specOf('ivc-diameter')], ivc, '2d', false), null);
     assert.equal(frozenAutoActionFor([specOf('mr-pisa-radius')], makeHud('a4c', 'color', 0.2), 'color', true), null);
-    assert.equal(frozenAutoActionFor([specOf('mr-vmax'), specOf('mr-vti')], makeHud('a4c', 'cw', 0.2), 'cw', true), null);
     assert.equal(frozenAutoActionFor([specOf('lv-edd')], makeHud('a4c', '2d', 0.0), '2d', true), null);
     assert.equal(frozenAutoActionFor([specOf('lv-edd')], makeHud('plax', '2d', 0.0), '2d', false), null);
 

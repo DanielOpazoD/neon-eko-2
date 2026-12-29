@@ -11,6 +11,7 @@ import {
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import { adaptSpectralWallFilterMps, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
 import { useShallow } from 'zustand/shallow';
+import { showsIvcSniffToggle } from './console/AcquireTab';
 import { autoOptimizeSpectralScale } from './console/spectralAutoOpt';
 import { IconMinus, IconPlus, IconVolume, IconVolumeOff } from './icons';
 import {
@@ -34,8 +35,12 @@ type ImageQuickBarState = Pick<
   | 'frozen'
   | 'gateDepthCm'
   | 'modality'
+  | 'mode'
+  | 'patient'
+  | 'probe'
   | 'setAnatomicalMmode'
   | 'setColor'
+  | 'setPatient'
   | 'setSettings'
   | 'setSpectral'
   | 'settings'
@@ -44,7 +49,7 @@ type ImageQuickBarState = Pick<
   Partial<
     Pick<
       ReturnType<typeof useSimStore.getState>,
-      'mode' | 'presetAnim' | 'probe' | 'selectA4cCwValve' | 'selectA4cTdiSide' | 'setCursor' | 'targetViewId' | 'trCwPreset'
+      'presetAnim' | 'selectA4cCwValve' | 'selectA4cTdiSide' | 'setCursor' | 'targetViewId' | 'trCwPreset'
     >
   > & {
     activeViewId?: string | null;
@@ -69,6 +74,7 @@ export function ImageQuickBar({ docked = false }: { docked?: boolean } = {}) {
       gateDepthCm: st.gateDepthCm,
       modality: st.modality,
       mode: st.mode,
+      patient: st.patient,
       presetAnim: st.presetAnim,
       probe: st.probe,
       selectA4cCwValve: st.selectA4cCwValve,
@@ -76,6 +82,7 @@ export function ImageQuickBar({ docked = false }: { docked?: boolean } = {}) {
       setAnatomicalMmode: st.setAnatomicalMmode,
       setColor: st.setColor,
       setCursor: st.setCursor,
+      setPatient: st.setPatient,
       setSettings: st.setSettings,
       setSpectral: st.setSpectral,
       settings: st.settings,
@@ -84,7 +91,7 @@ export function ImageQuickBar({ docked = false }: { docked?: boolean } = {}) {
       trCwPreset: st.trCwPreset,
     })),
   );
-  const hudViewId = useHudStore((h) => h.hud?.view?.bestViewId ?? null);
+  const hudViewId = useHudStore((h) => (s.mode === 'exam' ? null : h.hud?.view?.bestViewId ?? null));
   if (s.frozen || s.closed) return null;
   const activeViewId = !s.presetAnim && hudViewId !== null ? hudViewId : (s.targetViewId ?? null);
   return <ImageQuickBarView s={{ ...s, activeViewId }} docked={docked} />;
@@ -369,6 +376,15 @@ export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState
     );
   }
 
+  const showSniff = docked && !s.frozen && s.modality === '2d' && showsIvcSniffToggle({
+    mode: s.mode,
+    bestViewId: s.mode === 'exam' ? null : s.activeViewId ?? null,
+    targetViewId: s.targetViewId ?? null,
+    probeU: s.probe.u,
+    probeV: s.probe.v,
+    respiration: s.patient.respiration,
+  });
+  const sniffing = s.patient.respiration === 'inspiration';
   return (
     <div className={barClass} role="group" aria-label="Profundidad, ganancia y adquisición rápida">
       <Stepper
@@ -408,6 +424,18 @@ export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState
       >
         {s.settings.zoom > 1.05 ? `${s.settings.zoom.toFixed(1)}×` : docked ? '2×' : 'Zoom 2×'}
       </button>
+      {showSniff && (
+        <button
+          type="button"
+          className={`quick-auto${sniffing ? ' on' : ''}`}
+          aria-pressed={sniffing}
+          aria-label={s.mode === 'exam' ? 'Sniff' : 'Sniff (VCI)'}
+          data-tip={sniffing ? 'Soltar inhalación' : 'Inhalación rápida'}
+          onClick={() => s.setPatient({ respiration: sniffing ? 'expiration' : 'inspiration' })}
+        >
+          Sniff
+        </button>
+      )}
       {s.modality === 'm-mode' && (
         <>
           <i className="quick-sep" aria-hidden="true" />

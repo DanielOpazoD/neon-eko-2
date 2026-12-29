@@ -168,6 +168,8 @@ export interface StripInfo {
   /** Bounded strip history identity and acquisition time of its newest column centre. */
   acquisitionId?: number;
   headTimeS?: number;
+  /** One contiguous beat at the current gate, excluding unwritten columns and the sweep gap. */
+  hasCompleteBeat?: boolean;
   x: number;
   y: number;
   width: number;

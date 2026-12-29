@@ -17,6 +17,17 @@ const GROUP_LABEL: Record<MeasurementSpec['group'], string> = {
   pericardium: 'Pericardio',
 };
 
+/** The catalogue and search results arm the same tool without changing a compatible acquisition. */
+export function armManualMeasurement(spec: MeasurementSpec) {
+  const s = useSimStore.getState();
+  if (examClosed(s)) return;
+  cancelGuidedAutoMeasure();
+  if (modePolicy(s.mode).presetsEnabled && !spec.modalities.includes(s.modality) && spec.modalities[0]) {
+    s.setModality(spec.modalities[0]);
+  }
+  s.setActiveMeasurement(spec.id);
+}
+
 /**
  * Measurement protocol panel (spec 16, 28): the case's required measurements first with progress,
  * then the rest of the catalogue by anatomical group with modality badges and completion counts.
@@ -31,7 +42,6 @@ export function MeasurementPanel({ section = 'all' }: { section?: 'all' | 'requi
       mode: st.mode,
       examFinished: st.examFinished,
       setActiveMeasurement: st.setActiveMeasurement,
-      setModality: st.setModality,
     })),
   );
   const caseDef = loadCaseById(s.caseId);
@@ -45,8 +55,8 @@ export function MeasurementPanel({ section = 'all' }: { section?: 'all' | 'requi
     return null;
   };
   // the technique grade names the view the image shows («Vista A2C: … se mide en A4C»): hidden while an exam runs, shown once finished (decision 154)
-  const policy = modePolicy(s.mode);
   const gradeTechnique = showsCaseIdentity(s.mode, s.examFinished);
+  const hints = modePolicy(s.mode).hintsEnabled;
   const closed = examClosed(s);
 
   const row = (spec: MeasurementSpec) => {
@@ -62,7 +72,7 @@ export function MeasurementPanel({ section = 'all' }: { section?: 'all' | 'requi
     const isActive = s.activeMeasurementId === spec.id;
     const modMatch = spec.modalities.includes(s.modality);
     const primaryMod = modalityLabel(spec.modalities[0] ?? '2d');
-    const phase = phaseTag(spec.phase);
+    const phase = hints && phaseTag(spec.phase);
     const valueText = m
       ? `${m.value.toFixed(spec.kind === 'time' || spec.kind === 'volume' ? 0 : spec.kind === 'vti' || spec.units === 'cm/s' ? 1 : 2)} ${spec.units}`
       : '—';
@@ -80,13 +90,9 @@ export function MeasurementPanel({ section = 'all' }: { section?: 'all' | 'requi
                 s.setActiveMeasurement(null);
                 return;
               }
-              cancelGuidedAutoMeasure();
-              if (policy.presetsEnabled && !modMatch && spec.modalities[0]) {
-                s.setModality(spec.modalities[0]);
-              }
-              s.setActiveMeasurement(spec.id);
+              armManualMeasurement(spec);
             }}
-            data-tip={spec.instruction}
+            data-tip={hints ? spec.instruction : undefined}
             aria-label={`Medir ${spec.label}`}
             disabled={closed}
           >

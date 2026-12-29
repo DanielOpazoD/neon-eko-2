@@ -86,6 +86,7 @@ import {
   type SpectralRowMap,
 } from './strip/stripPainter';
 import { handleStripRequest } from './strip/stripRequestHandler';
+import { findSpectralBeatSpans } from './strip/stripBeatSpans';
 import { StripTimeGrid } from './stripTimeGrid';
 import type { CineFrame } from './cineBuffer';
 import type { StripCoverage } from './stripCineBound';
@@ -1265,6 +1266,9 @@ export class StripEngine {
     const spc = cols ? secondsShown / W : 0;
     const kind = this.stripKind;
     const v = this.view();
+    // Both strips carry the same column clock. A long 2D cine can predate the strip or a gate move.
+    const hasCompleteBeat = findSpectralBeatSpans(cols, v.head, v.phase, v.beatIndex, v.sampleTime)
+      .some((beat) => beat.minPhase <= 0.04 && beat.maxPhase >= 0.95);
     const head = Math.floor(((v.head % Math.max(1, cols)) / Math.max(1, cols)) * W);
     if (kind === 'm-mode' && v.mmode && acquired && h > 0) {
       const effColor = effectiveColorSettings(acquired);
@@ -1315,6 +1319,7 @@ export class StripEngine {
         secondsPerColumn: spc,
         acquisitionId: this.acquisitionId,
         headTimeS: v.headTimeS,
+        hasCompleteBeat,
         headColumn: head,
         columns: W,
         sweepSpeedMmPerS: acquired.spectral.sweepSpeedMmPerS,
@@ -1406,6 +1411,7 @@ export class StripEngine {
         secondsPerColumn: spc,
         acquisitionId: this.acquisitionId,
         headTimeS: v.headTimeS,
+        hasCompleteBeat,
         headColumn: head,
         columns: W,
         sweepSpeedMmPerS: acquired.spectral.sweepSpeedMmPerS,

@@ -1333,6 +1333,14 @@ export function placeLabels(
   // Guard by label text so AHA segment IDs 1..17 (which collide numerically with Structure enum values like
   // MitralAnterior=13, AorticValve=15, TricuspidValve=16, AorticRoot=17) never trigger structure-only logic on `segIds`.
   const isStructureMap = labelOf(Structure.LvCavity) === 'VI';
+  // The posterior SVC sliver in apical four-chamber cuts remains inspectable by hover.
+  // Use label-sized regions: a few peripheral liver pixels can appear even in RV-focused cuts.
+  const svc = isStructureMap ? wanted.findIndex((s) => s.id === Structure.Svc) : -1;
+  if (
+    svc >= 0 &&
+    !wanted.some((s) => s.id === Structure.Liver || s.id === Structure.Ivc) &&
+    wanted.filter((s) => CHAMBERS.has(s.id)).length === CHAMBERS.size
+  ) wanted.splice(svc, 1);
   const isFrozenLandmarkMode = isStructureMap && typeof minPixels === 'function';
   const isAvAoMap =
     isStructureMap && labelOf(Structure.AorticValve) === 'VAo' && labelOf(Structure.AorticRoot) === 'Ao';
