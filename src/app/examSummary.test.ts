@@ -312,7 +312,11 @@ describe('«Otras medidas»: the learner\'s calculations beside the model', () =
     ];
     const rf = modelComparisonRows(deriveCalculations(ms), mvp).find((r) => r.measurementId === 'mr-rf');
     assert.equal(rf?.truth, mvp.regurgitation.mr!.regurgitantFractionPct);
-    assert.deepEqual(scoreRowCells(rf!), { measured: '65 %', model: '65 %', delta: '0 %', note: null });
+    assert.deepEqual(scoreRowCells(rf!), { measured: '65 %', model: '57 %', delta: '+13 %', note: null });
+    // A 15.6 cm LVOT VTI gives 50 mL forward out of 117 mL, matching the integrated late-systolic MR fraction.
+    const matched = ms.map((m) => m.measurementId === 'lvot-vti' ? { ...m, value: 15.6 } : m);
+    const match = modelComparisonRows(deriveCalculations(matched), mvp).find((r) => r.measurementId === 'mr-rf');
+    assert.deepEqual(scoreRowCells(match!), { measured: '57 %', model: '57 %', delta: '0 %', note: null });
     // the volume is reported, not compared: the difference of two volumes carries both errors
     assert.ok(!modelComparisonRows(deriveCalculations(ms), mvp).some((r) => r.measurementId === 'mr-rvol-volumetric'));
     assert.ok(!modelComparisonRows(deriveCalculations(ms), t).some((r) => r.measurementId === 'mr-rf'));

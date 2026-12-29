@@ -1,18 +1,19 @@
-import { restrictedMitralInflow } from '@/clinical/guidelines/diastolicAssessment';
+import { assessDiastolic, mitralAnnularRatio, restrictedMitralInflow, type FillingPressureAssessment } from '@/clinical/guidelines/diastolicAssessment';
 import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurvey';
 import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
-import { modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';
+import { diastolicExclusions, modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';
 import { NORMAL_RANGES, rangeFlag, rangeText } from '@/clinical/guidelines/normalRanges';
 import { gradeAorticRegurgitation, gradeMitralRegurgitation } from '@/clinical/guidelines/valveGrading';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { RIGHT_HEART_RULES } from '@/clinical/reference-values';
-import { rvVolumeStudy } from './rvVolumeStudy';
+import { clinicalMeasurements, rvAreaStudy } from './rvVolumeStudy';
 import { LVOT_PW_BEFORE_SAM } from './technique';
 import { biplaneVolume, lvAxisNote, lvSimpsonStudy } from './simpsonStudy';
 export { biplaneVolume } from './simpsonStudy';
 import {
+  aggregateAorticMeanGradient,
   aggregateProtocolMeasurement,
   aggregateValidProtocolMeasurement,
   currentStudy,
@@ -68,6 +69,8 @@ export interface DerivedRow {
   formula: string;
   inputs: string;
   qualityNote?: string;
+  /** The practice synthesis, so conclusions need not parse the displayed Spanish. */
+  fillingPressure?: FillingPressureAssessment;
   /** Exact numeric value on ranged/compared derived rows; omitted on single-site septal/lateral E/e′. */
   num?: number;
 }
@@ -83,7 +86,7 @@ export function buildEducationalReport(
   hideTruth: boolean,
 ): EducationalReport {
   const sex = truth?.sex ?? null;
-  const rows: ReportRow[] = measurements.map((m) => {
+  const rows: ReportRow[] = clinicalMeasurements(measurements).map((m) => {
     // until the exam is finished the report names no view and grades no technique: both say which view the image
     // shows, which is part of what the exam asks (decision 154)
     const tq =
@@ -112,14 +115,15 @@ export function buildEducationalReport(
       technique: tq,
     };
   });
-  const derived = deriveCalculations(measurements, truth?.bsaM2 ?? null, !hideTruth);
+  const derived = deriveCalculations(measurements, truth?.bsaM2 ?? null, !hideTruth, reportContext(truth, hideTruth));
   return { rows, derived };
 }
 
 /** Average validated mitral tracings within the most recently used window. */
 export function measuredMitralGradient(ms: Measurement[]) {
   const verified = currentStudy(ms).filter(m => m.measurementId === 'mitral-vti' && m.modality === 'cw' &&
-    m.mitralCwRhythm && m.rrS && Number.isFinite(m.derived?.meanGradientMmHg) &&
+    m.mitralCwRhythm && Number.isFinite(m.rrS) && m.rrS! > 0 &&
+    Number.isFinite(m.derived?.meanGradientMmHg) && m.derived!.meanGradientMmHg! >= 0 &&
     !hasInvalidTechnique(m));
   const last = verified.at(-1);
   if (!last) return null;
@@ -134,10 +138,7 @@ export function measuredMitralGradient(ms: Measurement[]) {
  * the mean of 4v² over its envelope. Report-only: apical CW in severe AS reads 41-43 mmHg against a model 50 mmHg.
  */
 export function measuredAorticMeanGradient(ms: Measurement[]) {
-  const traced = currentStudy(ms)
-    .filter(m => m.measurementId === 'av-vti' && Number.isFinite(m.derived?.meanGradientMmHg) && !hasInvalidTechnique(m))
-    .map(m => ({...m, value: m.derived!.meanGradientMmHg!, units: 'mmHg'}));
-  return aggregateProtocolMeasurement(traced, 'av-vti');
+  return aggregateAorticMeanGradient(ms);
 }
 
 /** A gradient belongs to the single CW beat whose subaortic crest was verified and marked. */
@@ -150,7 +151,7 @@ export function measuredDynamicLvot(ms: readonly Measurement[]): Measurement | n
       m.modality !== 'cw' ||
       !Number.isFinite(m.value) ||
       !(m.value > 0) ||
-      !Number.isFinite(m.derived?.peakEjectionFraction) ||
+      (!Number.isFinite(m.derived?.peakEjectionFraction) && !Number.isFinite(m.derived?.signedMps)) ||
       hasInvalidTechnique(m)
     )
       continue;
@@ -214,11 +215,31 @@ export function measuredRightAtrialPressure(
     (a?.probe && b?.probe && !sameCineProbePosition(a.probe, b.probe))
   )
     return null;
-  return rightAtrialPressure(exp.value, insp.value);
+  // Legacy pairs have no maneuver metadata. Keep the historical threshold
+  // but distinguish that assumption from a captured sniff.
+  const maneuver = bResp === 'inspiration' ? 'sniff' : freeBreathingPair ? 'quiet' : 'unknown';
+  return rightAtrialPressure(exp.value, insp.value, maneuver);
 }
 
 /** Upper limit of the normal LA volume index, both sexes (mL/m², ASE/EACVI 2015). */
 const LA_VOLUME_INDEX_MAX = NORMAL_RANGES['la-volume-index']!.male.high!;
+
+/** Only demographics and eligibility enter the worksheet. Never substitute model Doppler data. */
+export function reportContext(t: StructuredEchoTruth | null, hideTruth: boolean) {
+  if (!t || hideTruth || !t.mitral || !t.rightHeart || !t.regurgitation) return undefined;
+  return {
+    sex: t.sex, ageYears: t.ageYears, rhythm: t.rhythm, bmiKgM2: t.bmiKgM2,
+    exclusions: diastolicExclusions(t), aorticRegurgitation: !!t.regurgitation.ar,
+  };
+}
+
+/** The screen for stenosis is not a general conversion of every short E-wave downslope.
+ * ASE rheumatic disease Table 2: above 2.5 cm², do not report a stenotic valve area. */
+export function mitralPhtArea(ms?: number | null): number | undefined {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return undefined;
+  const area = mvaFromPht(ms);
+  return area <= 2.5 ? area : undefined;
+}
 
 /**
  * Composite calculations from the user's measurements (spec 26.3): each row states its formula and inputs. The body
@@ -228,6 +249,7 @@ export function deriveCalculations(
   ms: Measurement[],
   bsaM2: number | null = null,
   showViewFeedback = true,
+  context?: ReturnType<typeof reportContext>,
 ): DerivedRow[] {
   const rows: DerivedRow[] = [];
   const studyMs = currentStudy(ms);
@@ -272,7 +294,11 @@ export function deriveCalculations(
         num: ed.value - es.value, formula: 'VTD − VTS', inputs },
     );
   }
-  const lvEdv = lv.edBiplane?.volumeMl ?? v('lv-edv-simpson');
+  if (showViewFeedback && !lv.single && lv.poseNote) rows.push({
+    id: 'simpson-quality', label: 'Simpson', value: 'Repetir trazados',
+    formula: 'VTD y VTS del mismo plano y latido', inputs: 'Sin pareja válida', qualityNote: lv.poseNote,
+  });
+  const lvEdv = lv.edBiplane?.volumeMl ?? lv.single?.ed.value ?? v('lv-edv-simpson');
   if (lvEdv !== null && lvEdv > 0 && bsaM2 !== null && bsaM2 > 0) {
     const index = lvEdv / bsaM2;
     rows.push({
@@ -282,6 +308,15 @@ export function deriveCalculations(
       num: index,
       formula: 'VTD / SC',
       inputs: `${lv.edBiplane ? 'biplano' : 'monoplano'} ${lvEdv.toFixed(0)} mL / ${bsaM2.toFixed(2)} m²`,
+    });
+  }
+  const lvEsv = lv.esBiplane?.volumeMl ?? lv.single?.es.value ?? v('lv-esv-simpson');
+  if (lvEsv !== null && lvEsv > 0 && bsaM2 !== null && bsaM2 > 0) {
+    const index = lvEsv / bsaM2;
+    rows.push({
+      id: 'lv-esv-index', label: 'Índice de volumen telesistólico del VI (VTSVI)',
+      value: `${index.toFixed(0)} mL/m²`, num: index, formula: 'VTS / SC',
+      inputs: `${lv.esBiplane ? 'biplano' : 'monoplano'} ${lvEsv.toFixed(0)} mL / ${bsaM2.toFixed(2)} m²`,
     });
   }
   const laBi = biplaneVolume(ms, 'la-volume');
@@ -329,7 +364,7 @@ export function deriveCalculations(
     const rwt = relativeWallThickness(lvEdd, lvpwd);
     rows.push({
       id: 'lv-rwt',
-      label: 'Grosor parietal relativo (GPR)',
+      label: 'Grosor parietal relativo (GPR)', num: rwt,
       value: `${rwt.toFixed(2)}${rwt > 0.42 ? ' (concéntrico)' : ''}`,
       formula: '2·PPd / DTDVI (normal ≤ 0,42)',
       inputs: `PPd ${lvpwd.toFixed(2)} cm${beatNote(lvpwdAgg)}, DTDVI ${lvEdd.toFixed(2)} cm${beatNote(lvEddAgg)}`,
@@ -354,6 +389,18 @@ export function deriveCalculations(
         formula: 'Masa VI / SC',
         inputs: `${massG.toFixed(0)} g / ${bsaM2.toFixed(2)} m²`,
       });
+      if (showViewFeedback && context) {
+        const rwt = relativeWallThickness(lvEdd, lvpwd);
+        const concentric = rangeFlag('lv-rwt', context.sex, rwt) === 'high';
+        const lvh = rangeFlag('lv-mass-index', context.sex, massIndex) === 'high';
+        const geometry = lvh ? (concentric ? 'HVI concéntrica' : 'HVI excéntrica')
+          : (concentric ? 'Remodelado concéntrico' : 'Normal');
+        rows.push({
+          id: 'lv-geometry', label: 'Geometría del VI', value: geometry,
+          formula: 'IMVI según sexo y GPR (Lang 2015)',
+          inputs: `IMVI ${massIndex.toFixed(1)} g/m², GPR ${rwt.toFixed(2)}`,
+        });
+      }
     }
   }
   const lvotDAgg = agg('lvot-diameter'),
@@ -368,8 +415,9 @@ export function deriveCalculations(
   // LVOT flow. An LVOT Vmax recorded to exclude obstruction (0.67-0.73 m/s, 2 mmHg, in HFrEF and MVP) used to drop the
   // volumetric MR rows: it counts from the 30 mmHg of the 'lvot-obstruction' finding.
   const lvotPeak = measuredDynamicLvot(ms);
-  const obstructed = lvotPeak !== null || simplifiedBernoulli(agg('lvot-peak-velocity')?.value ?? 0) >= 30 ||
+  const obstructed = simplifiedBernoulli(lvotPeak?.value ?? agg('lvot-peak-velocity')?.value ?? 0) >= 30 ||
     lvotVtiAgg?.beats.some((m) => m.technique?.findings.some((f) => f.message === LVOT_PW_BEFORE_SAM));
+  const arPresent = assessed('ar-') || (showViewFeedback && context?.aorticRegurgitation);
   let lvotArea: number | null = null;
   if (lvotD !== null) {
     lvotArea = Math.PI * (lvotD / 2) * (lvotD / 2);
@@ -387,47 +435,49 @@ export function deriveCalculations(
   }
   if (lvotArea !== null && lvotVti !== null) {
     // the LVOT carries the aortic regurgitant volume too: AR reads total systolic, not net forward, flow
-    const arFlowNote = assessed('ar-') ? 'Incluye el volumen regurgitante aórtico.' : undefined;
+    const arFlowNote = arPresent ? 'Incluye el volumen regurgitante aórtico.' : undefined;
     rows.push({
       id: 'sv-doppler',
-      label: 'Volumen sistólico (Doppler)',
+      label: arPresent ? 'Volumen sistólico anterógrado del TSVI' : 'Volumen sistólico (Doppler)',
       value: `${(lvotArea * lvotVti).toFixed(0)} mL`,
       num: lvotArea * lvotVti,
       formula: 'Área TSVI × VTI TSVI',
       inputs: `${lvotArea.toFixed(2)} cm² × ${lvotVti.toFixed(1)} cm${beatNote(lvotVtiAgg)}`,
       qualityNote: arFlowNote,
     });
-    // SVi is the flow step of the AS grading (< 35 mL/m² low flow, ASE/EACVI 2017), and output the heart rate of the
-    // LVOT beats away: their recorded RR reads the case HR within 2 %, the output the model's within 2.5 %. Perfect
-    // study: AS 41 mL/m², 5.3 L/min (normal-flow severe AS); HFrEF 20 mL/m², IC 1.8. Not across an obstruction.
-    const rr = lvotVtiAgg?.beats.flatMap((m) => (m.rrS && m.rrS > 0 ? [m.rrS] : [])) ?? [];
-    if (!obstructed && rr.length) {
+    // ASE/EACVI 2017 uses SVi for the flow step of AS grading. Exclude dynamic obstruction.
+    if (!obstructed) {
       const sv = lvotArea * lvotVti;
-      const hr = (60 * rr.length) / rr.reduce((a, b) => a + b, 0);
-      const co = cardiacOutput(sv, hr);
       const bsa = bsaM2 !== null && bsaM2 > 0 ? bsaM2 : null;
       if (bsa)
         rows.push({
           id: 'sv-index',
-          label: 'Índice de volumen sistólico',
+          label: arPresent ? 'Índice de volumen sistólico anterógrado del TSVI' : 'Índice de volumen sistólico',
+          num: sv / bsa,
           value: `${(sv / bsa).toFixed(0)} mL/m²`,
           formula: 'VS Doppler / SC (flujo bajo < 35 mL/m²)',
           inputs: `${sv.toFixed(0)} mL / ${bsa.toFixed(2)} m²`,
           qualityNote: arFlowNote,
         });
-      rows.push({
-        id: 'cardiac-output',
-        label: 'Gasto cardíaco',
-        value: `${co.toFixed(1)} L/min`,
-        formula: 'VS Doppler × FC',
-        inputs: `VS ${sv.toFixed(0)} mL × FC ${hr.toFixed(0)} lpm${bsa ? ` · IC ${(co / bsa).toFixed(1)} L/min/m²` : ''}`,
-        qualityNote: arFlowNote,
-      });
+      // Only output depends on cycle length. An isolated VTI still measures stroke volume.
+      const rr = lvotVtiAgg?.beats.flatMap(m => m.rrS && m.rrS > 0 && Number.isFinite(m.rrS) ? [m.rrS] : []) ?? [];
+      if (rr.length) {
+        const hr = (60 * rr.length) / rr.reduce((a, b) => a + b, 0);
+        const co = cardiacOutput(sv, hr);
+        rows.push({
+          id: 'cardiac-output',
+          label: arPresent ? 'Gasto anterógrado del TSVI' : 'Gasto cardíaco',
+          value: `${co.toFixed(1)} L/min`,
+          formula: 'VS Doppler × FC',
+          inputs: `VS ${sv.toFixed(0)} mL × FC ${hr.toFixed(0)} lpm${bsa ? ` · IC ${(co / bsa).toFixed(1)} L/min/m²` : ''}`,
+          qualityNote: arFlowNote,
+        });
+      }
     }
   }
   const avVtiAgg = agg('av-vti');
   const avVti = avVtiAgg?.value ?? null;
-  if (lvotVti !== null && avVti !== null && avVti > 0) {
+  if (!obstructed && lvotVti !== null && avVti !== null && avVti > 0) {
     if (lvotArea !== null) {
       rows.push({
         id: 'ava-continuity',
@@ -453,22 +503,22 @@ export function deriveCalculations(
     const location =
       showViewFeedback && lvotPeak.sourceViewId ? ' · ' + lvotPeak.sourceViewId.toUpperCase() : '';
     const windows = survey && showViewFeedback ? describeLvotWindows(survey) : '';
-    const pw = survey ? ' · PW ' + describeLvotPw(survey.pw) : '';
+    const pw = survey && showViewFeedback ? ' · PW ' + describeLvotPw(survey.pw) : '';
     const gradient = simplifiedBernoulli(lvotPeak.value);
+    const peak = lvotPeak.derived?.peakEjectionFraction;
     rows.push({
       id: 'lvot-dynamic-gradient',
       label: 'Gradiente pico dinámico del TSVI',
       value: gradient.toFixed(0) + ' mmHg',
       num: gradient,
+      qualityNote: showViewFeedback && gradient >= 30 ? 'Obstrucción dinámica del TSVI. La continuidad aórtica y el índice de velocidades no son fiables.' : undefined,
       formula: '4 × Vmáx TSVI²',
       inputs:
         'Vmáx TSVI ' +
         lvotPeak.value.toFixed(2) +
         ' m/s' +
         location +
-        ' · pico al ' +
-        (100 * lvotPeak.derived!.peakEjectionFraction!).toFixed(0) +
-        ' % de la eyección' +
+        (peak === undefined ? ' · pico manual' : ` · pico al ${(100 * peak).toFixed(0)} % de la eyección`) +
         pw +
         (windows ? ' · Comparación ' + windows : ''),
     });
@@ -515,12 +565,13 @@ export function deriveCalculations(
       && mrPisaAgg?.beats.every(m => sameAcquisitionStudy(m.acquisition, mrVmaxAgg?.latest.acquisition))) {
     const flow = shells.reduce((sum, s) => sum + pisaFlowRateMlps(s.radius, s.va), 0) / shells.length;
     const eroa = flow / (100 * mrVmax);
+    const pisaNote = 'PISA supone una hemiesfera sobre un plano de 180°. En IM no holosistólica, una ORE instantánea puede sesgar el volumen. Contrastar con el método volumétrico.';
     const inputs = shells.map(s => `r ${s.radius.toFixed(2)} cm, v_a ${s.va.toFixed(2)} m/s${s.assumed ? ' (escala histórica asumida)' : ''}`);
     rows.push({
       id: 'mr-eroa-pisa',
       label: 'ORE de la IM (PISA)',
       value: `${eroa.toFixed(2)} cm²`,
-      num: eroa,
+      num: eroa, qualityNote: pisaNote,
       formula: shells.length === 1 ? '2π·r²·v_a / Vmax IM' : 'Promedio de 2π·r²·v_a por latido / Vmax IM',
       inputs: inputs.join(' · ') + ` · Vmax ${mrVmax.toFixed(2)} m/s${beatNote(mrVmaxAgg)}`,
     });
@@ -531,19 +582,15 @@ export function deriveCalculations(
         id: 'mr-rvol-pisa',
         label: 'Volumen regurgitante IM (PISA)',
         value: `${(eroa * mrVti).toFixed(0)} mL`,
-        formula: 'ORE × VTI IM',
+        formula: 'ORE × VTI IM', num: eroa * mrVti, qualityNote: pisaNote,
         inputs: `ORE ${eroa.toFixed(2)} cm² × VTI ${mrVti.toFixed(0)} cm${beatNote(mrVtiAgg)}`,
       });
     }
   }
-  // Volumetric MR (ASE 2017): the total stroke volume (Simpson) less the forward one (LVOT) is the regurgitant volume,
-  // and its share of the total the fraction, a criterion the MR grade votes on. Auto Simpson biplane, PLAX LVOT and A5C
-  // PW give MVP 117 − 41 = 76 mL, 65 % (model 78 mL, 65 %) and HFrEF 59 − 40 = 19 mL, 32 % (25 mL, 38 %). Only where MR
-  // was assessed: severe AS without MR read 6 mL, 8 %. Not with AR, whose volume swells the Simpson total the fraction
-  // divides by, nor with a dynamic LVOT obstruction (above).
+  // Volumetric MR needs a valid pair and reliable forward flow, without concomitant AR.
   const totalSv = lv.biplane ? lv.biplane.edvMl - lv.biplane.esvMl : lv.single ? lv.single.ed.value - lv.single.es.value : null;
   const forwardSv = lvotArea !== null && lvotVti !== null ? lvotArea * lvotVti : null;
-  if (totalSv !== null && forwardSv !== null && totalSv > forwardSv && assessed('mr-') && !assessed('ar-') && !obstructed) {
+  if (totalSv !== null && forwardSv !== null && totalSv > forwardSv && assessed('mr-') && !arPresent && !obstructed) {
     const rvol = totalSv - forwardSv;
     const rf = (100 * rvol) / totalSv;
     rows.push(
@@ -568,7 +615,7 @@ export function deriveCalculations(
   const mitralPht = mitralPhtAgg?.value ?? null;
   // E/e′ does not estimate filling pressure across a stenotic mitral valve (ASE 2016/2025), the case text says so too.
   // Keep anatomical planimetry separate from PHT and continuity (effective areas).
-  const mva = mitralPht !== null && mitralPht > 0 ? mvaFromPht(mitralPht) : undefined;
+  const mva = mitralPhtArea(mitralPht);
   const mitralStenosis = restrictedMitralInflow(agg('mva-planimetry')?.value, mva, mitral?.value);
   if (mva !== undefined && mitralPht !== null) {
     rows.push({
@@ -644,19 +691,19 @@ export function deriveCalculations(
     elAgg = agg('e-prime-lateral');
   const es = esAgg?.value ?? null,
     el = elAgg?.value ?? null;
-  if (e !== null && (es !== null || el !== null) && !mitralStenosis) {
-    const average = es !== null && el !== null;
-    const ep = average ? (es + el) / 2 : (es ?? el)!;
+  const ratio = mitralAnnularRatio(e, es, el, mitralStenosis);
+  if (e !== null && ratio) {
+    const ep = ratio.prime;
     const epNote =
       esAgg?.isAveraged || elAgg?.isAveraged
         ? ` (prom. ${Math.max(esAgg?.beatCount ?? 0, elAgg?.beatCount ?? 0)} lat.)`
         : '';
     rows.push({
       id: 'e-eprime',
-      label: `E/e′ ${average ? 'promedio' : es !== null ? 'septal' : 'lateral'}`,
-      value: ((e * 100) / ep).toFixed(1),
+      label: `E/e′ ${ratio.site}`,
+      value: ratio.value.toFixed(1),
       // the model's E/e′ is the average: a septal or lateral ratio has none to compare with
-      ...(average ? { num: (e * 100) / ep } : {}),
+      ...(ratio.site === 'promedio' ? { num: ratio.value } : {}),
       formula: 'E / e′',
       inputs: `E ${(e * 100).toFixed(0)} cm/s${beatNote(eAgg)}, e′ ${ep.toFixed(1)} cm/s${epNote}`,
     });
@@ -669,27 +716,33 @@ export function deriveCalculations(
   if (e !== null && vp !== null && vp > 0 && !mitralStenosis)
     rows.push({
       id: 'e-vp',
-      label: 'E/Vp',
+      label: 'E/Vp', num: (e * 100) / vp,
       value: ((e * 100) / vp).toFixed(1),
       formula: 'E / Vp',
       inputs: `E ${(e * 100).toFixed(0)} cm/s${beatNote(eAgg)}, Vp ${vp.toFixed(0)} cm/s${beatNote(vpAgg)}`,
     });
   const ivcExp = latestValid(ms, 'ivc-diameter')?.value ?? null;
   const ivcInsp = latestValid(ms, 'ivc-diameter-inspiration')?.value ?? null;
-  const rap = measuredRightAtrialPressure(ms);
+  // An isolated expiration warrants a provisional RAP only. Never feed the default into RVSP or LAP.
+  const pairedRap = measuredRightAtrialPressure(ms);
+  const isolatedExp = ivcExp !== null && Number.isFinite(ivcExp) && ivcExp > 0 &&
+    !studyMs.some(m => m.measurementId === 'ivc-diameter-inspiration');
+  const rap = pairedRap ?? (isolatedExp ? rightAtrialPressure(ivcExp, null) : null);
   if (rap && ivcExp !== null && ivcExp > 0) {
     const collapsePct = ivcInsp !== null ? Math.max(0, (1 - ivcInsp / ivcExp) * 100) : null;
     rows.push({
       id: 'rap-ivc',
       label: 'PAD estimada (VCI)',
       value: `${rap.rapMmHg} mmHg${collapsePct !== null ? ` · colapso ${collapsePct.toFixed(0)} %` : ''}`,
-      formula: 'ASE: ≤2,1 cm y >50 % → 3 · >2,1 cm y <50 % → 15 · resto → 8 mmHg',
+      formula: isolatedExp ? 'PAD intermedia provisional' :
+        'ASE 2025 · VCI ≤ 2,1 cm y colapso ≥ 50 % con sniff o ≥ 20 % en respiración tranquila → 3 mmHg. Ambos anormales → 15. Discordancia → 8.',
+      qualityNote: isolatedExp ? 'Falta la captura inspiratoria. Completar el par antes de estimar la PSVD.' : undefined,
       inputs: rap.basis,
     });
   }
   const trAgg = agg('tr-vmax');
   const tr = trAgg?.value ?? null;
-  if (tr !== null && rap && measuredRightAtrialPressure(ms, trAgg?.latest.acquisition)) {
+  if (tr !== null && pairedRap && rap && measuredRightAtrialPressure(ms, trAgg?.latest.acquisition)) {
     const window = trAgg?.latest.trComparison?.window;
     const rvsp = rvspFromTr(tr, rap.rapMmHg);
     rows.push({
@@ -699,6 +752,55 @@ export function deriveCalculations(
       num: rvsp,
       formula: '4·Vmax IT² + PAD',
       inputs: `Vmax IT ${tr.toFixed(2)} m/s${showViewFeedback && window ? ' · ' + (window === 'apical' ? 'apical' : 'paraesternal') : ''}${beatNote(trAgg)}, PAD ${rap.rapMmHg} mmHg (${rap.basis})`,
+    });
+  }
+  if (showViewFeedback && context && e !== null && mitralAnnularRatio(e, es, el)) {
+    const num = (id: string) => rows.find(row => row.id === id)?.num;
+    const ea = a !== null && a > 0 ? e / a : null;
+    const af = context.rhythm === 'atrial-fibrillation';
+    const significantMr = sReversed || (num('mr-rf') ?? 0) >= 30 || (num('mr-eroa-pisa') ?? 0) >= 0.2 ||
+      (v('mr-vena-contracta') ?? 0) >= 0.5;
+    const ef = lv.biplane?.efPct ?? lv.single?.efPct;
+    const mi = num('lv-mass-index');
+    const disease = (ef !== undefined && ef < 50) ||
+      (mi !== undefined && rangeFlag('lv-mass-index', context.sex, mi) === 'high');
+    const lavi = num('la-volume-index');
+    const dt = v('mitral-dt');
+    const pv = !sReversed && pvS !== null && pvD !== null && pvD > 0 ? pvS / pvD : null;
+    const ivrt = v('ivrt');
+    const pasp = num('rvsp');
+    const d = assessDiastolic({
+      ageYears: context.ageYears, rhythm: context.rhythm, bmiKgM2: context.bmiKgM2,
+      eMps: e, eOverA: ea, septalEPrimeCmps: es, lateralEPrimeCmps: el,
+      laSizeReliable: !significantMr && !af, laviMlM2: lavi, trMps: tr, paspMmHg: pasp,
+      decelerationTimeMs: dt, pulmonaryVeinSd: significantMr ? null : pv, ivrtMs: ivrt,
+      myocardialDisease: disease, ...context.exclusions,
+      mitralStenosis: mitralStenosis || context.exclusions.mitralStenosis,
+    });
+    const pressure = { normal: 'normal', elevated: 'elevada', indeterminate: 'indeterminada', 'not-assessed': 'no valorada' };
+    // Figure 2 screens without TR. Figure 8 can settle LAP with three positive criteria.
+    const incomplete = af
+      ? d.fillingPressure === 'indeterminate' && (!(es && es > 0) || !dt || (!tr && !pasp))
+      : !d.dysfunctionPresent && (!ea || (!significantMr && !lavi));
+    const details = [
+      ratio && `${ratio.label} ${ratio.value.toFixed(1)}`,
+      !af && ea && `E/A ${ea.toFixed(2)}`,
+      pasp ? `PSAP ${pasp.toFixed(0)} mmHg` : tr && `IT ${tr.toFixed(2)} m/s`,
+      !af && !significantMr && lavi && `IVAI ${lavi.toFixed(1)} mL/m²`,
+      !significantMr && pv !== null && `S/D ${pv.toFixed(2)}`,
+      af && dt && `TD ${dt.toFixed(0)} ms`, !af && ivrt && `TRIV ${ivrt.toFixed(0)} ms`,
+    ].filter(Boolean).join(' · ');
+    const diagnosis = af ? '' : d.dysfunctionPresent
+      ? `Disfunción diastólica${d.grade ? ' grado ' + d.grade : ''} · ` : 'Sin criterios de disfunción · ';
+    rows.push({
+      id: 'diastolic-assessment', label: 'Diástole y presión auricular izquierda',
+      fillingPressure: incomplete ? 'not-assessed' : d.fillingPressure,
+      value: d.exclusion ? 'Algoritmo no aplicable' : incomplete ? 'Mediciones incompletas' :
+        `${diagnosis}PAI ${pressure[d.fillingPressure]}`,
+      formula: af ? 'ASE 2025 · FA (fig. 8)' : 'ASE 2025 · Ritmo sinusal (figs. 2 y 3)',
+      inputs: d.exclusion ?? details,
+      qualityNote: d.exclusion ? `Exclusión por ${d.exclusion}.` :
+        af ? 'Promediar ciclos representativos de FA.' : undefined,
     });
   }
   // RV/LV basal ratio > 1.0 (ESC/ERS 2022, ASE 2025): both diameters from A4C in one study. The RV-focused view cuts
@@ -720,40 +822,21 @@ export function deriveCalculations(
       inputs: `VD ${rvBasalAgg.value.toFixed(2)} cm${beatNote(rvBasalAgg)}, VI ${lvBasalAgg.value.toFixed(2)} cm${beatNote(lvBasalAgg)}`,
     });
   }
-  // FEVD, stroke volume and FAC need both phases of one beat and acquisition. Unpaired traces stay in the rows.
-  const rvPair = rvVolumeStudy(ms).pair;
-  const rvEdvM = rvPair?.ed,
-    rvEsvM = rvPair?.es;
-  if (rvEdvM && rvEsvM && rvEdvM.value > 0) {
-    const rvSv = rvEdvM.value - rvEsvM.value;
-    const rvEf = (rvSv / rvEdvM.value) * 100;
+  // Native traces and legacy contours contribute their measured areas only.
+  const rv = rvAreaStudy(ms).pair;
+  if (rv) {
+    for (const m of [rv.ed, rv.es]) {
+      rows.push({
+        id: m.measurementId!, label: m.label, value: `${m.value.toFixed(1)} cm²`, num: m.value,
+        formula: 'Planimetría del VD', inputs: m === rv.ed ? 'Telediástole' : 'Telesístole',
+      });
+    }
+    const fac = fractionalAreaChange(rv.ed.value, rv.es.value);
     rows.push({
-      id: 'ef-rv',
-      label: 'FEVD estimada (2D)',
-      value: `${rvEf.toFixed(0)} %`,
-      formula: '(VTD VD − VTS VD) / VTD VD',
-      inputs: `VTD VD ${rvEdvM.value.toFixed(0)} mL, VTS VD ${rvEsvM.value.toFixed(0)} mL`,
-    });
-    rows.push({
-      id: 'sv-rv',
-      label: 'Volumen sistólico del VD (2D)',
-      value: `${rvSv.toFixed(0)} mL`,
-      formula: 'VTD VD − VTS VD',
-      inputs: `VTD VD ${rvEdvM.value.toFixed(0)} mL, VTS VD ${rvEsvM.value.toFixed(0)} mL`,
-    });
-  }
-  const areas = rvVolumeStudy(ms, 'area').pair;
-  const edA = areas ? areas.ed.value : rvEdvM?.derived?.areaCm2;
-  const esA = areas ? areas.es.value : rvEsvM?.derived?.areaCm2;
-  if (edA !== undefined && esA !== undefined && edA > 0) {
-    const fac = fractionalAreaChange(edA, esA);
-    rows.push({
-      id: 'rv-fac',
-      label: 'Cambio de área fraccional del VD (CAF)',
-      value: `${fac.toFixed(0)} %`,
-      num: fac,
-      formula: '(ATD − ATS) / ATD (normal ≥ 35 %)',
-      inputs: `ATD ${edA.toFixed(1)} cm², ATS ${esA.toFixed(1)} cm²`,
+      id: 'rv-fac', label: 'Cambio de área fraccional del VD (FAC)',
+      value: `${fac.toFixed(0)} %`, num: fac,
+      formula: '(ATD − ATS) / ATD × 100 (normal > 35 %)',
+      inputs: `ATD ${rv.ed.value.toFixed(1)} cm², ATS ${rv.es.value.toFixed(1)} cm²`,
     });
   }
   // Surface explicit multi-beat ASE average rows whenever >= 2 distinct beats were measured for any protocol ID
@@ -772,38 +855,28 @@ export function deriveCalculations(
   return rows;
 }
 
-/**
- * Right atrial pressure from the inferior vena cava (decision 233), as the ASE estimates it: a cava of at most 2.1 cm that
- * collapses more than 50 % with a sniff gives 3 mmHg, a wider one that collapses less gives 15, anything else 8. The report
- * used to assume 3 whatever the cava: a pulmonary hypertension with a dilated, barely collapsing cava read 53 mmHg for 72.
- * Without the inspiratory diameter the collapse is unknown and the intermediate value applies.
- */
+/** ASE 2025, Figure 3. A quiet respiratory pair has its own variation threshold. */
 export function rightAtrialPressure(
   expiratoryCm: number | null,
   inspiratoryCm: number | null,
+  maneuver: 'sniff' | 'quiet' | 'unknown' = 'sniff',
 ): { rapMmHg: number; basis: string } {
   const r = RIGHT_HEART_RULES.rapFromIvc.value;
-  if (expiratoryCm === null || expiratoryCm <= 0)
-    return { rapMmHg: r.intermediate.rapMmHg, basis: 'sin VCI medida: valor intermedio' };
-  if (inspiratoryCm === null)
-    return {
-      rapMmHg: r.intermediate.rapMmHg,
-      basis: `VCI ${expiratoryCm.toFixed(1)} cm sin colapso medido: valor intermedio`,
-    };
-  const collapsePct = (1 - inspiratoryCm / expiratoryCm) * 100;
+  if (expiratoryCm === null || !Number.isFinite(expiratoryCm) || expiratoryCm <= 0)
+    return { rapMmHg: r.intermediate.rapMmHg, basis: 'Sin VCI medida, valor intermedio' };
+  if (inspiratoryCm === null || !Number.isFinite(inspiratoryCm))
+    return { rapMmHg: r.intermediate.rapMmHg, basis: `VCI ${expiratoryCm.toFixed(1)} cm sin colapso medido, valor intermedio` };
+  const quiet = maneuver === 'quiet';
+  const threshold = quiet ? r.normal.quietCollapsePct : r.normal.collapsePct;
+  const label = quiet ? 'respiración tranquila' : maneuver === 'sniff' ? 'sniff' : 'maniobra sin registrar, se asume sniff';
+  // Compare diameters before division so e.g. 1.6 / 2.0 meets the exact 20% threshold.
+  const collapses = inspiratoryCm <= expiratoryCm * (1 - threshold / 100);
   const small = expiratoryCm <= r.normal.ivcMaxCm;
-  // more than half collapses and less than half does not: a cava that collapses exactly half is in neither branch
-  const rapMmHg =
-    small && collapsePct > r.normal.collapsePct
-      ? r.normal.rapMmHg
-      : !small && collapsePct < r.normal.collapsePct
-        ? r.high.rapMmHg
-        : r.intermediate.rapMmHg;
-  // the diameter to the tenth of a millimetre the rule was decided on (2.14 cm is above 2.1), and a cava wider in
-  // inspiration than in expiration does not collapse
+  const collapsePct = Math.max(0, (1 - inspiratoryCm / expiratoryCm) * 100);
   return {
-    rapMmHg,
-    basis: `VCI ${expiratoryCm.toFixed(2)} cm, colapso ${Math.max(0, collapsePct).toFixed(0)} %`,
+    rapMmHg: small && collapses ? r.normal.rapMmHg :
+      !small && !collapses ? r.high.rapMmHg : r.intermediate.rapMmHg,
+    basis: `VCI ${expiratoryCm.toFixed(2)} cm, colapso ${collapsePct.toFixed(0)} % (${label}, umbral ${threshold} %)`,
   };
 }
 
@@ -853,15 +926,15 @@ export function pathologyImpressions(t: StructuredEchoTruth): string[] {
     out.push(
       `Hipertrofia septal asimétrica (SIV ${t.lv.ivsdCm.toFixed(1)} cm, SIV/PP ${(t.lv.ivsdCm / t.lv.lvpwdCm).toFixed(1)}).`,
     );
-  if (t.rightHeart.rvspMmHg !== null && t.rightHeart.rvspMmHg >= 36)
+  if (t.rightHeart.rvspMmHg !== null && t.rightHeart.rvspMmHg > 34)
     out.push(`Presión sistólica del VD estimada ${t.rightHeart.rvspMmHg.toFixed(0)} mmHg.`);
   if (modelPulmonaryAssessment(t).suggestive)
     out.push(
       'Hallazgos ecográficos sugestivos de hipertensión pulmonar; la confirmación es hemodinámica invasiva.',
     );
-  if (t.rv.basalDiameterCm > 4.1)
+  if (t.rv.basalDiameterCm >= 4.1)
     out.push(
-      `Ventrículo derecho dilatado (diámetro basal ${t.rv.basalDiameterCm.toFixed(1)} cm)${t.rv.septalFlattening > 0.3 ? ' con septo aplanado (sobrecarga de presión)' : ''}${t.rightHeart.tapseCm < 1.7 ? `; TAPSE reducido (${t.rightHeart.tapseCm.toFixed(1)} cm)` : ''}.`,
+      `Ventrículo derecho dilatado (diámetro basal ${t.rv.basalDiameterCm.toFixed(1)} cm)${t.rv.septalFlattening > 0.3 ? ' con septo aplanado (sobrecarga de presión)' : ''}${t.rightHeart.tapseCm <= 1.7 ? `; TAPSE reducido (${t.rightHeart.tapseCm.toFixed(1)} cm)` : ''}.`,
     );
   if (t.pericardium.effusionCm > 0) {
     const size =

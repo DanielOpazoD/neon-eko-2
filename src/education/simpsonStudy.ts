@@ -1,5 +1,6 @@
 import { simpsonBiplaneVolume } from '@/clinical/formulas';
 import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
+import { inPhaseWindow } from '@/simulator/measurements/phaseWindow';
 import { discProfileFromContour, type DiscProfile } from '@/simulator/measurements/simpson';
 import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurements/types';
 import { currentStudy, hasInvalidTechnique } from './multiBeat';
@@ -45,16 +46,43 @@ function combineContours(traces: PhaseTraces): BiplaneVolume | null {
   };
 }
 
-/** Both phases refer to the same named apical plane, even when another plane is started later. */
+function probeMoved(ed: Measurement | null, es: Measurement | null): boolean {
+  const a = ed?.acquisition?.probe;
+  const b = es?.acquisition?.probe;
+  return !!a && !!b && !sameCineProbePosition(a, b);
+}
+
+/** Automatic captures already store the systolic beat on both traces. A manual
+ * post-A frame just before QRS is still indexed to the preceding beat. */
+function sameSystole(ed: Measurement, es: Measurement): boolean {
+  const marks = ed.acquisition?.phaseMarks;
+  if (Number.isFinite(ed.beatIndex) && Number.isFinite(es.beatIndex)) {
+    const preQrs = !ed.jointCaptureId && marks && ed.phase > 0.5 && inPhaseWindow('ed', ed.phase, marks);
+    if (ed.beatIndex! + (preQrs ? 1 : 0) !== es.beatIndex) return false;
+  }
+  if (ed.jointCaptureId && es.jointCaptureId && ed.jointCaptureId !== es.jointCaptureId) return false;
+  // A manually retraced phase can replace one half of an automatic capture
+  // only when the beat is identified. Historical pairs without links still work.
+  if (ed.jointCaptureId !== es.jointCaptureId &&
+      (!Number.isFinite(ed.beatIndex) || !Number.isFinite(es.beatIndex))) return false;
+  const opens = es.acquisition?.phaseMarks?.mitralOpen;
+  return opens === undefined || es.phase < opens;
+}
+
+function validVolumes(ed: number, es: number): boolean {
+  return Number.isFinite(ed) && es >= 0 && es < ed;
+}
+
+/** Each apical plane must contain one coherent beat. A4C and A2C themselves
+ * are normally recorded on different beats, at different probe rotations. */
 function pairInView(
   view: ApicalView,
   ed: Measurement | null,
   es: Measurement | null,
 ): SimpsonPlane | null {
-  if (!ed || !es || !Number.isFinite(ed.value) || !Number.isFinite(es.value)) return null;
-  if (!sameAcquisitionStudy(ed.acquisition, es.acquisition)) return null;
-  if (ed.value <= 0 || es.value < 0) return null;
-  return { view, ed, es, efPct: 100 * (ed.value - es.value) / ed.value };
+  if (!ed || !es || !validVolumes(ed.value, es.value)) return null;
+  if (!sameAcquisitionStudy(ed.acquisition, es.acquisition) || !sameSystole(ed, es) || probeMoved(ed, es)) return null;
+  return { view, ed, es, efPct: 100 * ((ed.value - es.value) / ed.value) };
 }
 
 export function lvSimpsonStudy(measurements: readonly Measurement[]) {
@@ -73,25 +101,27 @@ export function lvSimpsonStudy(measurements: readonly Measurement[]) {
   const a4c = pairInView('a4c', ed.a4c, es.a4c);
   const a2c = pairInView('a2c', ed.a2c, es.a2c);
   const single = lastView === 'a2c' ? a2c ?? a4c : a4c ?? a2c;
-  const edBiplane = combineContours(ed);
-  const esBiplane = combineContours(es);
-  const biplane = edBiplane && esBiplane && edBiplane.volumeMl > 0 &&
-    sameAcquisitionStudy(ed.a4c?.acquisition, es.a4c?.acquisition)
+  // Preserve isolated phase volumes in an incomplete study, but do not
+  // present two incompatible phases as one biplane study.
+  const conflict = (ed.a4c && es.a4c && !a4c) || (ed.a2c && es.a2c && !a2c);
+  const edBiplane = conflict ? null : combineContours(ed);
+  const esVolume = conflict ? null : combineContours(es);
+  const esBiplane = edBiplane && esVolume && !validVolumes(edBiplane.volumeMl, esVolume.volumeMl) ? null : esVolume;
+  const biplane = a4c && a2c && edBiplane && esBiplane
     ? {
         edvMl: edBiplane.volumeMl,
         esvMl: esBiplane.volumeMl,
-        efPct: 100 * (edBiplane.volumeMl - esBiplane.volumeMl) / edBiplane.volumeMl,
+        efPct: 100 * ((edBiplane.volumeMl - esBiplane.volumeMl) / edBiplane.volumeMl),
       }
     : null;
-  const movedViews = (biplane ? [a4c, a2c] : [single]).flatMap(pair => {
-    const edProbe = pair?.ed.acquisition?.probe;
-    const esProbe = pair?.es.acquisition?.probe;
-    return pair && edProbe && esProbe && !sameCineProbePosition(edProbe, esProbe)
-      ? [pair.view.toUpperCase()]
-      : [];
-  }).join(' y ');
+  const movedViews = (['a4c', 'a2c'] as const)
+    .filter(view => probeMoved(ed[view], es[view])).map(view => view.toUpperCase()).join(' y ');
+  const noncontracting = (ed.a4c && es.a4c && !validVolumes(ed.a4c.value, es.a4c.value)) ||
+    (ed.a2c && es.a2c && !validVolumes(ed.a2c.value, es.a2c.value)) || (esVolume && !esBiplane);
   const poseNote = movedViews
     ? `La sonda cambió de posición entre telediástole y telesístole en ${movedViews}. Comprueba ambos contornos en el mismo corte.`
+    : noncontracting ? 'El VTS debe ser menor que el VTD. Revisa las fases y los contornos de Simpson.'
+    : conflict ? 'La pareja de Simpson requiere el mismo latido y una telesístole anterior a la apertura mitral.'
     : undefined;
   return { a4c, a2c, single, started: lastView !== null, edBiplane, esBiplane, biplane, poseNote };
 }

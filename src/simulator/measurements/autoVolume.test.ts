@@ -380,7 +380,7 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
       assert.ok(rvRes.result.edvMl > 70 && rvRes.result.edvMl < 170, `RV EDV=${rvRes.result.edvMl}`);
       assert.ok(rvRes.result.facPct >= 35, `RV FAC=${rvRes.result.facPct}%`);
 
-      // Derived calculations integrate RV EF, SV, and FAC cleanly
+      // Use measured areas and FAC in the report, keeping legacy volumes internal.
       const derived = deriveCalculations([
         {
           id: 'r1',
@@ -425,9 +425,10 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
           createdAt: '2026-01-01T00:00:00Z',
         },
       ]);
-      assert.ok(derived.some((d) => d.id === 'ef-rv'));
-      assert.ok(derived.some((d) => d.id === 'sv-rv'));
-      assert.ok(derived.some((d) => d.id === 'rv-fac'));
+      assert.equal(derived.find((d) => d.id === 'rv-eda')?.num, rvRes.result.edAreaCm2);
+      assert.equal(derived.find((d) => d.id === 'rv-esa')?.num, rvRes.result.esAreaCm2);
+      assert.equal(derived.find((d) => d.id === 'rv-fac')?.num, rvRes.result.facPct);
+      assert.ok(!derived.some((d) => d.id === 'ef-rv' || d.id === 'sv-rv'));
 
       // Wrong modality rejection (CW)
       core.setInput({ ...inp, modality: 'cw' });
@@ -843,7 +844,7 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
         analysis: { bestViewId: 'a4c', score: 95, probe, components: { gain: 0.95 } },
       }) as unknown as CineFrame;
 
-    const runMock = (frames: CineFrame[]) => {
+    const runMock = (frames: CineFrame[], chamber: ChamberId = 'lv') => {
       const mockCine = {
         length: frames.length,
         newest: frames[frames.length - 1],
@@ -859,10 +860,21 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
         phaseMarks,
         { width: 640, height: 480 },
         { invertLR: false, zoom: 1 },
-        'lv',
+        chamber,
         'a4c',
       );
     };
+
+    const ed = mkFrame(1, 1, 0, 0, edRender.frame.structure);
+    const es = mkFrame(2, 1, esPhase, 0.35, esRender.frame.structure);
+    for (const [chamber, valve] of [['lv', 'mitralOpen'], ['rv', 'tricuspidOpen']] as const) {
+      // The only candidate coincides exactly with the chamber's own AV valve opening.
+      const onOpening = { ...es, acquisition: { ...es.acquisition, phaseMarks: { ...phaseMarks, [valve]: esPhase } } };
+      const late = runMock([ed, onOpening], chamber);
+      assert.ok(!late.ok && late.reason === 'incomplete-cycle', chamber);
+    }
+    const noContraction = runMock([ed, { ...es, structure: ed.structure }]);
+    assert.ok(!noContraction.ok && noContraction.reason === 'invalid-contour');
 
     // 1. bothInPhase beats lower raw phaseErr in non-free-breathing mode:
     // Beat 1 has a smaller total timing error (0.06) but is too late for ES.

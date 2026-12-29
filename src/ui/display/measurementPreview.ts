@@ -1,4 +1,3 @@
-import { rvVolumeFromAreaMl } from '@/clinical/formulas';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
 import type { MeasurementTool } from '@/simulator/measurements/protocol';
@@ -225,14 +224,11 @@ export function computeLivePreview(
     let label = `${pending.length} ${pending.length === 1 ? 'pto' : 'ptos'}`;
     if ((tool === 'area' || activeMeasurementId === 'ra-area') && pts.length >= 3) {
       label = polygonAreaCm2(pts, m.pxPerCm).toFixed(2) + ' cm²';
+    } else if (pts.length >= 5 && (activeMeasurementId === 'rv-edv' || activeMeasurementId === 'rv-esv')) {
+      label = polygonAreaCm2(pts, m.pxPerCm).toFixed(1) + ' cm²';
     } else if (pts.length >= 5) {
       const prof = discProfileFromContour(pts, m.pxPerCm, 20, activeMeasurementId === 'la-volume' ? 'annular-normal' : 'apex');
-      if (prof) {
-        const isRv = activeMeasurementId === 'rv-edv' || activeMeasurementId === 'rv-esv';
-        const area = polygonAreaCm2(pts, m.pxPerCm);
-        const vol = isRv && area > 0 ? rvVolumeFromAreaMl(area) : volumeFromProfileMl(prof);
-        label = isRv && area > 0 ? `${Math.round(vol)} mL · ${area.toFixed(1)} cm²` : `${Math.round(vol)} mL`;
-      }
+      if (prof) label = `${Math.round(volumeFromProfileMl(prof))} mL`;
     }
     return {
       shape: 'contour',

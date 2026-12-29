@@ -67,6 +67,7 @@ test('findPairedPhaseMeasurement matches same-view and same-beat opposite phase'
   assert.equal(findPairedPhaseMeasurement(edA4c, all)?.id, 'es-a4c');
   assert.equal(findPairedPhaseMeasurement(esA4c, all)?.id, 'ed-a4c');
   assert.equal(findPairedPhaseMeasurement(esA2c, all), null);
+  assert.equal(findPairedPhaseMeasurement(edA4c, [{ ...esA4c, beatIndex: 3 }]), null);
 });
 
 test('findPairedPhaseMeasurement ignores candidates without saved evidence', () => {
@@ -159,6 +160,25 @@ function renderWithStore(node: ReturnType<typeof createElement>, patch: Partial<
     Object.assign(initial, saved);
   }
 }
+
+test('legacy RV contours show their measured areas in the catalogue, captured worksheet and review', () => {
+  const ed = { ...makeSimpson('rv-ed', 'rv-edv', 'rv-focused', 1), derived: { areaCm2: 21.04 } };
+  const es = { ...makeSimpson('rv-es', 'rv-esv', 'rv-focused', 1), derived: { areaCm2: 12.2 } };
+  assert.equal(findPairedPhaseMeasurement(ed, [es])?.id, es.id);
+  assert.equal(findPairedPhaseMeasurement(ed, [{ ...es, beatIndex: 2 }]), null);
+  const patch = {
+    measurements: [ed, es],
+    mode: 'exam' as const, examFinished: false,
+    ui: { ...useSimStore.getInitialState().ui, measureSection: 'capturas' as const },
+  };
+  for (const element of [createElement(MeasurementPanel), createElement(MeasureTab),
+    createElement(MeasurementReview, {measurement: ed, onClose: () => {}})]) {
+    const html = renderWithStore(element, patch);
+    assert.match(html, /21\.0 cm²/);
+    assert.match(html, /12\.2 cm²/);
+    assert.doesNotMatch(html, /115 mL|46 mL|FEVD/);
+  }
+});
 
 test('MeasurementReview, MeasurementPanel and Capturas keep view & technique hidden during an active exam and reveal them once finished', () => {
   const badViewTrace: Measurement = {

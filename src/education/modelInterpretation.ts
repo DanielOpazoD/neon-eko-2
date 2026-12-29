@@ -25,6 +25,18 @@ export function modelMyocardialDisease(
   return null;
 }
 
+/** Clinical applicability is separate from the Doppler values used by either assessment. */
+export function diastolicExclusions(
+  t: Pick<StructuredEchoTruth, 'mitral' | 'regurgitation' | 'rightHeart'> & Partial<Pick<StructuredEchoTruth, 'lv'>>,
+) {
+  const mr = t.regurgitation.mr;
+  return {
+    mitralStenosis: t.mitral.effectiveAreaCm2 <= 1.5 && t.mitral.decelerationTimeMs >= 350,
+    severePrimaryMr: !!(t.mitral.prolapse && t.lv && t.lv.efPct >= 50 && mr && gradeMitralRegurgitation(mr) === 'severe'),
+    preCapillaryPh: t.rightHeart.preCapillaryPh === true,
+  };
+}
+
 /** Nominal synthetic truth, not measurements acquired and averaged by the learner. */
 export function modelDiastolicAssessment(t: StructuredEchoTruth) {
   return assessDiastolic({
@@ -42,7 +54,8 @@ export function modelDiastolicAssessment(t: StructuredEchoTruth) {
     pulmonaryVeinSd: t.pulmonaryVein.sdRatio,
     bmiKgM2: t.bmiKgM2,
     myocardialDisease: modelMyocardialDisease(t) !== null,
-    mitralStenosis: t.mitral.effectiveAreaCm2 <= 1.5 && t.mitral.decelerationTimeMs >= 350,
+    ivrtMs: t.mitral.ivrtMs,
+    ...diastolicExclusions(t),
   });
 }
 

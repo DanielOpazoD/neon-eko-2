@@ -69,7 +69,10 @@ function makeSimp(
     frameId,
     phase: measurementId.includes('edv') ? 0 : 0.42,
     timeS: 1,
-    geometry: contour,
+    // Give the ES outline a smaller width. Identical ED/ES contours are not a valid biplane pair.
+    geometry: measurementId === 'lv-esv-simpson'
+      ? contour.map(p => ({ x: 190 + (p.x - 190) * 0.6, y: p.y }))
+      : contour,
     captureSector: {
       apexX: 200,
       apexY: 10,
@@ -345,6 +348,9 @@ describe('measurement context & compatibility helpers', () => {
       const lv = summarizeAutoEf(study, 'a4c', '2d', true).lv;
       assert.equal(lv.lengthMismatch, false);
       assert.match(lv.poseNote!, /sonda.*telediástole.*telesístole en A4C/);
+      assert.equal(lv.a4c, null);
+      assert.equal(lv.biplane, false);
+      assert.equal(lv.singleView, study.length === 2 ? null : 'a2c');
       assert.deepEqual(deriveCalculations(study).flatMap(r => r.qualityNote ?? []), [lv.poseNote]);
       assert.ok(!JSON.stringify(buildEducationalReport(study, null, true)).includes(lv.poseNote!));
     }
@@ -664,7 +670,7 @@ function jointRvCapture(
   ];
 }
 
-const RV_DERIVED_IDS = ['ef-rv', 'sv-rv', 'rv-fac'];
+const RV_DERIVED_IDS = ['ef-rv', 'sv-rv', 'rv-eda', 'rv-esa', 'rv-fac'];
 const rvPanel = (ms: Measurement[], showViewFeedback = true) =>
   summarizeAutoEf(ms, 'rv-focused', '2d', showViewFeedback).rv;
 const rvReport = (ms: Measurement[]) =>
@@ -772,7 +778,7 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
     assert.equal(latest.esFrameId, 142);
     assert.equal(latest.needsPair, false);
     assert.equal(latest.pairNote, undefined);
-    assert.deepEqual(rvReport(repeated), [['ef-rv', '43 %'], ['sv-rv', '60 mL'], ['rv-fac', '33 %']]);
+    assert.deepEqual(rvReport(repeated), [['rv-eda', '21.0 cm²'], ['rv-esa', '14.0 cm²'], ['rv-fac', '33 %']]);
 
     // Deleting one phase of the newest capture used to pair the survivor with the earlier capture
     // (FEVD 74 % from TD 140 mL and TS 36 mL, or 30 % from TD 115 mL and TS 80 mL).
@@ -801,7 +807,7 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
 
     // Once the orphan is deleted too, the complete earlier capture is the study again.
     near(rvPanel([ed1, es1]).efPct, ((115 - 36) / 115) * 100);
-    assert.deepEqual(rvReport([ed1, es1]), [['ef-rv', '69 %'], ['sv-rv', '79 mL'], ['rv-fac', '54 %']]);
+    assert.deepEqual(rvReport([ed1, es1]), [['rv-eda', '17.2 cm²'], ['rv-esa', '7.9 cm²'], ['rv-fac', '54 %']]);
 
     // A manual retrace on the captured beat replaces that phase and pairs with the other one.
     const retraced = rvTrace('es', 40, 8.6, 43, { beatIndex: 7, acquisition: es1.acquisition });
@@ -812,7 +818,7 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
     assert.equal(edited.svMl, 75);
     near(edited.facPct, 50);
     assert.equal(edited.esFrameId, 43);
-    assert.deepEqual(rvReport(sameBeat), [['ef-rv', '65 %'], ['sv-rv', '75 mL'], ['rv-fac', '50 %']]);
+    assert.deepEqual(rvReport(sameBeat), [['rv-eda', '17.2 cm²'], ['rv-esa', '8.6 cm²'], ['rv-fac', '50 %']]);
 
     // The same retrace on another beat leaves both phases unpaired.
     const otherBeat = [ed1, es1, { ...retraced, beatIndex: 31 }];
@@ -830,7 +836,7 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
       technique: { score: 0.4, findings: [{ code: 'depth', level: 'invalid', message: 'VD recortado' }] },
     };
     near(rvPanel([ed1, es1, clipped]).efPct, ((115 - 36) / 115) * 100);
-    assert.deepEqual(rvReport([ed1, es1, clipped]), [['ef-rv', '69 %'], ['sv-rv', '79 mL'], ['rv-fac', '54 %']]);
+    assert.deepEqual(rvReport([ed1, es1, clipped]), [['rv-eda', '17.2 cm²'], ['rv-esa', '7.9 cm²'], ['rv-fac', '54 %']]);
   });
 
   it('keeps earlier histories paired unless their recorded evidence contradicts', () => {
@@ -846,7 +852,7 @@ describe('RV end-diastolic and end-systolic pairing in the console and the repor
     near(rv.facPct, ((17.2 - 7.9) / 17.2) * 100);
     assert.equal(rv.hasResult, true);
     assert.equal(rv.needsPair, false);
-    assert.deepEqual(rvReport(legacy), [['ef-rv', '69 %'], ['sv-rv', '79 mL'], ['rv-fac', '54 %']]);
+    assert.deepEqual(rvReport(legacy), [['rv-eda', '17.2 cm²'], ['rv-esa', '7.9 cm²'], ['rv-fac', '54 %']]);
     const done = quickStep(legacy, 'rv');
     assert.equal(done.status, 'done');
     assert.equal(done.detail, null);

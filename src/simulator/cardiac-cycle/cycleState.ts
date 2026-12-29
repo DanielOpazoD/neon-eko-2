@@ -152,7 +152,7 @@ export function meanPulmonaryPressureMmHg(systolicMmHg: number): number {
   return 0.61 * systolicMmHg + 2;
 }
 
-export function sampleTable(table: Float32Array | Float64Array, phase: number): number {
+export function sampleTable(table: ArrayLike<number>, phase: number): number {
   const n = table.length;
   const x = ((phase % 1) + 1) % 1;
   const f = x * n - 0.5;

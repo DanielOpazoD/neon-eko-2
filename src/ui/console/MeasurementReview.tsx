@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { rvAreaStudy } from '@/education/rvVolumeStudy';
+import { lvSimpsonStudy } from '@/education/simpsonStudy';
 import { useSimStore } from '@/app/store';
 import { examClosed, showsCaseIdentity } from '@/app/modePolicy';
 import { polarToPixel } from '@/simulator/renderer/scanConvert';
@@ -7,49 +9,31 @@ import type { Measurement } from '@/simulator/measurements/types';
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import { MODALITIES, modalityLabel } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
+import { measurementValueText } from '../format';
 import { cancelGuidedAutoMeasure } from '../display/autoMeasureOrchestrator';
 import { splitWrappedStripSegments } from '../display/measurementGeometry';
 import { reprojectStripGeometry } from '../display/measurementPlacement';
 
-const PAIRED_PHASE_ID: Record<string, string> = {
-  'lv-edv-simpson': 'lv-esv-simpson',
-  'lv-esv-simpson': 'lv-edv-simpson',
-  'rv-edv': 'rv-esv',
-  'rv-esv': 'rv-edv',
-};
-
-/**
- * Finds the matching opposite-phase measurement (TD ↔ TS) with saved visual evidence
- * for Simpson LV or RV 2D traces, preferring the same view and cardiac beat.
- */
+/** Only navigate to an opposite phase compatible with the displayed trace.
+ * A surviving trace from a different beat must not replace a deleted partner. */
 export function findPairedPhaseMeasurement(
   current: Measurement,
   all: readonly Measurement[],
 ): Measurement | null {
-  const targetId = current.measurementId ? PAIRED_PHASE_ID[current.measurementId] : undefined;
-  if (!targetId) return null;
-  let fallback: Measurement | null = null;
+  const lv = current.measurementId === 'lv-edv-simpson' || current.measurementId === 'lv-esv-simpson';
+  if (!lv && !isRvTrace(current)) return null;
   for (let i = all.length - 1; i >= 0; i--) {
     const candidate = all[i]!;
-    if (candidate.id === current.id) continue;
-    if (candidate.measurementId !== targetId || !candidate.evidence) continue;
-    if (
-      current.sourceViewId &&
-      candidate.sourceViewId &&
-      candidate.sourceViewId !== current.sourceViewId
-    ) {
-      continue;
-    }
-    if (
-      current.beatIndex !== undefined &&
-      candidate.beatIndex !== undefined &&
-      candidate.beatIndex === current.beatIndex
-    ) {
-      return candidate;
-    }
-    if (!fallback) fallback = candidate;
+    if (candidate.id === current.id || !candidate.evidence) continue;
+    const pair = [current, candidate];
+    if (lv ? lvSimpsonStudy(pair).single : rvAreaStudy(pair).pair) return candidate;
   }
-  return fallback;
+  return null;
+}
+
+function isRvTrace(m: Measurement): boolean {
+  return m.measurementId === 'rv-edv' || m.measurementId === 'rv-esv' ||
+    m.measurementId === 'rv-eda' || m.measurementId === 'rv-esa';
 }
 
 export function techniqueQuality(m: Measurement) {
@@ -102,18 +86,14 @@ export function ResumeSample({ measurement, onResume }: { measurement: Measureme
 
 const phases: Record<string, string> = {
   'lv-edv-simpson': 'Telediástole', 'lv-esv-simpson': 'Telesístole', 'rv-edv': 'Telediástole', 'rv-esv': 'Telesístole',
+  'rv-eda': 'Telediástole', 'rv-esa': 'Telesístole',
 };
 const names: Record<string, string> = {
   'lvot-vti': 'VTI del TSVI', 'lv-edv-simpson': 'Simpson del VI', 'lv-esv-simpson': 'Simpson del VI',
-  'rv-edv': 'FAC del VD', 'rv-esv': 'FAC del VD',
+  'rv-edv': 'FAC del VD', 'rv-esv': 'FAC del VD', 'rv-eda': 'FAC del VD', 'rv-esa': 'FAC del VD',
 };
 
-/** A measurement's value with the decimals the study list shows (3.81 cm, 115 mL, 8.5 cm/s). */
-export function measurementValueText(m: Pick<Measurement, 'kind' | 'value' | 'units'>): string {
-  const decimals =
-    m.kind === 'time' || m.kind === 'volume' ? 0 : m.kind === 'area' || m.kind === 'vti' || m.units === 'cm/s' ? 1 : 2;
-  return `${m.value.toFixed(decimals)} ${m.units}`;
-}
+export { measurementValueText };
 
 /**
  * What the review draws around a kept image, by modality: every protocol row keeps one, so a 2D caliper, a PW/TDI
@@ -124,8 +104,8 @@ export function reviewLayout(m: Measurement, e: NonNullable<Measurement['evidenc
   const a = m.acquisition;
   const mod = (a?.modality ?? m.modality) as ImagingModality;
   const desc = MODALITIES[mod] as (typeof MODALITIES)[ImagingModality] | undefined;
-  const rv = m.measurementId === 'rv-edv' || m.measurementId === 'rv-esv';
-  const value = rv && m.derived?.areaCm2 !== undefined ? m.derived.areaCm2.toFixed(1) + ' cm²' : measurementValueText(m);
+  const rv = isRvTrace(m);
+  const value = measurementValueText(m);
   // what was kept, not the modality on screen: a caliper on the 2D reference above a strip keeps a 2D sector
   const onStrip = Boolean(e.strip);
   const gate = Boolean(onStrip && a && desc?.gate);
@@ -169,7 +149,7 @@ export function MeasurementReview({
   const e = m.evidence;
   if (!e) return null;
   const paired = findPairedPhaseMeasurement(m, measurements);
-  const isEd = m.measurementId === 'lv-edv-simpson' || m.measurementId === 'rv-edv';
+  const isEd = m.measurementId === 'lv-edv-simpson' || m.measurementId === 'rv-edv' || m.measurementId === 'rv-eda';
   const edRow = isEd ? m : paired;
   const esRow = isEd ? paired : m;
   const switchTo = (target: Measurement) => {
@@ -194,7 +174,7 @@ export function MeasurementReview({
           .join(' ')
       : null;
   const a = m.acquisition;
-  const { name, value, rv, closedTrace, velocityAxis, details, gate: showGate, gateDepth } = reviewLayout(m, e);
+  const { name, value, closedTrace, velocityAxis, details, gate: showGate, gateDepth } = reviewLayout(m, e);
   const phase = phases[m.measurementId ?? ''];
   const heading = [name, feedback && m.sourceViewId && viewLabel(m.sourceViewId), phase].filter(Boolean).join(' · ');
   const quality = feedback && techniqueQuality(m);
@@ -203,9 +183,7 @@ export function MeasurementReview({
     polarToPixel(sector, gateDepth + end * a.spectral.gateLengthCm, a.cursorThetaRad)) : [];
   const baseline = strip && strip.y + strip.height * strip.topValue / (strip.topValue - strip.bottomValue);
   const phaseBtnLabel = (row: Measurement, tag: 'TD' | 'TS') =>
-    rv && row.derived?.areaCm2 !== undefined
-      ? `${tag} · ${row.derived.areaCm2.toFixed(1)} cm²`
-      : `${tag} · ${row.value.toFixed(0)} ${row.units}`;
+    `${tag} · ${measurementValueText(row)}`;
   return (
     <dialog ref={ref} className="measurement-review" aria-labelledby="review-measurement-title"
       data-measurement-id={m.id} data-frame-id={m.frameId} onCancel={event => { event.preventDefault(); onClose(); }}>

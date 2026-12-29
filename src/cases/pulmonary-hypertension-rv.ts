@@ -59,6 +59,7 @@ export const pulmonaryHypertensionRvCase: CaseDefinitionInput = {
     // the truth (72) disagreed. PASP stays 72; the TR jet is √((72 − 15) / 4) = 3.77 m/s
     rapMmHg: 15,
     paspMmHg: 72,
+    preCapillaryPh: true,
     avEffectiveAreaCm2: 2.8,
     trPresent: true,
     lvotPeakGradientMmHg: 0,

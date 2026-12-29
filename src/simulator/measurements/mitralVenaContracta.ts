@@ -8,6 +8,8 @@ import {
   mitralRegurgitantOrigin,
 } from '../doppler/flow-primitives/regurgitantJets';
 import type { ColorSettings } from '../doppler/color/colorDoppler';
+import { MR_ELEV_MAX_ABS_NHZ, mrProximalElevationCm } from '../doppler/color/mitralElevation';
+import { sliceHalfWidthCm } from '../renderer/acoustic/acoustics';
 import { pixelToPolar, type SectorMapping } from '../renderer/scanConvert';
 
 export interface MitralNeck {
@@ -17,18 +19,21 @@ export interface MitralNeck {
   dy: number;
 }
 
+type NeckFrame = Pick<CineFrame, 'scene' | 'flow' | 'beam' | 'colorVel' | 'spec' | 'structure'>;
+
 /** The neck can only be graded on an acquired colour frame containing a systolic signal at the orifice. */
 export function visibleMitralNeck(
-  f: CineFrame,
+  f: NeckFrame,
   sector: SectorMapping,
   color: ColorSettings,
 ): MitralNeck | null {
   const hp = f.scene.heartPose,
     area = hp.state.mrEffectiveAreaCm2 ?? 0;
-  if (!f.colorVel || !(area > 0) || !(f.flow.mrEroCm2 > 0)) return null;
+  if (!f.colorVel || !(area > 0) || !(f.flow.mrEroCm2 > 0) || f.flow.enabled['mr-jet'] === false) return null;
   const centre = mitralRegurgitantOrigin(f.flow, hp),
     dir = mrJetInitialDirection(mitralJetAngle(f.flow, hp));
-  return visibleJetNeck(f, sector, color, centre, dir, area, MITRAL_NECK_BLOOD);
+  const longAxis = Math.abs(dot(f.beam.normal, f.scene.heart.frame.ez)) <= MR_ELEV_MAX_ABS_NHZ;
+  return visibleJetNeck(f, sector, color, centre, dir, area, MITRAL_NECK_BLOOD, longAxis);
 }
 const MITRAL_NECK_BLOOD = [Structure.LaCavity, Structure.LvCavity];
 
@@ -37,13 +42,14 @@ const MITRAL_NECK_BLOOD = [Structure.LaCavity, Structure.LvCavity];
  * plane holds it and colour fills it in `blood`; null otherwise.
  */
 export function visibleJetNeck(
-  f: CineFrame,
+  f: NeckFrame,
   sector: SectorMapping,
   color: ColorSettings,
   centre: Vec3,
   dir: Vec3,
   area: number,
   blood: readonly number[],
+  integrateMitralSlice = false,
 ): MitralNeck | null {
   const hp = f.scene.heartPose,
     vel = f.colorVel;
@@ -56,7 +62,13 @@ export function visibleJetNeck(
     axis = heartDirToTorso(h, dir);
   const r = Math.sqrt(area / Math.PI),
     ppc = sector.pxPerCm;
-  if (Math.abs(dot(pos, b.normal)) > r + 1 / ppc) return null;
+  // A colour gate can receive the throat away from the zero-thickness
+  // anatomical cut. Keep the actual in-box blood and velocity checks below.
+  const depth = Math.hypot(dot(pos, b.lateral), dot(pos, b.forward));
+  const reach = integrateMitralSlice
+    ? mrProximalElevationCm(Math.abs(f.flow.mrJetDirRad) < 0.18, sliceHalfWidthCm(depth))
+    : 0;
+  if (Math.abs(dot(pos, b.normal)) > r + reach + 1 / ppc) return null;
   const sign = sector.invertLR ? -1 : 1,
     dx = sign * dot(axis, b.lateral),
     dy = dot(axis, b.forward),
@@ -123,14 +135,16 @@ export interface PisaStructureSample {
   ends: readonly [number, number];
   /** Structure ids sampled along the caliper segment. */
   along: readonly number[];
+  /** Sector apex, only for a parasternal long-axis acquisition, in displayed pixels. */
+  plaxApex?: Pt;
 }
 
 /**
  * Grade a mitral PISA radius caliper against the visible systolic regurgitant neck:
  * - Requires a visible systolic MR jet (`unseen` when absent, e.g. normal heart or diastolic frame).
  * - At least one endpoint must sit near the regurgitant orifice (`<= 0.45 cm`, located 0.2 cm upstream of `neck`).
- * - The far endpoint must extend toward the LV convergence hemisphere (opposite the LA jet direction `(dx, dy)`,
- *   on the ventricular side of the orifice, and never lying purely inside `LaCavity` without reaching `LvCavity`),
+ * - The far endpoint must extend toward the LV convergence hemisphere (opposite the LA jet direction or along
+ *   the proximal PLAX beam into the LV, never lying purely inside `LaCavity` without reaching `LvCavity`),
  *   rejecting calipers in the LA roof, posterior LA (e.g. horizontal eccentric PLAX jets), LV apex, or along the LA jet.
  */
 export function pisaPlacement(
@@ -154,12 +168,21 @@ export function pisaPlacement(
   if (len < 1) return 'site' as const;
   const alongJet = (vx * neck.dx + vy * neck.dy) / len;
   const farAlongJet = ((far.x - ox) * neck.dx + (far.y - oy) * neck.dy) / ppc;
-  if (alongJet > -0.2 || farAlongJet >= 0) return 'side' as const;
   if (structures) {
     const farStructure = da <= db ? structures.ends[1] : structures.ends[0];
     if (farStructure === Structure.LaCavity || !structures.along.includes(Structure.LvCavity)) {
       return 'side' as const;
     }
+    // An eccentric jet turns across the PLAX beam. A radius measured along
+    // the beam toward the probe may then be almost perpendicular to the jet.
+    const apex = structures.plaxApex;
+    if (apex && farStructure === Structure.LvCavity) {
+      const bx = apex.x - ox, by = apex.y - oy;
+      const beam = Math.hypot(bx, by);
+      if (beam > 0 && vx * bx + vy * by >= len * beam * Math.cos(Math.PI / 6) &&
+          (far.x - ox) * bx + (far.y - oy) * by > 0) return 'ok' as const;
+    }
   }
+  if (alongJet > -0.2 || farAlongJet >= 0) return 'side' as const;
   return 'ok' as const;
 }

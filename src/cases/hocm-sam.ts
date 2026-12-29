@@ -85,11 +85,12 @@ export const hocmSamCase: CaseDefinitionInput = {
     { referenceId: 'ase-eacvi-chamber-2015', usage: 'grosores parietales y masa' },
     { referenceId: 'ase-tte-2019', usage: 'Doppler continuo del TSVI' },
     { referenceId: 'ase-hcm-2022', usage: 'obstrucción del TSVI (≥ 30 y ≥ 50 mmHg) y chorro mitral' },
+    { referenceId: 'ase-diastolic-2025', usage: 'estimación de la presión de llenado izquierda (figura 3)' },
   ],
   impressionTruth: [
     'Hipertrofia septal asimétrica severa (SIV 2,1 cm, SIV/PP ≈ 1,9) con cavidad de tamaño normal y FEVI ≈ 70 %.',
     'Movimiento sistólico anterior de la mitral con obstrucción dinámica del TSVI (gradiente pico ≈ 64 mmHg, pico tardío; significativa desde 50 mmHg) e insuficiencia mitral leve posterior.',
-    'Aurícula izquierda dilatada; alteración de la relajación.',
+    'Aurícula izquierda dilatada (IVAI ≈ 37 mL/m²) y relajación ventricular alterada, con presiones de llenado elevadas.',
   ],
   expectedDeviations: [
     'ivsd',

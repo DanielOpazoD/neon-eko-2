@@ -263,6 +263,8 @@ describe('activeFrozenPhaseGroup', () => {
     const onEd = activeFrozenPhaseGroup(all, makeHud(90, 'rv-focused'), true);
     assert.ok(onEd);
     assert.equal(onEd.kind, 'rv');
+    assert.equal(onEd.kpiLabel, 'FAC 47%');
+    assert.deepEqual(onEd.stops.map(s => s.valueLabel), ['21.5 cm²', '11.4 cm²']);
     assert.deepEqual(onEd.stops[0]!.measurementIds, [ed.id, basalEd.id, mid.id, long.id]);
     assert.deepEqual(onEd.stops[1]!.measurementIds, [es.id]);
     assert.deepEqual(onEd.allMeasurementIds, [ed.id, basalEd.id, mid.id, long.id, es.id]);

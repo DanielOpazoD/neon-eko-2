@@ -700,6 +700,18 @@ export function computeAutoChamberVolume(
     const marks = frame.acquisition.phaseMarks ?? phaseMarks;
     return chamber === 'rv' ? marks.ejectionEnd : marks.endSystole;
   };
+  // A small early-filling contour is not an end-systolic acquisition. Apply the
+  // same open interval both when choosing a beat and when refining its minimum.
+  const isEsCandidate = (frame: CineFrame) => {
+    const marks = frame.acquisition.phaseMarks ?? phaseMarks;
+    const opens = chamber === 'rv'
+      ? marks.tricuspidOpen ?? phaseMarks.tricuspidOpen ?? marks.mitralOpen
+      : marks.mitralOpen;
+    return frame.phase < opens && Math.abs(frame.phase - systolicPhase(frame)) <= MAX_PHASE_DIST;
+  };
+  const matchesView = (frame: CineFrame) => !expectedView ||
+    (frame.analysis?.bestViewId === expectedView &&
+      (!frame.analysis.probe || sameCineProbePosition(frame.analysis.probe, frame.acquisition.probe, true)));
   const inPhase = (f: CineFrame, req: 'ed' | 'es') =>
     inPhaseWindow(req, f.phase, f.acquisition.phaseMarks ?? phaseMarks) === true;
   const freeBreathing = displayed.acquisition.patient.respiration === 'free-breathing';
@@ -721,14 +733,12 @@ export function computeAutoChamberVolume(
     };
     for (let offset = 1 - cine.length; offset <= 0; offset++) {
       const frame = cine.select(offset)!;
-      if (!matches(frame) || (expectedView && frame.analysis?.bestViewId !== expectedView)) continue;
       // Recognition runs every fifth frame. A score carried from a moving probe belongs to the earlier cut.
-      if (expectedView && frame.analysis?.probe &&
-          !sameCineProbePosition(frame.analysis.probe, frame.acquisition.probe, true)) continue;
+      if (!matches(frame) || !matchesView(frame)) continue;
       const isEd = inPhase(frame, 'ed');
       const isSameEd = isEd && frame.phase <= MAX_PHASE_DIST;
       const isPreEd = isEd && frame.phase >= 1 - MAX_PHASE_DIST;
-      const isEs = Math.abs(frame.phase - systolicPhase(frame)) <= MAX_PHASE_DIST;
+      const isEs = isEsCandidate(frame);
       if (!isSameEd && !isPreEd && !isEs) continue;
       if (isPreEd) {
         // Only post-A, pre-QRS frames can initiate the next cardiac cycle (beatIndex + 1).
@@ -922,7 +932,7 @@ export function computeAutoChamberVolume(
   const cycleBeat = esFrame.beatIndex;
   for (let offset = 1 - cine.length; offset <= 0; offset++) {
     const frame = cine.select(offset)!;
-    if (!matcher(frame) || frame === edFrame || frame === esFrame) continue;
+    if (!matcher(frame) || !matchesView(frame) || frame === edFrame || frame === esFrame) continue;
     const isEd = inPhase(frame, 'ed') &&
       ((frame.beatIndex === cycleBeat && frame.phase <= MAX_PHASE_DIST) ||
         (frame.beatIndex === cycleBeat - 1 && frame.phase >= 1 - MAX_PHASE_DIST)) &&
@@ -930,7 +940,7 @@ export function computeAutoChamberVolume(
       frame.timeS < esFrame.timeS;
     const isEs =
       frame.beatIndex === cycleBeat &&
-      Math.abs(frame.phase - systolicPhase(frame)) <= MAX_PHASE_DIST &&
+      isEsCandidate(frame) &&
       offset > pair.ed.offset &&
       frame.timeS > edFrame.timeS;
     if (!isEd && !isEs) continue;
@@ -942,12 +952,12 @@ export function computeAutoChamberVolume(
     if (isEd && ranksAbove(frame, ext, edFrame, edExt, 'ed')) { edExt = ext; edFrame = frame; pair.ed = { frame, offset }; }
     if (isEs && ranksAbove(frame, ext, esFrame, esExt, 'es')) { esExt = ext; esFrame = frame; pair.es = { frame, offset }; }
   }
-  if (!(edExt.volumeMl > 0) || !(esExt.volumeMl >= 0)) {
+  if (!Number.isFinite(size(edExt)) || !(size(esExt) >= 0 && size(esExt) < size(edExt))) {
     return {
       ok: false,
       chamber,
       reason: 'invalid-contour',
-      message: `El contorno detectado ${chamberLabel} no es válido para calcular volumen.`,
+      message: `Revisa los contornos ${chamberLabel}. La cavidad en telesístole debe ser menor que en telediástole.`,
     };
   }
 

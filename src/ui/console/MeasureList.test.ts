@@ -232,13 +232,27 @@ describe('OneClickAutoHub console E/e′ suppression in mitral stenosis', () => 
     row('el', 'e-prime-lateral', 'e′ lateral', { kind: 'velocity', modality: 'tdi', value: 10, units: 'cm/s', sourceViewId: 'a4c' }),
   ];
 
+  it('identifies single annular sites and suppresses ratios at a 5 mmHg mitral gradient', () => {
+    const [e, sept, lat] = filling();
+    const septal = renderHub([e!, sept!]);
+    const lateral = renderHub([e!, lat!]);
+    assert.match(septal, /E\/e′ sept 23\.8/);
+    assert.match(lateral, /E\/e′ lat 19\.0/);
+    assert.doesNotMatch(septal + lateral, /E\/e′ prom/);
+    const cw = row('cw', 'mitral-vti', 'VTI mitral', {
+      modality: 'cw', sourceViewId: 'a4c', mitralCwRhythm: 'sinus', rrS: 0.8,
+      derived: { meanGradientMmHg: 5 },
+    });
+    assert.doesNotMatch(renderHub([...filling(), cw]), /E\/e′ (?:sept|lat|prom) /);
+  });
+
   it('suppresses console E/e′ when valid mitral-pht yields MVA ≤ 1.5 cm² and ignores invalid mitral-pht', () => {
     // Without PHT or with non-stenotic PHT (220/100 = 2.2 cm²): E/e′ is shown in header KPI and footer
     const baseHtml = renderHub(filling());
-    assert.match(baseHtml, /<span class="auto-group-kpi">E\/e′ 21\.1<\/span>/);
+    assert.match(baseHtml, /<span class="auto-group-kpi">E\/e′ prom 21\.1<\/span>/);
     assert.match(baseHtml, /<span>E\/e′ prom 21\.1<\/span>/);
     const nonStenoticPht = row('p1', 'mitral-pht', 'PHT mitral', { kind: 'time', modality: 'cw', value: 100, units: 'ms', sourceViewId: 'a4c' });
-    assert.match(renderHub([...filling(), nonStenoticPht]), /<span class="auto-group-kpi">E\/e′ 21\.1<\/span>/);
+    assert.match(renderHub([...filling(), nonStenoticPht]), /<span class="auto-group-kpi">E\/e′ prom 21\.1<\/span>/);
 
     // Valid stenotic PHT (220/200 = 1.1 cm² ≤ 1.5): E/e′ suppressed in both header KPI and footer
     const stenoticPht = row('p2', 'mitral-pht', 'PHT mitral', { kind: 'time', modality: 'cw', value: 200, units: 'ms', sourceViewId: 'a4c' });
@@ -251,7 +265,7 @@ describe('OneClickAutoHub console E/e′ suppression in mitral stenosis', () => 
       technique: { score: 0.2, findings: [{ code: 'view', level: 'invalid', message: 'Vista no válida.' }] },
     });
     const invalidHtml = renderHub([...filling(), invalidPht]);
-    assert.match(invalidHtml, /<span class="auto-group-kpi">E\/e′ 21\.1<\/span>/);
+    assert.match(invalidHtml, /<span class="auto-group-kpi">E\/e′ prom 21\.1<\/span>/);
     assert.match(invalidHtml, /<span>E\/e′ prom 21\.1<\/span>/);
   });
 

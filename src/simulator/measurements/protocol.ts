@@ -778,9 +778,11 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     group: 'right',
   },
   {
+    // Keep old contour IDs and their storage units for saved studies. The report
+    // and FAC panel use the measured area from the contour (rvAreaMeasurement).
     id: 'rv-edv',
-    label: 'Volumen telediastólico del VD (2D)',
-    shortLabel: 'VTD VD',
+    label: 'Contorno telediastólico del VD (2D)',
+    shortLabel: 'TD VD',
     kind: 'volume',
     units: 'mL',
     tool: 'simpson',
@@ -792,7 +794,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'trazado del endocardio del VD desde el anillo tricuspídeo pasando por el ápex',
     },
     instruction:
-      'Vista apical enfocada en VD (o A4C) en telediástole: traza el borde endocárdico del VD incluyendo trabéculas y banda moderadora (o usa Auto-FE VD). Con VTS VD el informe calcula FEVD estimada y CAF.',
+      'En la apical enfocada en VD o en A4C, traza el endocardio en telediástole incluyendo las trabéculas y la banda moderadora. El informe usa las áreas de ambas fases para calcular la FAC.',
     truth: () => null,
     tolerancePct: 20,
     referenceIds: ['ase-right-heart-2025'],
@@ -800,8 +802,8 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
   },
   {
     id: 'rv-esv',
-    label: 'Volumen telesistólico del VD (2D)',
-    shortLabel: 'VTS VD',
+    label: 'Contorno telesistólico del VD (2D)',
+    shortLabel: 'TS VD',
     kind: 'volume',
     units: 'mL',
     tool: 'simpson',
@@ -813,7 +815,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'trazado del endocardio del VD en telesístole',
     },
     instruction:
-      'Vista apical enfocada en VD (o A4C) en telesístole (cavidad mínima): traza el borde endocárdico del VD como en telediástole (o usa Auto-FE VD).',
+      'En el mismo plano y latido que en telediástole, traza el endocardio del VD cuando la cavidad sea mínima antes de la apertura tricuspídea.',
     truth: () => null,
     tolerancePct: 20,
     referenceIds: ['ase-right-heart-2025'],

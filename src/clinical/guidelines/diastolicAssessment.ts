@@ -1,7 +1,6 @@
 import { annularRelaxationLimits } from './normalRanges';
 
-/** Restriction across the mitral valve invalidates the usual E/e′ and E/Vp
- * interpretation. Keep the console and the report on the same measured evidence. */
+/** Guard both console and report against interpreting E/e′ or E/Vp across a restricted valve. */
 export function restrictedMitralInflow(
   planimetryCm2?: number, phtAreaCm2?: number, meanGradientMmHg?: number,
 ): boolean {
@@ -9,173 +8,122 @@ export function restrictedMitralInflow(
     (meanGradientMmHg !== undefined && Number.isFinite(meanGradientMmHg) && meanGradientMmHg >= 5);
 }
 
-/** Available measurements and applicability, not a diagnosis inferred from a case identifier. */
+type Sample = number | null | undefined;
+const positive = (v: Sample): v is number => v != null && Number.isFinite(v) && v > 0;
+const available = (v: Sample): v is number => v != null && Number.isFinite(v) && v >= 0;
+
+/** Only a measured, positive site can contribute to the denominator or its label. */
+export function mitralAnnularRatio(eMps: Sample, septal: Sample, lateral: Sample, restricted = false) {
+  if (restricted || !positive(eMps)) return null;
+  const both = positive(septal) && positive(lateral);
+  const prime = both ? (septal + lateral) / 2 : positive(septal) ? septal : lateral;
+  if (!positive(prime)) return null;
+  const value = (100 * eMps) / prime;
+  if (!Number.isFinite(value)) return null;
+  const site = both ? 'promedio' : positive(septal) ? 'septal' : 'lateral';
+  const label = both ? 'E/e′ prom' : positive(septal) ? 'E/e′ sept' : 'E/e′ lat';
+  const elevated = both ? value >= 14 : positive(septal) ? value > 15 : value > 13;
+  return { value, site, label, prime, elevated };
+}
+
 export interface DiastolicInputs {
   ageYears?: number;
   rhythm: string;
   eMps: number;
   eOverA: number | null;
-  septalEPrimeCmps: number;
-  lateralEPrimeCmps: number;
-  laviMlM2: number;
+  septalEPrimeCmps?: number | null;
+  lateralEPrimeCmps?: number | null;
+  laviMlM2?: number | null;
   laSizeReliable: boolean;
-  trMps: number | null;
-  paspMmHg: number | null;
-  decelerationTimeMs: number;
-  pulmonaryVeinSd: number;
+  trMps?: number | null;
+  paspMmHg?: number | null;
+  decelerationTimeMs?: number | null;
+  pulmonaryVeinSd?: number | null;
+  ivrtMs?: number | null;
   bmiKgM2?: number;
   laReservoirStrainPct?: number;
-  /**
-   * Myocardial disease that implies diastolic dysfunction whatever the markers: reduced EF (< 50 %), a regional wall-motion
-   * abnormality, LV hypertrophy or HCM. ASE takes such a ventricle straight to the filling-pressure algorithm.
-   */
   myocardialDisease?: boolean;
-  /** Significant mitral stenosis excludes standard transmitral E/A, E/e′, and LAVI diastolic algorithms (ASE 2025). */
   mitralStenosis?: boolean;
+  severePrimaryMr?: boolean;
+  preCapillaryPh?: boolean;
 }
 export type FillingPressureAssessment = 'elevated' | 'normal' | 'indeterminate' | 'not-assessed';
 
-/**
- * ASE 2025 DOI 10.1016/j.echo.2025.03.011: Figure 2 (dysfunction), the sinus-rhythm LAP algorithm, Figure 8 (AF LAP).
- * Table 6 strict age-specific e′ limits are used. DD and elevated LAP are separate conclusions.
- * AF requires representative averages across beats clinically; synthetic inputs are nominal case values.
- */
-export function assessDiastolic(input: DiastolicInputs) {
-  const required = [
-    input.eMps,
-    input.septalEPrimeCmps,
-    input.lateralEPrimeCmps,
-    input.decelerationTimeMs,
+/** Nagueh et al., JASE 2025, Fig. 8. The AF cutoffs differ from those in sinus rhythm. */
+function afPressure(i: DiastolicInputs, evidence: string[]): FillingPressureAssessment {
+  const septal = mitralAnnularRatio(i.eMps, i.septalEPrimeCmps, null);
+  const pulmonary = positive(i.trMps) || positive(i.paspMmHg);
+  if (i.eMps >= 1) evidence.push('mitral-e');
+  if (septal && septal.value > 11) evidence.push('septal-e-over-e-prime');
+  if ((positive(i.trMps) && i.trMps > 2.8) || (positive(i.paspMmHg) && i.paspMmHg > 35))
+    evidence.push('tr-or-pasp');
+  if (positive(i.decelerationTimeMs) && i.decelerationTimeMs <= 160) evidence.push('deceleration-time');
+  if (evidence.length >= 3) return 'elevated';
+  if (!septal || !positive(i.decelerationTimeMs) || !pulmonary) return 'indeterminate';
+  if (evidence.length <= 1) return 'normal';
+  const extra = [
+    available(i.laReservoirStrainPct) ? i.laReservoirStrainPct < 18 : null,
+    available(i.pulmonaryVeinSd) ? i.pulmonaryVeinSd < 1 : null,
+    positive(i.bmiKgM2) ? i.bmiKgM2 > 30 : null,
   ];
-  if (required.some((v) => !Number.isFinite(v) || v <= 0))
-    throw new RangeError('Diastolic assessment requires finite positive Doppler measurements');
-  const valid = (v: number | null | undefined): v is number =>
-    v != null && Number.isFinite(v) && v >= 0;
-  const cut = annularRelaxationLimits(input.ageYears);
-  const avgPrime = (input.septalEPrimeCmps + input.lateralEPrimeCmps) / 2;
-  const ee = (100 * input.eMps) / avgPrime;
-  const septalEe = (100 * input.eMps) / input.septalEPrimeCmps;
-  const reduced =
-    input.septalEPrimeCmps < cut.septal ||
-    input.lateralEPrimeCmps < cut.lateral ||
-    avgPrime < cut.average;
-  if (input.mitralStenosis === true) {
-    return {
-      dysfunctionPresent: false,
-      reducedRelaxation: reduced,
-      dysfunctionMarkers: [],
-      fillingPressure: 'not-assessed' as FillingPressureAssessment,
-      pressureEvidence: [],
-      referenceId: 'ase-diastolic-2025',
-    };
-  }
-  const markers: string[] = [];
-  if (ee > 14) markers.push('average-e-over-e-prime');
-  if (valid(input.eOverA) && (input.eOverA <= 0.8 || input.eOverA >= 2))
-    markers.push('mitral-e-over-a');
-  if (input.laSizeReliable && valid(input.laviMlM2) && input.laviMlM2 > 34)
-    markers.push('la-volume');
-  if (valid(input.laReservoirStrainPct) && input.laReservoirStrainPct <= 18)
-    markers.push('la-reservoir-strain');
-  const dysfunctionPresent =
-    input.myocardialDisease === true || markers.length >= (reduced ? 1 : 2);
+  if (extra.filter(Boolean).length >= 2) return 'elevated';
+  return extra.every(v => v === false) ? 'normal' : 'indeterminate';
+}
+
+/** ASE 2025, Figures 2 and 3. Keep the DD screen separate from LAP and its grade. */
+export function assessDiastolic(i: DiastolicInputs) {
+  const sept = i.septalEPrimeCmps, lat = i.lateralEPrimeCmps;
+  const ratio = mitralAnnularRatio(i.eMps, sept, lat);
+  if (!ratio) throw new RangeError('Diastolic assessment requires E and at least one finite positive e′');
+  const cut = annularRelaxationLimits(i.ageYears);
+  const reducedRelaxation = (positive(sept) && sept < cut.septal) ||
+    (positive(lat) && lat < cut.lateral) || (ratio.site === 'promedio' && ratio.prime < cut.average);
+  const dysfunctionMarkers: string[] = [];
   const pressureEvidence: string[] = [];
-  let fillingPressure: FillingPressureAssessment = 'not-assessed';
-  if (input.rhythm === 'atrial-fibrillation') {
-    if (input.eMps >= 1) pressureEvidence.push('mitral-e');
-    if (septalEe > 11) pressureEvidence.push('septal-e-over-e-prime');
-    if ((valid(input.trMps) && input.trMps > 2.8) || (valid(input.paspMmHg) && input.paspMmHg > 35))
-      pressureEvidence.push('tr-or-pasp');
-    if (input.decelerationTimeMs <= 160) pressureEvidence.push('deceleration-time');
-    const pulmonaryAvailable = [input.trMps, input.paspMmHg].some(valid);
-    if (pressureEvidence.length >= 3) fillingPressure = 'elevated';
-    else if (!pulmonaryAvailable) fillingPressure = 'indeterminate';
-    else if (pressureEvidence.length <= 1) fillingPressure = 'normal';
-    else {
-      const additional = [
-        valid(input.laReservoirStrainPct) ? input.laReservoirStrainPct < 18 : null,
-        valid(input.pulmonaryVeinSd) ? input.pulmonaryVeinSd < 1 : null,
-        valid(input.bmiKgM2) ? input.bmiKgM2 > 30 : null,
-      ];
-      fillingPressure =
-        additional.filter((v) => v === true).length >= 2
-          ? 'elevated'
-          : additional.every((v) => v === false)
-            ? 'normal'
-            : 'indeterminate';
-    }
+  const af = i.rhythm === 'atrial-fibrillation';
+  const ea = available(i.eOverA) && !af ? i.eOverA : null;
+  const exclusion = i.mitralStenosis ? 'estenosis mitral' : i.severePrimaryMr ? 'IM primaria severa'
+    : i.preCapillaryPh ? 'hipertensión pulmonar precapilar' : null;
+  const reliableLa = i.laSizeReliable && !af && !exclusion;
+  const lavi = reliableLa && positive(i.laviMlM2) ? i.laviMlM2 > 34 : null;
+  const strain = available(i.laReservoirStrainPct) ? i.laReservoirStrainPct <= 18 : null;
+  // Figure 2 uses >14 for its remodeling screen. Figure 3 uses ≥14 for pressure.
+  if (!exclusion && !af) {
+    if (ratio.site === 'promedio' && ratio.value > 14) dysfunctionMarkers.push('average-e-over-e-prime');
+    if (ea !== null && (ea <= 0.8 || ea >= 2)) dysfunctionMarkers.push('mitral-e-over-a');
+    if (lavi) dysfunctionMarkers.push('la-volume');
+    if (strain) dysfunctionMarkers.push('la-reservoir-strain');
   }
-  if (input.rhythm !== 'atrial-fibrillation') {
-    // Sinus rhythm, the core the 2025 algorithm keeps from 2016: E/A ≤ 0.8 with E ≤ 50 cm/s is a normal LAP; E/A ≥ 2
-    // with reduced relaxation an elevated one (a young heart with normal e′ fills that way too); in between, or E/A ≤ 0.8
-    // with a faster E, the majority of E/e′ > 14, TR > 2.8 m/s (or PASP > 35) and LA volume index > 34 (or reservoir
-    // strain ≤ 18 %) decides, and a tie of two available criteria is indeterminate. Clinical exclusions the case schema
-    // does not carry (mitral stenosis, prosthesis, severe annular calcification, constriction) are not applied.
-    const e = input.eMps * 100;
-    const ea = valid(input.eOverA) ? input.eOverA : null;
-    if (ea !== null && ea <= 0.8 && e <= 50) fillingPressure = 'normal';
-    else if (ea !== null && ea >= 2 && reduced) {
-      fillingPressure = 'elevated';
-      pressureEvidence.push('mitral-e-over-a');
-    } else {
-      const criteria: (boolean | null)[] = [
-        ee > 14,
-        valid(input.trMps) || valid(input.paspMmHg)
-          ? (valid(input.trMps) && input.trMps > 2.8) ||
-            (valid(input.paspMmHg) && input.paspMmHg > 35)
-          : null,
-        input.laSizeReliable && valid(input.laviMlM2)
-          ? input.laviMlM2 > 34
-          : valid(input.laReservoirStrainPct)
-            ? input.laReservoirStrainPct <= 18
-            : null,
-      ];
-      const names = ['average-e-over-e-prime', 'tr-or-pasp', 'la-volume-or-strain'];
-      criteria.forEach((c, i) => {
-        if (c === true) pressureEvidence.push(names[i]!);
-      });
-      const available = criteria.filter((c) => c !== null).length;
-      const positive = criteria.filter((c) => c === true).length;
-      const negative = available - positive;
-      if (available < 2) {
-        fillingPressure = 'indeterminate';
-      } else if (positive > negative) {
-        fillingPressure = 'elevated';
-      } else if (negative > positive) {
-        fillingPressure = 'normal';
-      } else {
-        // ASE 2025 supplemental tie-breaker when 2 primary criteria disagree (1 positive, 1 negative):
-        // Pulmonary vein S/D < 1 (only when not confounded by significant MR / AF, i.e. laSizeReliable),
-        // or LA reservoir strain ≤ 18 % if not already used as criterion 3.
-        const usedLaviForC3 = input.laSizeReliable && valid(input.laviMlM2);
-        const strainTie =
-          usedLaviForC3 && valid(input.laReservoirStrainPct)
-            ? input.laReservoirStrainPct <= 18
-            : null;
-        const pvTie =
-          input.laSizeReliable && valid(input.pulmonaryVeinSd) && input.pulmonaryVeinSd > 0
-            ? input.pulmonaryVeinSd < 1
-            : null;
-        if (pvTie === true) {
-          fillingPressure = 'elevated';
-          pressureEvidence.push('pulmonary-vein-sd');
-        } else if (strainTie === true) {
-          fillingPressure = 'elevated';
-          pressureEvidence.push('la-reservoir-strain');
-        } else if (pvTie === false || strainTie === false) {
-          fillingPressure = 'normal';
-        } else {
-          fillingPressure = 'indeterminate';
-        }
-      }
-    }
-  }
-  return {
-    dysfunctionPresent,
-    reducedRelaxation: reduced,
-    dysfunctionMarkers: markers,
-    fillingPressure,
-    pressureEvidence,
-    referenceId: 'ase-diastolic-2025',
-  };
+  const dysfunctionPresent = !exclusion &&
+    (i.myocardialDisease === true || dysfunctionMarkers.length >= (reducedRelaxation ? 1 : 2));
+  const result = (fillingPressure: FillingPressureAssessment, grade: 1 | 2 | 3 | null = null) => ({
+    dysfunctionPresent, reducedRelaxation, dysfunctionMarkers, fillingPressure, pressureEvidence,
+    grade, exclusion, referenceId: 'ase-diastolic-2025',
+  });
+  if (exclusion) return result('not-assessed');
+  if (af) return result(afPressure(i, pressureEvidence));
+  if (!dysfunctionPresent) return result('normal');
+
+  // PASP takes precedence when RAP is available. TR and PASP never cast two votes.
+  const pulmonary = positive(i.paspMmHg) ? i.paspMmHg >= 35 : positive(i.trMps) ? i.trMps >= 2.8 : null;
+  if (reducedRelaxation) pressureEvidence.push('reduced-relaxation');
+  if (ratio.elevated) pressureEvidence.push(ratio.site === 'promedio' ? 'average-e-over-e-prime'
+    : ratio.site === 'septal' ? 'septal-e-over-e-prime' : 'lateral-e-over-e-prime');
+  if (pulmonary) pressureEvidence.push('tr-or-pasp');
+  const elevated = () => result('elevated', ea === null ? null : ea >= 2 ? 3 : 2);
+  if (pressureEvidence.length === 3) return elevated();
+  if (pressureEvidence.length === 0 && pulmonary !== null) return result('normal');
+  const isolatedRelaxation = reducedRelaxation && !ratio.elevated && pulmonary === false;
+  if (isolatedRelaxation && ea !== null && ea <= 0.8) return result('normal', 1);
+
+  // Discordant or incomplete core. A missing supplementary measurement is not a negative.
+  const pv = reliableLa && available(i.pulmonaryVeinSd) ? i.pulmonaryVeinSd <= 0.67 : null;
+  const ivrt = positive(i.ivrtMs) ? i.ivrtMs <= 70 : null;
+  if (lavi) pressureEvidence.push('la-volume');
+  if (strain) pressureEvidence.push('la-reservoir-strain');
+  if (pv) pressureEvidence.push('pulmonary-vein-sd');
+  if (ivrt) pressureEvidence.push('ivrt');
+  if (lavi || strain || pv || ivrt) return elevated();
+  if ([lavi, strain, pv, ivrt].every(v => v === null)) return result('indeterminate');
+  return result('normal', reducedRelaxation ? 1 : null);
 }

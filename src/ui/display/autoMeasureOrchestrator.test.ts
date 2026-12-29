@@ -114,6 +114,8 @@ function stubDeps(calls: string[]): OrchestratorDeps {
         chamber,
         efPct: 62,
         facPct: 48,
+        edAreaCm2: 25,
+        esAreaCm2: 13,
         ed: { volumeMl: 118 },
         es: { volumeMl: 45 },
         rvBasal: chamber === 'rv' ? { valueCm: 3.4 } : undefined,
@@ -1436,6 +1438,8 @@ describe('1-click guided auto-measurement orchestrator', () => {
                 chamber: 'rv',
                 efPct: 58,
                 facPct: 44,
+                edAreaCm2: 20,
+                esAreaCm2: 11.2,
                 ed: { volumeMl: 110 },
                 es: { volumeMl: 46 },
                 rvBasal: { valueCm: 3.4 },
@@ -1466,7 +1470,7 @@ describe('1-click guided auto-measurement orchestrator', () => {
       const res1 = await run1;
       assert.equal(res1.ok, true);
       // Task 5: own-image / exam rv-2d toast includes rvBasal when present
-      assert.equal(res1.message, 'VD trazado (FEVD 58 %, CAF 44 %, basal 3.4 cm).');
+      assert.equal(res1.message, 'VD trazado (EDA 20.0 cm², ESA 11.2 cm², FAC 44 %, basal 3.4 cm).');
       assert.equal(isGuidedAutoMeasureRunning(), false);
       assert.equal(getAutoMeasureProgress(), null);
       assert.ok(seen.some((p) => p?.actionId === 'rv-2d') && seen.at(-1) === null);
@@ -1474,9 +1478,9 @@ describe('1-click guided auto-measurement orchestrator', () => {
       // Without rvBasal, exam rv-2d toast cleanly omits basal
       const depsNoBasal = stubDeps([]);
       depsNoBasal.runAutoChamberVolume = async () =>
-        ({ ok: true, chamber: 'rv', efPct: 58, facPct: 44, ed: { volumeMl: 110 }, es: { volumeMl: 46 } }) as never;
+        ({ ok: true, chamber: 'rv', efPct: 58, facPct: 44, edAreaCm2: 20, esAreaCm2: 11.2, ed: { volumeMl: 110 }, es: { volumeMl: 46 } }) as never;
       const resNoBasal = await runGuidedAutoMeasure('rv-2d', undefined, depsNoBasal);
-      assert.equal(resNoBasal.message, 'VD trazado (FEVD 58 %, CAF 44 %).');
+      assert.equal(resNoBasal.message, 'VD trazado (EDA 20.0 cm², ESA 11.2 cm², FAC 44 %).');
 
       // 2. Switching to ReportScreen / References, changing mode, bumping sessionEpoch, or finishing exam auto-cancels
       for (const trigger of [

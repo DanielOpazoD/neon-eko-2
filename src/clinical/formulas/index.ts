@@ -199,7 +199,7 @@ export function lvMassDevereuxG(lvEddCm: number, ivsdCm: number, lvpwdCm: number
 /**
  * 2D single-plane RV volume estimate (mL) from apical 4C / RV-focused endocardial area (cm²),
  * accounting for the crescentic out-of-plane geometry of the right ventricle (V ≈ 1.60 · A^(3/2)).
- * Intended to be interpreted alongside RV Fractional Area Change (FAC, ASE Right Heart 2025).
+ * Synthetic model and saved-record compatibility only. This is not a clinical RV volume or RVEF method.
  */
 export const RV_AREA_VOLUME_COEFF = 1.6;
 export function rvVolumeFromAreaMl(areaCm2: number): number {

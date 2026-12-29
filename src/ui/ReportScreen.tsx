@@ -647,7 +647,7 @@ export function ReportScreen() {
                         disabled={s.closed}
                         onChange={() => s.toggleFinding(f.id)}
                       />
-                      {f.label}
+                      {f.label}{f.id === 'lvh' && ' sin patrón septal asimétrico'}
                       {why && (
                         <small className="finding-why" data-finding-why={f.id}>
                           {why}

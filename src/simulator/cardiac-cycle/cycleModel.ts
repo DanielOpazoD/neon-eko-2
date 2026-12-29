@@ -39,6 +39,8 @@ export {
 const MR_LA_PRESSURE_MMHG = 15;
 /** The least a beat ejects forward (mL), the floor the forward stroke volume always had. */
 const MIN_FORWARD_ML = 5;
+/** Fraction of the prolapse orifice still guided by the initial leaflet slit. */
+export const PROLAPSE_SLIT_FRACTION = 0.5;
 /**
  * Time constant (s) of isovolumic relaxation: a typical normal value of the monoexponential τ (some 30–50 ms), taken as an
  * assumption for every case (decision 245). It shapes the fall of the regurgitant jet's speed; where it ends, at mitral
@@ -113,7 +115,7 @@ export function buildBeatTables(
   // the outflow tract, with the late-peaking narrowing of the dynamic obstruction: through all of systole it carried 30 mL
   // (RF 42 %) for an orifice of 0.15 cm² the case calls mild, and left a forward stroke volume index of 20 mL/m².
   // A functional jet (tethered leaflets) is widest early and late in systole and narrowest at the pressure peak, when the
-  // ventricle's own force closes it best (Schwammenthal 1994; Hung 1999): about half the orifice at mid-systole.
+  // ventricle's own force closes it best (Schwammenthal 1994; Hung 1999).
   const samJet = mr?.timing === 'sam';
   const functionalJet = mr?.timing === 'functional';
   const prolapseJet = !opts.atrialVolumeReference && mr?.timing === 'late-systolic';
@@ -121,19 +123,25 @@ export function buildBeatTables(
   // Separate the initial slit from the later, much larger billowing orifice.
   // Express both relative to ejection, so their timing follows the beat.
   const prolapseOnsetS = timings.ejectionStartS + 0.22 * et;
-  const prolapseOpening = (t: number) =>
-    smoothstep(prolapseOnsetS, timings.ejectionStartS + 0.35 * et, t);
-  const lateRecruitment = (t: number) =>
-    smoothstep(0.65, 0.91, (t - timings.ejectionStartS) / et) *
-    smoothstep(0, 0.025, timings.mitralOpenS - t);
   const mrSpanS = Math.max(1e-3, timings.mitralOpenS - SYSTOLIC_CLOSURE_S);
   const orificeOpen = (t: number): number => {
     if (prolapseJet) {
-      return prolapseOpening(t) * smoothstep(0, 0.025, timings.mitralOpenS - t);
+      // The initial slit and the late billow each recruit half of a single
+      // maximum area. Integrate this opening over the actual CW envelope.
+      // Refunding the coapted interval's missing volume later in the beat
+      // formerly more than doubled the orifice at the end of ejection.
+      const u = (t - timings.ejectionStartS) / et;
+      const open = PROLAPSE_SLIT_FRACTION * smoothstep(0.22, 0.33, u)
+        + (1 - PROLAPSE_SLIT_FRACTION) * smoothstep(0.34, 0.84, u);
+      // Leave one float32 spacing below full opening so the independently
+      // rounded Q and velocity samples still satisfy Q / (100·v) ≤ EROA.
+      return Math.min(open, 1 - 2 ** -23) * smoothstep(0, 0.025, timings.mitralOpenS - t);
     }
     if (functionalJet) {
       const x = Math.min(1, Math.max(0, (t - SYSTOLIC_CLOSURE_S) / mrSpanS));
-      return 1 - 0.5 * Math.sin(Math.PI * x);
+      // Severe tethering persists even at peak closing force. The 25%
+      // modulation is a model assumption (0.315–0.42 cm² in the HFrEF case).
+      return 1 - 0.25 * Math.sin(Math.PI * x);
     }
     if (!samJet) return 1;
     if (t <= timings.ejectionStartS || t >= timings.ejectionEndS) return 0;
@@ -149,7 +157,6 @@ export function buildBeatTables(
     mrVti = 0;
     mrEffVti = 0;
     if (!mr || mr.eroaCm2 <= 0) return;
-    let referenceVti = 0, lateVti = 0;
     for (let i = 0; i < n; i++) {
       const t = (i + 0.5) * dt;
       const f = orificeOpen(t);
@@ -163,27 +170,11 @@ export function buildBeatTables(
             0.36 * smoothstep(prolapseOnsetS, timings.ejectionStartS + 0.65 * et, t)
           )
         : f > 0 ? pressureSpeed : 0;
-      if (prolapseJet) {
-        referenceVti += pressureSpeed * 100 * dt;
-        lateVti += lateRecruitment(t) * v * 100 * dt;
-      }
       mrFlow[i] = v * 100 * mr.eroaCm2 * f;
       mrVelocity[i] = v;
       mrVti += v * 100 * dt;
       mrEffVti += f * v * 100 * dt;
       mrVmax = Math.max(mrVmax, v);
-    }
-    // Solve the additional late opening from the case's volume load. Transfer
-    // the volume withheld during coaptation to the late billow, leaving the
-    // pressure-derived speed and area at peak velocity intact. Q(t) drives
-    // both ventricular emptying and the instantaneous vena contracta.
-    if (prolapseJet && lateVti > 0) {
-      const expansion = (referenceVti - mrEffVti) / lateVti;
-      for (let i = 0; i < n; i++) {
-        const extra = expansion * lateRecruitment((i + 0.5) * dt) * mrVelocity[i]! * 100;
-        mrFlow[i] = mrFlow[i]! + mr.eroaCm2 * extra;
-        mrEffVti += extra * dt;
-      }
     }
   };
   // first without the outflow gradient, which needs the forward flow the regurgitation leaves; then with it
@@ -245,18 +236,21 @@ export function buildBeatTables(
       return g;
     });
   }
-  // a beat cannot regurgitate more than it ejects: a short beat of atrial fibrillation that filled little lost to the
-  // regurgitation computed from pressure alone more than it held, and its volume no longer closed
+  // A beat cannot regurgitate more than it ejects. A short, underfilled
+  // chained beat develops less pressure. At fixed loading and pressure,
+  // constrain the effective area instead. In particular, opening the entire
+  // late prolapse orifice holosystolically would consume more than one SV.
   if (mrVmax > 0 && mr!.eroaCm2 * mrEffVti > svTotal - MIN_FORWARD_ML) {
     const k = Math.max(0, svTotal - MIN_FORWARD_ML) / (mr!.eroaCm2 * mrEffVti);
     for (let i = 0; i < n; i++) {
       mrFlow[i] = (mrFlow[i] ?? 0) * k;
-      mrVelocity[i] = (mrVelocity[i] ?? 0) * k;
+      if (af) mrVelocity[i] = (mrVelocity[i] ?? 0) * k;
     }
-    mrVti *= k;
     mrEffVti *= k;
-    // a beat that holds little drives the jet with a lower pressure: its speed falls with its volume
-    mrVmax *= k;
+    if (af) {
+      mrVti *= k;
+      mrVmax *= k;
+    }
   }
   const rvolMr = mrVmax > 0 ? mr!.eroaCm2 * mrEffVti : 0;
   const rvolAr = arVmax > 0 ? ar!.eroaCm2 * arVti : 0;

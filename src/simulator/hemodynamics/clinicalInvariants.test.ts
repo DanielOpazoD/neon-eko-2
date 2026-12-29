@@ -354,17 +354,17 @@ test('the PISA truth at 0.40 m/s is the shell the flow field draws at peak MR ve
     assert.equal(mr.eroaCm2, c.hemodynamics.regurgitation.mr!.eroaCm2, id);
     assert.ok(Math.abs(mr.expectedVenaContractaCm! - venaContractaFromEroaCm(mr.pisaEroaCm2!)) < 1e-12, id);
   }
-  // functional MR closes to about half its orifice at the pressure peak: ~0.21 of the declared 0.42 cm²
+  // Severe functional MR retains three quarters of its opening through mid systole.
   const hfref = truthFor('hfref-severe-mr').regurgitation.mr!;
   assert.equal(hfref.eroaCm2, 0.42);
-  assert.ok(hfref.pisaEroaCm2! > 0.19 && hfref.pisaEroaCm2! < 0.24, `HFrEF PISA EROA ${hfref.pisaEroaCm2}`);
-  assert.ok(Math.abs(hfref.pisaRadius40Cm! - 0.64) < 0.03, `HFrEF PISA40 ${hfref.pisaRadius40Cm}`);
-  // a prolapse jet leaks through all of it
-  assert.ok(Math.abs(truthFor('mvp-primary-mr').regurgitation.mr!.pisaEroaCm2! - 0.45) < 1e-4);
+  assert.ok(hfref.pisaEroaCm2! >= 0.315 && hfref.pisaEroaCm2! < 0.32, `HFrEF PISA EROA ${hfref.pisaEroaCm2}`);
+  assert.ok(Math.abs(hfref.pisaRadius40Cm! - 0.776) < 0.003, `HFrEF PISA40 ${hfref.pisaRadius40Cm}`);
+  // The prolapse jet is still recruiting at peak velocity.
+  assert.ok(Math.abs(truthFor('mvp-primary-mr').regurgitation.mr!.pisaEroaCm2! - 0.60030) < 1e-4);
 });
 
-test('ASE 2025 sinus-rhythm LAP tie-breaker uses PV S/D < 1 in non-MR ties and stays indeterminate when LA/PV is confounded by MR', () => {
-  // Missing TR velocity (null) -> only E/e' (>14, positive) and LAVI (<=34, negative) available -> 1-1 tie
+test('ASE 2025 sinus-rhythm LAP tie-breaker uses PV S/D ≤ 0.67 in non-MR ties and stays indeterminate when LA/PV is confounded by MR', () => {
+  // Two abnormal core variables and missing TR require supplemental evidence.
   const baseTie = {
     ageYears: 62,
     rhythm: 'sinus',
@@ -378,7 +378,8 @@ test('ASE 2025 sinus-rhythm LAP tie-breaker uses PV S/D < 1 in non-MR ties and s
     paspMmHg: null,
     decelerationTimeMs: 190,
   };
-  const elevatedByPv = assessDiastolic({ ...baseTie, pulmonaryVeinSd: 0.75 });
+  assert.equal(assessDiastolic({ ...baseTie, pulmonaryVeinSd: 0.75 }).fillingPressure, 'normal');
+  const elevatedByPv = assessDiastolic({ ...baseTie, pulmonaryVeinSd: 0.67 });
   assert.equal(elevatedByPv.fillingPressure, 'elevated');
   assert.ok(elevatedByPv.pressureEvidence.includes('pulmonary-vein-sd'));
 

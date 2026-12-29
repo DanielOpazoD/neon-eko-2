@@ -46,6 +46,7 @@ import type { CineFrame } from './cineBuffer';
 import { colorLinePhaseOffset, pairedTransmitIndex, wrapPhase } from '@/simulator/doppler/color/colorSweep';
 import { colorFrameTimeS, colorReceiveLines } from '@/simulator/renderer/frameRate';
 import { colorSignalPowerGain } from './acousticOutputModes';
+import { MR_ELEV_MAX_ABS_NHZ, mrProximalElevationCm } from '../doppler/color/mitralElevation';
 import {
   colorAcquisitionKey,
   colorCpuAcquisitionKey,
@@ -204,14 +205,8 @@ export interface ColorSamplingInput {
 
 const MR_ELEV_MAX_STEP_CM = 0.66;
 const MR_ELEV_CENTRAL_LA_MAX_STEP_CM = 0.84;
-const MR_ELEV_LV_MAX_STEP_CM = 0.85;
-const MR_ELEV_CENTRAL_LV_MAX_STEP_CM = 0.98;
 const MR_ELEV_SLICE_MULT = 2.0;
 const MR_ELEV_CENTRAL_LA_SLICE_MULT = 3.0;
-const MR_ELEV_LV_SLICE_MULT = 3.0;
-const MR_ELEV_CENTRAL_LV_SLICE_MULT = 3.6;
-/** Short-axis guard: skip elevation integration when the plane normal aligns with the LV long axis (e.g. PSAX). */
-const MR_ELEV_MAX_ABS_NHZ = 0.65;
 /** Distance behind mitral annulus (cm) over which off-plane LA elevation smoothly fades to preserve focused-view area. */
 const MR_ELEV_LA_FADE_START_CM = 1.1;
 const MR_ELEV_LA_FADE_END_CM = 2.1;
@@ -238,6 +233,39 @@ const TR_ELEV_RA_MAX_DIST_SQ = 6.2 * 6.2;
 
 /** Module-scope scratch sample reused across all elevation queries (zero per-frame / per-call allocation). */
 const MR_ELEV_TMP: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
+
+/**
+ * The displaced samples can see different portions of a prolapsing slit. Their peak
+ * envelope, taken without regard to station, projects the entire slit into the neck.
+ * Weight those returns by the projected jet radius where the centre of the
+ * orifice misses the plane or the beam resolves the axial flow in both flanks.
+ * Keep the proximal hemisphere and developed plume.
+ */
+function projectedThroatWeight(
+  flow: FlowFieldParams, hp: HeartPose, hb: HeartFrameBeam,
+  dx: number, dy: number, dz: number, d2: number, q: number, v: number,
+): number {
+  if (!flow.mrProlapseGapCm || d2 > 3) return 1;
+  const radius = Math.sqrt(q / (100 * v * Math.PI));
+  const h = dx * hb.nhx + dy * hb.nhy + dz * hb.nhz;
+  const miss = smoothstep(1.2 * radius, 1.8 * radius, Math.abs(h));
+  const dir = mrJetInitialDirection(mitralJetAngle(flow, hp));
+  const axial = Math.abs(dir.x * hb.ax + dir.y * hb.ay + dir.z * hb.az);
+  const aligned = smoothstep(0.35, 0.68, axial);
+  if (miss === 0 && aligned === 0) return 1;
+  const dotN = dir.x * hb.nhx + dir.y * hb.nhy + dir.z * hb.nhz;
+  const len2 = 1 - dotN * dotN;
+  if (len2 < 0.25) return 1;
+  const s = (dx * dir.x + dy * dir.y + dz * dir.z - h * dotN) / len2;
+  if (s <= 0) return 1;
+  const across = Math.sqrt(Math.max(0, d2 - h * h - s * s * len2));
+  const overlap = miss * smoothstep(0, 0.15, s);
+  // Beyond a fully missed orifice only the unresolved end of the slit
+  // contributes. Taper the partial-volume loss as the plume spreads.
+  const partial = 1 - 0.1 * overlap * (1 - smoothstep(1, 3, d2));
+  const neck = Math.max(miss, aligned) * smoothstep(0, 0.10, s) * (1 - smoothstep(0.35, 0.65, s));
+  return partial * (1 - neck * smoothstep(0.80 * radius, 1.04 * radius, across));
+}
 
 /**
  * Fundamental-frequency Color Doppler Gaussian-weighted multi-step elevational slice integration for
@@ -272,8 +300,7 @@ function integrateMrElevationSlice(
   const d2 = dx0 * dx0 + dy0 * dy0 + dz0 * dz0;
   const isLa = bloodStructure === Structure.LaCavity;
   const isCentralMr = Math.abs(flow.mrJetDirRad) < 0.18;
-  const lvMaxStep = isCentralMr ? MR_ELEV_CENTRAL_LV_MAX_STEP_CM : MR_ELEV_LV_MAX_STEP_CM;
-  const lvSliceMult = isCentralMr ? MR_ELEV_CENTRAL_LV_SLICE_MULT : MR_ELEV_LV_SLICE_MULT;
+  const lvMaxStep = mrProximalElevationCm(isCentralMr);
   const lvW1 = isCentralMr ? MR_ELEV_CENTRAL_LV_W1 : MR_ELEV_LV_W1;
   const lvW2 = isCentralMr ? MR_ELEV_CENTRAL_LV_W2 : MR_ELEV_LV_W2;
 
@@ -310,6 +337,17 @@ function integrateMrElevationSlice(
   // A strong out-of-plane return must not jump over the back of a leaflet.
   const inlet = mitralInletWeight(hp, orig, dx0, dy0, Math.max(0, dz0));
   if (!isLa && dz0 > 0 && inlet === 0) return;
+  const aperture = projectedThroatWeight(flow, hp, hb, dx0, dy0, dz0, d2, mrQ, mrV);
+  // The gate at zero elevation is one sample of the same aperture.
+  // Only weight the free stream inside the moving coaptation pocket.
+  if (aperture < 1 && fs.present && inMitralPocket(hp, dx0, dy0, dz0)) {
+    fs.vx *= aperture;
+    fs.vy *= aperture;
+    fs.vz *= aperture;
+    if (fs.mixingWidthMps) fs.mixingWidthMps *= aperture;
+    if (aperture === 0) fs.present = 0;
+  }
+  if (aperture === 0) return;
 
   let bestSpeedSq = fs.present ? fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz : 0;
   let bestVx = fs.present ? fs.vx : 0;
@@ -341,7 +379,7 @@ function integrateMrElevationSlice(
   const laMaxStep = MR_ELEV_MAX_STEP_CM + distBlend * (MR_ELEV_CENTRAL_LA_MAX_STEP_CM - MR_ELEV_MAX_STEP_CM);
   const laSliceMult = MR_ELEV_SLICE_MULT + distBlend * (MR_ELEV_CENTRAL_LA_SLICE_MULT - MR_ELEV_SLICE_MULT);
   const eStepLa = Math.min(laMaxStep, laSliceMult * sliceHalf);
-  const eStepLv = Math.min(lvMaxStep, lvSliceMult * sliceHalf);
+  const eStepLv = mrProximalElevationCm(isCentralMr, sliceHalf);
   const eStep = !isLa || (nearPocketPisa && hz > orig.z) ? eStepLv : eStepLa;
   if (!isLa) {
     const tightBound = mrPisaRMax + eStep;
@@ -407,6 +445,7 @@ function integrateMrElevationSlice(
       tmp.present = 0;
       sampleRegurgitantJets(flow, tables, hp, phase, ex, ey, ez, tmp, mask);
       if (!tmp.present) continue;
+      sampleW *= aperture;
       const wx = tmp.vx * sampleW;
       const wy = tmp.vy * sampleW;
       const wz = tmp.vz * sampleW;
@@ -491,7 +530,7 @@ function integrateMrElevationSlice(
   const fraction = Math.min(1, 3 * Math.PI * radius / (8 * span));
   const w = Math.exp(-0.5 * (off * off / (sigma * sigma) + dist2 / (0.17 * 0.17))) *
     (1 - 0.5 * shoulder) * (1 - smoothstep(0.32, 0.8, Math.abs(dz0))) *
-    smoothstep(radius, 2 * radius, offset) * inlet * fraction;
+    smoothstep(radius, 2 * radius, offset) * inlet * fraction * aperture;
   const current = fs.vx * fs.vx + fs.vy * fs.vy + fs.vz * fs.vz;
   if (w * mrV <= 0.03 || w * w * mrV * mrV <= current) return;
   tmp.vx = tmp.vy = tmp.vz = tmp.dispersion = tmp.mixingWidthMps = tmp.present = 0;

@@ -2,7 +2,7 @@ import { examClosed, modePolicy } from '@/app/modePolicy';
 import { useHudStore, useSimStore } from '@/app/store';
 import { fractionalAreaChange, fractionalShorteningPct } from '@/clinical/formulas';
 import { measuredRightAtrialPressure } from '@/education/report';
-import { rvVolumeStudy } from '@/education/rvVolumeStudy';
+import { rvAreaStudy } from '@/education/rvVolumeStudy';
 import { lvSimpsonStudy } from '@/education/simpsonStudy';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { inPhaseWindow, type PhaseMarks } from '@/simulator/measurements/phaseWindow';
@@ -128,7 +128,7 @@ export function activeChamberPhasePair(
     });
   }
 
-  const rv = rvVolumeStudy(studyMeasurements);
+  const rv = rvAreaStudy(studyMeasurements);
   if (
     rv.pair &&
     isMeasurementInCurrentCine(rv.pair.ed, hud) &&
@@ -141,26 +141,14 @@ export function activeChamberPhasePair(
       hud.view.bestViewId === 'rv-focused' ||
       hud.view.bestViewId === 'a4c';
     if (onRvFrame || rvViewOk) {
-      const edArea = ed.derived?.areaCm2;
-      const esArea = es.derived?.areaCm2;
-      const fac =
-        edArea !== undefined && esArea !== undefined && edArea > 0
-          ? fractionalAreaChange(edArea, esArea)
-          : null;
-      const ef = ed.value > 0 ? ((ed.value - es.value) / ed.value) * 100 : null;
       candidates.push({
         chamber: 'rv',
         viewLabel: 'VD 2D',
         ed,
         es,
-        edLabel: edArea !== undefined ? `${edArea.toFixed(1)} cm²` : `${ed.value.toFixed(0)} mL`,
-        esLabel: esArea !== undefined ? `${esArea.toFixed(1)} cm²` : `${es.value.toFixed(0)} mL`,
-        kpiLabel:
-          fac !== null
-            ? `CAF ${fac.toFixed(0)}%`
-            : ef !== null
-              ? `FEVD ${ef.toFixed(0)}%`
-              : '',
+        edLabel: `${ed.value.toFixed(1)} cm²`,
+        esLabel: `${es.value.toFixed(1)} cm²`,
+        kpiLabel: `FAC ${fractionalAreaChange(ed.value, es.value).toFixed(0)}%`,
         activePhase:
           hud.frameId === ed.frameId ? 'ed' : hud.frameId === es.frameId ? 'es' : null,
       });

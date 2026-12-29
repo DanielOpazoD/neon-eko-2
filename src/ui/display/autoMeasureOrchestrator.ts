@@ -24,7 +24,7 @@ import type { GuidedPlacement } from '@/app/store/types';
 import { cancelPendingPresets, clampProbe, clampSettings, currentPresetToken, frameOfSession } from '@/app/store/helpers';
 import { sameAcquisitionPose, sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { patientKey, probeKey, stripAcquisitionKey } from '@/simulator/core/acquisitionKeys';
-import type { AutoChamberFailureReason } from '@/simulator/measurements/autoVolume';
+import type { AutoChamberFailureReason, AutoChamberVolumeSuccess } from '@/simulator/measurements/autoVolume';
 import type { AutoStripMeasureTarget } from '@/simulator/core/strip/autoMeasureStrip';
 import type { DopplerTargetId } from '@/simulator/measurements/autoDopplerTarget';
 import {
@@ -66,6 +66,11 @@ function pendingPlaxDimensions({ calipers, aorticRootClipped, lvotLimit, lvotSwe
     : measured && lvotSweep?.status === 'partial' ? ' Barrido del TSVI por un solo lado. Compara también hacia el lado opuesto.'
     : measured && lvotSweep?.status === 'compared' ? ' TSVI comparado a ambos lados del plano medido.' : '';
   return note + rootHint + (lvotLimit ? ' ' + LVOT_HINT[lvotLimit] : comparison);
+}
+
+function rvAreaSummary(res: AutoChamberVolumeSuccess): string {
+  const basal = res.rvBasal ? `, basal ${res.rvBasal.valueCm.toFixed(1)} cm` : '';
+  return `VD trazado (EDA ${res.edAreaCm2.toFixed(1)} cm², ESA ${res.esAreaCm2.toFixed(1)} cm², FAC ${res.facPct.toFixed(0)} %${basal}).`;
 }
 
 export function examChamberWarning(reason: AutoChamberFailureReason, message: string): string {
@@ -262,7 +267,7 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
     acceptedViews: ['rv-focused', 'a4c'],
     targetModality: '2d',
     posture: 'left-lateral',
-    tip: 'Cambia a apical enfocada en VD 2D y mide FEVD, cambio de área fraccional (CAF) y diámetro basal del VD.',
+    tip: 'Mide las áreas del VD en telediástole y telesístole, el cambio de área fraccional (FAC) y el diámetro basal en la apical enfocada en VD.',
   },
   tapse: {
     id: 'tapse',
@@ -2386,10 +2391,7 @@ export async function runGuidedAutoMeasure(
         const res = await deps.runAutoChamberVolume('rv', current);
         if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         return res.ok
-          ? {
-              ok: true,
-              message: `VD trazado (FEVD ${res.efPct.toFixed(0)} %, CAF ${res.facPct.toFixed(0)} %${res.rvBasal ? `, basal ${res.rvBasal.valueCm.toFixed(1)} cm` : ''}).`,
-            }
+          ? { ok: true, message: rvAreaSummary(res) }
           : { ok: false, message: examChamberWarning(res.reason, res.message) };
       }
       if (actionId === 'ivc-full') {
@@ -2557,7 +2559,7 @@ export async function runGuidedAutoMeasure(
       if (!res.ok) return { ok: false, message: res.message };
       return {
         ok: true,
-        message: `VD: FEVD ${res.efPct.toFixed(0)} % · CAF ${res.facPct.toFixed(0)} %${res.rvBasal ? ` · Basal ${res.rvBasal.valueCm.toFixed(1)} cm` : ''}.`,
+        message: rvAreaSummary(res),
       };
     }
 
