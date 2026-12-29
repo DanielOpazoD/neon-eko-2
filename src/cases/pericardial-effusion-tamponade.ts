@@ -49,6 +49,7 @@ export const pericardialEffusionTamponadeCase: CaseDefinitionInput = {
     regurgitation: {},
   },
   learningObjectives: [
+    'Medir el derrame pericárdico máximo en telediástole y comparar la distribución en PLAX, eje corto, A4C y subcostal de cuatro cámaras.',
     'Reconocer un derrame pericárdico circunferencial severo (> 2 cm) y diferenciarlo del derrame pleural (relación con la aorta descendente en PLAX).',
     'Identificar los signos ecocardiográficos de taponamiento: colapso diastólico precoz del VD, colapso telediastólico de la AD, corazón oscilante y VCI dilatada sin colapso.',
     'Correlacionar con la taquicardia y la caída del volumen sistólico (VI pequeño y poco lleno).',
@@ -60,6 +61,7 @@ export const pericardialEffusionTamponadeCase: CaseDefinitionInput = {
     { viewId: 'a4c', minScore: 60 },
   ],
   requiredMeasurements: [
+    { measurementId: 'pericardial-effusion', tolerancePct: 20 },
     { measurementId: 'lv-edd', tolerancePct: 12 },
     { measurementId: 'mitral-e', tolerancePct: 15 },
   ],

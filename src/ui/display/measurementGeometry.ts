@@ -1,3 +1,5 @@
+import { evidenceColumn, stripTimeAtX, stripVelocityAtY, type StripSweep } from '@/simulator/measurements/stripPoint';
+export { stripTimeAtX, stripVelocityAtY, type StripSweep } from '@/simulator/measurements/stripPoint';
 import type { SimOutput, StripInfo } from '@/simulator/core/protocol';
 import { meanGradientOnSegment, type VtiSummary } from '@/simulator/measurements/vti';
 
@@ -17,24 +19,6 @@ export function computeMModeExcursionCm(
   strip: Pick<StripInfo, 'height' | 'topValue' | 'bottomValue'>,
 ): number {
   return (Math.abs(a.y - b.y) / strip.height) * Math.abs(strip.bottomValue - strip.topValue);
-}
-
-/** What places a strip point in time: the sweep (head column and time) and the seconds each column spans. */
-export type StripSweep = Partial<Pick<StripInfo, 'x' | 'width' | 'columns' | 'headColumn' | 'headTimeS' | 'secondsPerColumn'>>;
-
-/**
- * Acquisition time (s) of the strip at `x`: the newest column's centre at the head time, older to the left of the sweep
- * marker and the oldest just right of it. The time wraps on the marker, the head column's left edge: wrapping half a
- * column earlier read the right half of the newest column as the oldest instant (2533 ms back for 466 ms). Null without a
- * sweep (before the first column).
- */
-export function stripTimeAtX(strip: StripSweep, x: number): number | null {
-  const { columns, width, headColumn, headTimeS, secondsPerColumn } = strip;
-  if (headTimeS === undefined || headColumn === undefined || !(columns! > 0) || !(width! > 0) || !(secondsPerColumn! > 0))
-    return null;
-  const c = ((x - (strip.x ?? 0)) / width!) * columns!;
-  const back = (((headColumn - c) % columns!) + columns!) % columns! - 0.5;
-  return headTimeS - back * secondsPerColumn!;
 }
 
 /**
@@ -69,14 +53,6 @@ export function computeMModeSlopeCmps(
   const dtS = Math.abs(stripDeltaS(a, b, strip));
   if (!(dtS > 0)) return null;
   return computeMModeExcursionCm(a, b, strip) / dtS;
-}
-
-/** Velocity value (m/s, signed) at a y pixel on a spectral strip. */
-export function stripVelocityAtY(
-  y: number,
-  strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue'>,
-): number {
-  return strip.topValue + ((y - strip.y) / strip.height) * (strip.bottomValue - strip.topValue);
 }
 
 /** Pixel y coordinate on a spectral or M-mode strip corresponding to physical value `val`. */
@@ -234,6 +210,7 @@ export function toolActsAt(
   switch (tool) {
     case 'caliper':
       return p.y < hud.sector.height || (onStrip && strip.kind === 'm-mode');
+    case 'area':
     case 'simpson':
       return p.y < hud.sector.height;
     case 'velocity':
@@ -279,11 +256,12 @@ function stripAgeFromFrameS(hud: Pick<SimOutput, 'strip' | 'timeS'>, x: number):
 }
 
 /**
- * Cardiac phase (0..1) of the strip column at `x`, counted back from the phase of the frame on screen at its RR; null
+ * Read the acquired cardiac phase at `x`. Older captures estimate from the cine frame and RR, returning null
  * without a sweep. Against the clock's own phase on frozen PLAX M-mode strips of the 10 cases: mean error 0.002-0.020
  * of the RR, at most 0.06 where the RR varies with breathing (tamponade, MS), at any cine offset.
  */
-export function stripColumnPhase(hud: Pick<SimOutput, 'strip' | 'phase' | 'rrS' | 'timeS'>, x: number): number | null {
+export function stripColumnPhase(hud: Pick<SimOutput, 'strip' | 'phase' | 'rrS' | 'timeS' | 'stripEvidence'>, x: number): number | null {
+  if (hud.stripEvidence) return hud.stripEvidence.phase[evidenceColumn(hud, x)] ?? null;
   const { strip } = hud;
   if (!(strip.width > 0) || !(strip.columns > 0) || !(strip.secondsPerColumn > 0)) return null;
   const p = hud.phase - stripAgeFromFrameS(hud, x) / Math.max(0.35, hud.rrS);
@@ -450,6 +428,10 @@ export function estimateStripBeatIndex(
     return hud.beatIndex;
   }
   const sample = geometry.length === 3 && kind === 'time' ? geometry.slice(0, 2) : geometry;
+  if ((geometry.length === 1 || strip.kind === 'm-mode') && hud.stripEvidence) {
+    const beat = hud.stripEvidence.beatIndex[evidenceColumn(hud, geometry.at(-1)!.x)];
+    if (beat !== undefined) return beat;
+  }
   let ageS: number;
   if (strip.headTimeS !== undefined) {
     let timeSum = 0;

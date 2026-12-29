@@ -5,6 +5,8 @@ import { displayedUltrasound } from '@/app/measurementEvidence';
 import { frameOfSession } from '@/app/store/helpers';
 import { patientKey, probeKey } from '@/simulator/core/acquisitionKeys';
 import { sameAcquisitionPose, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
+import { matchesRvLongAxis } from '@/simulator/measurements/rvContour';
+import { lvReferenceLengthCm } from '@/simulator/measurements/simpson';
 import { OBLIQUE_A2C } from '@/simulator/measurements/simpsonPlane';
 import { compareLvotCuts, type LvotCut } from '@/simulator/measurements/lvotSweep';
 import type { FrameAcquisition } from '@/simulator/core/protocol';
@@ -86,12 +88,7 @@ export function commitAutoChamberVolume(res: AutoChamberVolumeSuccess): void {
   ): Measurement => {
     const acquiredMode = snap.acquisition.modality;
     const modality = acquiredMode === 'color' ? '2d' : acquiredMode;
-    const trueL =
-      isLv && st.lvLengthCm !== null
-        ? phaseTag === 'es'
-          ? st.lvLengthCm - 1.2
-          : st.lvLengthCm
-        : undefined;
+    const trueL = isLv ? lvReferenceLengthCm(st.lvLengthCm, st.truth?.lv.mapseCm, phaseTag) : undefined;
     const technique = spec
       ? evaluateTechnique(spec, {
           modality: acquiredMode,
@@ -144,31 +141,35 @@ export function commitAutoChamberVolume(res: AutoChamberVolumeSuccess): void {
   if (!st.frozen) st.toggleFreeze();
   st.addMeasurement(buildRecord(res.ed, edSpec, 'ed'));
   st.addMeasurement(buildRecord(res.es, esSpec, 'es'));
-  // For RV, also commit the ASE basal end-diastolic diameter caliper on the same ED frame.
-  if (!isLv && res.rvBasal) {
-    const basalSpec = specFor('rv-basal');
+  // Record each available RV dimension on the same ED acquisition as the volume.
+  if (!isLv) for (const [id, caliper] of [
+    ['rv-basal', res.rvBasal], ['rv-mid', res.rvMid], ['rv-long', res.rvLong],
+  ] as const) {
+    const spec = specFor(id);
+    if (!caliper || !spec) continue;
     const acquiredMode = res.ed.acquisition.modality;
     const modality = acquiredMode === 'color' ? '2d' : acquiredMode;
-    const basalTech = basalSpec
-      ? evaluateTechnique(basalSpec, {
-          modality: acquiredMode,
-          viewId: res.ed.viewId,
-          viewScore: res.ed.viewScore,
-          phase: res.ed.phase,
-          phaseMarks: res.ed.acquisition.phaseMarks ?? st.phaseMarks,
-          gate: null,
-          segmentStructures: res.rvBasal.segmentStructures,
-          segmentEndsOutside: res.rvBasal.segmentEndsOutside,
-          userAssisted: true,
-        })
-      : null;
+    const technique = evaluateTechnique(spec, {
+      modality: acquiredMode,
+      viewId: res.ed.viewId,
+      viewScore: res.ed.viewScore,
+      phase: res.ed.phase,
+      phaseMarks: res.ed.acquisition.phaseMarks ?? st.phaseMarks,
+      gate: null,
+      segmentStructures: caliper.segmentStructures,
+      segmentEndsOutside: caliper.segmentEndsOutside,
+      rvLongEndpoints: id === 'rv-long'
+        ? matchesRvLongAxis(res.ed.contourPx, caliper.aPx, caliper.bPx, res.ed.sector.pxPerCm)
+        : undefined,
+      userAssisted: true,
+    });
     st.addMeasurement({
-      id: `m${baseId}rvb${Math.floor(Math.random() * 1e3)}`,
+      id: `m${baseId}${id}${Math.floor(Math.random() * 1e3)}`,
       kind: 'linear',
-      measurementId: basalSpec ? basalSpec.id : 'rv-basal',
-      technique: basalTech,
-      label: basalSpec ? basalSpec.label : 'Diámetro basal del VD',
-      value: res.rvBasal.valueCm,
+      measurementId: id,
+      technique,
+      label: spec.label,
+      value: caliper.valueCm,
       units: 'cm',
       modality,
       sourceViewId: res.ed.viewId,
@@ -176,16 +177,14 @@ export function commitAutoChamberVolume(res: AutoChamberVolumeSuccess): void {
       frameId: res.ed.frameId,
       phase: res.ed.phase,
       timeS: res.ed.timeS,
-      geometry: [res.rvBasal.aPx, res.rvBasal.bPx],
+      geometry: [caliper.aPx, caliper.bPx],
       captureSector: { ...res.ed.sector },
       acquisition: res.ed.acquisition,
       beatIndex: res.ed.beatIndex,
       rrS: res.rrS,
       imageQualityScore: res.ed.gainScore,
       userAssisted: true,
-      referenceGuidelineIds: basalSpec
-        ? basalSpec.referenceIds
-        : ['ase-eacvi-chamber-2015', 'ase-right-heart-2025'],
+      referenceGuidelineIds: spec.referenceIds,
       createdAt: now,
     });
   }

@@ -1,8 +1,9 @@
-import { evaluateCapture, regradeNyquistEdge, specFor } from '@/app/measurementCapture';
+import { evaluateCapture, specFor } from '@/app/measurementCapture';
 import { circularArea, mvaFromPht, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import type { FrameAcquisition, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
-import { discProfileFromContour, volumeFromProfileMl } from '@/simulator/measurements/simpson';
+import { signedVelocityMps } from '@/simulator/measurements/stripPoint';
+import { discProfileFromContour, lvReferenceLengthCm, openAnnularTrace, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { estimateStripBeatIndex, stripColumnBeforeMove, stripColumnPhase } from './measurementGeometry';
@@ -29,6 +30,7 @@ export interface MeasurementHandle {
 export interface RecomputeEditOptions {
   phaseMarks: PhaseMarks | null;
   lvLengthCm: number | null;
+  mapseCm?: number;
   color: { scaleMps: number; baselineShiftMps: number; invert?: boolean };
 }
 
@@ -52,14 +54,14 @@ function measurementMatchesModality(ms: Measurement, displayedModality: ImagingM
  * (`Simpson`, `Área AI`, `Área AD`, `FAC VD`) rather than a manual vertex-by-vertex polygon.
  * Auto-traced contours (`userAssisted: true`, >= 5 pts) render smoothly with translucent fill and 3
  * anatomical landmarks even after Douglas-Peucker simplification (e.g. 11-vertex RA at 22 cm low),
- * while manual traces up to 20 clicks stay individually vertex-editable.
+ * while free area polygons stay vertex-editable regardless of their resolution.
  */
 export function isDenseAutoContour(
   ms: Pick<Measurement, 'kind' | 'geometry' | 'userAssisted'>,
 ): boolean {
   return (
     (ms.kind === 'volume' || ms.kind === 'area') &&
-    ((Boolean(ms.userAssisted) && ms.geometry.length >= 5) || ms.geometry.length > 20)
+    ((Boolean(ms.userAssisted) && ms.geometry.length >= 5) || (ms.kind === 'volume' && ms.geometry.length > 20))
   );
 }
 
@@ -187,6 +189,18 @@ export function recomputeEditedMeasurement(
 
   const spec = specFor(ms.measurementId ?? null);
   const acquiredMode = hud.acquisition?.modality ?? ms.modality;
+  const marks = hud.acquisition?.phaseMarks ?? opts.phaseMarks;
+  const stripGrade = (geometry: typeof pts) => {
+    if (!spec) return {};
+    const timed = spec.tool === 'velocity' || hud.strip.kind === 'm-mode';
+    const phase = timed ? stripColumnPhase(hud, geometry[0]!.x) ?? undefined : undefined;
+    return {
+      ...(phase !== undefined ? { phase } : {}),
+      technique: evaluateCapture(spec, hud, acquiredMode, marks, {
+        phase, stripPoints: geometry, userAssisted: ms.userAssisted,
+      }),
+    };
+  };
 
   // 1. Sector linear caliper (2D / Color)
   if (!ms.captureStrip && ms.kind === 'linear' && pts.length === 2) {
@@ -210,7 +224,7 @@ export function recomputeEditedMeasurement(
         };
       }
     }
-    const technique = evaluateCapture(spec, hud, acquiredMode, opts.phaseMarks, {
+    const technique = evaluateCapture(spec, hud, acquiredMode, marks, {
       segment: [a, b],
       userAssisted: ms.userAssisted,
     });
@@ -231,33 +245,30 @@ export function recomputeEditedMeasurement(
   if (!ms.captureStrip && ms.kind === 'area' && pts.length >= 3) {
     return { vertexIndex, patch: { geometry: pts, captureSector: { ...hud.sector },
       value: polygonAreaCm2(pts, hud.sector.pxPerCm),
-      technique: evaluateCapture(spec, hud, acquiredMode, opts.phaseMarks, { contour: pts, userAssisted: ms.userAssisted }),
+      technique: evaluateCapture(spec, hud, acquiredMode, marks, { contour: pts, userAssisted: ms.userAssisted }),
     } };
   }
 
   // 2. Manual Simpson / 2D chamber volume contour
   if (!ms.captureStrip && ms.kind === 'volume' && pts.length >= 5) {
-    const prof = discProfileFromContour(pts, hud.sector.pxPerCm);
+    const contour = [...openAnnularTrace(pts)];
+    const prof = discProfileFromContour(contour, hud.sector.pxPerCm, 20, spec?.id === 'la-volume' ? 'annular-normal' : 'apex');
     if (!prof) return null;
     const isRv = spec?.id === 'rv-edv' || spec?.id === 'rv-esv';
-    const areaCm2 = polygonAreaCm2(pts, hud.sector.pxPerCm);
+    const areaCm2 = polygonAreaCm2(contour, hud.sector.pxPerCm);
     const vol = isRv && areaCm2 > 0 ? rvVolumeFromAreaMl(areaCm2) : volumeFromProfileMl(prof);
-    const trueL =
-      opts.lvLengthCm !== null && spec?.id !== 'la-volume' && !isRv
-        ? spec?.phase === 'es'
-          ? opts.lvLengthCm - 1.2
-          : opts.lvLengthCm
-        : null;
-    const technique = evaluateCapture(spec, hud, acquiredMode, opts.phaseMarks, {
-      contour: pts,
+    const trueL = isRv || spec?.id === 'la-volume'
+      ? undefined : lvReferenceLengthCm(opts.lvLengthCm, opts.mapseCm, spec?.phase);
+    const technique = evaluateCapture(spec, hud, acquiredMode, marks, {
+      contour,
       longAxisCm: prof.longAxisCm,
       trueLongAxisCm: trueL,
       userAssisted: ms.userAssisted,
     });
     return {
-      vertexIndex,
+      vertexIndex: Math.min(vertexIndex, contour.length - 1),
       patch: {
-        geometry: pts,
+        geometry: contour,
         captureSector: { ...hud.sector },
         value: vol,
         derived: {
@@ -277,16 +288,6 @@ export function recomputeEditedMeasurement(
     if (vertical) pts[1 - vertexIndex]!.x = clamped.x;
     const [a, b] = pts as [{ x: number; y: number }, { x: number; y: number }];
     const cm = computeMModeExcursionCm(a, b, hud.strip);
-    const technique =
-      vertical && spec
-        ? evaluateCapture(
-            spec,
-            hud,
-            acquiredMode,
-            opts.phaseMarks ?? hud.acquisition?.phaseMarks ?? null,
-            { phase: stripColumnPhase(hud, clamped.x) ?? undefined, userAssisted: ms.userAssisted },
-          )
-        : undefined;
     return {
       vertexIndex,
       patch: {
@@ -294,7 +295,7 @@ export function recomputeEditedMeasurement(
         captureStrip: { ...hud.strip },
         beatIndex: estimateStripBeatIndex(hud, [a, b]),
         value: cm,
-        ...(technique !== undefined ? { technique } : {}),
+        ...stripGrade([a, b]),
       },
     };
   }
@@ -311,6 +312,7 @@ export function recomputeEditedMeasurement(
         captureStrip: { ...hud.strip },
         beatIndex: estimateStripBeatIndex(hud, [a, b]),
         value: vp,
+        ...stripGrade([a, b]),
       },
     };
   }
@@ -318,9 +320,11 @@ export function recomputeEditedMeasurement(
   // 4. Spectral velocity peak (single point)
   if (ms.captureStrip && ms.kind === 'velocity' && pts.length >= 1 && hud.strip.kind === 'spectral') {
     const pt = pts[0]!;
-    const vMps = Math.abs(stripVelocityAtY(pt.y, hud.strip));
+    const signedMps = signedVelocityMps(hud, pt.y);
+    const vMps = Math.abs(signedMps);
     const scale = ms.units === 'cm/s' ? 100 : 1;
     const { gradientMmHg: _oldGradient, ...derived } = ms.derived ?? {};
+    derived.signedMps = signedMps;
     if (ms.modality !== 'tdi') derived.gradientMmHg = 4 * vMps * vMps;
     return {
       vertexIndex: 0,
@@ -330,7 +334,7 @@ export function recomputeEditedMeasurement(
         beatIndex: estimateStripBeatIndex(hud, [pt]),
         value: vMps * scale,
         derived,
-        technique: regradeNyquistEdge(ms.technique, spec, hud, acquiredMode, [pt]),
+        ...stripGrade([pt]),
       },
     };
   }
@@ -355,6 +359,7 @@ export function recomputeEditedMeasurement(
         captureStrip: { ...hud.strip },
         beatIndex: estimateStripBeatIndex(hud, [a, b]),
         value: msVal,
+        ...stripGrade([a, b]),
         ...(derived !== ms.derived ? { derived } : {}),
       },
     };
@@ -387,6 +392,7 @@ export function recomputeEditedMeasurement(
       vertexIndex,
       patch: {
         geometry: nextGeom,
+        ...stripGrade(nextGeom),
         captureStrip: { ...hud.strip },
         beatIndex: estimateStripBeatIndex(hud, nextGeom, 'time'),
         value,
@@ -413,7 +419,7 @@ export function recomputeEditedMeasurement(
           meanGradientMmHg: summary.meanGradientMmHg,
           peakGradientMmHg: summary.peakGradientMmHg,
         },
-        technique: regradeNyquistEdge(ms.technique, spec, hud, acquiredMode, sorted),
+        ...stripGrade(sorted),
       },
     };
   }

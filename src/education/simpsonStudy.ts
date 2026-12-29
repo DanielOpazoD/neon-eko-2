@@ -24,7 +24,7 @@ function scaledContour(m: Measurement | null): DiscProfile | null {
   const scale = m?.captureSector?.pxPerCm;
   if (!m || scale === undefined || !Number.isFinite(scale) || scale <= 0) return null;
   if (!m.geometry.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) return null;
-  const profile = discProfileFromContour(m.geometry, scale);
+  const profile = discProfileFromContour(m.geometry, scale, 20, m.measurementId === 'la-volume' ? 'annular-normal' : 'apex');
   return profile?.diametersCm.some(d => d > 0) ? profile : null;
 }
 

@@ -1,5 +1,14 @@
 import { annularRelaxationLimits } from './normalRanges';
 
+/** Restriction across the mitral valve invalidates the usual E/e′ and E/Vp
+ * interpretation. Keep the console and the report on the same measured evidence. */
+export function restrictedMitralInflow(
+  planimetryCm2?: number, phtAreaCm2?: number, meanGradientMmHg?: number,
+): boolean {
+  return [planimetryCm2, phtAreaCm2].some(a => a !== undefined && a > 0 && a <= 1.5) ||
+    (meanGradientMmHg !== undefined && Number.isFinite(meanGradientMmHg) && meanGradientMmHg >= 5);
+}
+
 /** Available measurements and applicability, not a diagnosis inferred from a case identifier. */
 export interface DiastolicInputs {
   ageYears?: number;

@@ -1,9 +1,14 @@
+import { detectPlaxFrameAxes } from '@/simulator/measurements/autoPlax';
 import { Structure } from '@/simulator/anatomy/tissue';
-import { ivcProbeStepsCm } from '@/simulator/measurements/autoIvc';
+import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
+import { evidenceColumn, signedVelocityMps, stripTimeAtX } from '@/simulator/measurements/stripPoint';
+import { ivcProbeStepsCm, FREE_BREATHING_EXPIRATORY_DEPTH_MAX, FREE_BREATHING_INSPIRATORY_DEPTH_MIN } from '@/simulator/measurements/autoIvc';
 import { pisaPlacement, venaContractaPlacement } from '@/simulator/measurements/mitralVenaContracta';
 import type { GateInfo, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import type { Measurement } from '@/simulator/measurements/types';
 import { getMeasurementSpec, type MeasurementSpec } from '@/simulator/measurements/protocol';
+import { extractChamberContour, sectorCmToPixel } from '@/simulator/measurements/autoVolume';
+import { matchesRvLongAxis } from '@/simulator/measurements/rvContour';
 import { cutBySectorDepth } from '@/simulator/measurements/simpson';
 import { evaluateTechnique, LEVEL_FACTOR, nyquistEdgeFinding, type MeasurementContext } from '@/education/technique';
 import { pixelToPolar } from '@/simulator/renderer/scanConvert';
@@ -109,6 +114,100 @@ export function pointInPolygon(x: number, y: number, pts: { x: number; y: number
   return inside;
 }
 
+type Point = { x: number; y: number };
+
+/** Count the actual overlap with this frame's cavity. Polar cell area is proportional
+ * to radius, so a deep atrium and its near edge must not each count as one pixel. */
+function coveredFraction(hud: SimOutput, pts: Point[], structures: number[]): number {
+  const { lines, samples, depthCm, sectorRad } = hud.polar;
+  const { apexX, apexY, pxPerCm, invertLR } = hud.sector;
+  const dr = pxPerCm * depthCm / samples;
+  let total = 0, covered = 0;
+  for (let l = 0; l < lines; l++) {
+    const theta = ((l + 0.5) / lines - 0.5) * sectorRad;
+    const dx = dr * Math.sin(theta) * (invertLR ? -1 : 1), dy = dr * Math.cos(theta);
+    for (let s = 0; s < samples; s++) {
+      if (!structures.includes(hud.structure[l * samples + s]!)) continue;
+      const r = s + 0.5;
+      total += r;
+      if (pointInPolygon(apexX + dx * r, apexY + dy * r, pts)) covered += r;
+    }
+  }
+  return total > 0 ? covered / total : 0;
+}
+
+/** Pixel and polar quantization can place a click just to either side of a thin leaflet. */
+function nearStructure(hud: SimOutput, pt: Point, structures: number[], radiusCm: number): boolean {
+  const step = 0.04;
+  for (let dx = -radiusCm; dx <= radiusCm; dx += step) {
+    for (let dy = -radiusCm; dy <= radiusCm; dy += step) {
+      if (dx * dx + dy * dy > radiusCm * radiusCm) continue;
+      if (structures.includes(structureAtPixel(hud, pt.x + dx * hud.sector.pxPerCm, pt.y + dy * hud.sector.pxPerCm))) return true;
+    }
+  }
+  return false;
+}
+
+function valveRim(hud: SimOutput, pts: Point[], mitral: boolean): boolean {
+  const valves = mitral ? [Structure.MitralAnterior, Structure.MitralPosterior] : [Structure.AorticValve];
+  const edges = pts.filter(p => nearStructure(hud, p, valves, 0.2));
+  return edges.length >= 0.5 * pts.length &&
+    valves.every(v => edges.some(p => nearStructure(hud, p, [v], 0.2)));
+}
+
+/** Sample only the clicked column of the frozen sweep, never the live gate or the
+ * frame above it. Radius is in cm for M-mode and in spectral bins for Doppler. */
+function nearStripSample(hud: SimOutput, point: Point, targets: number[], radius: number): boolean {
+  const { strip, stripEvidence: e } = hud;
+  const c = evidenceColumn(hud, point.x);
+  if (!e || c < 0) return false;
+  const n = e.samples.length / e.phase.length;
+  const i = Math.floor((point.y - strip.y) * n / strip.height);
+  const pad = strip.kind === 'm-mode' ? Math.ceil(radius * n / (strip.bottomValue - strip.topValue)) : radius;
+  for (let k = Math.max(0, i - pad); k < Math.min(n, i + pad + 1); k++)
+    if (targets.includes(e.samples[c * n + k]!)) return true;
+  return false;
+}
+
+function epssEndpoints(hud: SimOutput, a: Point, b: Point, strip: boolean): boolean {
+  const near = (p: Point, target: number) => strip
+    ? nearStripSample(hud, p, [target], 0.12)
+    : nearStructure(hud, p, [target], 0.12);
+  const [septum, leaflet] = a.y < b.y ? [a, b] : [b, a];
+  return near(septum, Structure.LvWallSeptal) && near(leaflet, Structure.MitralAnterior);
+}
+
+function stripContext(ctx: MeasurementContext, spec: MeasurementSpec, hud: SimOutput, pts: Point[]): void {
+  const [a, b] = pts;
+  if (!a) return;
+  const e = hud.stripEvidence;
+  const col = evidenceColumn(hud, a.x);
+  if (e) {
+    ctx.phase = e.phase[col] ?? NaN;
+    ctx.phaseMarks = e.marksByBeat?.[e.beatIndex[col]!] ?? ctx.phaseMarks;
+  }
+  if (hud.strip.kind === 'spectral' && spec.tool === 'velocity' && spec.direction) {
+    const signedMps = signedVelocityMps(hud, a.y);
+    const supported = nearStripSample(hud, a, [1], 2);
+    // A truly reversed S has the opposite expected polarity even on an inverted display.
+    const reversedS = spec.id === 'pv-s' && e?.pulmonarySReversed === true;
+    ctx.spectralPoint = { signedMps, supported, reversedS };
+  }
+  if (!b || hud.strip.kind !== 'm-mode') return;
+  if (spec.id === 'epss') ctx.epssEndpoints = epssEndpoints(hud, a, b, true);
+  if (spec.id === 'tapse' || spec.id === 'mapse') {
+    const targets = spec.id === 'tapse' ? [Structure.TricuspidAnnulus, Structure.RvWall]
+      : [Structure.MitralAnnulus, Structure.LvWallLateral];
+    const end = evidenceColumn(hud, b.x);
+    ctx.excursion = {
+      onTarget: pts.every(p => nearStripSample(hud, p, targets, 0.18)),
+      sameBeat: !!e && col >= 0 && end >= 0 && col !== end && b.y < a.y &&
+        e.beatIndex[col]! + (ctx.phase > 0.5 ? 1 : 0) === e.beatIndex[end],
+      endPhase: e?.phase[end] ?? NaN,
+    };
+  }
+}
+
 export interface CaptureExtras {
   verifiedTrEnvelope?: boolean;
   verifiedMitralEnvelope?: boolean;
@@ -144,8 +243,8 @@ export function atNyquistEdge(strip: SimOutput['strip'], pts: readonly { x: numb
 }
 
 /**
- * The technique of a strip velocity/VTI whose points were dragged: only the Nyquist-edge finding depends on where the
- * points sit, so it alone is re-judged; the rest keeps what the capture saw (a one-click envelope, its view).
+ * Refresh just the scale-edge finding on a previously graded trace. Interactive
+ * edits use evaluateCapture to recheck timing, placement and signal as well.
  */
 export function regradeNyquistEdge(
   technique: Measurement['technique'],
@@ -221,7 +320,32 @@ export function evaluateCapture(
     verifiedLvotEnvelope: extras.verifiedLvotEnvelope,
     userAssisted: extras.userAssisted,
   };
+  if (spec.id === 'ivc-diameter' || spec.id === 'ivc-diameter-inspiration') {
+    const state = hud.acquisition?.patient?.respiration;
+    if (state === 'free-breathing') {
+      const x = extras.stripPoints?.[0]?.x;
+      const depth = respiratoryDepth(x === undefined ? hud.timeS : stripTimeAtX(hud.strip, x) ?? hud.timeS);
+      ctx.respiratoryPhase = depth <= FREE_BREATHING_EXPIRATORY_DEPTH_MAX ? 'expiration'
+        : depth >= FREE_BREATHING_INSPIRATORY_DEPTH_MIN ? 'inspiration' : 'intermediate';
+    } else if (state) ctx.respiratoryPhase = state === 'inspiration' ? 'inspiration' : 'expiration';
+  }
   if (extras.segment) {
+    if (spec.id === 'epss') ctx.epssEndpoints = epssEndpoints(hud, ...extras.segment, false);
+    if (spec.id === 'la-ap') {
+      const axes = detectPlaxFrameAxes(hud.structure, hud.polar);
+      if (axes?.hasAorticAxis) {
+        const [a, b] = extras.segment;
+        const dx = (b.x - a.x) * (hud.sector.invertLR ? -1 : 1), dy = b.y - a.y;
+        const along = Math.abs(dx * axes.pAo.px + dy * axes.pAo.py);
+        ctx.laApOblique = along < Math.hypot(dx, dy) * Math.cos(15 * Math.PI / 180);
+      }
+    }
+    if (spec.id === 'rv-long') {
+      const trace = extractChamberContour(hud.structure, hud.polar, 'rv');
+      if (trace) ctx.rvLongEndpoints = matchesRvLongAxis(
+        trace.contourCm.map(p => sectorCmToPixel(hud.sector, p)), ...extras.segment, hud.sector.pxPerCm,
+      );
+    }
     const s = segmentStructures(hud, extras.segment[0], extras.segment[1], 24, spec.id);
     ctx.segmentStructures = s.along;
     ctx.segmentEndsOutside = s.ends;
@@ -254,9 +378,17 @@ export function evaluateCapture(
         hud.sector.pxPerCm,
       );
   }
-  if (extras.contour) ctx.segmentStructures = contourStructures(hud, extras.contour);
-  if (extras.stripPoints) ctx.atNyquistEdge = atNyquistEdge(hud.strip, extras.stripPoints);
-  if (spec.tool === 'simpson' && spec.placement)
+  const valve = spec.id === 'mva-planimetry' || spec.id === 'ava-planimetry';
+  if (extras.contour) {
+    ctx.segmentStructures = contourStructures(hud, extras.contour);
+    if (valve) ctx.valveRim = valveRim(hud, extras.contour, spec.id === 'mva-planimetry');
+    else if (spec.placement) ctx.cavityCoverage = coveredFraction(hud, extras.contour, spec.placement.structures);
+  }
+  if (extras.stripPoints) {
+    ctx.atNyquistEdge = atNyquistEdge(hud.strip, extras.stripPoints);
+    stripContext(ctx, spec, hud, extras.stripPoints);
+  }
+  if ((spec.tool === 'simpson' || (spec.tool === 'area' && !valve)) && spec.placement)
     ctx.cutByDepth = cutBySectorDepth(hud, spec.placement.structures);
   if (extras.longAxisCm !== undefined) ctx.longAxisCm = extras.longAxisCm;
   if (extras.trueLongAxisCm) ctx.trueLongAxisCm = extras.trueLongAxisCm;

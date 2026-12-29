@@ -121,7 +121,7 @@ export function syncPendingMeasurementContext(
     slopeSeed?.id ?? '',
   ].join('|');
   const isSectorPending =
-    !pending.captureStrip && (state.activeTool === 'caliper' || state.activeTool === 'simpson');
+    !pending.captureStrip && (state.activeTool === 'caliper' || state.activeTool === 'simpson' || state.activeTool === 'area');
   const context = `${baseContext}|${pendingAcquisitionKey(out, isSectorPending)}`;
   if (pending.context !== context) {
     if (
@@ -1146,6 +1146,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         const edited = recomputeEditedMeasurement(ms, dragRef.current.vertexIndex, p, hud, {
           phaseMarks: hud.acquisition?.phaseMarks ?? st.phaseMarks,
           lvLengthCm: st.lvLengthCm,
+          mapseCm: st.truth?.lv.mapseCm,
           color: hud.acquisition?.color
             ? resolveFrozenColorSettings(hud.acquisition.color, st.color)
             : st.color,

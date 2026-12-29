@@ -204,6 +204,18 @@ describe('activeFrozenPhaseGroup', () => {
     assert.equal(group.allMeasurementIds.length, 3);
   });
 
+  it('keeps the LA measurement accessible after LV minimum and combines identical frames', () => {
+    const es = makeLinear('lv-esd', 'plax', 102, 3.4, 3.0);
+    const la = makeLinear('la-ap', 'plax', 104, 3.46, 3.8);
+    const ed = makeLinear('lv-edd', 'plax', 90, 3.0, 4.8);
+    const group = activeFrozenPhaseGroup([ed, es, la], makeHud(104, 'plax'), true)!;
+    assert.deepEqual(group.stops.map(s => [s.frameId, s.active]), [[90, false], [102, false], [104, true]]);
+    assert.deepEqual(group.stops[2]?.measurementIds, [la.id]);
+    const same = activeFrozenPhaseGroup([ed, es, { ...la, frameId: 102 }], makeHud(102, 'plax'), true)!;
+    assert.equal(same.stops.length, 2);
+    assert.deepEqual(same.stops[1]?.measurementIds, [es.id, la.id]);
+  });
+
   it('hides PLAX view name in blind exam mode', () => {
     const lvedd = makeLinear('lv-edd', 'plax', 90, 3.0, 4.8);
     const lvesd = makeLinear('lv-esd', 'plax', 102, 3.4, 3.0);
@@ -229,7 +241,7 @@ describe('activeFrozenPhaseGroup', () => {
     assert.match(group.kpiLabel, /PAD 3 mmHg/);
   });
 
-  it('links rv-basal on the RV ED frame into stops[0] and allMeasurementIds for group deletion', () => {
+  it('links RVD1–3 on the RV ED frame into stops[0] and allMeasurementIds for group deletion', () => {
     const ed = makeRv('rv-edv', 'rv-focused', 90, 3.0, 96, 21.5, 'rv-1');
     const es = makeRv('rv-esv', 'rv-focused', 102, 3.4, 46, 11.4, 'rv-1');
     const basalEd = makeLinear('rv-basal', 'rv-focused', 90, 3.0, 3.7);
@@ -243,22 +255,24 @@ describe('activeFrozenPhaseGroup', () => {
       id: 'rv-basal-other-session',
     };
 
-    const all = [ed, es, basalEd, basalOtherFrame, basalOtherCine, basalOtherSession];
+    const mid = makeLinear('rv-mid', 'rv-focused', 90, 3.0, 2.8);
+    const long = makeLinear('rv-long', 'rv-focused', 90, 3.0, 7.2);
+    const all = [ed, es, basalEd, mid, long, basalOtherFrame, basalOtherCine, basalOtherSession];
 
     // Viewing ED frame: linked rv-basal on ED frame is included; other frames/cines/sessions are excluded
     const onEd = activeFrozenPhaseGroup(all, makeHud(90, 'rv-focused'), true);
     assert.ok(onEd);
     assert.equal(onEd.kind, 'rv');
-    assert.deepEqual(onEd.stops[0]!.measurementIds, [ed.id, basalEd.id]);
+    assert.deepEqual(onEd.stops[0]!.measurementIds, [ed.id, basalEd.id, mid.id, long.id]);
     assert.deepEqual(onEd.stops[1]!.measurementIds, [es.id]);
-    assert.deepEqual(onEd.allMeasurementIds, [ed.id, basalEd.id, es.id]);
+    assert.deepEqual(onEd.allMeasurementIds, [ed.id, basalEd.id, mid.id, long.id, es.id]);
 
-    // Viewing ES frame in the same cine: deleting the RV group still removes all 3 linked measurements
+    // Viewing ES frame in the same cine: deleting the RV group still removes all linked measurements
     const onEs = activeFrozenPhaseGroup(all, makeHud(102, 'rv-focused'), true);
     assert.ok(onEs);
     assert.equal(onEs.kind, 'rv');
-    assert.deepEqual(onEs.stops[0]!.measurementIds, [ed.id, basalEd.id]);
-    assert.deepEqual(onEs.allMeasurementIds, [ed.id, basalEd.id, es.id]);
+    assert.deepEqual(onEs.stops[0]!.measurementIds, [ed.id, basalEd.id, mid.id, long.id]);
+    assert.deepEqual(onEs.allMeasurementIds, [ed.id, basalEd.id, mid.id, long.id, es.id]);
   });
 
   it('does not attach rv-basal to an LV Simpson group on the same ED frame', () => {
@@ -296,7 +310,8 @@ describe('phaseButtonCue', () => {
 
   it('clears once the frame is inside the window, across the wrap of the cycle', () => {
     assert.equal(phaseButtonCue(spec('lv-edd'), frame(0), true), null);
-    assert.equal(phaseButtonCue(spec('lv-edd'), frame(0.98), true), null);
+    assert.equal(phaseButtonCue(spec('lv-edd'), frame(0.98), true), 'ed');
+    assert.equal(phaseButtonCue(spec('lv-edd'), frame(0.997), true), null);
     assert.equal(phaseButtonCue(spec('lv-esd'), frame(0.44), true), null);
   });
 
@@ -315,6 +330,7 @@ describe('phaseButtonCue', () => {
 
   it('leaves out the atrial traces, graded before the valve opens rather than where TS jumps', () => {
     assert.equal(phaseButtonCue(spec('la-volume'), frame(0.9), true), null);
+    assert.equal(phaseButtonCue(spec('la-ap'), frame(0.9), true), null);
     assert.equal(phaseButtonCue(spec('ra-area'), frame(0.9), true), null);
   });
 });

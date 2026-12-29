@@ -1,3 +1,4 @@
+import { restrictedMitralInflow } from '@/clinical/guidelines/diastolicAssessment';
 import { rangeFlag, rangeText, type Sex } from '@/clinical/guidelines/normalRanges';
 import { efCategory } from '@/clinical/guidelines/valveGrading';
 import { REPORT_PRECISION } from '@/clinical/reference-values';
@@ -28,7 +29,7 @@ export function esDecimal(text: string): string {
  * Sub-centimetre or squared diameters keep two decimals: a vena contracta or a PISA radius rounded to the millimetre
  * can cross a grading threshold, and the LVOT diameter is squared into the area the report prints next to it.
  */
-const FINE_LINEAR_IDS = new Set(['lvot-diameter', 'mr-vena-contracta', 'ar-vena-contracta', 'mr-pisa-radius']);
+const FINE_LINEAR_IDS = new Set(['epss', 'lvot-diameter', 'mr-vena-contracta', 'ar-vena-contracta', 'mr-pisa-radius']);
 
 /** The precision family of each unit (an integral in cm is a VTI, below). */
 const UNIT_FAMILY: Record<string, string> = {
@@ -445,8 +446,7 @@ function supportingValue(
       // ASE 2025 Figure 8 (AF LAP): septal E/e′ > 11, E ≥ 1.0 m/s, TR > 2.8 m/s, DT ≤ 160 ms (LAVI excluded).
       const mva = derivedExact(by('mva-pht'));
       const mitralMg = derivedExact(by('mitral-mean-gradient'));
-      const msPresent =
-        (Number.isFinite(mva) && mva > 0 && mva <= 1.5) || (Number.isFinite(mitralMg) && mitralMg >= 5);
+      const msPresent = restrictedMitralInflow(validMeasure('mva-planimetry')?.value, mva, mitralMg);
       const eVal = validMeasure('mitral-e')?.value;
       const esVal = validMeasure('e-prime-septal')?.value;
       const septalEeRaw = msPresent
@@ -552,6 +552,7 @@ function supportingValue(
   }
   if (id === 'ms-present')
     return (
+      named('AVM por planimetría', measureIf('mva-planimetry', (v) => v > 0 && v <= 1.5)) ??
       named('AVM', derivedIf(by('mva-pht'), (v) => v <= 1.5, 'mva-pht')) ??
       named('gradiente medio', derivedIf(by('mitral-mean-gradient'), (v) => v >= 5, 'mitral-mean-gradient'))
     );

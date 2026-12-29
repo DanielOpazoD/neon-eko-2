@@ -1,5 +1,6 @@
 import { chamberCineRun, sameCineProbePosition } from './acquisitionPose';
 import { assessLvotSweep, type LvotSweep } from './lvotSweep';
+import { AORTIC_ROOT_WALL_CM } from '@/simulator/anatomy/aorticValve';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { PLAX_EDD_Z_CM } from '@/simulator/hemodynamics/groundTruth';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
@@ -19,7 +20,7 @@ import { inPhaseWindow } from './phaseWindow';
  * Pure 2D polar Parasternal Long-Axis (PLAX) automatic linear measurements (ASE/EACVI 2015/2019):
  *  - End-Diastole (ED): IVSd (`ivsd`), LVEDD (`lv-edd`), LVPWd (`lvpwd`), Aortic Root Sinuses (`aortic-root`)
  *  - Mid-Systole: LVOT diameter (`lvot-diameter`, ~0.5 cm proximal to aortic annulus, inner-to-inner)
- *  - End-Systole (ES): LVESD (`lv-esd`), LA anteroposterior diameter (`la-ap`)
+ *  - End-Systole (ES): LVESD (`lv-esd`) at minimum volume, LA AP (`la-ap`) just before mitral opening
  *
  * Reads strictly from the acquired 2D/Color polar `structure` and `display` frames in the cine buffer —
  * zero ground-truth access. All returned calipers are editable on their frozen frames.
@@ -226,7 +227,7 @@ function rayRuns(
   sMin: number,
   sMax: number,
   stepCm: number,
-  pred: (st: number, disp: number) => boolean,
+  pred: (st: number) => boolean,
 ): { s0: number; s1: number }[] {
   const runs: { s0: number; s1: number }[] = [];
   let inRun = false;
@@ -234,10 +235,7 @@ function rayRuns(
   for (let s = sMin; s <= sMax; s += stepCm) {
     const x = ox + dx * s;
     const y = oy + dy * s;
-    const idx = polarIndexAtCm(g, x, y);
-    const st = idx >= 0 ? (g.structure[idx] ?? 0) : 0;
-    const disp = idx >= 0 && g.display ? (g.display[idx] ?? 0) : 0;
-    if (pred(st, disp)) {
+    if (pred(sampleAtCm(g, x, y))) {
       if (!inRun) {
         inRun = true;
         runStart = s;
@@ -268,60 +266,6 @@ function isTissue(st: number): boolean {
   return st !== Structure.None && !BLOOD_SET.has(st);
 }
 
-/** Estimate the B-mode lumen/vessel-wall brightness cutoff from interior lumen blood cells. */
-function estimateWallBrightnessThreshold(
-  g: PolarGrid,
-  ox: number,
-  oy: number,
-  px: number,
-  py: number,
-  s0: number,
-  s1: number,
-): number {
-  if (!g.display) return 256;
-  const midVals: number[] = [];
-  const lo = s0 + (s1 - s0) * 0.25;
-  const hi = s0 + (s1 - s0) * 0.75;
-  for (let s = lo; s <= hi; s += 0.05) {
-    midVals.push(sampleDisplayAtCm(g, ox + px * s, oy + py * s));
-  }
-  if (!midVals.length) return 90;
-  midVals.sort((a, b) => a - b);
-  const medianBlood = midVals[Math.floor(midVals.length * 0.5)]!;
-  return Math.max(55, Math.min(135, medianBlood + 38));
-}
-
-/**
- * Trim bright fibrous/vessel-wall echoes (`Structure.AorticRoot` with `Tissue.VesselWall` shares
- * the `AorticRoot` structure id with blood lumen) from both ends of a blood-lumen run so inner-edge
- * to inner-edge diameters exclude the ~2.5 mm aortic walls cleanly.
- */
-function trimBrightVesselWall(
-  g: PolarGrid,
-  ox: number,
-  oy: number,
-  px: number,
-  py: number,
-  s0: number,
-  s1: number,
-  maxTrimCm = 0.34,
-  stepCm = 0.02,
-): { s0: number; s1: number } {
-  if (!g.display || s1 - s0 < 1.0) return { s0, s1 };
-  const thr = estimateWallBrightnessThreshold(g, ox, oy, px, py, s0, s1);
-  let a = s0;
-  const aLimit = Math.min(s1 - 0.8, s0 + maxTrimCm);
-  while (a < aLimit && sampleDisplayAtCm(g, ox + px * a, oy + py * a) >= thr) {
-    a += stepCm;
-  }
-  let b = s1;
-  const bLimit = Math.max(a + 0.8, s1 - maxTrimCm);
-  while (b > bLimit && sampleDisplayAtCm(g, ox + px * b, oy + py * b) >= thr) {
-    b -= stepCm;
-  }
-  return { s0: a, s1: b };
-}
-
 /**
  * Verify PLAX-like long-axis geometry strictly from the 2D polar structure map (zero view-ID cheating):
  * LV cavity, LA cavity, and aortic root/LVOT must all be visible with LV lateral to the LA/Ao base
@@ -342,6 +286,7 @@ export function detectPlaxFrameAxes(
   mv: { cx: number; cy: number; areaCm2: number; pts: CmPoint[] };
   uLv: { ux: number; uy: number };
   pLv: { px: number; py: number };
+  hasAorticAxis: boolean;
   uAo: { ux: number; uy: number };
   pAo: { px: number; py: number };
 } | null {
@@ -404,10 +349,11 @@ export function detectPlaxFrameAxes(
     }
   }
   const aoNorm = Math.hypot(aoDx, aoDy);
-  const uAo = aoNorm > 0.2 ? { ux: aoDx / aoNorm, uy: aoDy / aoNorm } : uLv;
+  const hasAorticAxis = aoNorm > 0.2;
+  const uAo = hasAorticAxis ? { ux: aoDx / aoNorm, uy: aoDy / aoNorm } : uLv;
   const pAo = perpDown(uAo.ux, uAo.uy);
 
-  return { grid: g, lv, la, ao, ascAo, lvot, mv, uLv, pLv, uAo, pAo };
+  return { grid: g, lv, la, ao, ascAo, lvot, mv, uLv, pLv, hasAorticAxis, uAo, pAo };
 }
 
 export interface PlaxLvTransectResult {
@@ -594,13 +540,13 @@ export function extractPlaxLvTransect(
     // Prefer proximity to ASE mitral-tip station + full clean wall borders + widest representative cavity span
     const distFromTarget = Math.abs(t - tTarget);
     const score =
-      -distFromTarget * 1.1 +
-      Math.min(cavLen, 8.0) * 1.15 +
+      -distFromTarget * 1.6 +
+      Math.min(pwInner - ivsInner, 8.0) +
       (ivsLen >= 0.45 && pwLen >= 0.45 ? 1.2 : 0);
     if (score > bestScore) {
       bestScore = score;
       bestResult = {
-        cavity: segFromRay(ox, oy, pLv.px, pLv.py, cav.s0, cav.s1),
+        cavity: segFromRay(ox, oy, pLv.px, pLv.py, ivsInner, pwInner),
         ...(includeWalls && ivsLen >= 0.4
           ? { ivsd: segFromRay(ox, oy, pLv.px, pLv.py, ivsOuter, ivsInner) }
           : {}),
@@ -740,13 +686,22 @@ function acquiredLvotPlane(axes: NonNullable<ReturnType<typeof detectPlaxFrameAx
   };
 }
 
-function subvalvularEdge(g: PolarGrid, plane: LvotPlane, ox: number, oy: number, sign: number) {
-  let previous = polarOccupancy(g, ox, oy, isSubvalvularBlood);
+/** First acquired half-occupancy boundary on either side of the vessel ray. */
+function vesselEdge(
+  g: PolarGrid,
+  plane: { px: number; py: number },
+  ox: number,
+  oy: number,
+  sign: number,
+  belongs: (id: number) => boolean,
+  maxDistance: number,
+) {
+  let previous = polarOccupancy(g, ox, oy, belongs);
   if (!(previous >= 0.5)) return null;
   const step = 0.02;
-  for (let d = step; d <= 2.9; d += step) {
+  for (let d = step; d <= maxDistance; d += step) {
     const s = sign * d;
-    const current = polarOccupancy(g, ox + s * plane.px, oy + s * plane.py, isSubvalvularBlood);
+    const current = polarOccupancy(g, ox + s * plane.px, oy + s * plane.py, belongs);
     if (!Number.isFinite(current)) return null;
     if (current < 0.5) return sign * (d - step + step * (previous - 0.5) / (previous - current));
     previous = current;
@@ -769,7 +724,8 @@ function readPlaxLvotDiameter(
   // Move only within the acquired subvalvular band until the tract itself accounts for the lumen.
   for (const distance of [0.42, 0.36, 0.48, 0.30, 0.54, 0.24, 0.60, 0.18, 0.12]) {
     const ox = plane.x - distance * ux, oy = plane.y - distance * uy;
-    const a = subvalvularEdge(g, plane, ox, oy, -1), b = subvalvularEdge(g, plane, ox, oy, 1);
+    const a = vesselEdge(g, plane, ox, oy, -1, isSubvalvularBlood, 2.9);
+    const b = vesselEdge(g, plane, ox, oy, 1, isSubvalvularBlood, 2.9);
     if (a === null || b === null || b - a < 1.3 || b - a > 3.2) continue;
     const at = (s: number) => sampleAtCm(g, ox + s * px, oy + s * py);
     const anterior = at(a - 0.13), posterior = at(b + 0.13);
@@ -813,7 +769,6 @@ export function extractPlaxAorticRoot(
 
 const ROOT_MIN_DIAMETER_CM = 1.8;
 const ROOT_MAX_DIAMETER_CM = 5.8;
-const ROOT_WALL_TRIM_CM = 0.36;
 
 /** Both endpoints can lie inside the sector while the scan still cuts off the sinus
  * along its long axis. Look for the middle half of the same chord on the terminal
@@ -842,9 +797,8 @@ function rootContinuesAtSectorEdge(g: PolarGrid, segment: CmSegment, widest: CmS
     return { first, last };
   };
 
-  // The largest outer-wall chord can touch the aperture while the wall echoes
-  // place the inner-edge caliper more proximally. If the terminal beam still spans
-  // that full diameter, the sinus maximum is unresolved across the last scan line.
+  // If the terminal beam spans the full outer diameter, the sinus maximum
+  // is unresolved across the last scan line.
   const outerDepth = Math.max(Math.hypot(widest.a.x, widest.a.y), Math.hypot(widest.b.x, widest.b.y));
   const outerResolution = Math.max(g.dr, g.dth * outerDepth);
   if (Math.min(clearance(widest.a), clearance(widest.b)) <= outerResolution) {
@@ -895,8 +849,7 @@ function rootContinuesAtSectorEdge(g: PolarGrid, segment: CmSegment, widest: CmS
   // A complete but proximal chord can look credible even when the widest part
   // of the sinus lies outside the aperture. Check the root along the terminal beam.
   if (farthest > lengthCm) return false;
-  // The ends of a bright wall and the polar mask can differ by an axial bin on
-  // either side of the interface. Test continuity on the interior of the chord.
+  // Test continuity on the interior of the chord, allowing for polar quantization.
   const endMargin = resolution + 2 * g.dr;
   const first = Math.floor((Math.min(from, to) + endMargin) / g.dr);
   const last = Math.floor((Math.max(from, to) - endMargin) / g.dr);
@@ -904,9 +857,8 @@ function rootContinuesAtSectorEdge(g: PolarGrid, segment: CmSegment, widest: CmS
   for (let sample = first; sample <= last; sample++) if (!isRoot(sample)) return false;
   if (Math.abs(to - from) >= lengthCm - resolution) return true;
   const edge = edgeRunAt(first);
-  // Both walls are included on the terminal beam. Allow their full permitted
-  // brightness trim and one axial bin before accepting a surplus as resolved.
-  return (edge.last - edge.first + 1) * g.dr >= lengthCm + 2 * ROOT_WALL_TRIM_CM + g.dr;
+  // The terminal beam includes both walls and is sampled in whole axial bins.
+  return (edge.last - edge.first + 1) * g.dr >= lengthCm + 2 * AORTIC_ROOT_WALL_CM + g.dr;
 }
 
 function readPlaxAorticRoot(
@@ -973,63 +925,61 @@ function readPlaxAorticRoot(
       -3.4,
       3.4,
       stepCm,
-      (s) => s === Structure.AorticRoot || s === Structure.AorticValve,
+      isAorticSide,
     );
     if (!runs.length) continue;
     let run = runs[0]!;
     for (const r of runs) if (r.s1 - r.s0 > run.s1 - run.s0) run = r;
 
     const outerLength = run.s1 - run.s0;
-    const plausible = outerLength >= ROOT_MIN_DIAMETER_CM && outerLength <= ROOT_MAX_DIAMETER_CM + 2 * ROOT_WALL_TRIM_CM;
-    if (plausible && (!widest || outerLength > widest.lengthCm + 1e-8)) {
+    if (outerLength < ROOT_MIN_DIAMETER_CM || outerLength > ROOT_MAX_DIAMETER_CM + 2 * AORTIC_ROOT_WALL_CM) continue;
+    if (!widest || outerLength > widest.lengthCm + 1e-8) {
       widest = segFromRay(ox, oy, pAo.px, pAo.py, run.s0, run.s1);
     }
 
-    // Trim bright anterior & posterior aortic root walls (`Tissue.VesselWall` shares `Structure.AorticRoot`)
-    const trimmed = trimBrightVesselWall(g, ox, oy, pAo.px, pAo.py, run.s0, run.s1, ROOT_WALL_TRIM_CM, stepCm);
-    const len = trimmed.s1 - trimmed.s0;
+    // The acquired root mask includes BOTH walls (same structure ID as blood).
+    // Locate the outer 50% crossings, then remove only the modeled posterior
+    // wall for leading-edge to leading-edge. No display gray value locates an edge.
+    const center = (run.s0 + run.s1) / 2;
+    const x = ox + pAo.px * center, y = oy + pAo.py * center;
+    const anterior = vesselEdge(g, pAo, x, y, -1, isAorticSide, 3.4);
+    const posterior = vesselEdge(g, pAo, x, y, 1, isAorticSide, 3.4);
+    if (anterior === null || posterior === null) {
+      clipped = true;
+      continue;
+    }
+    const near = center + anterior;
+    const far = center + posterior - AORTIC_ROOT_WALL_CM;
+    const len = far - near - AORTIC_ROOT_WALL_CM;
     if (len < ROOT_MIN_DIAMETER_CM || len > ROOT_MAX_DIAMETER_CM) continue;
-
-    // The ray must leave the root into an acquired cell, or already show a resolved
-    // bright wall inside the sector. The edge of the wedge alone cannot close the lumen.
-    const observed = (outer: number, inner: number, direction: number) => {
-      const outside = outer + direction * stepCm * 1.01;
-      const idx = polarIndexAtCm(g, ox + pAo.px * outside, oy + pAo.py * outside);
-      if (idx >= 0 && g.structure[idx] !== Structure.AorticRoot && g.structure[idx] !== Structure.AorticValve) return true;
-      const radius = Math.hypot(ox + pAo.px * outer, oy + pAo.py * outer);
-      return Math.abs(inner - outer) >= Math.max(g.dr, radius * g.dth);
-    };
-    const cut = !observed(run.s0, trimmed.s0, -1) || !observed(run.s1, trimmed.s1, 1);
-    if (!best || len > best.lengthCm + 1e-8 || (Math.abs(len - best.lengthCm) <= 1e-8 && clipped && !cut)) {
-      clipped = cut;
-      best = segFromRay(ox, oy, pAo.px, pAo.py, trimmed.s0, trimmed.s1);
-      leading = segFromRay(ox, oy, pAo.px, pAo.py, run.s0, trimmed.s1);
+    if (!best || len > best.lengthCm + 1e-8) {
+      best = segFromRay(ox, oy, pAo.px, pAo.py, near + AORTIC_ROOT_WALL_CM, far);
+      leading = segFromRay(ox, oy, pAo.px, pAo.py, near, far);
     }
   }
-  if (!best || !widest) return { segment: null, clipped };
+  if (!best || !widest || !leading) return { segment: null, clipped };
   const side = best.a.x + best.b.x >= 0 ? 1 : -1;
+  const resolution = Math.max(g.dr, g.dth * Math.hypot(ao.cx, ao.cy));
+  if (clipped && widest.lengthCm > best.lengthCm + 2 * AORTIC_ROOT_WALL_CM + resolution)
+    return { segment: null, clipped: true, side };
   if (rootContinuesAtSectorEdge(g, best, widest)) return { segment: null, clipped: true, side };
-  if (!clipped) return { segment: leading ?? best, clipped: false };
-  const half = g.sectorRad / 2;
-  const theta = (point: CmPoint) => Math.atan2(side * point.x, point.y);
-  const lateral = Math.max(theta(best.a), theta(best.b)) >= half - 3 * g.dth;
-  return { segment: null, clipped, ...(lateral ? { side } : {}) };
+  return { segment: leading, clipped: false };
 }
 
-/** Measure LA Anteroposterior diameter along the heart AP axis (perpendicular to LV-LA long axis) behind the aortic root on ES PLAX. */
+/** Measure LA Anteroposterior diameter perpendicular to the aortic root axis just before mitral opening. */
 export function extractPlaxLaAp(
   structure: Uint8Array,
   spec: Pick<PolarFrameSpec, 'lines' | 'samples' | 'sectorRad' | 'depthCm'>,
   display?: Uint8ClampedArray,
 ): CmSegment | null {
   const axes = detectPlaxFrameAxes(structure, spec, display);
-  if (!axes || axes.la.pts.length < 16) return null;
-  const { grid: g, la, ao, uLv, pLv } = axes;
+  if (!axes?.hasAorticAxis || axes.la.pts.length < 16) return null;
+  const { grid: g, la, ao, uAo, pAo } = axes;
 
   let tMin = Infinity,
     tMax = -Infinity;
   for (const p of la.pts) {
-    const t = (p.x - la.cx) * uLv.ux + (p.y - la.cy) * uLv.uy;
+    const t = (p.x - la.cx) * uAo.ux + (p.y - la.cy) * uAo.uy;
     if (t < tMin) tMin = t;
     if (t > tMax) tMax = t;
   }
@@ -1041,7 +991,7 @@ export function extractPlaxLaAp(
   let aoOverN = 0;
   if (tLo <= tHi) {
     for (const p of ao.pts) {
-      const t = (p.x - la.cx) * uLv.ux + (p.y - la.cy) * uLv.uy;
+      const t = (p.x - la.cx) * uAo.ux + (p.y - la.cy) * uAo.uy;
       if (t >= tLo && t <= tHi) {
         aoOverSum += t;
         aoOverN++;
@@ -1052,23 +1002,22 @@ export function extractPlaxLaAp(
     aoOverN > 0
       ? aoOverSum / aoOverN
       : ao.areaCm2 > 0
-        ? (ao.cx - la.cx) * uLv.ux + (ao.cy - la.cy) * uLv.uy
+        ? (ao.cx - la.cx) * uAo.ux + (ao.cy - la.cy) * uAo.uy
         : 0;
   const aoT = tLo <= tHi ? Math.max(tLo, Math.min(tHi, rawAoT)) : (tMin + tMax) / 2;
   const stepCm = 0.025;
-  const lengthWeight = 0.45;
   const candidates: { seg: CmSegment; score: number; distance: number }[] = [];
   let peak = -Infinity;
 
   for (let t = tMin + 0.25; t <= tMax - 0.25; t += 0.08) {
-    const ox = la.cx + uLv.ux * t;
-    const oy = la.cy + uLv.uy * t;
+    const ox = la.cx + uAo.ux * t;
+    const oy = la.cy + uAo.uy * t;
     const runs = rayRuns(
       g,
       ox,
       oy,
-      pLv.px,
-      pLv.py,
+      pAo.px,
+      pAo.py,
       -4.5,
       4.5,
       stepCm,
@@ -1082,25 +1031,27 @@ export function extractPlaxLaAp(
 
     // Posterior edge must sit on LA wall / mediastinum / pericardium — or directly abut the
     // descending thoracic aorta in severely dilated LA (classic ASE posterior PLAX landmark).
-    const e1 = sampleAtCm(g, ox + pLv.px * (run.s1 + 0.14), oy + pLv.py * (run.s1 + 0.14));
+    const e1 = sampleAtCm(g, ox + pAo.px * (run.s1 + 0.14), oy + pAo.py * (run.s1 + 0.14));
     if (!isTissue(e1) && e1 !== Structure.DescendingAorta) continue;
     // Prefer rays whose anterior edge lies behind the aortic root wall (classic ASE LA AP station)
-    const e0 = sampleAtCm(g, ox + pLv.px * (run.s0 - 0.16), oy + pLv.py * (run.s0 - 0.16));
+    const e0 = sampleAtCm(g, ox + pAo.px * (run.s0 - 0.16), oy + pAo.py * (run.s0 - 0.16));
     if (e0 === Structure.None) continue;
     const behindAo =
       e0 === Structure.AorticRoot || e0 === Structure.AscendingAorta || e0 === Structure.LaWall;
 
     const distance = Math.abs(t - aoT);
-    const score = len * lengthWeight + (behindAo ? 1.5 : 0) - distance * 0.6;
+    // With the aortic perpendicular the projected root centroid can lie at
+    // the tapered atrial roof. Prefer the widest nearby supported chord.
+    const score = len + (behindAo ? 1.5 : 0) - distance * 0.25;
     peak = Math.max(peak, score);
-    candidates.push({ seg: segFromRay(ox, oy, pLv.px, pLv.py, run.s0, run.s1), score, distance });
+    candidates.push({ seg: segFromRay(ox, oy, pAo.px, pAo.py, run.s0, run.s1), score, distance });
   }
   // rayRuns quantizes the two edges to stepCm. Within one length step of the peak,
   // prefer the station nearest the root so a single sample cannot move the caliper
   // to a distant, wider chord of the atrium. Keep both acquired edges unchanged.
   let best: (typeof candidates)[number] | undefined;
   for (const c of candidates) {
-    if (peak - c.score > stepCm * lengthWeight) continue;
+    if (peak - c.score > stepCm) continue;
     if (!best || c.distance < best.distance) best = c;
   }
   return best?.seg ?? null;
@@ -1151,7 +1102,7 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
     (displayedIsPreQrs && beatIndex === displayed.beatIndex + 1);
   const beats = new Map<
     number,
-    { edSame?: PhasePick; edPre?: PhasePick; mid?: PhasePick; es?: PhasePick }
+    { edSame?: PhasePick; edPre?: PhasePick; mid?: PhasePick; es?: PhasePick; la?: PhasePick }
   >();
   const betterPick = (cand: PhasePick, prev?: PhasePick) =>
     !prev || (cand.inWin !== prev.inWin ? cand.inWin : cand.distance < prev.distance);
@@ -1162,8 +1113,9 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
     const marks = frame.acquisition.phaseMarks ?? fallback;
     const p = frame.phase;
 
-    // Pre-QRS frames (phase >= 1 - MAX_PHASE_DIST) represent end-diastole for the next cycle (beatIndex + 1).
-    if (p >= 1 - MAX_PHASE_DIST) {
+    // Only a closed mitral valve allows a pre-QRS frame to initiate the next beat.
+    const inEd = inPhaseWindow('ed', p, marks) === true;
+    if (p >= 1 - MAX_PHASE_DIST && inEd) {
       const nextBeat = frame.beatIndex + 1;
       if (allowedBeat(nextBeat)) {
         const picks = beats.get(nextBeat) ?? {};
@@ -1171,7 +1123,7 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
           frame,
           offset,
           distance: 1 - p,
-          inWin: inPhaseWindow('ed', p, marks) === true,
+          inWin: true,
         };
         if (betterPick(cand, picks.edPre)) picks.edPre = cand;
         beats.set(nextBeat, picks);
@@ -1181,12 +1133,12 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
     if (!allowedBeat(frame.beatIndex)) continue;
     const mid = marks.ejectionStart + 0.42 * (marks.ejectionEnd - marks.ejectionStart);
     const picks = beats.get(frame.beatIndex) ?? {};
-    if (p <= MAX_PHASE_DIST) {
+    if (p <= MAX_PHASE_DIST && inEd) {
       const cand: PhasePick = {
         frame,
         offset,
         distance: p,
-        inWin: inPhaseWindow('ed', p, marks) === true,
+        inWin: true,
       };
       if (betterPick(cand, picks.edSame)) picks.edSame = cand;
     }
@@ -1202,6 +1154,10 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
     }
     // Once the mitral valve opens, the LV can already be filling despite proximity to ES.
     if (p <= marks.mitralOpen) {
+      // During isovolumic relaxation the LA can still enlarge after minimum LV volume.
+      const laDist = marks.mitralOpen - p;
+      if (laDist <= MAX_PHASE_DIST && (!picks.la || laDist < picks.la.distance))
+        picks.la = { frame, offset, distance: laDist, inWin: true };
       const esDist = Math.abs(p - marks.endSystole);
       if (esDist <= MAX_PHASE_DIST) {
         const cand: PhasePick = {
@@ -1220,6 +1176,7 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
     | {
         ed: PhasePick;
         es: PhasePick;
+        la?: PhasePick;
         mid?: PhasePick;
         preferredBeat: boolean;
         inCount: number;
@@ -1229,24 +1186,13 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
       }
     | null = null;
 
-  for (const { edSame, edPre, mid, es } of beats.values()) {
+  for (const { edSame, edPre, mid, es, la } of beats.values()) {
     if (!es) continue;
     const validSame =
       edSame && edSame.offset < es.offset && edSame.frame.timeS < es.frame.timeS ? edSame : undefined;
     const validPre =
       edPre && edPre.offset < es.offset && edPre.frame.timeS < es.frame.timeS ? edPre : undefined;
-    // Prefer a same-beat ED frame inside the ED window (<= 0.04); use a pre-QRS ED frame (>= 0.94)
-    // only when no same-beat frame falls inside the window (or when neither is in-window and pre-QRS is closer).
-    const ed =
-      validSame?.inWin
-        ? validSame
-        : validPre?.inWin
-          ? validPre
-          : validSame && validPre
-            ? validPre.distance < validSame.distance
-              ? validPre
-              : validSame
-            : validSame ?? validPre;
+    const ed = validSame ?? validPre;
     if (!ed) continue;
     const validMid =
       mid &&
@@ -1267,14 +1213,15 @@ function plaxFrames(cine: CineBuffer, displayed: CineFrame, fallback: PhaseMarks
     else if (preferredBeat !== best.preferredBeat) wins = preferredBeat;
     else if (inCount !== best.inCount) wins = inCount > best.inCount;
     else if (hasMid !== best.hasMid) wins = hasMid;
+    else if (!!la !== !!best.la) wins = !!la;
     else if (sameBeatEd !== best.sameBeatEd) wins = sameBeatEd;
     else if (inCount < 3) wins = totalDist < best.totalDist;
 
     if (wins) {
-      best = { ed, es, mid: validMid, preferredBeat, inCount, hasMid, sameBeatEd, totalDist };
+      best = { ed, es, la, mid: validMid, preferredBeat, inCount, hasMid, sameBeatEd, totalDist };
     }
   }
-  return best ? { ed: best.ed, es: best.es, mid: best.mid } : null;
+  return best;
 }
 
 /**
@@ -1309,7 +1256,7 @@ export function computeAutoPlaxMeasurements(
   const picks = plaxFrames(cine, displayed, phaseMarks, frozen);
   if (!picks) {
     return { ok: false, reason: 'incomplete-cycle',
-      message: 'Deja correr un latido en el mismo plano PLAX para medir TD, mesosístole y TS.' };
+      message: 'Mantén el plano PLAX varios latidos hasta captar el inicio del QRS y la telesístole. Reduce el ancho del sector si faltan cuadros.' };
   }
   const { ed: edPick, mid: midSysPick, es: esPick } = picks;
   const edFrame = edPick.frame, midSysFrame = midSysPick?.frame, esFrame = esPick.frame;
@@ -1399,9 +1346,10 @@ export function computeAutoPlaxMeasurements(
   if (esCavity) {
     calipers.push(makeCaliper('lv-esd', 'es', esFrame, esPick.offset, esCavity));
   }
-  const laAp = extractPlaxLaAp(esFrame.structure, esFrame.spec, esFrame.display);
-  if (laAp) {
-    calipers.push(makeCaliper('la-ap', 'es', esFrame, esPick.offset, laAp));
+  if (picks.la) {
+    const { frame, offset } = picks.la;
+    const laAp = extractPlaxLaAp(frame.structure, frame.spec, frame.display);
+    if (laAp) calipers.push(makeCaliper('la-ap', 'es', frame, offset, laAp));
   }
 
   if (!calipers.length) {

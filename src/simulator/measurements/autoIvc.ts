@@ -510,9 +510,9 @@ function sampleSegmentOnFrame(
   };
 }
 
-const FREE_BREATHING_EXPIRATORY_DEPTH_MAX = 0.2;
+export const FREE_BREATHING_EXPIRATORY_DEPTH_MAX = 0.2;
 const FREE_BREATHING_EXPIRATORY_NADIR_MAX = 0.15;
-const FREE_BREATHING_INSPIRATORY_DEPTH_MIN = 0.5;
+export const FREE_BREATHING_INSPIRATORY_DEPTH_MIN = 0.5;
 
 // Use repeatable inner-wall positions near the largest expiratory or smallest sniff diameter.
 // Keeping the second extreme suppresses a single speckle or segmentation outlier.

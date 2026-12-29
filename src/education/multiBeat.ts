@@ -15,6 +15,8 @@ export const NON_BEAT_AVERAGED_IDS = new Set([
   'lv-edv-simpson',
   'lv-esv-simpson',
   'la-volume',
+  'rv-eda',
+  'rv-esa',
   'rv-edv',
   'rv-esv',
   'lvot-peak-velocity',

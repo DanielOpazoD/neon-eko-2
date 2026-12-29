@@ -219,21 +219,19 @@ export function computeLivePreview(
     };
   }
 
-  if (tool === 'simpson') {
+  if (tool === 'simpson' || tool === 'area') {
     if (pending.length === 0) return null;
     const pts = [...pending, cursor];
     let label = `${pending.length} ${pending.length === 1 ? 'pto' : 'ptos'}`;
-    if (pts.length >= 5) {
-      if (activeMeasurementId === 'ra-area') {
-        label = polygonAreaCm2(pts, m.pxPerCm).toFixed(1) + ' cm²';
-      } else {
-      const prof = discProfileFromContour(pts, m.pxPerCm);
+    if ((tool === 'area' || activeMeasurementId === 'ra-area') && pts.length >= 3) {
+      label = polygonAreaCm2(pts, m.pxPerCm).toFixed(2) + ' cm²';
+    } else if (pts.length >= 5) {
+      const prof = discProfileFromContour(pts, m.pxPerCm, 20, activeMeasurementId === 'la-volume' ? 'annular-normal' : 'apex');
       if (prof) {
         const isRv = activeMeasurementId === 'rv-edv' || activeMeasurementId === 'rv-esv';
         const area = polygonAreaCm2(pts, m.pxPerCm);
         const vol = isRv && area > 0 ? rvVolumeFromAreaMl(area) : volumeFromProfileMl(prof);
         label = isRv && area > 0 ? `${Math.round(vol)} mL · ${area.toFixed(1)} cm²` : `${Math.round(vol)} mL`;
-      }
       }
     }
     return {
@@ -249,6 +247,7 @@ export function computeLivePreview(
 
 /** Minimum pending points needed before a multi-point trace can be closed with Enter or "Finalizar". */
 export function minPointsToFinish(tool: MeasurementTool | 'none'): number {
+  if (tool === 'area') return 3;
   if (tool === 'simpson') return 5;
   if (tool === 'vti') return 2;
   return Infinity;
@@ -300,6 +299,10 @@ export function captureStepPrompt(
     case 'vti':
       return pendingCount < 2
         ? `Traza la envolvente punto a punto (${pendingCount} ptos).`
+        : `${pendingCount} ptos · doble clic, Enter o «Finalizar» para cerrar.`;
+    case 'area':
+      return pendingCount < 3
+        ? `Traza el borde interno (${pendingCount}/3 ptos mín.).`
         : `${pendingCount} ptos · doble clic, Enter o «Finalizar» para cerrar.`;
     case 'simpson':
       return pendingCount < 5

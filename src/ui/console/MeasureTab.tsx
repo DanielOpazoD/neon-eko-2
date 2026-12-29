@@ -1,3 +1,4 @@
+import { restrictedMitralInflow } from '@/clinical/guidelines/diastolicAssessment';
 import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurvey';
 import { formatAtrialSize } from '../format';
 import { examClosed, modePolicy, showsCaseIdentity } from '@/app/modePolicy';
@@ -121,6 +122,7 @@ function PhaseTraceButton({
 }
 
 const TOOLS_2D: { id: MeasurementTool; label: string; title: string }[] = [
+  { id: 'area', label: 'Área', title: 'Planimetría libre sobre la imagen 2D' },
   { id: 'caliper', label: 'Caliper', title: 'Distancia lineal sobre imagen 2D, Color o modo M' },
   {
     id: 'simpson',
@@ -775,6 +777,7 @@ export function OneClickAutoHub({
       lvotDiam: aggregateValidProtocolMeasurement(measurements, 'lvot-diameter'),
       mitralGradient: measuredMitralGradient(measurements),
       mrVti: aggregateValidProtocolMeasurement(measurements, 'mr-vti'),
+      mitralArea: aggregateValidProtocolMeasurement(measurements, 'mva-planimetry'),
       mitralPht: aggregateValidProtocolMeasurement(measurements, 'mitral-pht'),
       mitralE: aggregateValidProtocolMeasurement(measurements, 'mitral-e'),
       mitralA: aggregateValidProtocolMeasurement(measurements, 'mitral-a'),
@@ -811,8 +814,11 @@ export function OneClickAutoHub({
     agg.mitralE && agg.mitralA && agg.mitralA.value > 0
       ? agg.mitralE.value / agg.mitralA.value
       : null;
-  const mitralStenosis =
-    agg.mitralPht !== null && agg.mitralPht.value > 0 && mvaFromPht(agg.mitralPht.value) <= 1.5;
+  const mitralStenosis = restrictedMitralInflow(
+    agg.mitralArea?.value,
+    agg.mitralPht && agg.mitralPht.value > 0 ? mvaFromPht(agg.mitralPht.value) : undefined,
+    agg.mitralGradient?.value,
+  );
   const ePrimeAvgCmps =
     agg.epSept && agg.epLat
       ? 0.5 * (agg.epSept.value + agg.epLat.value)
@@ -1008,6 +1014,7 @@ export function OneClickAutoHub({
     latestForFrame(summary.plax.edFrameId, ['lv-edd', 'ivsd', 'lvpwd', 'aortic-root']),
   );
   const plaxMidReady = inCine(latestForFrame(summary.plax.midSysFrameId, ['lvot-diameter']));
+  const plaxLaReady = inCine(latestForFrame(summary.plax.laApFrameId, ['la-ap']));
   const plaxEsReady = inCine(latestForFrame(summary.plax.esFrameId, ['lv-esd', 'la-ap']));
   const laEsReady = inCine(latestForFrame(summary.la.esFrameId, ['la-volume']));
   const ivcExpReady = inCine(latestForFrame(summary.ivc.expFrameId, ['ivc-diameter']));
@@ -1147,6 +1154,16 @@ export function OneClickAutoHub({
                       onClick={() => onInspect(summary.plax.midSysFrameId!, 'ed')}
                     >
                       Ver TSVI
+                    </button>
+                  )}
+                  {summary.plax.laApFrameId !== null && summary.plax.laApFrameId !== summary.plax.esFrameId && (
+                    <button
+                      type="button"
+                      className={`ghost${plaxLaReady && displayedFrameId === summary.plax.laApFrameId ? ' active' : ''}`}
+                      disabled={closed || !plaxLaReady}
+                      onClick={() => onInspect(summary.plax.laApFrameId!, 'es')}
+                    >
+                      Ver AI
                     </button>
                   )}
                   {summary.plax.esFrameId !== null && (

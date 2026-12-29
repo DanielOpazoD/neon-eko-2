@@ -1745,7 +1745,7 @@ export function drawOverlay(
       pending,
       activeTool === 'caliper' || activeTool === 'tapse'
         ? 'linear'
-        : activeTool === 'vti' || activeTool === 'simpson'
+        : activeTool === 'vti' || activeTool === 'simpson' || activeTool === 'area'
           ? 'vti'
           : 'time',
       '#5cc8ff',

@@ -1,3 +1,4 @@
+import { restrictedMitralInflow } from '@/clinical/guidelines/diastolicAssessment';
 import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurvey';
 import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
@@ -566,12 +567,10 @@ export function deriveCalculations(
   const mitralPhtAgg = agg('mitral-pht');
   const mitralPht = mitralPhtAgg?.value ?? null;
   // E/e′ does not estimate filling pressure across a stenotic mitral valve (ASE 2016/2025), the case text says so too.
-  // Detected from either MVA by PHT ≤ 1.5 cm² or CW transmitral mean gradient ≥ 5 mmHg.
-  const mitralStenosis =
-    (mitralPht !== null && mitralPht > 0 && mvaFromPht(mitralPht) <= 1.5) ||
-    (mitral !== null && mitral.value >= 5);
-  if (mitralPht !== null && mitralPht > 0) {
-    const mva = mvaFromPht(mitralPht);
+  // Keep anatomical planimetry separate from PHT and continuity (effective areas).
+  const mva = mitralPht !== null && mitralPht > 0 ? mvaFromPht(mitralPht) : undefined;
+  const mitralStenosis = restrictedMitralInflow(agg('mva-planimetry')?.value, mva, mitral?.value);
+  if (mva !== undefined && mitralPht !== null) {
     rows.push({
       id: 'mva-pht',
       label: 'Área valvular mitral (PHT)',
@@ -742,19 +741,20 @@ export function deriveCalculations(
       formula: 'VTD VD − VTS VD',
       inputs: `VTD VD ${rvEdvM.value.toFixed(0)} mL, VTS VD ${rvEsvM.value.toFixed(0)} mL`,
     });
-    const edA = rvEdvM.derived?.areaCm2,
-      esA = rvEsvM.derived?.areaCm2;
-    if (edA !== undefined && esA !== undefined && edA > 0) {
-      const fac = fractionalAreaChange(edA, esA);
-      rows.push({
-        id: 'rv-fac',
-        label: 'Cambio de área fraccional del VD (CAF)',
-        value: `${fac.toFixed(0)} %`,
-        num: fac,
-        formula: '(ATD − ATS) / ATD (normal ≥ 35 %)',
-        inputs: `ATD ${edA.toFixed(1)} cm², ATS ${esA.toFixed(1)} cm²`,
-      });
-    }
+  }
+  const areas = rvVolumeStudy(ms, 'area').pair;
+  const edA = areas ? areas.ed.value : rvEdvM?.derived?.areaCm2;
+  const esA = areas ? areas.es.value : rvEsvM?.derived?.areaCm2;
+  if (edA !== undefined && esA !== undefined && edA > 0) {
+    const fac = fractionalAreaChange(edA, esA);
+    rows.push({
+      id: 'rv-fac',
+      label: 'Cambio de área fraccional del VD (CAF)',
+      value: `${fac.toFixed(0)} %`,
+      num: fac,
+      formula: '(ATD − ATS) / ATD (normal ≥ 35 %)',
+      inputs: `ATD ${edA.toFixed(1)} cm², ATS ${esA.toFixed(1)} cm²`,
+    });
   }
   // Surface explicit multi-beat ASE average rows whenever >= 2 distinct beats were measured for any protocol ID
   for (const mb of multiBeatAverages(ms)) {

@@ -30,6 +30,7 @@ import { computeAutoIvc } from '@/simulator/measurements/autoIvc';
 import { wallMotionBeat } from '@/simulator/measurements/wallMotionBeat';
 import { chamberCineRun, sameAcquisitionPose, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { computeAutoLaVolume, computeAutoRaArea } from '@/simulator/measurements/autoLaVolume';
+import { inPhaseWindow } from '@/simulator/measurements/phaseWindow';
 import { computeAutoPlaxMeasurements } from '@/simulator/measurements/autoPlax';
 import { findLvotGateFromPolar } from '@/simulator/measurements/autoLvotGate';
 import { tdiCursorInPlane } from '@/simulator/measurements/tdiAcquisition';
@@ -493,10 +494,10 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     // over a frozen strip, the nearest phase among the frames the strip shows (`stripCineFrame`): searched over the
     // whole cine, an M-mode TD or TS landed before the 2 s sweep 5 times in 24 and a PW one 9 in 24
     const onStrip = byId ? null : stripCineFrame(ctx.cine, ctx.strips.coverage);
-    const found =
-      byId ??
-      (onStrip ? ctx.cine.findNearestPhaseOffsetMatching(targetPhase, onStrip) : null) ??
-      ctx.cine.findNearestPhaseOffset(targetPhase);
+    const valid = (frame: CineFrame) =>
+      req.target !== 'ed' || inPhaseWindow('ed', frame.phase, frame.acquisition.phaseMarks ?? ctx.phaseMarks()) === true;
+    const found = byId ??
+      ctx.cine.findNearestPhaseOffsetMatching(targetPhase, frame => (!onStrip || onStrip(frame)) && valid(frame));
     if (!found) return null;
     return { kind: 'cinePhaseJump', offset: found.offset, phase: found.phase };
   }
@@ -515,8 +516,8 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
   }
   if (req.kind === 'autoRaArea') {
     const frame = ctx.displayedFrame ?? ctx.cine.newest;
-    if (frame && frame.acquisition.modality !== '2d' && frame.acquisition.modality !== 'color')
-      return { kind: req.kind, result: { ok: false, reason: 'wrong-modality', message: 'Adquiere la AD en 2D o Color.' } };
+    if (frame && frame.acquisition.modality !== '2d')
+      return { kind: req.kind, result: { ok: false, reason: 'wrong-modality', message: 'Adquiere la AD en 2D sin Doppler color.' } };
     if (frame && !isApicalRaWindow(ctx, frame))
       return { kind: req.kind, result: { ok: false, reason: 'chamber-not-visible', message: 'Adquiere una apical de cuatro cámaras enfocada en la AD con el anillo tricuspídeo visible.' } };
     return { kind: req.kind, result: computeAutoRaArea(ctx.cine, frame, ctx.phaseMarks(), ctx.input.display, ctx.input.settings) };

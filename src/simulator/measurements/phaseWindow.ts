@@ -23,7 +23,14 @@ export function phaseWindow(
 ): { lo: number; hi: number; label: string } | null {
   switch (req) {
     case 'ed':
-      return { lo: -0.06, hi: 0.04, label: 'telediástole (inicio del QRS)' };
+      // Only the closed interval after the A wave may precede QRS. Legacy marks can
+      // put A-end much earlier, so never extend this allowance past the last 1% of RR.
+      return {
+        lo: m.hasAWave && Number.isFinite(m.aEnd) ? Math.max(-0.01, Math.min(0, m.aEnd - 1)) : 0,
+        // Admit the first 20 Hz sample at 70 bpm, always before aortic opening.
+        hi: Math.min(0.08, Math.max(0.05, m.ejectionStart - 0.02), m.ejectionStart - Number.EPSILON),
+        label: 'telediástole (cierre mitral e inicio del QRS)',
+      };
     case 'es':
       // from aortic closure to the smallest cavity, which a regurgitant mitral valve delays to its opening (decision 245)
       return {
@@ -39,8 +46,24 @@ export function phaseWindow(
       };
     case 'systole':
       return { lo: m.ejectionStart - 0.02, hi: m.ejectionEnd + 0.02, label: 'sístole' };
-    case 'early-diastole':
-      return { lo: m.mitralOpen - 0.02, hi: m.eEnd + 0.05, label: 'diástole precoz (onda E)' };
+    case 'mid-diastole': {
+      const filling = Math.min(m.eEnd, 1) - m.mitralOpen;
+      return {
+        lo: m.mitralOpen + 0.15 * filling,
+        hi: m.mitralOpen + 0.6 * filling,
+        label: 'diástole con apertura máxima de las puntas mitrales',
+      };
+    }
+    case 'early-diastole': {
+      // In severe MS the extrapolated E-wave tail can exceed one RR. Never
+      // let this window wrap into the next systole or include the A-wave peak.
+      const aStart = m.hasAWave && m.aStart > m.mitralOpen ? m.aStart : 1;
+      return {
+        lo: m.mitralOpen - 0.02,
+        hi: Math.min(m.eEnd + 0.05, aStart, 1 - Number.EPSILON),
+        label: 'diástole precoz (onda E)',
+      };
+    }
     case 'diastole':
       // from aortic closure to the next QRS: the AR jet peaks in the isovolumic relaxation, before the mitral opens
       // (severe AR case: 191–200 mL/s at 0.47–0.55 RR), where its colour neck shows best; the early-diastole window,
@@ -48,7 +71,7 @@ export function phaseWindow(
       return { lo: m.ejectionEnd - 0.02, hi: 1.02, label: 'diástole' };
     case 'late-diastole':
       return m.hasAWave
-        ? { lo: m.aStart - 0.02, hi: m.aEnd + 0.03, label: 'diástole tardía (onda A)' }
+        ? { lo: m.aStart - 0.02, hi: Math.min(m.aEnd + 0.03, 1 - Number.EPSILON), label: 'diástole tardía (onda A)' }
         : null;
     default:
       return null;
@@ -56,7 +79,7 @@ export function phaseWindow(
 }
 
 export function inWindow(phase: number, lo: number, hi: number): boolean {
-  const p = ((phase % 1) + 1) % 1;
+  const p = phase - Math.floor(phase);
   // windows may wrap around 0
   const test = (x: number) => x >= lo && x <= hi;
   return test(p) || test(p - 1) || test(p + 1);

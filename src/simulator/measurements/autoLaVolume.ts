@@ -266,13 +266,13 @@ function extractAtrialContour(
       }
     }
   }
+  const ring: typeof pts = [];
   {
     // Closed AV leaflets (tricuspid in dilated RA, posterior mitral billowing in MVP) can sag well
     // below their annular hinges. Prefer the actual fibrous annulus insertions when both sides are
     // visible, otherwise anchor preferentially to inflow boundary cells touching the atrial/septal walls.
     const annulusStruct = side === 'la' ? Structure.MitralAnnulus : Structure.TricuspidAnnulus;
     const wallSet = side === 'la' ? LA_WALL_SET : RA_WALL_SET;
-    const ring: typeof pts = [];
     for (let li = 0; li < lines; li++) for (let si = 0; si < samples; si++) {
       if (structure[li * samples + si] !== annulusStruct) continue;
       const r = (si + 0.5) * dr;
@@ -295,36 +295,11 @@ function extractAtrialContour(
         return { p: nearest, gap: least };
       });
       if (edges.every(e => e.gap < 0.75)) {
-        // For LA, only replace basePts with the fibrous annulus hinges when the mitral inflow boundary
-        // does not sit shallower than the hinge chord (rotation/tilt-invariant projection along the
-        // inward normal into the LA), lifting prolapsing leaflets without shrinking small non-prolapsing
-        // atria (e.g. tamponade) inward by the annulus half-thickness.
-        let useRing = true;
-        if (side === 'la' && basePts.length >= 2) {
-          let e0 = edges[0]!.p;
-          let e1 = edges[1]!.p;
-          if (e0.x > e1.x) [e0, e1] = [e1, e0];
-          const dx = e1.x - e0.x;
-          const dy = e1.y - e0.y;
-          const chordLen = Math.hypot(dx, dy);
-          if (chordLen > 1e-4) {
-            const nx = -dy / chordLen;
-            const ny = dx / chordLen;
-            const rx = 0.5 * (e0.x + e1.x);
-            const ry = 0.5 * (e0.y + e1.y);
-            let meanInward = 0;
-            for (const p of basePts) meanInward += (p.x - rx) * nx + (p.y - ry) * ny;
-            meanInward /= basePts.length;
-            // Only replace the endocardial mitral inflow boundary with the fibrous annulus chord when
-            // the leaflet genuinely billows inward into the LA (prolapse, meanInward > 0.08 cm).
-            if (meanInward <= 0.08) useRing = false;
-          }
-        }
-        if (useRing) {
-          basePts.length = 0;
-          basePts.push(edges[0]!.p, edges[1]!.p);
-          anchoredByRing = true;
-        }
+        // Prefer the two fibrous insertions even when the closed valve
+        // is tethered to the ventricle. Leaflet tips never define the plane.
+        basePts.length = 0;
+        basePts.push(edges[0]!.p, edges[1]!.p);
+        anchoredByRing = true;
       }
     }
     if (!anchoredByRing) {
@@ -355,6 +330,10 @@ function extractAtrialContour(
       if (wallBasePts.length >= 2 && maxWallSpan >= MIN_LA_BASE_SPAN_CM) {
         basePts.length = 0;
         basePts.push(...wallBasePts);
+      } else if (side === 'la') {
+        // No pair of insertions and no opposing wall contacts. The remaining
+        // leaflet tips cannot establish a basal plane in a tethered valve.
+        return null;
       }
     }
   }
@@ -379,10 +358,37 @@ function extractAtrialContour(
   if (baseSpanCm < MIN_LA_BASE_SPAN_CM) return null;
   if (h1.x > h2.x) [h1, h2] = [h2, h1];
 
+  if (side === 'la' && ring.length) {
+    // At low line counts only one hinge may resolve. Anchor each *visible*
+    // insertion to the atrial blood cell at the inner edge of its fibrous ring,
+    // leaving the wall-based estimate in place on the unresolved side.
+    const midX = (h1.x + h2.x) / 2;
+    const anchor = (h: typeof h1) => {
+      let hinge: typeof h1 | undefined;
+      for (const p of ring) {
+        if (Math.hypot(h.x - p.x, h.y - p.y) > 0.9) continue;
+        if (!hinge || Math.abs(p.x - midX) < Math.abs(hinge.x - midX)) hinge = p;
+      }
+      if (!hinge) return h;
+      const { x, y } = hinge;
+      let best = h, gap = 0.75;
+      for (const p of pts) {
+        if (p.y < y) continue;
+        const d = Math.hypot(p.x - x, p.y - y);
+        if (d < gap) { best = p; gap = d; }
+      }
+      return best;
+    };
+    h1 = anchor(h1);
+    h2 = anchor(h2);
+    baseSpanCm = Math.hypot(h2.x - h1.x, h2.y - h1.y);
+    if (baseSpanCm < MIN_LA_BASE_SPAN_CM) return null;
+  }
+
   const bx = 0.5 * (h1.x + h2.x);
   const by = 0.5 * (h1.y + h2.y);
 
-  // 3. Locate the LA roof (posterior dome) as the LaCavity point farthest from the mitral midpoint
+  // 3. Find the dome opposite the annular plane, favouring height over lateral displacement.
   let roof = pts[0]!;
   let longAxisCm = -1;
   let bestRoof = -Infinity;
@@ -390,15 +396,13 @@ function extractAtrialContour(
   const normalX = -(h2.y - h1.y) * Math.sign(h2.x - h1.x) / baseSpanCm;
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i]!;
-    const d = Math.hypot(p.x - bx, p.y - by);
-    // The RA roof lies opposite the tricuspid midpoint. The farthest corner of a
-    // broad or asymmetric atrium can point sideways even with a well-exposed roof.
+    // A broad or asymmetric atrium can have its farthest corner well off axis.
     const axial = (p.x - bx) * normalX + (p.y - by) * normalY;
     const lateral = Math.abs((p.x - bx) * normalY - (p.y - by) * normalX);
-    const rank = side === 'ra' ? axial - 0.20 * lateral : d;
+    const rank = axial - 0.20 * lateral;
     if (rank > bestRoof) {
       bestRoof = rank;
-      longAxisCm = d;
+      longAxisCm = Math.hypot(p.x - bx, p.y - by);
       roof = p;
     }
   }
@@ -428,6 +432,12 @@ function extractAtrialContour(
   let wall = extractEndocardialWall(bestCells, lines, samples, dth, dr, [h1, h2], roof);
   if (wall.length < 5) return null;
 
+  // extractEndocardialWall follows blood cells. At the junction their edges may
+  // lie inside the tenting funnel. Preserve the chosen fibrous plane exactly.
+  if (side === 'la') {
+    wall[0] = { x: h1.x, y: h1.y };
+    wall[wall.length - 1] = { x: h2.x, y: h2.y };
+  }
   const w0 = wall[0]!;
   const w1 = wall[wall.length - 1]!;
   const wallSpan = Math.hypot(w1.x - w0.x, w1.y - w0.y);
@@ -457,11 +467,11 @@ function extractAtrialContour(
     for (let i = 1; i < src.length - 1; i++) {
       const { u, v } = toUV(src[i]!);
       if (u < 0.05) continue;
-      if (u < 0.5 && Math.abs(v) > halfSpan + 1.15 * u) continue;
+      if (u < 0.8 && Math.abs(v) > halfSpan + 1.15 * u) continue;
       clipped.push(src[i]!);
     }
     clipped.push(src[src.length - 1]!);
-    return clipped.length >= 5 ? clipped : src;
+    return clipped;
   };
 
   let smoothed: Point[];
@@ -601,7 +611,7 @@ function extractAtrialContour(
   } else {
     // Smooth the uniformly sampled polar wall first (keeping h1/h2 fixed) so Taubin has
     // uniform spacing, then drop points shallower than or flush with the mitral plane
-    // (u < 0.05 cm) and overhanging basal-shelf points (0 < u < 0.50 cm: |v| > span/2 + 1.15 * u)
+    // (u < 0.05 cm) and overhanging basal-shelf points (0 < u < 0.80 cm: |v| > span/2 + 1.15 * u)
     // so the LA contour rises cleanly from h1/h2 without shooting horizontally across the basal septum.
     smoothed = clipLaBasal(taubinSmoothOpen(wall, 4, 0.45, -0.47));
   }
@@ -639,7 +649,7 @@ function extractAtrialContour(
       }
     }
   }
-  const prof = discProfileFromContour(contourCm, 1);
+  const prof = discProfileFromContour(contourCm, 1, 20, side === 'la' ? 'annular-normal' : 'apex');
   if (!prof) return null;
 
   const volumeMl = volumeFromProfileMl(prof);
@@ -677,11 +687,11 @@ function measureAtrialContour(
     };
   }
   const mod = displayed.acquisition.modality;
-  if (mod !== '2d' && mod !== 'color') {
+  if (mod !== '2d' && (right || mod !== 'color')) {
     return {
       ok: false,
       reason: 'wrong-modality',
-      message: right ? 'Adquiere la AD en una vista apical 2D o Color.' : 'Cambia a modo 2D (o Color) en vista apical (A4C o A2C) para medir el volumen de la AI.',
+      message: right ? 'Adquiere la AD en una vista apical 2D sin color.' : 'Cambia a modo 2D (o Color) en vista apical (A4C o A2C) para medir el volumen de la AI.',
     };
   }
 

@@ -171,7 +171,12 @@ describe('R40 · Clinical case hfpef-concentric-lvh (HFpEF / hypertensive concen
           modality: 'pw',
           cursorThetaRad: mvAim.result.thetaRad,
           gateDepthCm: mvAim.result.rCm,
-          spectral: { ...base18.spectral, scaleMps: 1.5, wallFilterMps: 0.08 },
+          spectral: {
+            ...base18.spectral,
+            scaleMps: 1.5,
+            baselineShiftMps: mvAim.result.recommendedBaselineShiftMps ?? 0.25,
+            wallFilterMps: 0.08,
+          },
         });
         for (let i = 0; i < 34; i++) core.step(0.05, false);
         const mv = core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });

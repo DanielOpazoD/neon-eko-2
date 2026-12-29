@@ -243,7 +243,20 @@ export interface GateInfo {
   annularMotionAngleDeg?: number;
 }
 
+/** Frozen sweep only. Columns are in acquisition coordinates, even after a resize.
+ * Kept off StripInfo so saved calipers never retain a copy of the whole sweep. */
+export interface StripEvidence {
+  /** Timing of the acquired beats, which may differ from the selected cine frame. */
+  marksByBeat?: Record<number, PhaseMarks>;
+  pulmonarySReversed?: boolean;
+  phase: Float32Array;
+  beatIndex: Uint32Array;
+  /** Column-major. Spectral support above receiver noise, or the tissue structure at each M-line sample. */
+  samples: Uint8Array;
+}
+
 export interface SimOutput {
+  stripEvidence?: StripEvidence;
   /** Exact deformation inputs of the selected cine frame, including irregular beats and IVC collapse. */
   frozenHeartState?: import('../cardiac-cycle/cycleState').CycleState;
   /** Frozen colour image, in pixels of its displayed sector. */
@@ -534,6 +547,10 @@ export function frameTransferList(out: SimOutput): Transferable[] {
   const list: Transferable[] = [];
   if (out.rgba.byteLength > 0) list.push(out.rgba);
   if (out.structure.byteLength > 0) list.push(out.structure.buffer);
+  if (out.stripEvidence) {
+    const { phase, beatIndex, samples } = out.stripEvidence;
+    list.push(phase.buffer, beatIndex.buffer, samples.buffer);
+  }
   if (out.segment.byteLength > 0) list.push(out.segment.buffer);
   if (out.ecg.byteLength > 0) list.push(out.ecg.buffer);
   if (out.bitmap) list.push(out.bitmap);
