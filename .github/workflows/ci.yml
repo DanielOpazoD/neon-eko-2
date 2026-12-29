@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       run_full:
-        description: 'Run exhaustive 251-file full suite (6 LPT shards)'
+        description: 'Run exhaustive 251-file full suite (5 LPT shards)'
         type: boolean
         default: false
 
@@ -36,13 +36,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Cache node_modules
         id: deps-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: node_modules
           key: ${{ runner.os }}-node24-nm-${{ hashFiles('package.json', 'package-lock.json') }}
@@ -62,20 +62,20 @@ jobs:
   test-pr:
     name: PR Suite (Shard ${{ matrix.shard }}/4)
     if: github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && inputs.run_full == true)
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Cache node_modules
         id: deps-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: node_modules
           key: ${{ runner.os }}-node24-nm-${{ hashFiles('package.json', 'package-lock.json') }}
@@ -89,26 +89,26 @@ jobs:
           fi
       - name: Run LPT-balanced PR shard ${{ matrix.shard }}/4
         env:
-          TEST_CONCURRENCY: 4
+          TEST_CONCURRENCY: 3
         run: node scripts/runTests.mjs pr --shard=${{ matrix.shard }}/4
 
   test-full:
-    name: Nightly Full Suite (Shard ${{ matrix.shard }}/6)
+    name: Nightly Full Suite (Shard ${{ matrix.shard }}/5)
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_full == true)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: macos-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Cache node_modules
         id: deps-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: node_modules
           key: ${{ runner.os }}-node24-nm-${{ hashFiles('package.json', 'package-lock.json') }}
@@ -120,7 +120,7 @@ jobs:
           else
             npm install --no-audit --no-fund
           fi
-      - name: Run LPT-balanced Full shard ${{ matrix.shard }}/6
+      - name: Run LPT-balanced Full shard ${{ matrix.shard }}/5
         env:
-          TEST_CONCURRENCY: 4
-        run: node scripts/runTests.mjs full --shard=${{ matrix.shard }}/6
+          TEST_CONCURRENCY: 3
+        run: node scripts/runTests.mjs full --shard=${{ matrix.shard }}/5
