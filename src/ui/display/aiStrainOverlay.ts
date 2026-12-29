@@ -4,9 +4,9 @@ import {
   AI_INPUT_SIZE,
   sectorCropBox,
   sectorVisibleFraction,
-  segmentGrayscale128,
   type SectorCropBox,
-} from '@/simulator/ai/mobileEchoUnet';
+} from '@/simulator/ai/aiConstants';
+import { segmentGrayscale128 } from '@/simulator/ai/mobileEchoUnet';
 import {
   AiBullseyeStrainCache,
   AVC_PHASE_TOLERANCE,
@@ -23,7 +23,7 @@ import {
   type KnotPt,
   type StrainApicalView,
   type TriplaneStrainView,
-} from '@/simulator/ai/echoStrainFlow';
+} from '@/simulator/ai/echoStrainMath';
 import { StrainWorkerClient } from '@/simulator/ai/strainWorkerClient';
 import { classifyGlsStrain, strainViewLabel } from '@/simulator/ai/aiReportTypes';
 import { clearLiveAiSnapshot, publishLiveAiSnapshot } from '@/ui/aiLiveSnapshots';

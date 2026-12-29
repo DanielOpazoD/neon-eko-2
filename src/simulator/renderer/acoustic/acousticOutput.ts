@@ -47,7 +47,7 @@ import {
   FOCUS_HALF_APERTURE_MM,
   FOCUS_HALF_ELEVATION_MM,
   sliceHalfWidthCm,
-} from './acoustics';
+} from './beamWidth';
 
 /** Range of the console's transmit power (dB re the full drive): 0 dB is the most the output tables allow. */
 export const POWER_DB_MIN = -20;

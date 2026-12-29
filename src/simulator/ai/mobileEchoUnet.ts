@@ -1,116 +1,55 @@
 import { simpsonBiplaneVolume, simpsonSinglePlaneVolume } from '@/clinical/formulas';
-import type { SectorMapping } from '@/simulator/renderer/scanConvert';
+import {
+  AI_CLASS_BG,
+  AI_CLASS_LA,
+  AI_CLASS_LV,
+  AI_CLASS_MYO,
+  AI_CLASS_RA,
+  AI_CLASS_RV,
+  AI_INPUT_SIZE,
+  AI_NUM_QUAL_OUTPUTS,
+  AI_NUM_SEG_CLASSES,
+  AI_NUM_VIEW_CLASSES,
+  AI_VIEW_LABELS,
+  aiSegModeForView,
+  sectorCropBox,
+  sectorVisibleFraction,
+  type AiSegmentationMode,
+  type AiViewClass,
+  type SectorArcGeometry,
+  type SectorCropBox,
+} from './aiConstants';
 import {
   MOBILE_ECHO_UNET_INT8,
-  type AiViewClass,
   type QuantizedLayerSpec,
 } from './mobileEchoUnetWeights';
 import { predictPlaxKeypointsFromFeatures, type AiPlaxKeypoints } from './plaxKeypointHead';
 
 export type { AiPlaxKeypoints, PlaxCaliperLine } from './plaxKeypointHead';
-export type { AiViewClass };
+export {
+  AI_CLASS_BG,
+  AI_CLASS_LA,
+  AI_CLASS_LV,
+  AI_CLASS_MYO,
+  AI_CLASS_RA,
+  AI_CLASS_RV,
+  AI_INPUT_SIZE,
+  AI_NUM_QUAL_OUTPUTS,
+  AI_NUM_SEG_CLASSES,
+  AI_NUM_VIEW_CLASSES,
+  AI_VIEW_LABELS,
+  aiSegModeForView,
+  sectorCropBox,
+  sectorVisibleFraction,
+  type AiSegmentationMode,
+  type AiViewClass,
+  type SectorArcGeometry,
+  type SectorCropBox,
+};
 
-/** 6-class segmentation indices (jointly trained on all 500 real human CAMUS patients + EchoTwin HIGH). */
-export const AI_CLASS_BG = 0;
-export const AI_CLASS_LV = 1;
-export const AI_CLASS_MYO = 2;
-export const AI_CLASS_LA = 3;
-export const AI_CLASS_RV = 4;
-export const AI_CLASS_RA = 5;
-
-export const AI_NUM_SEG_CLASSES = MOBILE_ECHO_UNET_INT8.numSegClasses; // 6
-export const AI_NUM_VIEW_CLASSES = MOBILE_ECHO_UNET_INT8.viewNames.length; // 14
-export const AI_NUM_QUAL_OUTPUTS = MOBILE_ECHO_UNET_INT8.qualNames.length; // 3
-export const AI_INPUT_SIZE = MOBILE_ECHO_UNET_INT8.inputSize; // 128
 const S = AI_INPUT_SIZE;
 const S2 = S * S;
 const SIMPSON_DISCS = 20;
-
-/** Concise Spanish clinical labels for the 14 pixel-only neural view classes. */
-export const AI_VIEW_LABELS: Readonly<Record<AiViewClass, string>> = {
-  plax: 'PLAX',
-  'psax-av': 'PSAX Ao',
-  'psax-mv': 'PSAX VM',
-  'psax-pm': 'PSAX pap.',
-  'psax-apex': 'PSAX ápex',
-  a4c: 'A4C',
-  a5c: 'A5C',
-  a2c: 'A2C',
-  a3c: 'A3C',
-  'rv-focused': 'Apical VD',
-  'subcostal-4c': 'Subcostal 4C',
-  'subcostal-ivc': 'Subcostal VCI',
-  'suprasternal-arch': 'Supraesternal',
-  other: 'Indeterminada',
-};
-
-export type AiSegmentationMode = 'apical-bi' | 'apical-lv' | 'rv-focused' | 'psax' | 'view-only';
-
-/** Map the neural pixel-only view class to its anatomically valid segmentation display mode. */
-export function aiSegModeForView(view: AiViewClass): AiSegmentationMode {
-  switch (view) {
-    case 'a4c':
-    case 'a5c':
-    case 'a3c':
-      return 'apical-bi';
-    case 'a2c':
-      return 'apical-lv';
-    case 'rv-focused':
-      return 'rv-focused';
-    case 'psax-pm':
-    case 'psax-mv':
-    case 'psax-apex':
-      return 'psax';
-    default:
-      return 'view-only';
-  }
-}
-
-/** Analytical tight bounding box of the active ultrasound sector fan in canvas pixels. */
-export interface SectorCropBox {
-  sx: number;
-  sy: number;
-  sw: number;
-  sh: number;
-}
-
-/** Optional display sector arc geometry (strictly display screen coordinates, zero ground truth). */
-export interface SectorArcGeometry {
-  apexX: number;
-  apexY: number;
-  depthCm: number;
-  pxPerCm: number;
-}
-
-/** Analytical visible fraction of the ultrasound sector fan inside `crop` in [0, 1] (detects heavy HD zoom). */
-export function sectorVisibleFraction(
-  sector: SectorMapping & { x?: number; y?: number },
-  crop: SectorCropBox,
-): number {
-  const half = Math.max(0.05, Math.min(Math.PI * 0.49, sector.sectorRad * 0.5));
-  const fullR = Math.max(8, sector.depthCm * sector.pxPerCm);
-  const fullW = Math.max(8, 2 * fullR * Math.sin(half));
-  return Math.max(0, Math.min(1, Math.min(crop.sh / fullR, crop.sw / fullW)));
-}
-
-/** Compute the tight display-canvas bounding box enclosing the ultrasound sector (zero ground-truth anatomy). */
-export function sectorCropBox(sector: SectorMapping & { x?: number; y?: number }): SectorCropBox {
-  const ox = sector.x ?? 0;
-  const oy = sector.y ?? 0;
-  const half = Math.max(0.05, Math.min(Math.PI * 0.49, sector.sectorRad * 0.5));
-  const rPx = Math.max(8, sector.depthCm * sector.pxPerCm);
-  const halfW = rPx * Math.sin(half);
-  const sx = Math.max(ox, Math.floor(ox + sector.apexX - halfW));
-  const ex = Math.min(ox + sector.width, Math.ceil(ox + sector.apexX + halfW));
-  const sy = Math.max(oy, Math.floor(oy + sector.apexY));
-  const ey = Math.min(oy + sector.height, Math.ceil(oy + sector.apexY + rPx));
-  return {
-    sx,
-    sy,
-    sw: Math.max(8, ex - sx),
-    sh: Math.max(8, ey - sy),
-  };
-}
 
 interface DecodedLayer {
   w: Float32Array;
@@ -1726,4 +1665,129 @@ export class AiFacTracker {
 
     return { edaCm2, esaCm2, facPct, sampleCount: n, esRaAreaCm2 };
   }
+}
+
+export interface AiPoint {
+  x: number;
+  y: number;
+}
+
+export interface AiSmoothContours {
+  lvEndo: AiPoint[];
+  lvEpi: AiPoint[];
+  laEndo: AiPoint[];
+  rvEndo: AiPoint[];
+  raEndo: AiPoint[];
+}
+
+/**
+ * Extract the dominant closed boundary loop of a binary region on the 128×128 mask using oriented
+ * pixel-grid edges (with deterministic rightmost-turn saddle resolution), map into display coordinates,
+ * and apply 3-pass closed Laplacian smoothing so contours render as smooth clinical splines.
+ */
+export function extractSmoothContour(
+  mask: Uint8Array,
+  inside: (cls: number) => boolean,
+  crop: SectorCropBox,
+): AiPoint[] {
+  const stride = S + 1;
+  const edges = new Map<number, number[]>();
+  const addEdge = (a: number, b: number) => {
+    const list = edges.get(a);
+    if (list) list.push(b);
+    else edges.set(a, [b]);
+  };
+  const at = (x: number, y: number): boolean =>
+    x >= 0 && x < S && y >= 0 && y < S && inside(mask[y * S + x]!);
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      if (!at(x, y)) continue;
+      if (!at(x, y - 1)) addEdge(y * stride + x, y * stride + (x + 1));
+      if (!at(x + 1, y)) addEdge(y * stride + (x + 1), (y + 1) * stride + (x + 1));
+      if (!at(x, y + 1)) addEdge((y + 1) * stride + (x + 1), (y + 1) * stride + x);
+      if (!at(x - 1, y)) addEdge((y + 1) * stride + x, y * stride + x);
+    }
+  }
+
+  /** At a 2-edge saddle vertex, pick the sharpest right turn (keeping inside on the right) to prevent figure-8 merges. */
+  const pickNext = (prevKey: number, currKey: number, outs: number[]): number => {
+    if (outs.length === 1) return outs.pop()!;
+    const py = Math.floor(prevKey / stride),
+      px = prevKey - py * stride;
+    const cy = Math.floor(currKey / stride),
+      cx = currKey - cy * stride;
+    const idx0 = cx - px,
+      idy0 = cy - py;
+    const rx = -idy0,
+      ry = idx0;
+    for (let i = 0; i < outs.length; i++) {
+      const nk = outs[i]!;
+      const ny = Math.floor(nk / stride),
+        nx = nk - ny * stride;
+      if (nx - cx === rx && ny - cy === ry) {
+        outs.splice(i, 1);
+        return nk;
+      }
+    }
+    return outs.pop()!;
+  };
+
+  let bestLoop: number[] = [];
+  for (const [startKey, outs] of edges) {
+    while (outs.length > 0) {
+      const loop: number[] = [startKey];
+      let prev = startKey;
+      let curr = outs.pop()!;
+      let guard = 0;
+      while (curr !== startKey && guard++ < S * S * 4) {
+        loop.push(curr);
+        const nextList = edges.get(curr);
+        if (!nextList || nextList.length === 0) break;
+        const nxt = pickNext(prev, curr, nextList);
+        prev = curr;
+        curr = nxt;
+      }
+      if (curr === startKey && loop.length > bestLoop.length) {
+        bestLoop = loop;
+      }
+    }
+  }
+
+  if (bestLoop.length < 6) return [];
+
+  const sx = crop.sw / S;
+  const sy = crop.sh / S;
+  let pts: AiPoint[] = bestLoop.map((k) => {
+    const gy = Math.floor(k / stride);
+    const gx = k - gy * stride;
+    return { x: crop.sx + gx * sx, y: crop.sy + gy * sy };
+  });
+
+  for (let pass = 0; pass < 3; pass++) {
+    const n = pts.length;
+    const next: AiPoint[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n]!;
+      const cur = pts[i]!;
+      const nxt = pts[(i + 1) % n]!;
+      next[i] = {
+        x: 0.25 * prev.x + 0.5 * cur.x + 0.25 * nxt.x,
+        y: 0.25 * prev.y + 0.5 * cur.y + 0.25 * nxt.y,
+      };
+    }
+    pts = next;
+  }
+  return pts;
+}
+
+/** Extract smoothed LV, epicardial, LA, RV, and RA vector contours from a 128×128 mask. */
+export function extractAiContours(mask: Uint8Array, crop: SectorCropBox): AiSmoothContours {
+  return {
+    lvEndo: extractSmoothContour(mask, (c) => c === AI_CLASS_LV, crop),
+    lvEpi: extractSmoothContour(mask, (c) => c === AI_CLASS_LV || c === AI_CLASS_MYO, crop),
+    laEndo: extractSmoothContour(mask, (c) => c === AI_CLASS_LA, crop),
+    rvEndo: extractSmoothContour(mask, (c) => c === AI_CLASS_RV, crop),
+    raEndo: extractSmoothContour(mask, (c) => c === AI_CLASS_RA, crop),
+  };
 }

@@ -1,4 +1,4 @@
-import { strainColorRgb } from '@/simulator/ai/echoStrainFlow';
+import { strainColorRgb } from '@/simulator/ai/echoStrainMath';
 
 const CX = 132;
 const CY = 132;

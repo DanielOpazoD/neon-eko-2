@@ -14,6 +14,7 @@
     "test:pr": "node scripts/runTests.mjs pr",
     "test:full": "node scripts/runTests.mjs full",
     "check:pr": "npm run lint && npm run test:pr && npm run build",
+    "check:bundle": "node scripts/checkBundleBudget.mjs",
     "check": "npm run lint && npm run test:full && npm run build",
     "test:gpu": "bash scripts/verifyGpuParity.sh",
     "test:gpu:metal": "node scripts/verifyMetalGpuParity.mjs",

@@ -1,8 +1,7 @@
 import { chamberCineRun, sameCineProbePosition } from './acquisitionPose';
 import { assessLvotSweep, type LvotSweep } from './lvotSweep';
-import { AORTIC_ROOT_WALL_CM } from '@/simulator/anatomy/aorticValve';
+import { AORTIC_ROOT_WALL_CM, PLAX_EDD_Z_CM } from '@/simulator/anatomy/anatomyConstants';
 import { Structure } from '@/simulator/anatomy/tissue';
-import { PLAX_EDD_Z_CM } from '@/simulator/anatomy/lvWall';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
 import type { FrameAcquisition, PhaseMarks } from '@/simulator/core/protocol';
 import { checkDisplayFraming } from './chamberFraming';
@@ -13,7 +12,7 @@ import {
   type SectorMapping,
 } from '@/simulator/renderer/scanConvert';
 import type { AcquisitionSettings, PolarFrameSpec } from '@/simulator/renderer/types';
-import { sectorCmToPixel } from './autoVolume';
+import { sectorCmToPixel } from './contourMath';
 import { inPhaseWindow } from './phaseWindow';
 
 /**

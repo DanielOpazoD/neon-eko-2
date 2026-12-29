@@ -26,6 +26,25 @@ import {
 import { bmodeEchoGain } from '../acoustic/acousticOutput';
 import { applySriPolar } from './sriFilter';
 import { applyNeuralRefinerPolar } from './neuralRefiner';
+import {
+  CLINICAL_GREY_CURVE,
+  HIGH_CONTRAST_GAMMA,
+  S_CURVE_MIX,
+  VIVID_TOE_HI,
+  VIVID_TOE_LO,
+  tgcAtDepth,
+  vividGrayCurve,
+} from './grayCurves';
+
+export {
+  CLINICAL_GREY_CURVE,
+  HIGH_CONTRAST_GAMMA,
+  S_CURVE_MIX,
+  VIVID_TOE_HI,
+  VIVID_TOE_LO,
+  tgcAtDepth,
+  vividGrayCurve,
+};
 
 /**
  * Console post-processing (spec 7.7): linear envelope amplitude → displayed polar intensity 0..255.
@@ -168,23 +187,11 @@ export const DR_PIVOT_DB = -35;
 export function dynamicRangeOffsetDb(dynamicRangeDb: number): number {
   return 0.5 * dynamicRangeDb - DR_PIVOT_DB;
 }
-/**
- * Convexity C of the clinical grey map, grey = ((1 + C)^y − 1) / C of the compressed level y (decision 91): exponential
- * in dB, it expands the bright end, as the grey std of CAMUS Good images grows with grey level (decision 90).
- */
-export const CLINICAL_GREY_CURVE = 3.5;
 /** Low-level clinical toe, after persistence. The mid-grey pivot and shoulder stay fixed. */
 export function clinicalToe(y: number): number {
   return 0.37 + 0.63 * smoothstep(0.03, 0.12, y);
 }
 const CLINICAL_GREY_LOG = Math.log1p(CLINICAL_GREY_CURVE);
-/** S-curve grey map: smoothstep weighted against the identity. */
-export const S_CURVE_MIX = 0.85;
-/** High-contrast grey map exponent. */
-export const HIGH_CONTRAST_GAMMA = 1.6;
-/** Vivid HD tonal curve transition bounds (deep anechoic cavity toe → expanded myocardial midtones). */
-export const VIVID_TOE_LO = 0.26;
-export const VIVID_TOE_HI = 0.76;
 /** Floor added before the log so a zero envelope compresses to −∞ dB without NaN. */
 export const LOG_FLOOR = 1e-6;
 /** Soft-knee highlight roll-off start (normalized log 0..1) and input span (Y_WHITE = 1.22, GPU-calibrated vs. CAMUS p99). */
@@ -372,19 +379,6 @@ const HIGH_CONTRAST_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) 
   const y = i / GRAY_LUT_SIZE;
   return Math.round(Math.pow(y, HIGH_CONTRAST_GAMMA) * 255);
 });
-/**
- * Strictly monotonic C¹ Vivid HD tonal transfer curve (GE Vivid / Philips EPIQ cardiac style):
- * suppresses washed-out blood-pool noise below VIVID_TOE_LO into rich dark charcoal, lifts myocardial
- * mid-low contrast steeply across grey 73–120, and transitions smoothly to linear highlight headroom above
- * VIVID_TOE_HI so bright septa and calcific/pericardial highlights retain internal texture without clipping.
- */
-export function vividGrayCurve(y: number): number {
-  const c = y <= 0 ? 0 : y >= 1 ? 1 : y;
-  const t = Math.max(0, Math.min(1, (c - VIVID_TOE_LO) / (VIVID_TOE_HI - VIVID_TOE_LO)));
-  const w = t * t * (3 - 2 * t);
-  const toe = c * c;
-  return toe + (c - toe) * w;
-}
 const S_CURVE_LUT = Uint8Array.from({ length: GRAY_LUT_SIZE + 1 }, (_, i) => {
   const y = i / GRAY_LUT_SIZE;
   return Math.round((y * y * (3 - 2 * y) * S_CURVE_MIX + y * (1 - S_CURVE_MIX)) * 255);
@@ -619,18 +613,6 @@ export function consoleCompensation(
     const compDb = defaultDb + tgcAtDepth(settings, r);
     out[si] = Math.pow(10, Math.min(compDb, 60) / 20) * gainLin;
   }
-}
-
-export function tgcAtDepth(
-  settings: Pick<AcquisitionSettings, 'tgcDb' | 'depthCm'>,
-  r: number,
-): number {
-  const bands = settings.tgcDb;
-  const pos = (r / settings.depthCm) * (bands.length - 1);
-  const i0 = Math.max(0, Math.min(bands.length - 1, Math.floor(pos)));
-  const i1 = Math.min(bands.length - 1, i0 + 1);
-  const t = pos - i0;
-  return (bands[i0] ?? 0) * (1 - t) + (bands[i1] ?? 0) * t;
 }
 
 /**

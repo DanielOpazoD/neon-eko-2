@@ -1,5 +1,5 @@
 import { formatAtrialSize, measurementValueText } from '../format';
-import { phaseFlowAngleDeg, specFor } from '@/app/measurementCapture';
+import { phaseFlowAngleDeg, specFor } from '@/simulator/measurements/contourMath';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { markerLabel, structureLabel, type ReviewMarker } from '@/app/review';
 import {
@@ -11,16 +11,19 @@ import {
   useSegmentOrientation,
   type SimStore,
 } from '@/app/store';
-import { drawAiSegLayer, resetAiSegOverlay } from './aiSegOverlay';
-import { drawAiStrainLayer, resetAiStrainOverlay } from './aiStrainOverlay';
+import {
+  drawAiSegLayerLazy,
+  drawAiStrainLayerLazy,
+  resetAiSegOverlayIfLoaded,
+  resetAiStrainOverlayIfLoaded,
+} from './aiOverlayBridge';
 import { classifyDopplerAngle, type DopplerAngleQuality } from '@/education/technique';
 import { resolveFrozenColorSettings, resolveFrozenDisplaySettings } from '@/simulator/core/acquisitionKeys';
 import { ammEndpointsPx, type AmmHandleId } from '@/simulator/core/anatomicalMmode';
 import type { AnatomicalMmodeLine, GateInfo, SimOutput, StripInfo } from '@/simulator/core/protocol';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { clampColorBox, clampCursorTheta, clampGateDepth } from '@/simulator/renderer/beamGeometry';
-import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
-import { spectralRange } from '@/simulator/doppler/spectral/spectrum';
+import { depthLimitedPulsedAcquisition, spectralRange } from '@/simulator/doppler/spectral/spectralSettings';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import {
@@ -30,7 +33,7 @@ import {
   MODALITIES,
   modalityLabel,
 } from '@/simulator/renderer/modality';
-import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
+import { tgcAtDepth } from '@/simulator/renderer/postprocess/grayCurves';
 import { cwFocusDiamond, orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
 import { canvasFont } from '../canvasFonts';
 import { ecgLayoutOf, ecgTracePoints, ecgX, respirationTracePoints } from '../ecgTrace';
@@ -744,16 +747,20 @@ export function drawOverlay(
     canvas.width = W * dpr;
     canvas.height = H * dpr;
   }
-  const ctx = canvas.getContext('2d');
+  let ctx = overlayCtxCache.get(canvas) ?? null;
+  if (!ctx) {
+    ctx = canvas.getContext('2d');
+    if (ctx) overlayCtxCache.set(canvas, ctx);
+  }
   if (!ctx) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
   if (imageSegmentsOn(st)) drawSegmentLayer(ctx, hud, st);
   else useSegmentOrientation.getState().set(null, false);
-  if (imageAiSegOn(st)) drawAiSegLayer(ctx, sourceCanvas, hud, st, modality);
-  else resetAiSegOverlay();
-  if (imageStrainOn(st)) drawAiStrainLayer(ctx, sourceCanvas, hud, st, modality);
-  else resetAiStrainOverlay();
+  if (imageAiSegOn(st)) drawAiSegLayerLazy(ctx, sourceCanvas, hud, st, modality, requestOverlayRedraw);
+  else resetAiSegOverlayIfLoaded();
+  if (imageStrainOn(st)) drawAiStrainLayerLazy(ctx, sourceCanvas, hud, st, modality, requestOverlayRedraw);
+  else resetAiStrainOverlayIfLoaded();
   if (imageAnatomyLabelsOn(st)) drawAnatomyLabelsLayer(ctx, hud, st);
   if (modePolicy(st.mode).hintsEnabled) drawStructureOutline(ctx, hud);
   ctx.font = canvasFont(11);
@@ -2057,10 +2064,38 @@ export function geometryJoined(kind: string, points: number): boolean {
   );
 }
 
+const overlayCtxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+
+interface BottomLeftBoxCache {
+  dirty: boolean;
+  W: number;
+  H: number;
+  isStrip: boolean;
+  box: ChipBox | null;
+  observedEl: Element | null;
+  ro: ResizeObserver;
+  mo: MutationObserver;
+}
+
+const bottomLeftBoxCache = new WeakMap<Element, BottomLeftBoxCache>();
+
+/** Disconnect and purge cached ResizeObserver/MutationObserver entries for a display container on unmount. */
+export function disposeBottomLeftOverlayCache(host: Element | null): void {
+  if (!host) return;
+  const entry = bottomLeftBoxCache.get(host);
+  if (!entry) return;
+  entry.ro.disconnect();
+  entry.mo.disconnect();
+  entry.observedEl = null;
+  bottomLeftBoxCache.delete(host);
+}
+
 /**
  * Measure the mounted bottom-left frozen overlay bar (`.frozen-measure` or `.chamber-phase-bar`) relative
  * to the display canvas so measurement chips reserve its exact live width and wrapped height, falling back
  * cleanly to conservative strip/2D footprints when no DOM host is attached.
+ * In real browser DOMs, the rect is cached and invalidated via ResizeObserver + MutationObserver to avoid
+ * synchronous layout/reflow during 60 Hz frozen scrubs and caliper drags.
  */
 function readBottomLeftOverlayBox(
   canvas: HTMLCanvasElement,
@@ -2069,13 +2104,61 @@ function readBottomLeftOverlayBox(
   isStrip: boolean,
 ): ChipBox {
   const host = canvas.parentElement;
-  if (host && typeof host.querySelector === 'function' && typeof canvas.getBoundingClientRect === 'function') {
+  const fallback: ChipBox = {
+    left: 6,
+    top: Math.max(0, H - (isStrip ? 78 : 82)),
+    right: Math.max(6, Math.min(W - 160, isStrip ? 285 : 380)),
+    bottom: H,
+  };
+  if (!host || typeof host.querySelector !== 'function' || typeof canvas.getBoundingClientRect !== 'function') {
+    return fallback;
+  }
+
+  const canObserve =
+    typeof Element !== 'undefined' &&
+    host instanceof Element &&
+    typeof ResizeObserver !== 'undefined' &&
+    typeof MutationObserver !== 'undefined';
+
+  if (canObserve) {
+    let entry = bottomLeftBoxCache.get(host);
+    if (!entry) {
+      const invalidateAndRepaint = () => {
+        created.dirty = true;
+        if (!composingForExport && host.classList.contains('frozen')) {
+          requestOverlayRedraw();
+        }
+      };
+      const created: BottomLeftBoxCache = {
+        dirty: true,
+        W: -1,
+        H: -1,
+        isStrip,
+        box: null,
+        observedEl: null,
+        ro: new ResizeObserver(invalidateAndRepaint),
+        mo: new MutationObserver(invalidateAndRepaint),
+      };
+      created.ro.observe(host);
+      created.mo.observe(host, { childList: true, subtree: false });
+      bottomLeftBoxCache.set(host, created);
+      entry = created;
+    }
+    if (!entry.dirty && entry.W === W && entry.H === H && entry.isStrip === isStrip) {
+      return entry.box ?? fallback;
+    }
     const el = host.querySelector('.frozen-measure, .chamber-phase-bar');
+    if (el !== entry.observedEl) {
+      if (entry.observedEl) entry.ro.unobserve(entry.observedEl);
+      if (el) entry.ro.observe(el);
+      entry.observedEl = el;
+    }
+    let measured: ChipBox | null = null;
     if (el && typeof el.getBoundingClientRect === 'function') {
       const er = el.getBoundingClientRect();
       const cr = canvas.getBoundingClientRect();
       if (er.width > 0 && er.height > 0 && cr.width > 0 && cr.height > 0) {
-        return {
+        measured = {
           left: Math.max(0, er.left - cr.left - 4),
           top: Math.max(0, er.top - cr.top - 4),
           right: Math.min(W, er.right - cr.left + 4),
@@ -2083,13 +2166,28 @@ function readBottomLeftOverlayBox(
         };
       }
     }
+    entry.dirty = false;
+    entry.W = W;
+    entry.H = H;
+    entry.isStrip = isStrip;
+    entry.box = measured;
+    return measured ?? fallback;
   }
-  return {
-    left: 6,
-    top: Math.max(0, H - (isStrip ? 78 : 82)),
-    right: Math.max(6, Math.min(W - 160, isStrip ? 285 : 380)),
-    bottom: H,
-  };
+
+  const el = host.querySelector('.frozen-measure, .chamber-phase-bar');
+  if (el && typeof el.getBoundingClientRect === 'function') {
+    const er = el.getBoundingClientRect();
+    const cr = canvas.getBoundingClientRect();
+    if (er.width > 0 && er.height > 0 && cr.width > 0 && cr.height > 0) {
+      return {
+        left: Math.max(0, er.left - cr.left - 4),
+        top: Math.max(0, er.top - cr.top - 4),
+        right: Math.min(W, er.right - cr.left + 4),
+        bottom: H,
+      };
+    }
+  }
+  return fallback;
 }
 
 /**

@@ -7,7 +7,7 @@ import { lvotNarrowing } from '@/simulator/cardiac-cycle/outflow';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { LVOT_OBSTRUCTION_T, samAreaLossAt } from './flow-primitives/jetProfiles';
 
-export const LVOT_GATE_LENGTH_CM = 0.3;
+export { LVOT_GATE_LENGTH_CM } from './lvotConstants';
 
 /** Geometry of the displayed hinge. The caller supplies a point in the heart frame and
  * independently checks its ventricular blood label to distinguish the subannular

@@ -14,12 +14,12 @@ import { Structure, Tissue } from '@/simulator/anatomy/tissue';
 import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import { clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
 import { hasGate, isSpectralModality, MODALITIES } from '@/simulator/renderer/modality';
-import { isNeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralRefiner';
+import { isNeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralStyle';
 import {
   colorWallFilterCutoffMps,
   colorWallFilterRangeMps,
   wallFilterCutoffNyquist,
-} from '@/simulator/doppler/color/kasaiEstimator';
+} from '@/simulator/doppler/color/colorSettings';
 
 /**
  * Review mode (decision 134): the exchange format between whoever looks at the image and whoever changes

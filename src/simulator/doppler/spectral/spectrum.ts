@@ -2,180 +2,51 @@ import { aliasVelocity } from '@/clinical/formulas';
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import { hash3 } from '@/core/random';
 import { APERTURE_MM } from '@/simulator/probe/transducer';
-import type { StripTintMapChoice } from '@/simulator/renderer/postprocess/tintMap';
 import {
   clutterFilterPowerResponse,
   wallFilterPower,
-  depthLimitedPulsedAcquisition,
   transitBroadeningMps,
 } from './scatteringModel';
+import {
+  DEFAULT_SPECTRAL,
+  MITRAL_INFLOW_GATE_CM,
+  PW_HPRF_MAX_SCALE_MPS,
+  RVOT_GATE_CM,
+  SPECTRAL_BINS,
+  SPECTRAL_MODE_DEFAULTS,
+  SPECTRAL_PACKET_PULSES,
+  SPECTRAL_SCALE_RANGE,
+  TR_CW_SETUP,
+  adaptSpectralWallFilterMps,
+  depthLimitedPulsedAcquisition,
+  recommendedSpectralWallFilterMps,
+  spectralDefaultsFor,
+  spectralRange,
+  spectralVelocitySetup,
+  type SpectralModality,
+  type SpectralSettings,
+  type SpectralVelocitySetup,
+} from './spectralSettings';
 
-/**
- * Spectral Doppler column generation (spec 62): velocity distribution → histogram over the
- * displayed velocity range, with intrinsic spectral broadening, turbulence broadening, wall
- * filter, aliasing wrap, gain and noise. Deterministic per column index.
- */
-export interface SpectralSettings {
-  scaleMps: number; // ±Nyquist (before baseline shift)
-  baselineShiftMps: number; // positive shifts the baseline down (more room for positive velocities)
-  wallFilterMps: number;
-  /** Display-only, as `reject`: applied when the strip is painted (`spectralDisplayLevel`), never to the envelope. */
-  gainDb: number;
-  sweepSpeedMmPerS: number; // 25 / 50 / 100
-  gateLengthCm: number; // PW and TDI
-  invert: boolean;
-  audioOn: boolean;
-  volume: number;
-  /** Optional High-PRF (HPRF) pulsed Doppler mode: raises Nyquist up to 3× at deep gates with physical range-ambiguity ghost gates. */
-  hprf?: boolean;
-  /** Postprocess background floor rejection threshold in [0, 0.5] (display-only; never alters envelope/auto-trace). */
-  reject?: number;
-  /** Independent presentation-only chroma tint for spectral & M-mode strips ('inherit' follows 2D tint). */
-  stripTintMap?: StripTintMapChoice;
-  /**
-   * Transmit power of the spectral Doppler bursts (PW, TDI) or continuous wave (dB re the full drive, −20…0; absent = 0).
-   * The square of the relative drive (`dopplerSignalPowerGain`, under the I_SPTA.3 budget the indices give the Doppler)
-   * multiplies every echo of the spectrum — the flow, the valve clicks and the diffuse backscatter — against a receiver
-   * noise that does not change (`presentSpectralColumn`): the strip on the screen and the envelope that the audio, the
-   * auto-trace, the automatic measurements and the aliasing check read lose that signal-to-noise ratio together, and the
-   * gain does not recover it. It also sets the Doppler component's MI, TI and I_SPTA.3 (acousticOutputModes.ts). The 2D
-   * duplex image above the strip keeps its own power (`AcquisitionSettings.powerDb`).
-   */
-  powerDb?: number;
-}
-
-/** Clinical PW sample lengths, independent of the general-purpose PW preset. */
-export const RVOT_GATE_CM = 0.2;
-export const MITRAL_INFLOW_GATE_CM = 0.25;
-
-export const DEFAULT_SPECTRAL: SpectralSettings = {
-  scaleMps: 1.0,
-  baselineShiftMps: 0,
-  wallFilterMps: 0.08,
-  gainDb: 0,
-  sweepSpeedMmPerS: 50,
-  gateLengthCm: 0.4,
-  invert: false,
-  audioOn: false,
-  volume: 0.5,
-  hprf: false,
-  reject: 0,
-  stripTintMap: 'inherit',
-  powerDb: 0,
+export {
+  DEFAULT_SPECTRAL,
+  MITRAL_INFLOW_GATE_CM,
+  PW_HPRF_MAX_SCALE_MPS,
+  RVOT_GATE_CM,
+  SPECTRAL_BINS,
+  SPECTRAL_MODE_DEFAULTS,
+  SPECTRAL_PACKET_PULSES,
+  SPECTRAL_SCALE_RANGE,
+  TR_CW_SETUP,
+  adaptSpectralWallFilterMps,
+  recommendedSpectralWallFilterMps,
+  spectralDefaultsFor,
+  spectralRange,
+  spectralVelocitySetup,
+  type SpectralModality,
+  type SpectralSettings,
+  type SpectralVelocitySetup,
 };
-
-/** The spectral modes, each with its own velocity settings (decision 230). */
-export type SpectralModality = 'pw' | 'cw' | 'tdi';
-/** The velocity window, filter and gain, with gate length on a recalled setup. */
-export type SpectralVelocitySetup = Pick<
-  SpectralSettings,
-  'scaleMps' | 'baselineShiftMps' | 'wallFilterMps' | 'gainDb'
-> & { gateLengthCm?: number };
-
-/** Both apical routes, including automatic re-aiming, leave 4.8 m/s for TR. */
-export const TR_CW_SETUP: Readonly<SpectralVelocitySetup> = {
-  scaleMps: 3.5, baselineShiftMps: -1.3, wallFilterMps: 0.16, gainDb: 0,
-};
-
-/**
- * What each spectral mode opens with (decision 230). One set of settings used to serve the three modes: continuous wave
- * opened on the ±1 m/s of pulsed wave and cut a 4.7 m/s stenotic jet at 1.00 m/s, and tissue Doppler opened on the same
- * scale, outside its own slider (0.1–0.4 m/s), with an 8 cm/s wall filter that erased the 5–8 cm/s of s′ and a′. Continuous
- * wave opens wide enough for the fastest jets of the cases (aortic stenosis 4.7, mitral regurgitation 4.7–5.2 m/s) with a
- * higher wall filter against the slow flow the whole line crosses; tissue Doppler opens on the tissue velocities (e′ and
- * s′ up to 0.15 m/s) with a wall filter that keeps them. The wall filters are the velocities of typical high-pass
- * frequencies at 2.5 MHz, v = f·c/(2·f₀): about 260 Hz for pulsed wave, 650 Hz for continuous wave and 30 Hz for tissue
- * Doppler — machine presets, not published values. The Doppler tests through the core already set these values by hand.
- */
-export const SPECTRAL_MODE_DEFAULTS: Readonly<Record<SpectralModality, SpectralVelocitySetup>> = {
-  pw: { scaleMps: 1.0, baselineShiftMps: 0, wallFilterMps: 0.08, gainDb: 0 },
-  cw: { scaleMps: 6.0, baselineShiftMps: 0, wallFilterMps: 0.2, gainDb: 0 },
-  tdi: { scaleMps: 0.28, baselineShiftMps: 0, wallFilterMps: 0.01, gainDb: 0 },
-};
-
-/** The velocity scale each mode's slider offers (m/s, ± Nyquist for pulsed wave and tissue Doppler). */
-export const SPECTRAL_SCALE_RANGE: Readonly<
-  Record<SpectralModality, { min: number; max: number }>
-> = {
-  pw: { min: 0.3, max: 2.5 },
-  cw: { min: 0.3, max: 7 },
-  tdi: { min: 0.1, max: 0.4 },
-};
-
-/** Maximum velocity scale (± Nyquist, m/s) offered when PW High-PRF (HPRF) is enabled. */
-export const PW_HPRF_MAX_SCALE_MPS = 3.2;
-
-/** The complete spectral settings a mode opens with. */
-export function spectralDefaultsFor(m: SpectralModality): SpectralSettings {
-  return {
-    ...DEFAULT_SPECTRAL,
-    ...SPECTRAL_MODE_DEFAULTS[m],
-    gateLengthCm: m === 'tdi' ? 0.5 : DEFAULT_SPECTRAL.gateLengthCm,
-  };
-}
-
-/**
- * Scale-proportional high-pass wall filter (m/s) for a spectral Doppler acquisition (~4.5 % of CW
- * scale clamped to [5, 20] cm/s, ~8 % of PW scale clamped to [6, 8] cm/s, fixed 1 cm/s in TDI).
- * Keeps narrowed CW/PW spectra connected cleanly to baseline 0 while remaining above valve-leaflet
- * and low-velocity myocardial clutter so baseline clutter carpets cannot corrupt VTI or AT traces.
- */
-export function recommendedSpectralWallFilterMps(mode: SpectralModality, scaleMps: number): number {
-  if (mode === 'tdi') return SPECTRAL_MODE_DEFAULTS.tdi.wallFilterMps;
-  const safeScale = Math.max(0.1, scaleMps);
-  const raw = mode === 'cw' ? safeScale * 0.045 : safeScale * 0.08;
-  const minWf = mode === 'cw' ? 0.05 : 0.06;
-  const maxWf = mode === 'cw' ? SPECTRAL_MODE_DEFAULTS.cw.wallFilterMps : SPECTRAL_MODE_DEFAULTS.pw.wallFilterMps;
-  return Math.max(minWf, Math.min(maxWf, Math.round(raw * 100) / 100));
-}
-
-/**
- * Keep the active wall filter proportional as the CW/PW velocity scale changes, without overriding
- * a custom lower filter or an explicitly disabled (0 m/s) filter. When `prevScaleMps` is supplied:
- * narrowing caps an oversized filter at the new recommendation, widening raises a filter that was
- * tracking the previous recommendation (preventing a one-way downward ratchet back to high scales),
- * and widening never lowers the filter.
- */
-export function adaptSpectralWallFilterMps(
-  mode: SpectralModality,
-  nextScaleMps: number,
-  currentWallFilterMps: number,
-  prevScaleMps?: number,
-): number {
-  if (mode === 'tdi' || !(currentWallFilterMps > 0)) return currentWallFilterMps;
-  const rec = recommendedSpectralWallFilterMps(mode, nextScaleMps);
-  if (prevScaleMps !== undefined) {
-    if (Math.abs(nextScaleMps - prevScaleMps) < 1e-6) return currentWallFilterMps;
-    if (nextScaleMps > prevScaleMps) {
-      const prevRec = recommendedSpectralWallFilterMps(mode, prevScaleMps);
-      const wasTracking = Math.abs(currentWallFilterMps - prevRec) <= 0.015;
-      return wasTracking && rec > currentWallFilterMps ? rec : currentWallFilterMps;
-    }
-  }
-  return currentWallFilterMps > rec ? rec : currentWallFilterMps;
-}
-
-/** The per-mode part of a set of spectral settings. */
-export function spectralVelocitySetup(s: SpectralSettings): SpectralVelocitySetup {
-  return {
-    scaleMps: s.scaleMps,
-    baselineShiftMps: s.baselineShiftMps,
-    wallFilterMps: s.wallFilterMps,
-    gainDb: s.gainDb,
-    gateLengthCm: s.gateLengthCm,
-  };
-}
-
-export const SPECTRAL_BINS = 256;
-/** Physical STFT slow-time packet length (pulses) zero-padded into SPECTRAL_BINS for fine vertical rendering. */
-export const SPECTRAL_PACKET_PULSES = 128;
-
-/** Velocity range shown: [vMin, vMax] given scale and baseline shift. */
-export function spectralRange(s: SpectralSettings): { vMin: number; vMax: number } {
-  const lo = -s.scaleMps + s.baselineShiftMps;
-  const hi = s.scaleMps + s.baselineShiftMps;
-  return { vMin: lo, vMax: hi };
-}
 
 export interface VelocitySample {
   /** Relative sensitivity of the imaging aperture to this CW population. */

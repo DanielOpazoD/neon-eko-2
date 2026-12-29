@@ -3,6 +3,9 @@ import { smoothstep } from '@/core/vec3';
 import { measureFlowPeaks, type FlowPeaks } from './flowPeaks';
 import { respiratoryDepth, RV_COLLAPSE_INSPIRATORY_REDUCTION } from './respiration';
 import { aWaveShape, type CycleTimings } from './timing';
+import { sampleTable } from './tableSample';
+
+export { sampleTable };
 
 /**
  * Per-beat tabulated model of LV volume and transvalvular flows. Built from the case physiology so
@@ -150,17 +153,6 @@ export function pulmonaryAccelerationTimeS(mpapMmHg: number): number {
 /** Mean pulmonary artery pressure (mmHg) from the systolic one: Chemla et al. (Chest 2004; 126:1313–1317), 0.61·sPAP + 2. */
 export function meanPulmonaryPressureMmHg(systolicMmHg: number): number {
   return 0.61 * systolicMmHg + 2;
-}
-
-export function sampleTable(table: ArrayLike<number>, phase: number): number {
-  const n = table.length;
-  const x = ((phase % 1) + 1) % 1;
-  const f = x * n - 0.5;
-  const i0 = Math.floor(f);
-  const t = f - i0;
-  const a = table[((i0 % n) + n) % n] ?? 0;
-  const b = table[(((i0 + 1) % n) + n) % n] ?? 0;
-  return a + (b - a) * t;
 }
 
 /** Kinematic state of the heart at a given phase, derived from the beat tables. */

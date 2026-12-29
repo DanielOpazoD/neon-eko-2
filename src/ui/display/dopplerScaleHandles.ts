@@ -1,11 +1,11 @@
 import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
 import type { SimOutput } from '@/simulator/core/protocol';
-import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
+import type { ColorSettings } from '@/simulator/doppler/color/colorSettings';
 import {
   PW_HPRF_MAX_SCALE_MPS,
   SPECTRAL_SCALE_RANGE,
   type SpectralModality,
-} from '@/simulator/doppler/spectral/spectrum';
+} from '@/simulator/doppler/spectral/spectralSettings';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import type { ImagingModality } from '@/simulator/renderer/types';

@@ -3,10 +3,10 @@ import { ROCK_LIMIT_DEG, TILT_LIMIT_DEG, type ProbeControl } from '@/simulator/p
 import type { FrameAcquisition, SimOutput } from '@/simulator/core/protocol';
 import { DEFAULT_ANATOMICAL_MMODE } from '@/simulator/core/anatomicalMmode';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
-import { isNeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralRefiner';
+import { isNeuralScannerStyle } from '@/simulator/renderer/postprocess/neuralStyle';
 import { DEFAULT_ACQUISITION, type AcquisitionSettings } from '@/simulator/renderer/types';
-import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
-import { DEFAULT_SPECTRAL } from '@/simulator/doppler/spectral/spectrum';
+import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorSettings';
+import { DEFAULT_SPECTRAL } from '@/simulator/doppler/spectral/spectralSettings';
 import { clampPowerDb } from '@/simulator/renderer/acoustic/acousticOutput';
 import { listCases } from '@/cases';
 import { modePolicy } from '../modePolicy';

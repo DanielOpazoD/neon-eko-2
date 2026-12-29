@@ -22,7 +22,7 @@ import {
   type SectorPointCm,
 } from '@/simulator/core/anatomicalMmode';
 import type { SimOutput } from '@/simulator/core/protocol';
-import { adaptSpectralWallFilterMps, type SpectralModality } from '@/simulator/doppler/spectral/spectrum';
+import { adaptSpectralWallFilterMps, type SpectralModality } from '@/simulator/doppler/spectral/spectralSettings';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
 import { hasCursorDepth, isStripModality } from '@/simulator/renderer/modality';
 import { pixelToPolar, polarToPixel } from '@/simulator/renderer/scanConvert';
@@ -67,9 +67,9 @@ import {
 } from './display/dopplerScaleHandles';
 import { hitTestMeasurementVertex, recomputeEditedMeasurement } from './display/measurementEdit';
 import { computeLivePreview } from './display/measurementPreview';
-import { resetAiSegOverlay } from './display/aiSegOverlay';
-import { disposeAiStrainOverlay } from './display/aiStrainOverlay';
+import { disposeAiStrainOverlayIfLoaded, resetAiSegOverlayIfLoaded } from './display/aiOverlayBridge';
 import {
+  disposeBottomLeftOverlayCache,
   drawOverlay,
   hitTestMeasurementChipDelete,
   registerOverlayRedraw,
@@ -242,6 +242,9 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
 
   // Imperative drawing: image on every frame, overlay on every frame and on relevant store changes.
   useEffect(() => {
+    const hostEl = wrapRef.current;
+    let cachedImgCanvas: HTMLCanvasElement | null = null;
+    let cachedImgCtx: CanvasRenderingContext2D | null = null;
     const drawImage = (out: SimOutput) => {
       const canvas = imgRef.current;
       if (!canvas) return;
@@ -249,7 +252,11 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         canvas.width = out.width;
         canvas.height = out.height;
       }
-      const ctx = canvas.getContext('2d');
+      if (cachedImgCanvas !== canvas) {
+        cachedImgCanvas = canvas;
+        cachedImgCtx = canvas.getContext('2d');
+      }
+      const ctx = cachedImgCtx;
       if (!ctx) return;
       if (out.bitmap) {
         // formed on the GPU (decision 54): a texture copy, then release the bitmap's GPU memory
@@ -471,8 +478,9 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     return () => {
       cleanupWindowDragRef.current?.();
       cleanupWindowDragRef.current = null;
-      resetAiSegOverlay();
-      disposeAiStrainOverlay();
+      disposeBottomLeftOverlayCache(hostEl);
+      resetAiSegOverlayIfLoaded();
+      disposeAiStrainOverlayIfLoaded();
       pendingSession.register(null);
       pendingSession.setCount(0);
       unsubFrame();

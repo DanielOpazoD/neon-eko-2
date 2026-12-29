@@ -2,7 +2,7 @@ import {
   PW_HPRF_MAX_SCALE_MPS,
   SPECTRAL_SCALE_RANGE,
   type SpectralModality,
-} from '@/simulator/doppler/spectral/spectrum';
+} from '@/simulator/doppler/spectral/spectralSettings';
 import { isSpectralModality, isStripModality } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
 

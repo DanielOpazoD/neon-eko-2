@@ -155,11 +155,13 @@ export class Webgl2Renderer implements RendererBackend {
   private progD: WebGLProgram;
   private progLog: WebGLProgram;
   private progSri: WebGLProgram;
-  private progRefC1: WebGLProgram;
-  private progRefConv8: WebGLProgram;
-  private progRefDown: WebGLProgram;
-  private progRefFuse: WebGLProgram;
-  private progRefHead: WebGLProgram;
+  private refinerReady = false;
+  private refinerFailed = false;
+  private progRefC1: WebGLProgram | null = null;
+  private progRefConv8: WebGLProgram | null = null;
+  private progRefDown: WebGLProgram | null = null;
+  private progRefFuse: WebGLProgram | null = null;
+  private progRefHead: WebGLProgram | null = null;
   private progConsole: WebGLProgram;
   private progPresent: WebGLProgram;
   private progNoiseA: WebGLProgram;
@@ -168,14 +170,14 @@ export class Webgl2Renderer implements RendererBackend {
   private unl: Locations<typeof NOISE_LATERAL_UNIFORMS>;
   private ul: Locations<typeof LOG_UNIFORMS>;
   private us: Locations<typeof SRI_UNIFORMS>;
-  private ur1: Locations<typeof REFINER_C1_UNIFORMS>;
-  private ur8: Locations<typeof REFINER_CONV8_UNIFORMS>;
-  private urd: Locations<typeof REFINER_DOWN_UNIFORMS>;
-  private urf: Locations<typeof REFINER_FUSE_UNIFORMS>;
-  private urh: Locations<typeof REFINER_HEAD_UNIFORMS>;
+  private ur1: Locations<typeof REFINER_C1_UNIFORMS> | null = null;
+  private ur8: Locations<typeof REFINER_CONV8_UNIFORMS> | null = null;
+  private urd: Locations<typeof REFINER_DOWN_UNIFORMS> | null = null;
+  private urf: Locations<typeof REFINER_FUSE_UNIFORMS> | null = null;
+  private urh: Locations<typeof REFINER_HEAD_UNIFORMS> | null = null;
   private uc: Locations<typeof CONSOLE_UNIFORMS>;
   private up: Locations<typeof PRESENT_UNIFORMS>;
-  private refWeightsTex: WebGLTexture;
+  private refWeightsTex: WebGLTexture | null = null;
   private noiseKernelTex: WebGLTexture;
   private noiseKernelKey = '';
   private paramsTex: WebGLTexture;
@@ -237,11 +239,6 @@ export class Webgl2Renderer implements RendererBackend {
     this.progD = buildProgram(gl, GLSL_VERT, `${preamble}${GLSL_PASS_D_MAIN}`);
     this.progLog = buildProgram(gl, GLSL_VERT, GLSL_LOG_FRAG);
     this.progSri = buildProgram(gl, GLSL_VERT, GLSL_SRI_FRAG);
-    this.progRefC1 = buildProgram(gl, GLSL_VERT, GLSL_REFINER_C1_FRAG);
-    this.progRefConv8 = buildProgram(gl, GLSL_VERT, GLSL_REFINER_CONV8_FRAG);
-    this.progRefDown = buildProgram(gl, GLSL_VERT, GLSL_REFINER_DOWN_FRAG);
-    this.progRefFuse = buildProgram(gl, GLSL_VERT, GLSL_REFINER_FUSE_FRAG);
-    this.progRefHead = buildProgram(gl, GLSL_VERT, GLSL_REFINER_HEAD_FRAG);
     this.progConsole = buildProgram(gl, GLSL_VERT, GLSL_CONSOLE_FRAG);
     this.progPresent = buildProgram(gl, GLSL_VERT, GLSL_PRESENT_FRAG);
     this.progNoiseA = buildProgram(gl, GLSL_VERT, GLSL_NOISE_AXIAL_FRAG);
@@ -250,27 +247,8 @@ export class Webgl2Renderer implements RendererBackend {
     this.unl = uniformLocations(gl, this.progNoiseL, NOISE_LATERAL_UNIFORMS);
     this.ul = uniformLocations(gl, this.progLog, LOG_UNIFORMS);
     this.us = uniformLocations(gl, this.progSri, SRI_UNIFORMS);
-    this.ur1 = uniformLocations(gl, this.progRefC1, REFINER_C1_UNIFORMS);
-    this.ur8 = uniformLocations(gl, this.progRefConv8, REFINER_CONV8_UNIFORMS);
-    this.urd = uniformLocations(gl, this.progRefDown, REFINER_DOWN_UNIFORMS);
-    this.urf = uniformLocations(gl, this.progRefFuse, REFINER_FUSE_UNIFORMS);
-    this.urh = uniformLocations(gl, this.progRefHead, REFINER_HEAD_UNIFORMS);
     this.uc = uniformLocations(gl, this.progConsole, CONSOLE_UNIFORMS);
     this.up = uniformLocations(gl, this.progPresent, PRESENT_UNIFORMS);
-    gl.activeTexture(gl.TEXTURE0 + UPLOAD_UNIT);
-    this.refWeightsTex = makeTexture2D(gl);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA32F,
-      REFINER_WEIGHT_TEX_W,
-      REFINER_WEIGHT_TEX_H,
-      0,
-      gl.RGBA,
-      gl.FLOAT,
-      getRefinerWeightsTexels(),
-    );
-    gl.bindTexture(gl.TEXTURE_2D, null);
     this.targets = new GlRenderTargets(gl);
     this.uploads = new GlPresentUploads(gl);
     this.doppler = new DeferredDopplerPipeline(gl);
@@ -333,28 +311,6 @@ export class Webgl2Renderer implements RendererBackend {
     gl.uniform1i(this.ul.uIds, 5);
     gl.useProgram(this.progSri);
     gl.uniform1i(this.us.uLog, 2);
-    gl.useProgram(this.progRefC1);
-    gl.uniform1i(this.ur1.uLog, 2);
-    gl.uniform1i(this.ur1.uPrevLog, 3);
-    gl.uniform1i(this.ur1.uWeights, 4);
-    gl.useProgram(this.progRefConv8);
-    gl.uniform1i(this.ur8.uH0, 2);
-    gl.uniform1i(this.ur8.uH1, 3);
-    gl.uniform1i(this.ur8.uWeights, 4);
-    gl.useProgram(this.progRefDown);
-    gl.uniform1i(this.urd.uH0, 2);
-    gl.uniform1i(this.urd.uH1, 3);
-    gl.useProgram(this.progRefFuse);
-    gl.uniform1i(this.urf.uSkip0, 2);
-    gl.uniform1i(this.urf.uSkip1, 3);
-    gl.uniform1i(this.urf.uCoarse0, 4);
-    gl.uniform1i(this.urf.uCoarse1, 5);
-    gl.uniform1i(this.urf.uWeights, 6);
-    gl.useProgram(this.progRefHead);
-    gl.uniform1i(this.urh.uLog, 2);
-    gl.uniform1i(this.urh.uH0, 3);
-    gl.uniform1i(this.urh.uH1, 4);
-    gl.uniform1i(this.urh.uWeights, 5);
     gl.useProgram(this.progConsole);
     gl.uniform1i(this.uc.uLog, 2);
     gl.uniform1i(this.uc.uEnv, 3);
@@ -551,19 +507,127 @@ export class Webgl2Renderer implements RendererBackend {
       this.progPresent,
       this.progNoiseA,
       this.progNoiseL,
-    ])
-      gl.deleteProgram(p);
+    ]) {
+      if (p) gl.deleteProgram(p);
+    }
     this.doppler.dispose();
     this.uploads.dispose();
     gl.deleteTexture(this.paramsTex);
     gl.deleteTexture(this.noiseTex);
     gl.deleteTexture(this.psfTex);
     gl.deleteTexture(this.noiseKernelTex);
-    gl.deleteTexture(this.refWeightsTex);
+    if (this.refWeightsTex) {
+      gl.deleteTexture(this.refWeightsTex);
+      this.refWeightsTex = null;
+    }
+    this.progRefC1 =
+      this.progRefConv8 =
+      this.progRefDown =
+      this.progRefFuse =
+      this.progRefHead =
+        null;
+    this.ur1 = this.ur8 = this.urd = this.urf = this.urh = null;
+    this.refinerReady = false;
+    this.refinerFailed = false;
     this.targets.dispose();
     this.psfKeyUploaded = this.noiseKernelKey = '';
     this.noiseSeed = NaN;
     (gl.getExtension('WEBGL_lose_context') as { loseContext: () => void } | null)?.loseContext();
+  }
+
+  /**
+   * Lazily compiles the 5 EchoRealNet-GL v10 programs and uploads the 19×56 RGBA32F weights texture
+   * on the first frame where neuralRealism is active (`strength > 0`).
+   * Safe against mid-frame WebGL context loss or shader compile failures (returns `false` instead of throwing).
+   */
+  private ensureRefinerInitialized(): boolean {
+    if (this.refinerReady) return true;
+    if (this.refinerFailed || this.contextLost) return false;
+    const gl = this.gl;
+    try {
+      if (!this.progRefC1) this.progRefC1 = buildProgram(gl, GLSL_VERT, GLSL_REFINER_C1_FRAG);
+      if (!this.progRefConv8) this.progRefConv8 = buildProgram(gl, GLSL_VERT, GLSL_REFINER_CONV8_FRAG);
+      if (!this.progRefDown) this.progRefDown = buildProgram(gl, GLSL_VERT, GLSL_REFINER_DOWN_FRAG);
+      if (!this.progRefFuse) this.progRefFuse = buildProgram(gl, GLSL_VERT, GLSL_REFINER_FUSE_FRAG);
+      if (!this.progRefHead) this.progRefHead = buildProgram(gl, GLSL_VERT, GLSL_REFINER_HEAD_FRAG);
+      const ur1 = uniformLocations(gl, this.progRefC1, REFINER_C1_UNIFORMS);
+      const ur8 = uniformLocations(gl, this.progRefConv8, REFINER_CONV8_UNIFORMS);
+      const urd = uniformLocations(gl, this.progRefDown, REFINER_DOWN_UNIFORMS);
+      const urf = uniformLocations(gl, this.progRefFuse, REFINER_FUSE_UNIFORMS);
+      const urh = uniformLocations(gl, this.progRefHead, REFINER_HEAD_UNIFORMS);
+      this.ur1 = ur1;
+      this.ur8 = ur8;
+      this.urd = urd;
+      this.urf = urf;
+      this.urh = urh;
+
+      if (!this.refWeightsTex) {
+        gl.activeTexture(gl.TEXTURE0 + UPLOAD_UNIT);
+        const weightsTex = makeTexture2D(gl);
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA32F,
+          REFINER_WEIGHT_TEX_W,
+          REFINER_WEIGHT_TEX_H,
+          0,
+          gl.RGBA,
+          gl.FLOAT,
+          getRefinerWeightsTexels(),
+        );
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        this.refWeightsTex = weightsTex;
+      }
+
+      gl.useProgram(this.progRefC1);
+      gl.uniform1i(ur1.uLog, 2);
+      gl.uniform1i(ur1.uPrevLog, 3);
+      gl.uniform1i(ur1.uWeights, 4);
+      gl.useProgram(this.progRefConv8);
+      gl.uniform1i(ur8.uH0, 2);
+      gl.uniform1i(ur8.uH1, 3);
+      gl.uniform1i(ur8.uWeights, 4);
+      gl.useProgram(this.progRefDown);
+      gl.uniform1i(urd.uH0, 2);
+      gl.uniform1i(urd.uH1, 3);
+      gl.useProgram(this.progRefFuse);
+      gl.uniform1i(urf.uSkip0, 2);
+      gl.uniform1i(urf.uSkip1, 3);
+      gl.uniform1i(urf.uCoarse0, 4);
+      gl.uniform1i(urf.uCoarse1, 5);
+      gl.uniform1i(urf.uWeights, 6);
+      gl.useProgram(this.progRefHead);
+      gl.uniform1i(urh.uLog, 2);
+      gl.uniform1i(urh.uH0, 3);
+      gl.uniform1i(urh.uH1, 4);
+      gl.uniform1i(urh.uWeights, 5);
+      this.refinerReady = true;
+      return true;
+    } catch {
+      if (this.contextLost) return false;
+      this.refinerFailed = true;
+      for (const p of [
+        this.progRefC1,
+        this.progRefConv8,
+        this.progRefDown,
+        this.progRefFuse,
+        this.progRefHead,
+      ]) {
+        if (p) gl.deleteProgram(p);
+      }
+      if (this.refWeightsTex) {
+        gl.deleteTexture(this.refWeightsTex);
+        this.refWeightsTex = null;
+      }
+      this.progRefC1 =
+        this.progRefConv8 =
+        this.progRefDown =
+        this.progRefFuse =
+        this.progRefHead =
+          null;
+      this.ur1 = this.ur8 = this.urd = this.urf = this.urh = null;
+      return false;
+    }
   }
 
   private ensureNoise(seed: number): void {
@@ -872,34 +936,45 @@ export class Webgl2Renderer implements RendererBackend {
     const runRefiner = refStrength > 0 && h >= 3 && w >= 3;
     const preRefTex = t.texPreRef[preRefNext];
     const prevPreRefTex = t.texPreRef[this.preRefCurrent];
+    let refinerRan = false;
     if (runRefiner) {
-      const styleId = neuralStyleIndex(s.neuralStyle);
-      const cw = t.cw;
-      const ch = t.ch;
+      if (!this.ensureRefinerInitialized()) {
+        if (this.contextLost) return false;
+      } else {
+        refinerRan = true;
+        const ur1 = this.ur1!;
+        const ur8 = this.ur8!;
+        const urd = this.urd!;
+        const urf = this.urf!;
+        const urh = this.urh!;
+        const refWeightsTex = this.refWeightsTex!;
+        const styleId = neuralStyleIndex(s.neuralStyle);
+        const cw = t.cw;
+        const ch = t.ch;
 
-      // R1 (enc1): 5 physics-only polar channels (+ temporal delta) -> 8ch MRT + FiLM(0) (fbRefA)
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefA);
-      gl.useProgram(this.progRefC1);
-      gl.uniform1i(this.ur1.uSamples, w);
-      gl.uniform1i(this.ur1.uLines, h);
-      gl.uniform1i(this.ur1.uHasPrev, useRefPrev ? 1 : 0);
-      gl.uniform1i(this.ur1.uStyle, styleId);
-      this.bindAt(2, preRefTex);
-      this.bindAt(3, useRefPrev ? prevPreRefTex : preRefTex);
-      this.bindAt(4, this.refWeightsTex);
-      this.bindAt(5, null);
+        // R1 (enc1): 5 physics-only polar channels (+ temporal delta) -> 8ch MRT + FiLM(0) (fbRefA)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefA);
+        gl.useProgram(this.progRefC1!);
+        gl.uniform1i(ur1.uSamples, w);
+        gl.uniform1i(ur1.uLines, h);
+        gl.uniform1i(ur1.uHasPrev, useRefPrev ? 1 : 0);
+        gl.uniform1i(ur1.uStyle, styleId);
+        this.bindAt(2, preRefTex);
+        this.bindAt(3, useRefPrev ? prevPreRefTex : preRefTex);
+        this.bindAt(4, refWeightsTex);
+        this.bindAt(5, null);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       // R2 (enc2): full-res 8->8 d=2 + FiLM(1) -> skip target (fbRefSkip)
-      gl.useProgram(this.progRefConv8);
-      gl.uniform1i(this.ur8.uSamples, w);
-      gl.uniform1i(this.ur8.uLines, h);
-      gl.uniform1i(this.ur8.uStyle, styleId);
-      this.bindAt(4, this.refWeightsTex);
+      gl.useProgram(this.progRefConv8!);
+      gl.uniform1i(ur8.uSamples, w);
+      gl.uniform1i(ur8.uLines, h);
+      gl.uniform1i(ur8.uStyle, styleId);
+      this.bindAt(4, refWeightsTex);
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefSkip);
-      gl.uniform1i(this.ur8.uLayerRow, 8);
-      gl.uniform1i(this.ur8.uDilation, 2);
-      gl.uniform1i(this.ur8.uFilmLayer, 1);
+      gl.uniform1i(ur8.uLayerRow, 8);
+      gl.uniform1i(ur8.uDilation, 2);
+      gl.uniform1i(ur8.uFilmLayer, 1);
       this.bindAt(2, t.texRefA0);
       this.bindAt(3, t.texRefA1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -907,32 +982,32 @@ export class Webgl2Renderer implements RendererBackend {
       // R3a (down): exact 2x2 avg-pool at half-res (cw x ch) -> fbRefCoarseA
       gl.viewport(0, 0, cw, ch);
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseA);
-      gl.useProgram(this.progRefDown);
-      gl.uniform1i(this.urd.uSrcSamples, w);
-      gl.uniform1i(this.urd.uSrcLines, h);
+      gl.useProgram(this.progRefDown!);
+      gl.uniform1i(urd.uSrcSamples, w);
+      gl.uniform1i(urd.uSrcLines, h);
       this.bindAt(2, t.texRefSkip0);
       this.bindAt(3, t.texRefSkip1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       // R3b/R3c (bot1 d=2, bot2 d=4): coarse half-res 8->8 bottleneck with FiLM(2, 3)
-      gl.useProgram(this.progRefConv8);
-      gl.uniform1i(this.ur8.uSamples, cw);
-      gl.uniform1i(this.ur8.uLines, ch);
-      gl.uniform1i(this.ur8.uStyle, styleId);
-      this.bindAt(4, this.refWeightsTex);
+      gl.useProgram(this.progRefConv8!);
+      gl.uniform1i(ur8.uSamples, cw);
+      gl.uniform1i(ur8.uLines, ch);
+      gl.uniform1i(ur8.uStyle, styleId);
+      this.bindAt(4, refWeightsTex);
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseB);
-      gl.uniform1i(this.ur8.uLayerRow, 16);
-      gl.uniform1i(this.ur8.uDilation, 2);
-      gl.uniform1i(this.ur8.uFilmLayer, 2);
+      gl.uniform1i(ur8.uLayerRow, 16);
+      gl.uniform1i(ur8.uDilation, 2);
+      gl.uniform1i(ur8.uFilmLayer, 2);
       this.bindAt(2, t.texRefCoarseA0);
       this.bindAt(3, t.texRefCoarseA1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseA);
-      gl.uniform1i(this.ur8.uLayerRow, 24);
-      gl.uniform1i(this.ur8.uDilation, 4);
-      gl.uniform1i(this.ur8.uFilmLayer, 3);
+      gl.uniform1i(ur8.uLayerRow, 24);
+      gl.uniform1i(ur8.uDilation, 4);
+      gl.uniform1i(ur8.uFilmLayer, 3);
       this.bindAt(2, t.texRefCoarseB0);
       this.bindAt(3, t.texRefCoarseB1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -940,46 +1015,47 @@ export class Webgl2Renderer implements RendererBackend {
       // R4 (fuse): restore full-res viewport, 4-tap bilinear up + 1x1 16->8 fusion + FiLM(4) -> fbRefA
       gl.viewport(0, 0, w, h);
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefA);
-      gl.useProgram(this.progRefFuse);
-      gl.uniform1i(this.urf.uSamples, w);
-      gl.uniform1i(this.urf.uLines, h);
-      gl.uniform1i(this.urf.uCoarseSamples, cw);
-      gl.uniform1i(this.urf.uCoarseLines, ch);
-      gl.uniform1i(this.urf.uStyle, styleId);
+      gl.useProgram(this.progRefFuse!);
+      gl.uniform1i(urf.uSamples, w);
+      gl.uniform1i(urf.uLines, h);
+      gl.uniform1i(urf.uCoarseSamples, cw);
+      gl.uniform1i(urf.uCoarseLines, ch);
+      gl.uniform1i(urf.uStyle, styleId);
       this.bindAt(2, t.texRefSkip0);
       this.bindAt(3, t.texRefSkip1);
       this.bindAt(4, t.texRefCoarseA0);
       this.bindAt(5, t.texRefCoarseA1);
-      this.bindAt(6, this.refWeightsTex);
+      this.bindAt(6, refWeightsTex);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       this.bindAt(6, null);
 
       // R5 (dec2): full-res 8->8 d=1 + FiLM(5) -> fbRefB
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefB);
-      gl.useProgram(this.progRefConv8);
-      gl.uniform1i(this.ur8.uSamples, w);
-      gl.uniform1i(this.ur8.uLines, h);
-      gl.uniform1i(this.ur8.uLayerRow, 40);
-      gl.uniform1i(this.ur8.uDilation, 1);
-      gl.uniform1i(this.ur8.uFilmLayer, 5);
-      gl.uniform1i(this.ur8.uStyle, styleId);
+      gl.useProgram(this.progRefConv8!);
+      gl.uniform1i(ur8.uSamples, w);
+      gl.uniform1i(ur8.uLines, h);
+      gl.uniform1i(ur8.uLayerRow, 40);
+      gl.uniform1i(ur8.uDilation, 1);
+      gl.uniform1i(ur8.uFilmLayer, 5);
+      gl.uniform1i(ur8.uStyle, styleId);
       this.bindAt(2, t.texRefA0);
       this.bindAt(3, t.texRefA1);
-      this.bindAt(4, this.refWeightsTex);
+      this.bindAt(4, refWeightsTex);
       this.bindAt(5, null);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       // R6 (head): 1x1 8->1 + per-style FiLM + softsign bounded residual -> R32F (fbRefOut)
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefOut);
-      gl.useProgram(this.progRefHead);
-      gl.uniform1f(this.urh.uStrength, refStrength);
-      gl.uniform1f(this.urh.uHarm, s.harmonics ? 1 : 0);
-      gl.uniform1i(this.urh.uStyle, styleId);
+      gl.useProgram(this.progRefHead!);
+      gl.uniform1f(urh.uStrength, refStrength);
+      gl.uniform1f(urh.uHarm, s.harmonics ? 1 : 0);
+      gl.uniform1i(urh.uStyle, styleId);
       this.bindAt(2, preRefTex);
       this.bindAt(3, t.texRefB0);
       this.bindAt(4, t.texRefB1);
-      this.bindAt(5, this.refWeightsTex);
+      this.bindAt(5, refWeightsTex);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
     }
 
     // Console pass 2: noise-gated 2D edge enhancement + persistence + grey map
@@ -1003,7 +1079,7 @@ export class Webgl2Renderer implements RendererBackend {
               ? 4
               : 0,
     );
-    this.bindAt(2, runRefiner ? t.texRefOut : preRefTex);
+    this.bindAt(2, refinerRan ? t.texRefOut : preRefTex);
     this.bindAt(3, t.texD0);
     this.bindAt(4, t.texB1);
     this.bindAt(5, t.texHist[this.histCurrent]);

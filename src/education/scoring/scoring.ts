@@ -1,7 +1,7 @@
 import type { Measurement } from '@/simulator/measurements/types';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
-import { sampleTable } from '@/simulator/cardiac-cycle/cycleState';
+import { sampleTable } from '@/simulator/cardiac-cycle/tableSample';
 import type { CaseDefinition } from '@/cases/schema';
 import { aggregateProtocolMeasurement, currentStudy } from '../multiBeat';
 import { biplanePlanes, biplaneVolume } from '../simpsonStudy';
