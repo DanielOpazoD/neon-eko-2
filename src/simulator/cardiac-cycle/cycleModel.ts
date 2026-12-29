@@ -47,6 +47,9 @@ export const PROLAPSE_SLIT_FRACTION = 0.5;
  */
 const LV_RELAXATION_TAU_S = 0.045;
 
+const BEAT_TABLES_CACHE = new Map<string, BeatTables>();
+const BEAT_TABLES_CACHE_MAX = 64;
+
 export function buildBeatTables(
   rrS: number,
   physiology: PhysiologyConfig,
@@ -57,6 +60,27 @@ export function buildBeatTables(
   const n = opts.n ?? 512;
   const preload = opts.preloadFactor ?? 1;
   const af = opts.chain;
+  const cacheKey = af
+    ? null
+    : JSON.stringify([
+        rrS,
+        physiology,
+        rhythm,
+        hemo,
+        n,
+        preload,
+        opts.aWave ?? null,
+        opts.outflow ?? null,
+        Boolean(opts.atrialVolumeReference),
+      ]);
+  if (cacheKey !== null) {
+    const cached = BEAT_TABLES_CACHE.get(cacheKey);
+    if (cached) {
+      BEAT_TABLES_CACHE.delete(cacheKey);
+      BEAT_TABLES_CACHE.set(cacheKey, cached);
+      return cached;
+    }
+  }
   const timings = computeCycleTimings(
     rrS,
     physiology,
@@ -532,7 +556,7 @@ export function buildBeatTables(
   // A chained beat carries its terminal preload into the next beat.
   // A periodic beat can solve the entire displacement with both ends known.
   const rv = af ? annular : rvMaterialStroke(timings, physiology, tricuspidFlow, tricuspidFillMl);
-  return {
+  const result: BeatTables = {
     n,
     timings,
     rrS,
@@ -596,4 +620,12 @@ export function buildBeatTables(
     ivcCollapse: af?.ivcCollapse ?? null,
     ivcBreath: af?.ivcBreath,
   };
+  if (cacheKey !== null) {
+    if (BEAT_TABLES_CACHE.size >= BEAT_TABLES_CACHE_MAX) {
+      const oldest = BEAT_TABLES_CACHE.keys().next().value;
+      if (oldest !== undefined) BEAT_TABLES_CACHE.delete(oldest);
+    }
+    BEAT_TABLES_CACHE.set(cacheKey, result);
+  }
+  return result;
 }

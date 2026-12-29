@@ -157,7 +157,17 @@ export function lutKey(spec: PolarFrameSpec, m: SectorMapping): string {
   return `${spec.lines}x${spec.samples}|${spec.sectorRad.toFixed(4)}|${spec.depthCm}|${m.width}x${m.height}|${m.apexX.toFixed(2)},${m.apexY.toFixed(2)}|${m.pxPerCm.toFixed(3)}|${m.invertLR ? 1 : 0}`;
 }
 
+const SCAN_LUT_CACHE = new Map<string, ScanLut>();
+const SCAN_LUT_MAX_ENTRIES = 16;
+
 export function buildScanLut(spec: PolarFrameSpec, m: SectorMapping): ScanLut {
+  const key = lutKey(spec, m);
+  const cached = SCAN_LUT_CACHE.get(key);
+  if (cached) {
+    SCAN_LUT_CACHE.delete(key);
+    SCAN_LUT_CACHE.set(key, cached);
+    return cached;
+  }
   const { lines, samples, sectorRad, depthCm } = spec;
   const half = sectorRad / 2;
   const w = m.width,
@@ -258,8 +268,8 @@ export function buildScanLut(spec: PolarFrameSpec, m: SectorMapping): ScanLut {
       thArr[p] = th;
     }
   }
-  return {
-    key: lutKey(spec, m),
+  const lut: ScanLut = {
+    key,
     idx,
     wl,
     ws,
@@ -280,6 +290,12 @@ export function buildScanLut(spec: PolarFrameSpec, m: SectorMapping): ScanLut {
     inCov: inCov.slice(0, count),
     edgeCov,
   };
+  if (SCAN_LUT_CACHE.size >= SCAN_LUT_MAX_ENTRIES) {
+    const oldest = SCAN_LUT_CACHE.keys().next().value;
+    if (oldest !== undefined) SCAN_LUT_CACHE.delete(oldest);
+  }
+  SCAN_LUT_CACHE.set(key, lut);
+  return lut;
 }
 
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;

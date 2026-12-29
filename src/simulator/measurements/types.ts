@@ -1,6 +1,6 @@
 import type { RhythmConfig } from '@/cases/schema';
 import type { FrameAcquisition, StripInfo } from '../core/protocol';
-import type { LvotSurvey } from './lvotSurvey';
+import type { LvotSurvey } from './lvotSurveyFormat';
 import type { SectorMapping } from '../renderer/scanConvert';
 
 /** How a measurement was taken, graded by education/technique.ts: one finding per check, levels multiply. */

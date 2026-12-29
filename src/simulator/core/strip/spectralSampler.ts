@@ -183,6 +183,13 @@ export interface SpectralSampleOptions {
 }
 
 /** Sample one spectral Doppler column (PW, CW or TDI) at a given cardiac phase and time instant. */
+/** Reused scratch packet stream when callers omit `options.packets` (reset before each use). */
+const FALLBACK_PACKETS = new SpectralPacketStream();
+function fallbackPackets(): SpectralPacketStream {
+  FALLBACK_PACKETS.reset();
+  return FALLBACK_PACKETS;
+}
+
 export function sampleSpectralColumn(
   beam: BeamFrame,
   spec: PolarFrameSpec,
@@ -839,7 +846,7 @@ export function sampleSpectralColumn(
     );
     if (timing) timing.spectrumSynthMs += performance.now() - tSynth;
     const tPres = timing ? performance.now() : 0;
-    const packets = options?.packets ?? new SpectralPacketStream();
+    const packets = options?.packets ?? fallbackPackets();
     const acquisition = isTdi
       ? {
           measured: packets.measure(column, 'tdi', effectiveSpectral, f0MHz, timeS, ctx.caseDef.seed, 2),
@@ -878,7 +885,7 @@ export function sampleSpectralColumn(
     if (timing) timing.spectrumPresentMs += performance.now() - tPres;
   } else {
     const tSynth = timing ? performance.now() : 0;
-    const packets = options?.packets ?? new SpectralPacketStream();
+    const packets = options?.packets ?? (options?.onRawCw ? new SpectralPacketStream() : fallbackPackets());
     accumulateContinuousWaveSpectrum(
       samples,
       inp.spectral,

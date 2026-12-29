@@ -1,5 +1,5 @@
 import { assessDiastolic, mitralAnnularRatio, restrictedMitralInflow, type FillingPressureAssessment } from '@/clinical/guidelines/diastolicAssessment';
-import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurvey';
+import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurveyFormat';
 import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { diastolicExclusions, modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';

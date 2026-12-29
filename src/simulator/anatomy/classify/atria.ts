@@ -879,45 +879,52 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   let dSleeve = 1e3;
   let dSleeveWall = 1e3;
   if (hp.tvZ > 0.05) {
-    const rad = c.sleeveRad;
-    rvRadii(m, A, hp.prof, hp.thickK, zAnn, hp.lengthNow, 0, 0, hp.septalShiftCm, 0, c.az, z, rad);
-    const u = rad[1]!;
-    if (u > 0 && u < 1) {
-      const r = Math.hypot(x, y);
+    // Exact pre-check of crescent span `u`, sleeve floor bounds, and radial collar BEFORE calling rvRadii.
+    const azN = c.az < 0 ? c.az + 2 * Math.PI : c.az;
+    const uPre = (azN - A.rvAzA) / (A.rvAzP - A.rvAzA);
+    if (uPre > 0 && uPre < 1) {
       const rhoT = Math.hypot(x - V.tv.cx, y - V.tv.cy);
       const tvAtt = m.atrialVolumeReference ? 1 : Math.min(1, rhoT / Math.max(0.1, 0.35 * V.tv.R));
       const tvOffEd =
         tvOff - (V.tv.lift + (rhoT > 1e-6 ? (V.tv.tiltC * (x - V.tv.cx)) / rhoT : V.tv.tiltC)) * tvAtt;
-      const zFloorEd = rvFloorZ(A.tvCenter.z, 0, 0, u, tvOffEd);
-      const zFloorEs = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, u, tvOff);
-      dSleeve = Math.max(
-        rad[0]! + 0.1 - r,
-        r - (rad[2]! - m.anatomy.rv.freeWallThicknessCm),
-        zFloorEd - z,
-        z - zFloorEs,
-        Math.hypot(x - V.tv.cx, y - V.tv.cy) * skirtWarpScale(V.tv, x - V.tv.cx, y - V.tv.cy) -
-          (V.tv.R + RA_SLEEVE_MARGIN_CM),
-      );
-      if (!m.atrialVolumeReference) {
-        // Taper only the anterior vacated-annulus sleeve (y > V.tv.cy + 0.5) smoothly from dFreeRa at
-        // z = zFloorEd so it never projects a detached 9 o'clock wing/island in PSAX-AV while leaving
-        // the lateral tricuspid annulus (A4C TAPSE, including dilated PH) 100% untouched & watertight.
-        const antF =
-          Math.min(1, Math.max(0, (y - (V.tv.cy + 0.8)) / 0.5)) *
-          Math.min(1, Math.max(0, (0.45 - z) / 0.25));
-        if (antF > 0) {
-          const dClip = dFreeRa - Math.max(0, z - zFloorEd);
-          if (dClip > dSleeve) dSleeve += antF * (dClip - dSleeve);
+      const zFloorEd = rvFloorZ(A.tvCenter.z, 0, 0, uPre, tvOffEd);
+      const zFloorEs = rvFloorZ(A.tvCenter.z, hp.tvZ, hp.pvZ, uPre, tvOff);
+      const dSleeveRadial =
+        rhoT * skirtWarpScale(V.tv, x - V.tv.cx, y - V.tv.cy) - (V.tv.R + RA_SLEEVE_MARGIN_CM);
+      const dSleeveFloor = Math.max(zFloorEd - z, z - zFloorEs, dSleeveRadial);
+      // Since dSleeve >= dSleeveFloor, if dSleeveFloor already exceeds every competing RA/epicardial
+      // distance plus wall margin, dSleeve cannot affect dFreeRa, dFreeRaWall, or rightAtrialEpi.
+      const sleeveCutoff = Math.max(dFreeRa, c.raBody, c.raColumn, c.raaEpi + 0.4) + 0.5;
+      if (dSleeveFloor <= sleeveCutoff) {
+        const rad = c.sleeveRad;
+        rvRadii(m, A, hp.prof, hp.thickK, zAnn, hp.lengthNow, 0, 0, hp.septalShiftCm, 0, c.az, z, rad);
+        const r = Math.hypot(x, y);
+        dSleeve = Math.max(
+          rad[0]! + 0.1 - r,
+          r - (rad[2]! - m.anatomy.rv.freeWallThicknessCm),
+          dSleeveFloor,
+        );
+        if (!m.atrialVolumeReference) {
+          // Taper only the anterior vacated-annulus sleeve (y > V.tv.cy + 0.5) smoothly from dFreeRa at
+          // z = zFloorEd so it never projects a detached 9 o'clock wing/island in PSAX-AV while leaving
+          // the lateral tricuspid annulus (A4C TAPSE, including dilated PH) 100% untouched & watertight.
+          const antF =
+            Math.min(1, Math.max(0, (y - (V.tv.cy + 0.8)) / 0.5)) *
+            Math.min(1, Math.max(0, (0.45 - z) / 0.25));
+          if (antF > 0) {
+            const dClip = dFreeRa - Math.max(0, z - zFloorEd);
+            if (dClip > dSleeve) dSleeve += antF * (dClip - dSleeve);
+          }
         }
-      }
-      // Wrap the lateral return of the sleeve past its basal edge. Keep
-      // the anterior roof clear where the outflow tract crosses the hinge.
-      if (
-        z >= zFloorEd ||
-        (fine && x < V.tv.cx && z >= zFloorEd - raWallHere) ||
-        (effAnalytic && dFreeRa >= raWallHere && y <= V.tv.cy - 0.5)
-      ) {
-        dSleeveWall = dSleeve;
+        // Wrap the lateral return of the sleeve past its basal edge. Keep
+        // the anterior roof clear where the outflow tract crosses the hinge.
+        if (
+          z >= zFloorEd ||
+          (fine && x < V.tv.cx && z >= zFloorEd - raWallHere) ||
+          (effAnalytic && dFreeRa >= raWallHere && y <= V.tv.cy - 0.5)
+        ) {
+          dSleeveWall = dSleeve;
+        }
       }
     }
   }

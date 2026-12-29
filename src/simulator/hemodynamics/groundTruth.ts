@@ -603,16 +603,42 @@ function tricuspidEPeakFromTable(t: BeatTables): number {
   return peakFlow / t.tvEffectiveAreaCm2 / 100;
 }
 
+const GROUND_TRUTH_CACHE = new Map<string, StructuredEchoTruth>();
+const GROUND_TRUTH_CACHE_MAX = 64;
+
 export function computeGroundTruth(
   c: CaseDefinition,
   tables?: BeatTables,
   options: GroundTruthOptions = {},
 ): StructuredEchoTruth {
+  const breathing = options.breathing === true;
+  const cacheKey =
+    !tables && !options.heart && !options.thorax
+      ? JSON.stringify([
+          c.id,
+          c.seed,
+          c.demographics,
+          c.bodyHabitus,
+          c.acousticWindow,
+          c.anatomy,
+          c.physiology,
+          c.rhythm,
+          c.hemodynamics,
+          breathing,
+        ])
+      : null;
+  if (cacheKey !== null) {
+    const cached = GROUND_TRUTH_CACHE.get(cacheKey);
+    if (cached) {
+      GROUND_TRUTH_CACHE.delete(cacheKey);
+      GROUND_TRUTH_CACHE.set(cacheKey, cached);
+      return cached;
+    }
+  }
   const rr = 60 / c.rhythm.heartRateBpm;
   const t =
     tables ??
     buildBeatTables(rr, c.physiology, c.rhythm, c.hemodynamics, { outflow: caseOutflow(c) });
-  const breathing = options.breathing === true;
   const bsa = bsaMosteller(c.demographics.heightCm, c.demographics.weightKg);
   const lvotArea = caseOutflow(c).lvotAreaCm2;
   const m = ensembleMetrics(c, t, lvotArea, breathing);
@@ -676,7 +702,7 @@ export function computeGroundTruth(
   const ePrimeAvg = (c.physiology.ePrimeSeptalCmps + c.physiology.ePrimeLateralCmps) / 2;
   const effectiveHrBpm = 60 / Math.max(0.2, m.rrS);
   const mrPisaEroa = mrCfg && mrCfg.eroaCm2 > 0 ? mrOrificeAtPeakVelocityCm2(t, mrCfg.eroaCm2) : 0;
-  return {
+  const truth: StructuredEchoTruth = {
     sex: c.demographics.sexForReference,
     ageYears: c.demographics.ageYears,
     bmiKgM2: c.demographics.weightKg / (c.demographics.heightCm / 100) ** 2,
@@ -819,4 +845,12 @@ export function computeGroundTruth(
       tamponade: c.anatomy.pericardium.tamponade,
     },
   };
+  if (cacheKey !== null) {
+    if (GROUND_TRUTH_CACHE.size >= GROUND_TRUTH_CACHE_MAX) {
+      const oldest = GROUND_TRUTH_CACHE.keys().next().value;
+      if (oldest !== undefined) GROUND_TRUTH_CACHE.delete(oldest);
+    }
+    GROUND_TRUTH_CACHE.set(cacheKey, truth);
+  }
+  return truth;
 }

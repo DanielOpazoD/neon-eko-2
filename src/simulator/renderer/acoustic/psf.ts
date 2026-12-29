@@ -254,6 +254,9 @@ export function addSideLobes(
   return mainRadius + count;
 }
 
+const PSF_KERNELS_CACHE = new Map<string, PsfKernels>();
+const PSF_KERNELS_CACHE_MAX = 32;
+
 export function buildPsfKernels(
   spec: PolarFrameSpec,
   frequencyMHz: number,
@@ -262,6 +265,14 @@ export function buildPsfKernels(
   sideLobeDb: number | null = SIDE_LOBE_DB,
   computeSpeckleScale = true,
 ): PsfKernels {
+  const key = psfKey(spec, frequencyMHz, harmonics, beamWidthBoost, sideLobeDb);
+  const cacheKey = `${key}|s${computeSpeckleScale ? 1 : 0}`;
+  const cached = PSF_KERNELS_CACHE.get(cacheKey);
+  if (cached) {
+    PSF_KERNELS_CACHE.delete(cacheKey);
+    PSF_KERNELS_CACHE.set(cacheKey, cached);
+    return cached;
+  }
   const dr = spec.depthCm / spec.samples;
   const dTheta = spec.sectorRad / spec.lines;
   const axial = new Float32Array(2 * MAX_AXIAL_RADIUS + 1);
@@ -359,8 +370,8 @@ export function buildPsfKernels(
   // distance to the nearer sample is uniform in [0, ½]. Its expected peak is ¾ w₀ + ¼ w₁.
   // Correct that scalar before adding the diffuse phasor. No gain on extended walls or tails.
   const meanPeak = 0.75 * compact[axialRadius]! + 0.25 * compact[axialRadius + 1]!;
-  return {
-    key: psfKey(spec, frequencyMHz, harmonics, beamWidthBoost, sideLobeDb),
+  const result: PsfKernels = {
+    key,
     axialRadius,
     axial: compact,
     coherentPeakScale: Math.fround(1 / meanPeak),
@@ -368,6 +379,12 @@ export function buildPsfKernels(
     lateral,
     speckleScale,
   };
+  if (PSF_KERNELS_CACHE.size >= PSF_KERNELS_CACHE_MAX) {
+    const oldest = PSF_KERNELS_CACHE.keys().next().value;
+    if (oldest !== undefined) PSF_KERNELS_CACHE.delete(oldest);
+  }
+  PSF_KERNELS_CACHE.set(cacheKey, result);
+  return result;
 }
 
 /** Axial filter of one line of complex samples (clamped at the ends) into tmp arrays. */
@@ -571,6 +588,9 @@ export function lineKernelKey(
   return `line${samples}|${psfKey(frame, frequencyMHz, harmonics, beamWidthBoost)}`;
 }
 
+const LINE_KERNELS_CACHE = new Map<string, LineKernels>();
+const LINE_KERNELS_CACHE_MAX = 24;
+
 export function buildLineKernels(
   frame: PolarFrameSpec,
   samples: number,
@@ -578,6 +598,13 @@ export function buildLineKernels(
   harmonics: boolean,
   beamWidthBoost = 0,
 ): LineKernels {
+  const key = lineKernelKey(frame, samples, frequencyMHz, harmonics, beamWidthBoost);
+  const cached = LINE_KERNELS_CACHE.get(key);
+  if (cached) {
+    LINE_KERNELS_CACHE.delete(key);
+    LINE_KERNELS_CACHE.set(key, cached);
+    return cached;
+  }
   const ref = buildPsfKernels(frame, frequencyMHz, harmonics, beamWidthBoost);
   const drFrame = frame.depthCm / frame.samples;
   const dThetaFrame = frame.sectorRad / frame.lines;
@@ -645,8 +672,8 @@ export function buildLineKernels(
     const p2d = refSpecPower[i0]! + (refSpecPower[i1]! - refSpecPower[i0]!) * t;
     incoherentAt[si] = Math.sqrt(p2d / pLinePath);
   }
-  return {
-    key: lineKernelKey(frame, samples, frequencyMHz, harmonics, beamWidthBoost),
+  const result: LineKernels = {
+    key,
     samples,
     reference: ref,
     frameDr: drFrame,
@@ -666,6 +693,12 @@ export function buildLineKernels(
     lateralCells,
     elevationCells,
   };
+  if (LINE_KERNELS_CACHE.size >= LINE_KERNELS_CACHE_MAX) {
+    const oldest = LINE_KERNELS_CACHE.keys().next().value;
+    if (oldest !== undefined) LINE_KERNELS_CACHE.delete(oldest);
+  }
+  LINE_KERNELS_CACHE.set(key, result);
+  return result;
 }
 
 /** Single scanline (M-mode): axial PSF and envelope only; the lateral beam enters through `LineKernels` (decision 84). */

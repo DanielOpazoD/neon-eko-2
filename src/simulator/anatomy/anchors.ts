@@ -672,10 +672,73 @@ export function atrialReferenceHeart(m: HeartModel): HeartModel {
   };
 }
 
+const ANCHORS_CACHE = new Map<string, AnchorsCached>();
+const ANCHORS_CACHE_MAX = 64;
+
+export function heartAnchorsKey(m: HeartModel): string {
+  const reg = m.referenceBeat?.regurgitation;
+  return JSON.stringify([
+    m.seed,
+    m.anatomy,
+    m.physiology,
+    m.frame.origin,
+    m.frame.ex,
+    m.frame.ey,
+    m.frame.ez,
+    m.lv.lengthCm,
+    m.lv.rMax,
+    m.lv.shape.g0,
+    m.lv.shape.zetaMax,
+    m.lv.shape.n,
+    m.lv.shape.ratio,
+    m.lv.shape.zetaC,
+    m.lv.shape.I,
+    m.lv.shape.zetaTop,
+    m.lv.ivsd,
+    m.lv.lvpwd,
+    m.lv.apexT,
+    m.lv.wallVolumeMl,
+    m.lv.liveWallVolumeMl,
+    m.boundCenter,
+    m.boundRadius,
+    m.ivcCollapse,
+    m.columnShiftCm,
+    m.posturalColumnShiftCm ?? 0,
+    m.laDilationColumnShiftCm ?? 0,
+    m.raBodyScale ?? 1,
+    m.iasBowBiasCm ?? 0,
+    m.csRadiusCm ?? 0,
+    m.descAortaAreaStrain,
+    m.aorticOpening,
+    m.aorticClosureOpening,
+    Boolean(m.atrialVolumeReference),
+    Boolean(m.calibratingChambers),
+    m.regionalMeanFrac,
+    Array.from(m.segAmp),
+    m.referenceBeat?.rrS ?? 0,
+    m.referenceBeat?.timings.ejectionEndS ?? 0,
+    reg?.mrVolumeMl ?? 0,
+    reg?.mrVtiCm ?? 0,
+    reg?.trVolumeMl ?? 0,
+    reg?.trVtiCm ?? 0,
+    m.rvReferenceEjection?.strokeMl ?? 0,
+    m.rvReferenceEjection?.state.contraction ?? 0,
+    m.rvReferenceEjection?.state.lvVolumeMl ?? 0,
+  ]);
+}
+
 export function anchorsCached(m: HeartModel): AnchorsCached {
   const heart = m as AnchoredHeart;
   let a = heart._anchors;
   if (!a) {
+    const cacheKey = heartAnchorsKey(m);
+    const cached = ANCHORS_CACHE.get(cacheKey);
+    if (cached) {
+      ANCHORS_CACHE.delete(cacheKey);
+      ANCHORS_CACHE.set(cacheKey, cached);
+      heart._anchors = cached;
+      return cached;
+    }
     const base = anchors(m);
     const ax = base.avAxis;
     const helper = Math.abs(ax.y) < 0.9 ? v3(0, 1, 0) : v3(1, 0, 0);
@@ -748,6 +811,11 @@ export function anchorsCached(m: HeartModel): AnchorsCached {
       };
       a.parietal = buildParietalSac(m, a, extremePoses[0]!, extremePoses, epicardiumAt);
     }
+    if (ANCHORS_CACHE.size >= ANCHORS_CACHE_MAX) {
+      const oldest = ANCHORS_CACHE.keys().next().value;
+      if (oldest !== undefined) ANCHORS_CACHE.delete(oldest);
+    }
+    ANCHORS_CACHE.set(cacheKey, a);
   }
   return a;
 }
@@ -801,22 +869,7 @@ function placePulmonaryRoot(m: HeartModel, A: AnchorsCached): void {
     rpaEnd: A.rpaEnd,
     lpaEnd: A.lpaEnd,
   };
-  const smp: TissueSample = {
-    tissue: 0,
-    sdf: 0,
-    nx: 0,
-    ny: 0,
-    nz: 1,
-    mx: 0,
-    my: 0,
-    mz: 0,
-    extraReflect: 0,
-    mineralFraction: 0,
-    structure: 0,
-    transmural: -1,
-    segment: 0,
-    scar: 0,
-  };
+  const smp = makeSample();
   const e1 = A.pvE1,
     e2 = A.pvE2,
     d = A.paDir;
