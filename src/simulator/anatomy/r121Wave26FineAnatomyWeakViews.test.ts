@@ -48,13 +48,15 @@ function counts(id: string, end: boolean) {
 
 const ph = 'pulmonary-hypertension-rv';
 
-// Measured under f8a201e with the identical lattice, pose and classifier.
+// Measured under 43c9a69 (post-Wave-51) with the identical lattice, pose and classifier.
+// Re-baselined from Wave 25 (f8a201e) after Wave 44 apex anchor, Wave 48 proximal RVOT
+// hinge-cap reclassification (+0.6–6.4% net RV+RVOT), and Wave 51 Wiggers mvcS/tvcS timing.
 // The last column counts blood only, not the papillary muscles.
-test('26A/B · chamber occupancy within 1% of Wave 25 at both ends of the beat', t => {
+test('26A/B · chamber occupancy within 1% of post-Wave-51 baseline at both ends of the beat', t => {
   for (const [id, ed, es] of [
-    [normal, [28836, 29667, 8684, 8408, 28192], [11228, 13274, 12913, 10926, 10612]],
-    [ph, [20511, 40135, 8055, 15096, 20010], [8727, 23625, 11339, 19160, 8319]],
-    ['hfref-severe-mr', [64133, 46204, 17946, 12586, 63353], [45779, 30480, 23388, 14160, 44864]],
+    [normal, [28567, 30178, 8762, 8500, 27719], [11129, 14119, 12954, 10942, 10594]],
+    [ph, [20252, 40620, 8134, 15267, 19681], [8671, 25074, 11347, 19174, 8313]],
+    ['hfref-severe-mr', [63808, 46470, 17867, 12758, 62729], [45636, 31301, 23191, 14153, 44763]],
   ] as const) {
     for (const end of [false, true]) {
       const before = end ? es : ed;
