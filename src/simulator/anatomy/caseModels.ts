@@ -103,15 +103,18 @@ export function buildCaseModels(caseDef: CaseDefinition, patient: PatientState):
     heart.registrationBeat = restBeat(true);
   const pulmonaryClosure = tables.timings.pulmonaryCloseS / tables.rrS;
   heart.rvReferenceEjection = { state: cycleStateAt(tables, pulmonaryClosure),
-    strokeMl: -sampleTable(tables.rvVolumeChangeMl, pulmonaryClosure) };
+    strokeMl: sampleTable(tables.rvVolumeChangeMl, tables.timings.tvcS / tables.rrS)
+      - sampleTable(tables.rvVolumeChangeMl, pulmonaryClosure) };
   // The RA volume fit was registered against the original tricuspid motion.
   const fit = heart.registrationBeat ?? tables;
   heart.raBodyScale = sizedRightAtrialBody(caseDef, heart,
     cycleStateAt({ ...fit, ...fit.rvRegistration }, (fit.timings.tricuspidOpenS - 0.004) / fit.rrS));
   heartLandmarks(heart);
-  const endDiastole = computeHeartPose(heart, cycleStateAt(tables, 0));
+  // The subcostal contact map is registered at QRS. Fitting it at MVC
+  // would open a gap over the liver during the terminal A wave.
+  const restingContact = computeHeartPose(heart, cycleStateAt(tables, 0));
   const endSystole = computeHeartPose(heart, cycleStateAt(tables, tables.timings.ejectionEndS / tables.rrS));
-  thorax.diaphragmMap = fitMovingDiaphragm(heart, thorax, endDiastole, endSystole);
-  thorax.descAortaTopY = endDiastole.aorta.geometry.descendingTopTorsoY;
+  thorax.diaphragmMap = fitMovingDiaphragm(heart, thorax, restingContact, endSystole);
+  thorax.descAortaTopY = restingContact.aorta.geometry.descendingTopTorsoY;
   return { caseDef, thorax, heart, tables };
 }

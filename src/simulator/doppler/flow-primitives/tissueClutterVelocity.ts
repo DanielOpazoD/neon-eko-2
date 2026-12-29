@@ -5,7 +5,7 @@ import {
   type HeartPose,
 } from '@/simulator/anatomy/heartModel';
 import { lvRegionalMotion } from '@/simulator/anatomy/lvGeometry';
-import { BASAL_ANNULAR_CUFF_CM, LV_CUFF_CM, longitudinalLevel, mvLateralness, tetherShare, basalDisplacement } from '@/simulator/anatomy/basalMotion';
+import { BASAL_ANNULAR_CUFF_CM, LV_CUFF_CM, longitudinalLag, longitudinalLevel, mvLateralness, tetherShare, basalDisplacement } from '@/simulator/anatomy/basalMotion';
 import { HEART_SWING_CM, ventricularShell } from '@/simulator/anatomy/heartPose';
 import { MV_D_RATIO, MV_SYSTOLIC_SHORTENING, hingeHeight } from '@/simulator/anatomy/mitralValve';
 import { LV_TWIST_APEX_RAD, LV_TWIST_BASE_RAD, LV_TWIST_REF_RADIAL_STRAIN } from '@/simulator/anatomy/classify/leftVentricle';
@@ -186,23 +186,24 @@ function tissueVelocityInto(m: TissueMotion, x: number, y: number, z: number, st
   const lat = mvLateralness(x, y, a.mvCenter.x, a.mvCenter.y);
   const az = fastAtan2(y, x);
   const tether = tetherShare(heart, az, level, lat, m.b.septal, m.b.lateral);
-  const v = (m.b.lvRate + m.b.deltaRate * lat) * tether;
+  const baseRate = (m.b.lvRate + m.b.deltaRate * lat) * tether;
 
   if (structure === Structure.LaWall) {
     const above = Math.min(1, Math.max(0, (m.annulus - z) / Math.max(1, 2 * a.laR.z)));
-    out.vz = v * (1 - (1 - LA_ROOF_DESCENT_SHARE) * above) / 100;
+    out.vz = baseRate * (1 - (1 - LA_ROOF_DESCENT_SHARE) * above) / 100;
     return;
   }
   if (rightAtrium) {
     const free = Math.min(1, Math.max(0, (a.tvCenter.x + 0.5 * a.tvR - x) / a.tvR));
     const ring = m.rvBasal * (1 - (1 - RA_ROOF_DESCENT_SHARE) * aboveRing);
-    out.vz = (free * ring + (1 - free) * v * (1 - level)) / 100;
+    out.vz = (free * ring + (1 - free) * baseRate * (1 - level)) / 100;
     return;
   }
   const f = Math.max(0, Math.min(1, (z - m.annulus) / Math.max(1, apex - m.annulus)));
   // Differentiate the inverse material label at the same local excursion.
   // A tethered cuff translates with its wall all the way to its apical edge.
-  const excursion = (m.b.lv + m.b.delta * lat) * tether;
+  const excursion = (m.b.lv + m.b.delta * lat) * tether + longitudinalLag(m.b, az, level, lat);
+  const v = baseRate + longitudinalLag(m.b, az, level, lat, true);
   const inward = heart.lv.lengthCm - apex;
   const span = Math.max(0.1, 0.6 - inward);
   const u = Math.min(1, Math.max(0, 1 + (z - apex) / span));

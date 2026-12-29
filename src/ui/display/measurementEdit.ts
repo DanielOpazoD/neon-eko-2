@@ -3,7 +3,7 @@ import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import { mitralPhtArea } from '@/education/report';
 import type { FrameAcquisition, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
-import { signedVelocityMps } from '@/simulator/measurements/stripPoint';
+import { signedVelocityMps, velocityReadingMps } from '@/simulator/measurements/stripPoint';
 import { discProfileFromContour, lvReferenceLengthCm, openAnnularTrace, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { ImagingModality } from '@/simulator/renderer/types';
@@ -322,7 +322,7 @@ export function recomputeEditedMeasurement(
   if (ms.captureStrip && ms.kind === 'velocity' && pts.length >= 1 && hud.strip.kind === 'spectral') {
     const pt = pts[0]!;
     const signedMps = signedVelocityMps(hud, pt.y);
-    const vMps = Math.abs(signedMps);
+    const vMps = velocityReadingMps(ms.measurementId, signedMps);
     const scale = ms.units === 'cm/s' ? 100 : 1;
     const { gradientMmHg: _oldGradient, ...derived } = ms.derived ?? {};
     derived.signedMps = signedMps;

@@ -31,7 +31,7 @@ import { AI_INPUT_SIZE, sectorCropBox, segmentGrayscale128 } from './mobileEchoU
 import { PLAX_KEYPOINT_HEAD_V4_INT8 } from './plaxKeypointWeights';
 import { runPlaxKeypointHeadRaw } from './plaxKeypointHead';
 
-function renderAndSegmentView(caseId: string, viewId: 'plax' | 'a4c' | 'psax-av', phase = 0.0, invertLR = false) {
+function renderAndSegmentView(caseId: string, viewId: 'plax' | 'a4c' | 'psax-av', at: number | 'ed', invertLR = false) {
   const c = loadCaseById(caseId);
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
   const renderer = new ProceduralSliceRenderer();
@@ -41,6 +41,7 @@ function renderAndSegmentView(caseId: string, viewId: 'plax' | 'a4c' | 'psax-av'
   const settings = { ...DEFAULT_ACQUISITION, persistence: 0, neuralRefiner: 1, neuralStyle: 'vivid' as const };
   const spec = polarSpecFor(settings, 'high');
   const frame = allocPolarFrame(spec);
+  const phase = at === 'ed' ? tables.timings.mvcS / tables.rrS : at;
   const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
   renderer.render({ heart, thorax, heartPose: hp, physics: scenePhysicsFor(c, settings) }, beam, spec, phase, frame);
   const display = new Uint8ClampedArray(spec.lines * spec.samples);
@@ -157,7 +158,7 @@ describe('R71 · MobileEchoUNet v4 PLAX Keypoints + EchoDopplerNet-Int8 v3', () 
   });
 
   it('B1A: measures PLAX ASE calipers purely from HIGH pixels across Normal, HOCM, and HFrEF with invertLR invariance and exam privacy', () => {
-    const norm = renderAndSegmentView('normal-excellent-window', 'plax', 0.0, false);
+    const norm = renderAndSegmentView('normal-excellent-window', 'plax', 'ed', false);
     const normSys = renderAndSegmentView('normal-excellent-window', 'plax', 0.18, false);
     const normTruth = computeGroundTruth(norm.c);
     assert.equal(norm.res.viewClass, 'plax');
@@ -183,7 +184,7 @@ describe('R71 · MobileEchoUNet v4 PLAX Keypoints + EchoDopplerNet-Int8 v3', () 
     assert.ok(badgeSys.metrics.some((t) => t.startsWith('TSVI ')));
 
     // invertLR=true mirror invariance
-    const flip = renderAndSegmentView('normal-excellent-window', 'plax', 0.0, true);
+    const flip = renderAndSegmentView('normal-excellent-window', 'plax', 'ed', true);
     const kpFlip = flip.res.plaxKeypoints!;
     assert.ok(kpFlip && kpFlip.lvedd && kpFlip.ivsd);
     assert.ok(Math.abs(kpFlip.lvedd.cm - kp.lvedd.cm) < 0.15, `invertLR LVEDD mismatch: ${kpFlip.lvedd.cm.toFixed(2)} vs ${kp.lvedd.cm.toFixed(2)}`);
@@ -195,11 +196,11 @@ describe('R71 · MobileEchoUNet v4 PLAX Keypoints + EchoDopplerNet-Int8 v3', () 
     assert.ok(Math.abs(dxNorm + dxFlip) < 8, `mirrored x should reflect across crop center (${dxNorm.toFixed(1)} vs ${dxFlip.toFixed(1)})`);
 
     // Pathologic separation purely from pixels: HOCM thick septum + HFrEF dilated LV
-    const hocm = renderAndSegmentView('hocm-sam', 'plax', 0.0, false);
+    const hocm = renderAndSegmentView('hocm-sam', 'plax', 'ed', false);
     assert.ok(hocm.res.plaxKeypoints?.ivsd && hocm.res.plaxKeypoints.ivsd.cm >= 1.5, `HOCM IVSd=${hocm.res.plaxKeypoints?.ivsd?.cm.toFixed(2)} cm`);
     assert.ok(hocm.res.plaxKeypoints!.ivsd!.cm > kp.ivsd.cm + 0.45, 'HOCM septum clearly thicker than normal');
 
-    const hfref = renderAndSegmentView('hfref-severe-mr', 'plax', 0.0, false);
+    const hfref = renderAndSegmentView('hfref-severe-mr', 'plax', 'ed', false);
     assert.ok(hfref.res.plaxKeypoints?.lvedd && hfref.res.plaxKeypoints.lvedd.cm >= 5.5, `HFrEF LVEDD=${hfref.res.plaxKeypoints?.lvedd?.cm.toFixed(2)} cm`);
     assert.ok(hfref.res.plaxKeypoints!.lvedd!.cm > kp.lvedd.cm + 0.8, 'HFrEF LV clearly dilated vs normal');
     assert.ok(
@@ -210,7 +211,7 @@ describe('R71 · MobileEchoUNet v4 PLAX Keypoints + EchoDopplerNet-Int8 v3', () 
 
     // Label layout helper guarantees zero overlaps (incl. TSVI <-> Ao) and strict sector bounds in both orientations
     for (const inv of [false, true]) {
-      const h = renderAndSegmentView('hfref-severe-mr', 'plax', 0.0, inv);
+      const h = renderAndSegmentView('hfref-severe-mr', 'plax', 'ed', inv);
       const sec = { x: 0, y: 0, width: 512, height: 400 };
       const boxes = computePlaxCaliperLabelLayouts(h.res.plaxKeypoints!, sec, inv);
       assert.ok(boxes.length >= 4, 'HFrEF PLAX should lay out >= 4 caliper labels');
@@ -226,9 +227,9 @@ describe('R71 · MobileEchoUNet v4 PLAX Keypoints + EchoDopplerNet-Int8 v3', () 
     }
 
     // Non-PLAX views (both segmented A4C and view-only PSAX-AV) never run or emit PLAX keypoints
-    const a4c = renderAndSegmentView('normal-excellent-window', 'a4c', 0.0, false);
+    const a4c = renderAndSegmentView('normal-excellent-window', 'a4c', 'ed', false);
     assert.equal(a4c.res.plaxKeypoints, null);
-    const psaxAv = renderAndSegmentView('normal-excellent-window', 'psax-av', 0.0, false);
+    const psaxAv = renderAndSegmentView('normal-excellent-window', 'psax-av', 'ed', false);
     assert.equal(psaxAv.res.viewClass, 'psax-av');
     assert.equal(psaxAv.res.segMode, 'view-only');
     assert.equal(psaxAv.res.plaxKeypoints, null);

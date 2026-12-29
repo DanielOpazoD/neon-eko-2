@@ -21,9 +21,10 @@ import { allocPolarFrame, DEFAULT_ACQUISITION, polarSpecFor, type PolarFrame } f
 const settings = { ...DEFAULT_ACQUISITION, persistence: 0 };
 const spec = polarSpecFor(settings, 'high');
 
-function acquire(caseId: string, view: string, phase = 0, suppressSec = false) {
+function acquire(caseId: string, view: string, phase?: number, suppressSec = false) {
   const c = loadCaseById(caseId);
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+  phase ??= tables.timings.mvcS / tables.rrS;
   const heartPose = computeHeartPose(heart, cycleStateAt(tables, phase));
   const control = canonicalControl(getViewTarget(view), heart, thorax);
   const beam = beamFrameFromPose(poseFromControl(thorax, control), 1);
@@ -123,8 +124,8 @@ describe('R115 Wave 20 · pre-log receiver, anechoic blood and pericardial fluid
   // 3ed9d4a at −3 dB. Columns after the p50 target are baseline gCNR,
   // mean squared grey separation and median pre-log power separation (both in dB).
   for (const [view, phase, targets] of [
-    ['plax', 0, [[Structure.LvCavity, 22, 0.92256, 9.25, 25.92], [Structure.LaCavity, 22, 0.80433, 6.95, 24.46]]],
-    ['a4c', 0, [[Structure.LvCavity, 20, 0.88004, 7.11, 18.07], [Structure.LaCavity, 28, 0.64345, 3.79, 12.12]]],
+    ['plax', undefined, [[Structure.LvCavity, 22, 0.92256, 9.25, 25.92], [Structure.LaCavity, 22, 0.80433, 6.95, 24.46]]],
+    ['a4c', undefined, [[Structure.LvCavity, 20, 0.88004, 7.11, 18.07], [Structure.LaCavity, 28, 0.64345, 3.79, 12.12]]],
     ['subcostal-4c', 0.62, [[Tissue.Fluid, 18, 0.54106, 5.30, 16.05]]],
   ] as const) {
     it(view + ' · improves gCNR and energy separation while retaining texture and gain response', () => {
@@ -169,7 +170,7 @@ describe('R115 Wave 20 · pre-log receiver, anechoic blood and pericardial fluid
       ['mitral-stenosis-severe', Structure.LaCavity],
       ['hfref-severe-mr', Structure.LvCavity],
     ] as const) {
-      const on = acquire(caseId, 'a4c'), off = acquire(caseId, 'a4c', 0, true);
+      const on = acquire(caseId, 'a4c'), off = acquire(caseId, 'a4c', undefined, true);
       assert.deepEqual(on.frame.structure, off.frame.structure);
       const sec = region(on.frame.structure, id, on.display());
       const matched = region(off.frame.structure, id, off.display());

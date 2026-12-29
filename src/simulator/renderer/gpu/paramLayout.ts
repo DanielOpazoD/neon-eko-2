@@ -135,6 +135,8 @@ const SCALARS = [
   'BASAL_MOTION',
   'BASAL_LV',
   'BASAL_DELTA',
+  'LV_LAG_CM',
+  'LV_LAG_DELTA_CM',
   'BASAL_RV',
   'BASAL_SEPTAL_SHARE',
   'BASAL_LATERAL_SHARE',
@@ -356,6 +358,7 @@ const ARRAYS: [string, number][] = [
   ['AO_BOUNDS', 6],
   ['AO_JOIN', 6],
   ['SEG_AMP', 18],
+  ['SEG_LAG', 18],
   ['LV_PROF_R', LV_PROF_BINS],
   ['LV_PROF_S', LV_PROF_BINS],
   ['PAPS', PAP_AXIS_COUNT * PAP_AXIS_STRIDE],
@@ -551,6 +554,11 @@ export function packScene(
   set('BASAL_MOTION', Number(!!hp.basal));
   set('BASAL_LV', hp.basal?.lv ?? 0);
   set('BASAL_DELTA', hp.basal?.delta ?? 0);
+  set('LV_LAG_CM', hp.basal?.lagCm ?? 0);
+  set('LV_LAG_DELTA_CM', hp.basal?.lagDeltaCm ?? 0);
+  const lagBase = PARAM_OFFSET['SEG_LAG']!;
+  if (hp.basal?.lag) d.set(hp.basal.lag.position, lagBase);
+  else d.fill(0, lagBase, lagBase + 18);
   set('BASAL_RV', hp.basal?.rv ?? 0);
   set('BASAL_SEPTAL_SHARE', hp.basal?.septal ?? 1);
   set('BASAL_LATERAL_SHARE', hp.basal?.lateral ?? 1);

@@ -430,9 +430,10 @@ export function findDopplerTargetFromPolar(
       const margin = Math.min(0.95, 0.4 * Math.hypot(anterior.x - posterior.x, anterior.y - posterior.y));
       const angle = Math.atan2(station.x, station.y);
       const cs = Math.cos(angle), sn = Math.sin(angle);
+      const pitchCm = 0.05;
       let cleanScore = Infinity;
       for (let i = -8; i <= 8; i++) for (let j = -19; j <= 19; j++) {
-        const along = i * 0.05, across = j * 0.05;
+        const along = i * pitchCm, across = j * pitchCm;
         if (Math.abs(across) > margin) continue;
         const x = station.x + cs * across + sn * along;
         const y = station.y - sn * across + cs * along;
@@ -443,9 +444,9 @@ export function findDopplerTargetFromPolar(
             sameStructClearance(structure, lut, li, si, Structure.LvCavity) < 1) continue;
         const jetVelocity = interference(x, y);
         if (jetVelocity > 0.55 * centralJet) continue;
-        // Compare both costs in cm. Penalize jet travel over one 30 Hz
-        // frame, near the 35 ms persistence window of the strip guard.
-        const jetTravelCm = jetVelocity * 100 / 30;
+        // Allow one search step of clearance beyond the jet's travel
+        // over the same 35 ms interval used by the PW contamination guard.
+        const jetTravelCm = jetVelocity * 100 * 0.035 + pitchCm;
         const score = across ** 2 + along ** 2 + jetTravelCm ** 2;
         if (score < cleanScore) { cleanScore = score; p = clampPolar(lut, x, y); }
       }

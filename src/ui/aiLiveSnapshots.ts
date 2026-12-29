@@ -32,6 +32,7 @@ function sameStrain(a: AiStrainSnapshot | null, b: AiStrainSnapshot | null): boo
   if (
     a.studyKey !== b.studyKey ||
     a.viewCount !== b.viewCount ||
+    a.layer !== b.layer ||
     a.primaryView !== b.primaryView ||
     Math.round(a.glsPct * 10) !== Math.round(b.glsPct * 10) ||
     a.viewsAcquired.length !== b.viewsAcquired.length

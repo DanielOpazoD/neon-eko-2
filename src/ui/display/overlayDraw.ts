@@ -31,7 +31,7 @@ import {
   modalityLabel,
 } from '@/simulator/renderer/modality';
 import { tgcAtDepth } from '@/simulator/renderer/postprocess/consolePipeline';
-import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
+import { cwFocusDiamond, orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
 import { canvasFont } from '../canvasFonts';
 import { ecgLayoutOf, ecgTracePoints, ecgX, respirationTracePoints } from '../ecgTrace';
 import { computeColorBarGeometry, drawColorBar, drawTransientPill } from './colorBarOverlay';
@@ -155,27 +155,7 @@ export function markerScreenPosition(
 }
 
 /** The probe-index dot's place on a sector (shared with the cut map; kept exported here for existing importers). */
-export { orientationMarker };
-
-/** The four corners of the CW focus diamond at `depthCm` on the cursor line, in display pixels. */
-export function cwFocusDiamond(
-  m: SectorMapping,
-  depthCm: number,
-  thetaRad: number,
-  halfPx = 5,
-): { x: number; y: number }[] {
-  const c = polarToPixel(m, depthCm, thetaRad);
-  const a = polarToPixel(m, depthCm + 1, thetaRad);
-  const l = Math.hypot(a.x - c.x, a.y - c.y) || 1;
-  const ux = (a.x - c.x) / l,
-    uy = (a.y - c.y) / l;
-  return [
-    { x: c.x + ux * halfPx, y: c.y + uy * halfPx },
-    { x: c.x - uy * halfPx, y: c.y + ux * halfPx },
-    { x: c.x - ux * halfPx, y: c.y - uy * halfPx },
-    { x: c.x + uy * halfPx, y: c.y - ux * halfPx },
-  ];
-}
+export { cwFocusDiamond, orientationMarker };
 
 /**
  * The line over the top-left of a Doppler or M-mode strip: the console's parameters only, with the mode named as the

@@ -509,13 +509,16 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
         const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
         const ctrl = canonicalControl(getViewTarget(viewId), heart, thorax);
         const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
-        const pose = computeHeartPose(heart, cycleStateAt(tables, 0));
+        // The tricuspid A wave now crosses QRS. Compare the caliper
+        // and the independent 3D reference at RV end diastole (TVC).
+        const edPhase = tables.timings.tvcS / tables.rrS;
+        const pose = computeHeartPose(heart, cycleStateAt(tables, edPhase));
         const frame = allocPolarFrame(spec);
         rdr.render(
           { heart, thorax, heartPose: pose, physics: scenePhysicsFor(c, DEFAULT_ACQUISITION) },
           beam,
           spec,
-          0,
+          edPhase,
           frame,
         );
         const rv = extractChamberContour(frame.structure, spec, 'rv');
@@ -552,8 +555,8 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
               sourceViewId: 'a4c',
               viewScore: 95,
               frameId: 1,
-              phase: 0,
-              timeS: 0,
+              phase: edPhase,
+              timeS: tables.timings.tvcS,
               geometry: [
                 { x: 100, y: 100 },
                 { x: 200, y: 100 },
@@ -892,14 +895,27 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
 
     // 2. Neither a mid-A-wave frame nor a late post-QRS frame can substitute for ED.
     const outside = [
-      mkFrame(11, 2, 0.085, 0.98, edRender.frame.structure),
-      mkFrame(12, 2, esPhase, 1.27, esRender.frame.structure),
+      mkFrame(12, 2, 0.085, 0.98, edRender.frame.structure),
+      mkFrame(13, 2, esPhase, 1.27, esRender.frame.structure),
     ];
     const midA = runMock([mkFrame(9, 1, 0.97, 0.87, edRender.frame.structure), ...outside]);
     assert.ok(!midA.ok && midA.reason === 'incomplete-cycle');
-    const postA = (1 + Math.max(0.99, phaseMarks.aEnd)) / 2;
+    // Studies saved before the wrapped A wave used a 4 ms pre-QRS
+    // closure. The same phase is still atrial filling in current studies.
+    const legacyMarks = { ...phaseMarks, aEnd: 1 - 0.004 / edRender.tables.rrS };
+    const postA = (1 + Math.max(0.99, legacyMarks.aEnd)) / 2;
     assert.ok(postA < 1);
-    const resPre = runMock([mkFrame(10, 1, postA, 0.89, edRender.frame.structure), ...outside]);
+    const pre = mkFrame(10, 1, postA, 0.89, edRender.frame.structure);
+    const before = runMock([pre, ...outside]);
+    assert.ok(phaseMarks.aEnd > 1 && !before.ok && before.reason === 'incomplete-cycle');
+    const mvc = phaseMarks.aEnd - 1;
+    const current = runMock([pre, mkFrame(11, 2, mvc, 0.93, edRender.frame.structure), ...outside]);
+    assert.ok(current.ok);
+    assert.equal(current.ed.frameId, 11);
+    assert.equal(current.ed.phase, mvc);
+    assert.equal(current.ed.beatIndex, 2);
+    assert.equal(current.es.beatIndex, 2);
+    const resPre = runMock([{ ...pre, acquisition: { ...pre.acquisition, phaseMarks: legacyMarks } }, ...outside]);
     assert.ok(resPre.ok);
     assert.equal(resPre.ed.frameId, 10);
     assert.equal(resPre.ed.phase, postA);
@@ -910,7 +926,7 @@ describe('Automatic 2D LV and RV volume & ejection fraction', () => {
       viewId: 'a4c',
       viewScore: 95,
       phase: resPre.ed.phase,
-      phaseMarks,
+      phaseMarks: legacyMarks,
       gate: null,
     });
     assert.equal(edTech.findings.find((f) => f.code === 'phase')?.level, 'ok');

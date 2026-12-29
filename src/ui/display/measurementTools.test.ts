@@ -34,6 +34,7 @@ import {
   type PendingMeasurement,
 } from './measurementTools';
 import { recomputeEditedMeasurement } from './measurementEdit';
+import { computeLivePreview } from './measurementPreview';
 import { reprojectStripGeometry } from './measurementPlacement';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { computeSpectralTicks } from './overlayDraw';
@@ -468,6 +469,32 @@ describe('measurement tools on the live image', () => {
       acquisition: { modality, stripAcquisitionId: acq, caseId: st.caseId, sessionEpoch: st.sessionEpoch },
     } as unknown as SimOutput;
   };
+
+  it('retains pulmonary S polarity in the preview, saved caliper and edit on either display orientation', () => {
+    const initial = useSimStore.getState();
+    const initialHud = useHudStore.getState().hud;
+    try {
+      for (const invert of [false, true]) {
+        useSimStore.setState({ mode: 'sandbox', modality: 'pw', measurements: [] });
+        initial.setActiveMeasurement('pv-s');
+        const hud = spectralHud('pw', 'a4c');
+        hud.strip.width = hud.strip.columns = 400;
+        hud.acquisition!.spectral = { ...initial.spectral, invert };
+        const point = { x: 100, y: invert ? 425 : 475 };
+        assert.equal(computeLivePreview('velocity', 'pv-s', [], point, hud, 'pw')?.label, '-0.25 m/s');
+        handleMeasurementToolClick(point, 1, hud, { points: [] }, () => {});
+        const measured = useSimStore.getState().measurements.at(-1)!;
+        assert.equal(measured.value, -0.25);
+        const edit = recomputeEditedMeasurement(measured, 0, { x: 100, y: invert ? 420 : 480 }, hud, {
+          phaseMarks: null, lvLengthCm: null, color: initial.color,
+        });
+        assert.ok(edit && Math.abs(edit.patch.value! + 0.30) < 1e-6);
+      }
+    } finally {
+      useSimStore.setState(initial, true);
+      useHudStore.getState().setHud(initialHud);
+    }
+  });
 
   it('saves and edits manual tissue velocities without a pressure gradient', () => {
     const initial = useSimStore.getState();

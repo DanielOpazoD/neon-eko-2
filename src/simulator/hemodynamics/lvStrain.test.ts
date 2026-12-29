@@ -24,6 +24,8 @@ describe('R50 · ASE/EACVI 17-Segment Biomechanical LV Strain & GLS Bull\'s-Eye'
         assert.ok(Number.isFinite(s.segments[i]!.strainPct));
       }
       assert.ok(Number.isFinite(s.glsPct));
+      const sum16 = s.segments.slice(0, 16).reduce((sum, seg) => sum + seg.strainPct, 0);
+      assert.equal(s.glsPct, Math.round(10 * sum16 / 16) / 10);
     }
 
     const norm = computeLvStrain(loadCaseById('normal-excellent-window'));
@@ -64,7 +66,27 @@ describe('R50 · ASE/EACVI 17-Segment Biomechanical LV Strain & GLS Bull\'s-Eye'
     );
   });
 
-  it('derives strain strictly from mechanical amplitude (never categorical wall-motion score) and handles dyskinesia (+%)', () => {
+  it('excludes the apical cap from GLS and limits delayed shortening to what was achieved at AVC', () => {
+    const c = loadCaseById('inferior-rwma');
+    const delayed = computeLvStrain(c);
+    const synchronous = computeLvStrain({
+      ...c,
+      anatomy: { ...c.anatomy, wallMotion: c.anatomy.wallMotion.map(w => ({ ...w, delayPhase: 0 })) },
+    });
+    assert.ok(delayed.segments.some((s, i) => s.delayed && s.strainPct > synchronous.segments[i]!.strainPct));
+    assert.equal(delayed.segments[0]!.strainPct, synchronous.segments[0]!.strainPct);
+    const withoutCapMotion = computeLvStrain({
+      ...c,
+      anatomy: {
+        ...c.anatomy,
+        wallMotion: [...c.anatomy.wallMotion, { segment: 17, amplitude: 0, delayPhase: 0, score: 3 }],
+      },
+    });
+    assert.equal(withoutCapMotion.segments[16]!.strainPct, 0);
+    assert.equal(withoutCapMotion.glsPct, delayed.glsPct);
+  });
+
+  it('derives strain from mechanical activation (never categorical wall-motion score) and handles dyskinesia (+%)', () => {
     const base = loadCaseById('inferior-rwma');
     const alteredScores = normalizeCase({
       ...base,

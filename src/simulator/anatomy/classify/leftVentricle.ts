@@ -1,4 +1,4 @@
-import { LV_CUFF_CM, longitudinalLevel, mvLateralness, myocardialZ, tetherShare } from '../basalMotion';
+import { LV_CUFF_CM, longitudinalLag, longitudinalLevel, mvLateralness, myocardialZ, tetherShare } from '../basalMotion';
 import { setSurfaceNormal } from './surfaceGradient';
 import { rootCoordinates } from './root';
 import { Structure, Tissue } from '../tissue';
@@ -294,8 +294,9 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
     if (hp.basal && z < zApex) {
       const b = hp.basal;
       const lat = mvLateralness(x, y, A.mvCenter.x, A.mvCenter.y);
-      const share = tetherShare(m, az, longitudinalLevel(z, zAnn, zApex), lat, b.septal, b.lateral);
-      const excursion = (b.lv + b.delta * lat) * share;
+      const level = longitudinalLevel(z, zAnn, zApex);
+      const share = tetherShare(m, az, level, lat, b.septal, b.lateral);
+      const excursion = (b.lv + b.delta * lat) * share + longitudinalLag(b, az, level, lat);
       // Preserve MAPSE labels up to the cap. Undo its independent
       // displacement with zero slope at the junction and full travel
       // at the pole. Differentiate the same map in tissueClutterVelocity.

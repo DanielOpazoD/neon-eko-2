@@ -9,6 +9,10 @@ export const INSPIRATION_FRACTION = 0.4;
 /** Peak medial shift (cm) of the left lung border during free-breathing inspiration. */
 export const FREE_BREATHING_LUNG_SHIFT_CM = 1.15;
 
+/** Model assumption shared by tidal and held inspiration. Increased
+ * venous return reduces RV indentation by a quarter at full inspiration. */
+export const RV_COLLAPSE_INSPIRATORY_REDUCTION = 0.25;
+
 /** Translate a resting heart origin or offset in torso cm. Use the same axes as held inspiration. */
 export function inspiredHeartOrigin(base: Vec3, depth: number): Vec3 {
   return { x: base.x, y: base.y - 0.8 * depth, z: base.z - 0.4 * depth };

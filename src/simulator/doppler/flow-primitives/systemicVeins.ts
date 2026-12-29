@@ -75,9 +75,10 @@ export function cavalVenousVelocityMps(
   const dWave = inD ? sampleTable(tables.tricuspidFlowMlps, phase) / Math.max(1, tvPeak) : 0;
 
   // Ar wave: atrial contraction retrograde kick (absent in AF)
-  const inAr = tm.hasAWave && t > tm.aStartS && t < tm.aEndS + 0.03;
+  const atrialTime = t < tm.aStartS ? t + rr : t;
+  const inAr = tm.hasAWave && atrialTime < tm.aEndS + 0.03;
   const arWave = inAr
-    ? Math.sin((Math.PI * (t - tm.aStartS)) / Math.max(0.02, tm.aEndS + 0.03 - tm.aStartS))
+    ? Math.sin((Math.PI * (atrialTime - tm.aStartS)) / Math.max(0.02, tm.aEndS + 0.03 - tm.aStartS))
     : 0;
 
   const tapse = p.heart.physiology.tapseCm;
@@ -333,9 +334,10 @@ export function coronarySinusVelocityMps(tables: BeatTables, phase: number): num
   const dWave = uD > 0 && uD < 1 ? Math.pow(Math.sin(Math.PI * uD), 0.75) : 0;
 
   // Late-diastolic atrial contraction dip (absent in AF)
-  const inA = tm.hasAWave && t > tm.aStartS && t < tm.aEndS + 0.025;
+  const atrialTime = t < tm.aStartS ? t + rr : t;
+  const inA = tm.hasAWave && atrialTime < tm.aEndS + 0.025;
   const aDip = inA
-    ? Math.sin((Math.PI * (t - tm.aStartS)) / Math.max(0.02, tm.aEndS + 0.025 - tm.aStartS))
+    ? Math.sin((Math.PI * (atrialTime - tm.aStartS)) / Math.max(0.02, tm.aEndS + 0.025 - tm.aStartS))
     : 0;
 
   return 0.32 * sWave + 0.25 * dWave - 0.08 * aDip;

@@ -236,7 +236,7 @@ test('38D · isovolumic reversals cross the clutter notch and slow myocardial ba
     const rv = site === 'rv';
     const r = capture(id, site, rv ? 'rv-focused' : 'a4c');
     const { tm } = r;
-    const ivct = r.during(0, rv ? tm.pulmonaryOpenS : tm.ejectionStartS);
+    const ivct = r.during(rv ? tm.tvcS : tm.mvcS, rv ? tm.pulmonaryOpenS : tm.ejectionStartS);
     const ivrt = r.during(rv ? tm.pulmonaryCloseS : tm.ejectionEndS, rv ? tm.tricuspidOpenS : tm.mitralOpenS);
     const blank = [ivct, ivrt].map(frames => {
       let run = 0, longest = 0;

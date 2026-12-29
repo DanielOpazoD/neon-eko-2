@@ -631,8 +631,8 @@ export function deriveCalculations(
     pvDAgg = agg('pv-d');
   const pvS = pvSAgg?.value ?? null,
     pvD = pvDAgg?.value ?? null;
-  // Values are unsigned. The saved point on the strip keeps the sign: S opposite to D is systolic flow reversal,
-  // specific for severe MR (ASE 2017). Invert and baseline start a new acquisition, so compare within one only.
+  // New S values carry physiological polarity. For unsigned archived captures,
+  // compare S against D only within one acquisition (same display inversion).
   const wave = (id: string) =>
     studyMs.findLast((x) => x.measurementId === id && !hasInvalidTechnique(x) && x.captureStrip && x.geometry[0]);
   const displaySign = (m: Measurement) => {
@@ -641,11 +641,11 @@ export function deriveCalculations(
   };
   const pvSWave = wave('pv-s'),
     pvDWave = wave('pv-d');
-  const sReversed =
+  const sReversed = (pvS !== null && pvS < 0) || (
     pvSWave !== undefined && pvDWave !== undefined &&
     pvSWave.captureStrip!.acquisitionId !== undefined &&
     pvSWave.captureStrip!.acquisitionId === pvDWave.captureStrip!.acquisitionId &&
-    displaySign(pvSWave) * displaySign(pvDWave) < 0;
+    displaySign(pvSWave) * displaySign(pvDWave) < 0);
   if (pvS !== null && pvD !== null && pvD > 0)
     rows.push({
       id: 'pv-sd-ratio',

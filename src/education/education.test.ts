@@ -820,7 +820,7 @@ describe('the verified CW envelopes and the beam angle', () => {
 });
 
 describe('pulmonary-vein S reversal in the report', () => {
-  // The velocity tool saves |v|; the clicked point on the strip keeps the sign the report needs.
+  // Older records only kept the sign in the point clicked on a shared strip.
   const wave = (measurementId: string, value: number, y: number, acquisitionId = 1) =>
     ({
       id: measurementId, measurementId, kind: 'velocity', label: measurementId, value, units: 'm/s', modality: 'pw',
@@ -840,6 +840,20 @@ describe('pulmonary-vein S reversal in the report', () => {
   it('compares signs within one acquisition only', () => {
     // invert negates the data, not the axis, and starts a new acquisition: S above, D below after inverting
     assert.equal(sd(376, 455, 2), '0.44');
+  });
+  it('preserves measured S polarity across independent sweeps and scores against signed truth', () => {
+    const c = loadCaseById('mvp-primary-mr');
+    const truth = computeGroundTruth(c);
+    const s = truthFor('pv-s', truth)!.value;
+    assert.ok(s < 0);
+    const derived = deriveCalculations([wave('pv-s', s, 376), wave('pv-d', 0.55, 345, 2)]);
+    assert.equal(derived.find(r => r.id === 'pv-sd-ratio')?.value, 'S invertida');
+    const grade = (value: number) => scoreMeasurements({
+      ...c, requiredMeasurements: [{ measurementId: 'pv-s', tolerancePct: 15 }],
+    }, truth, [wave('pv-s', value, 376)]).rows[0]!;
+    assert.equal(grade(s).points, 100);
+    assert.equal(grade(-s).points, 0);
+    assert.equal(grade(-s).errorPct, 200);
   });
 });
 

@@ -1,3 +1,4 @@
+import { contourContrast, type ContourContrast } from './contourContrast';
 import {
   extractEndocardialWall,
   laplacianSmoothOpen,
@@ -87,6 +88,7 @@ export interface AutoLaVolumeSuccess {
   viewId: string | null;
   viewScore: number | null;
   gainScore: number | null;
+  borderContrast?: ContourContrast | null;
   acquisition: FrameAcquisition;
   interiorStructures: number[];
 }
@@ -763,6 +765,7 @@ function measureAtrialContour(
     viewId: esFrame.analysis?.bestViewId ?? null,
     viewScore: esFrame.analysis?.score ?? null,
     gainScore: esFrame.analysis ? Math.round(esFrame.analysis.components.gain * 100) : null,
+    borderContrast: contourContrast(esFrame, ext.contourCm),
     acquisition: esFrame.acquisition,
     interiorStructures,
   };

@@ -128,16 +128,15 @@ export function buildAorticNetwork(
   );
   const qAo = sampleTable(tables.aorticFlowMlps, p);
   const qAr = sampleTable(tables.arFlowMlps, p);
+  const tm = tables.timings;
+  const rr = tables.rrS;
+  const dtSinceClose = (p * rr - tm.ejectionEndS + rr) % rr;
+  const diaDur = rr + tm.ejectionStartS - tm.ejectionEndS;
   // Elastic Windkessel recoil of the pressurized aortic root & proximal ascending aorta sustains
   // continuous antegrade diastolic peripheral runoff into the arch, cerebral branches, and descending
   // thoracic aorta when the aortic valve is competent (superseded by retrograde runoff in AR).
   let qWindkessel = 0;
   if (qAo <= 1 && qAr <= 1 && tables.pulmonaryStrokeVolumeMl > 1) {
-    const tm = tables.timings;
-    const rr = tables.rrS;
-    const t = p * rr;
-    const dtSinceClose = (((t - tm.ejectionEndS) % rr) + rr) % rr;
-    const diaDur = (((tm.ejectionStartS - tm.ejectionEndS) % rr) + rr) % rr;
     if (diaDur > 0.08 && dtSinceClose < diaDur) {
       const uDia = dtSinceClose / diaDur;
       // Exponential Windkessel decay (tau = 0.55·diaDur, mean factor 0.4607) discharging ~32% of forward SV
@@ -150,17 +149,20 @@ export function buildAorticNetwork(
   const inflowMlps = qAo - qAr + qWindkessel;
   const available = inflowMlps - storageMlps.reduce((a, b) => a + b, 0);
   // Poiseuille r⁴ weights in antegrade systole using proximal trunk caliber (just distal to ostial flare)
-  // vs descending thoracic aorta; during diastolic AR retrograde runoff (available < 0), the large-capacitance
-  // descending aorta reservoir supplies ~78% of retrograde return (while autoregulated cerebral/upper-body beds
-  // carry lower retrograde share), reproducing ASE holodiastolic flow reversal (> 20 cm/s) in severe AR.
+  // vs descending thoracic aorta. During severe AR, let the larger distal
+  // reservoir supply a growing share of late runoff (about 81→88% in the
+  // reference case). Redistribute the available flux without adding blood
+  // or changing the valve's prescribed regurgitant volume and pressure decay.
   const trunkIdx = (b: number) => aorticBranchEdgeStart(b) + Math.min(1, AORTIC_BRANCH_SUBSEGS - 1);
-  const rawWeights = [trunkIdx(0), trunkIdx(1), trunkIdx(2), AORTIC_DESCENDING_EDGE].map(
+  const weights = [trunkIdx(0), trunkIdx(1), trunkIdx(2), AORTIC_DESCENDING_EDGE].map(
     (i) => edges[i]![0].radiusCm ** 4,
   );
-  const weights =
-    available < 0
-      ? [rawWeights[0]! * 0.35, rawWeights[1]! * 0.35, rawWeights[2]! * 0.35, rawWeights[3]!]
-      : rawWeights;
+  if (available < 0) {
+    const rf = tables.regurgitation.arVolumeMl / Math.max(1, tables.strokeVolumeMl);
+    const lateReturn = qAr > 0 ? smoothstep(0.30, 0.50, rf) * smoothstep(0.35, 0.75, dtSinceClose / diaDur) : 0;
+    const branchWeight = 0.35 - 0.15 * lateReturn;
+    for (let i = 0; i < 3; i++) weights[i] = weights[i]! * branchWeight;
+  }
   const sum = weights.reduce((a, b) => a + b, 0);
   const outletsMlps = Float64Array.from(weights, (w) => (available * w) / sum);
   const startMlps = new Float64Array(edges.length);
@@ -222,6 +224,25 @@ export function aorticVelocityProfile(relativeRadius: number, reversal = false):
   // profiles integrate to the same section flux and vanish at the moving wall.
   if (reversal) return 2 * (1 - r2);
   return (4 / 3) * (1 - r2 * r2 * r2);
+}
+
+/** Proximal descending aorta, 1 cm beyond the left subclavian ostium.
+ * A suprasternal beam sees retrograde flow towards the probe (positive). */
+export function descendingAortaReversalMps(n: AorticNetwork): number {
+  const subclavian = n.junctions.find(j => j.branch === 2);
+  if (!subclavian || n.inflowMlps >= 0) return 0;
+  let distance = 1 + subclavian.u * length(n.edges[subclavian.segment]!);
+  for (let i = subclavian.segment; i < AORTIC_ARCH_SEGMENTS_END; i++) {
+    const e = n.edges[i]!;
+    const span = length(e);
+    if (distance <= span) {
+      const u = distance / span;
+      const area = Math.PI * radiusAt(e, u) ** 2;
+      return Math.max(0, -aorticSectionFlow(n, i, u)) * aorticVelocityProfile(0, true) / (area * 100);
+    }
+    distance -= span;
+  }
+  return 0;
 }
 const cache = new WeakMap<
   HeartPose,

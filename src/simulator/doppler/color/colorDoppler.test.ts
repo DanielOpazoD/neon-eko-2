@@ -2142,7 +2142,7 @@ test('aortic regurgitation produces LVOT jet with 3D aortic PISA and holodiastol
   );
 });
 
-test('pulmonary veins exhibit normal antegrade S/D, moderate-MR systolic blunting, and severe-MR holosystolic flow reversal', () => {
+test('pulmonary veins exhibit normal antegrade S/D, moderate-MR systolic blunting, and severe-MR reversal during the leak', () => {
   const fs: FlowSample = { vx: 0, vy: 0, vz: 0, dispersion: 0, present: 0 };
 
   // 1. Normal: antegrade S > 0, D > 0; moderate MR (EROA 0.25): blunted 0 < S < D; severe MR (hfref 0.42 & mvp 0.45): S < -0.25 reversal
@@ -2171,7 +2171,8 @@ test('pulmonary veins exhibit normal antegrade S/D, moderate-MR systolic bluntin
   const models = buildCaseModels(mvpCase, REST_PATIENT);
   const flow = buildFlowParams(mvpCase, models.heart, models.tables, models.thorax);
   const A = heartAnchors(models.heart);
-  const phase = 0.2;
+  // At 74 bpm phase 0.20 (162 ms) is still before the late MR slit opens.
+  const phase = 0.35;
   const hp = computeHeartPose(models.heart, cycleStateAt(models.tables, phase, flow.flowPeaks));
   const seg = new Float64Array(6);
   const zTop = A.laCenter.z - A.laR.z;
@@ -2196,6 +2197,11 @@ test('pulmonary veins exhibit normal antegrade S/D, moderate-MR systolic bluntin
     fs.present === 1 && dotAntegrade < 0 && Math.hypot(fs.vx, fs.vy, fs.vz) > 0.25,
     `Expected systolic retrograde reversal in left superior PV of mvp-primary-mr, got v=${Math.hypot(fs.vx, fs.vy, fs.vz).toFixed(2)}, dot=${dotAntegrade.toFixed(2)}`,
   );
+  const early = 0.2;
+  assert.equal(sampleTable(models.tables.mrFlowMlps, early), 0);
+  const earlyPose = computeHeartPose(models.heart, cycleStateAt(models.tables, early, flow.flowPeaks));
+  sampleFlow(flow, models.tables, earlyPose, early, midX, midY, midZ, fs, Structure.PulmonaryVein);
+  assert.ok(fs.vx * ux + fs.vy * uy + fs.vz * uz >= 0, 'no retrograde S before the leak');
 });
 
 test('competent aortic arch & descending aorta sustain antegrade Windkessel diastolic runoff that decays across diastole', () => {

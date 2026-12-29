@@ -1,12 +1,16 @@
 import type { PhysiologyConfig, RhythmConfig } from '@/cases/schema';
 
 /**
- * Cardiac cycle timing model. Phase 0 = QRS onset. All times in seconds within one beat.
+ * Cardiac cycle timing model. Phase 0 = QRS onset. Times in seconds from
+ * QRS, with the A wave continuing into the following beat through MVC.
  * Ejection time follows an empirical linear HR dependence (LVET ≈ 0.413 − 0.0017·HR s, clamped),
  * documented in docs/DECISIONS.md as an approximation.
  */
 export interface CycleTimings {
   rrS: number;
+  /** Valve closures after QRS onset (s), also the beginning of each IVCT. */
+  mvcS: number;
+  tvcS: number;
   ejectionStartS: number; // aortic valve opening: the pre-ejection period after QRS onset
   ejectionEndS: number; // aortic valve closure
   /** Pulmonary valve opening and closure (decision 162): before the aortic valve opens, after it closes. */
@@ -19,7 +23,7 @@ export interface CycleTimings {
   eDecelS: number; // E-wave deceleration time
   eEndS: number;
   aStartS: number; // atrial contraction onset (mechanical); NaN when no organized atrial activity
-  aEndS: number;
+  aEndS: number; // unwrapped to the next mitral closure (RR + mvcS), NaN in AF
   pOnsetS: number; // ECG P-wave onset; NaN in AF
   hasAWave: boolean;
 }
@@ -46,7 +50,10 @@ export const PULMONARY_SPLIT_S = 0.025;
 export const TRICUSPID_LEAD_S = 0.02;
 export const TRICUSPID_LAG_S = 0.02;
 export const PR_INTERVAL_S = 0.16;
-export const A_WAVE_DURATION_S = 0.13;
+/** Model assumptions relative to the simulated ECG (R peak at 26 ms). */
+export const SYSTOLIC_CLOSURE_S = 0.030;
+export const P_TO_A_DELAY_S = 0.060;
+export const A_WAVE_DURATION_S = PR_INTERVAL_S + SYSTOLIC_CLOSURE_S - P_TO_A_DELAY_S;
 
 export function ejectionTimeS(heartRateBpm: number, contractility = 1): number {
   const et = 0.413 - 0.0017 * heartRateBpm;
@@ -74,10 +81,14 @@ export function computeCycleTimings(
   const eEndS = Math.min(mitralOpenS + eAccelS + eDecelS, rrS);
   const hasAWave = rhythm.type !== 'atrial-fibrillation' && physiology.aPeakMps > 0;
   const pOnsetS = hasAWave ? rrS - PR_INTERVAL_S : Number.NaN;
-  const aStartS = hasAWave ? Math.max(mitralOpenS + 0.02, pOnsetS + 0.04) : Number.NaN;
-  const aEndS = hasAWave ? Math.min(rrS - 0.004, aStartS + A_WAVE_DURATION_S) : Number.NaN;
+  const mvcS = SYSTOLIC_CLOSURE_S;
+  const tvcS = mvcS + TRICUSPID_LAG_S;
+  const aStartS = hasAWave ? Math.max(mitralOpenS + 0.02, pOnsetS + P_TO_A_DELAY_S) : Number.NaN;
+  const aEndS = hasAWave ? rrS + mvcS : Number.NaN;
   return {
     rrS,
+    mvcS,
+    tvcS,
     ejectionStartS,
     ejectionEndS,
     pulmonaryOpenS: ejectionStartS - PULMONARY_LEAD_S,
@@ -148,10 +159,11 @@ export function eWaveShape(tS: number, accelS: number, decelS: number): number {
 }
 
 /**
- * Normalized atrial contraction (A-wave) on u∈[0,1]. The raised sine
- * already has zero slope at both endpoints and at its unit summit (u = 0.5).
+ * Normalized atrial contraction (A-wave) on u∈[0,1]. Keep a brisk onset
+ * and a steeper fall as ventricular pressure rises. Both limbs have
+ * zero slope at the unit summit and the valve endpoints.
  */
 export function aWaveShape(u: number): number {
   if (u <= 0 || u >= 1) return 0;
-  return Math.pow(Math.sin(Math.PI * u), 1.35);
+  return Math.pow(Math.sin(Math.PI * u), u < 0.5 ? 1.35 : 3);
 }

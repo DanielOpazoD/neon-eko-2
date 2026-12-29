@@ -335,7 +335,7 @@ function integrateMrElevationSlice(
     dx0 * dx0 + dy0 * dy0 < pocketReach * pocketReach;
   // The receiving cell and the displaced sample must see the same open inlet.
   // A strong out-of-plane return must not jump over the back of a leaflet.
-  const inlet = mitralInletWeight(hp, orig, dx0, dy0, Math.max(0, dz0));
+  const inlet = mitralInletWeight(hp, orig, dx0, dy0, Math.max(0, dz0), !!flow.mrProlapseGapCm);
   if (!isLa && dz0 > 0 && inlet === 0) return;
   const aperture = projectedThroatWeight(flow, hp, hb, dx0, dy0, dz0, d2, mrQ, mrV);
   // The gate at zero elevation is one sample of the same aperture.

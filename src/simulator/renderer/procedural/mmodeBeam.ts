@@ -123,13 +123,14 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
   const calcified = heart.anatomy.aorticValve.calcification > 0;
   const rootGrid = order === 9 ? reference : calcified ? mineralized : root;
   const closed = 1 - smoothstep(0, 0.30, hp.valves.aortic.open);
-  // At the root most of the dense calcified plate fills the coherent
-  // beam. The remaining marginal rays graze the edge of its shadow.
+  // The calcified plate covers the centre of the coherent beam. Preserve
+  // partial transmission on the marginal rays so an oblique near cusp
+  // does not extinguish the far lip of the orifice.
   const bundle = (count: number, share: number) => ({
     rays: new Float64Array(count).fill(1), power: 1, share,
   });
   const mitralPath = fused ? bundle(mitralGrid.taps.length, 1) : undefined;
-  const rootPath = calcified ? bundle(rootGrid.taps.length, 0.18) : undefined;
+  const rootPath = calcified ? bundle(rootGrid.taps.length, 0.45) : undefined;
   const mineralNp = fused || calcified ? mineralAttenNp(dr, ctx.fAtten) : 0;
   const drag = smoothstep(0.1, 0.9, mv.samBlend);
   const flutter = smoothstep(0.15, 0.35, heart.aorticClosureOpening) * smoothstep(0.15, 0.4, mv.open);
@@ -242,7 +243,7 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
         if (drag && hit.structure === Structure.MitralAnterior) {
           // The curved leading edge during SAM exposes a broader fan
           // of fibres. A grazing pencil may only meet it off axis.
-          receive *= 1 + 0.55 * drag * (1 - tap.receive);
+          receive *= 1 + 0.50 * drag * (1 - tap.receive);
         }
         if (drag && hit.structure === Structure.MitralPosterior) {
           // The separated posterior scallop is seen nearly end-on under

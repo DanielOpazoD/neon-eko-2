@@ -148,7 +148,6 @@ describe('M-mode vs 2D HIGH acoustic calibration', () => {
       'pericardial-effusion-tamponade',
     ] as const;
     const renderer = new ProceduralSliceRenderer();
-    const phases = [0.0, 0.25];
     const seeds = [1, 2, 3, 4];
     const baseRays = [65, 80, 95, 110];
 
@@ -161,7 +160,7 @@ describe('M-mode vs 2D HIGH acoustic calibration', () => {
       );
       const acc = new Map<number, { a2: number; g2: number; n2: number; am: number; gm: number; nm: number }>();
 
-      for (const phase of phases) {
+      for (const phase of [tables.timings.mvcS / tables.rrS, 0.25]) {
         const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
         for (const seed of seeds) {
           const scene = { heart, heartPose: hp, thorax, physics: { ...scenePhysicsFor(c, acq), seed } };

@@ -87,7 +87,7 @@ export function buildBullseyeWedges(segments: Readonly<Record<number, number>>):
   return out;
 }
 
-/** High-resolution vector SVG AHA-17 strain polar map (`R = 112 px`, 12 px readable numbers, print-ready) with optional ASE/EACVI color scale legend. */
+/** AHA strain polar map with 16 measured regions and a neutral apical cap. */
 export function AiBullseyeSvg({
   segments,
   size = 224,
@@ -105,7 +105,7 @@ export function AiBullseyeSvg({
       width={size}
       height={Math.round((size * 276) / 296)}
       role="img"
-      aria-label="Mapa polar AHA 17 de strain longitudinal"
+      aria-label="Mapa polar de strain longitudinal en 16 segmentos AHA"
     >
       {wedges.map((w) => {
         const hasVal = w.val !== undefined && Number.isFinite(w.val);

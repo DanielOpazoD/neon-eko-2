@@ -267,8 +267,12 @@ export function inflowFlow(
   }
   const delayS = distCm / waveCmps;
   const delayed = p - delayS / tables.rrS;
-  // Guard the first half-bin so short AF beats with nonzero end-diastolic inflow cannot wrap table[n - 1] into early systole.
-  if (delayed <= 0.5 / table.length) return 0;
+  // Only pulses launched since the opening of this beat can reach the
+  // distal chamber. The terminal A-wave bins after QRS still belong to
+  // the previous beat and close at the valve without a new wavefront.
+  const openS = table === tables.tricuspidFlowMlps
+    ? tables.timings.tricuspidOpenS : tables.timings.mitralOpenS;
+  if (delayed * tables.rrS < openS - tables.rrS / table.length) return 0;
   const q = sampleTable(table, delayed);
   if (q <= 0) return 0;
   const capPhase =
@@ -279,9 +283,13 @@ export function inflowFlow(
   // Shallower depths (distCm < 4 cm) finish their E-wave crossing at least (4 - distCm)/waveCmps earlier than the
   // +4 cm Vp horizon, so they retain a wider smooth fade budget even at 100 bpm without touching any Vp station.
   const localCapPhase = capPhase + Math.max(0, 4 / waveCmps - delayS) / tables.rrS;
-  const fadePhase = Math.min(localCapPhase, Math.min(INFLOW_TAIL_FADE_MAX_S, delayS) / tables.rrS);
+  const fadePhase = Math.min(localCapPhase,
+    Math.max(MIN_VP_TAIL_FADE_S, Math.min(INFLOW_TAIL_FADE_MAX_S, delayS)) / tables.rrS);
   if (fadePhase <= 1e-6 || p <= 1 - fadePhase) return q;
-  return q * (1 - smoothstep(1 - fadePhase, 1, p));
+  // Zero first and second derivatives at the seam keep a strong late
+  // tricuspid pulse smooth even when only a few columns remain.
+  const u = (1 - p) / fadePhase;
+  return q * u ** 3 * (10 - 15 * u + 6 * u ** 2);
 }
 
 /**
@@ -851,27 +859,47 @@ export function solveInflowWave(
 ): number {
   let lo = Math.log(5),
     hi = Math.log(5000);
-  const reads = (logSpeed: number): number =>
-    analyzeConventionalPropagation(tables, mapseCm, lvLengthCm, mvAreaCm2, Math.exp(logSpeed), 0)
-      .vpCmps;
+  const read = (logSpeed: number) => analyzeConventionalPropagation(
+    tables, mapseCm, lvLengthCm, mvAreaCm2, Math.exp(logSpeed), 0,
+  );
+  const reads = (logSpeed: number) => read(logSpeed).vpCmps;
   if (!(reads(hi) > targetCmps)) return Math.exp(hi);
   for (let it = 0; it < 24; it++) {
     const mid = 0.5 * (lo + hi);
     if (reads(mid) > targetCmps) hi = mid;
     else lo = mid;
   }
-  return Math.exp(0.5 * (lo + hi));
+  // Near the end of a short beat the last half-height crossing can
+  // coincide with terminal dissipation. Within the velocity resolution
+  // of the model, prefer a complete 4 cm wavefront to a truncated one.
+  const solved = 0.5 * (lo + hi);
+  const last = tables.rrS - MIN_VP_TAIL_FADE_S;
+  const measured = read(solved);
+  if (measured.horizonS > last && measured.vpCmps < 1.02 * targetCmps) {
+    lo = solved;
+    hi = solved + Math.log(1.02);
+    if (read(hi).horizonS <= last) {
+      for (let it = 0; it < 12; it++) {
+        const mid = 0.5 * (lo + hi);
+        if (read(mid).horizonS <= last) hi = mid;
+        else lo = mid;
+      }
+      return Math.exp(hi);
+    }
+  }
+  return Math.exp(solved);
 }
 
 /**
  * Pulmonary venous velocities (spec 63): S follows the annular descent (LA reservoir), blunts in
- * moderate MR (`0 < S < D`), and reverses holosystolically in severe MR (`mrEro >= 0.35 cm²`, ASE
- * severe MR criterion); D mirrors the mitral E wave (conduit) and Ar is the atrial reversal (absent in AF).
+ * moderate MR and reverses during the actual regurgitant pulse in severe MR.
+ * D mirrors mitral E (conduit) and Ar is atrial reversal (absent in AF).
  */
 export function pulmonaryVeinPeaks(c: CaseDefinition): {
   sMps: number;
   dMps: number;
   arMps: number;
+  arMinusAS: number;
 } {
   const mrEro = c.hemodynamics.regurgitation.mr?.eroaCm2 ?? 0;
   const sBase = 0.55 * Math.min(1.3, c.physiology.mapseCm / 1.3);
@@ -881,10 +909,23 @@ export function pulmonaryVeinPeaks(c: CaseDefinition): {
       : sBase * (1 - 0.85 * (0.3 / 0.32)) - 0.52 * Math.min(1.2, (mrEro - 0.3) / 0.15);
   const mvArea = c.hemodynamics.mvEffectiveAreaCm2;
   const msConduitScale = mvArea !== undefined && mvArea < 2.5 ? Math.min(1, mvArea / 3.4) : 1;
-  const d = 0.58 * (c.physiology.ePeakMps / 0.8) * msConduitScale;
-  const ar =
-    c.rhythm.type === 'atrial-fibrillation' || c.physiology.aPeakMps <= 0
-      ? 0
-      : 0.22 + 0.12 * Math.min(1, (c.physiology.aPeakMps - 0.4) / 0.5);
-  return { sMps: s, dMps: d, arMps: ar };
+  // Preserve the compressed atrium's nominal expiratory D peak (~47 cm/s
+  // at 0.8 tamponade) independently of how much E and A overlap. Beatwise
+  // respiratory modulation still comes from the actual transmitral E.
+  const compressionScale = 1 - 0.17 * c.anatomy.pericardium.tamponade;
+  const d = 0.58 * (c.physiology.ePeakMps / 0.8) * msConduitScale * compressionScale;
+  // The cases do not supply LVEDP. Use average E/e′ as a smooth filling-load
+  // proxy, excluding obstructed transmitral flow and severe primary MR.
+  // The interpolation is a simulation assumption, not a pressure estimator.
+  // High load gives both Ar >35 cm/s and Ar−A >30 ms (ASE 2025, Table 4).
+  const ph = c.physiology;
+  const organized = c.rhythm.type !== 'atrial-fibrillation' && ph.aPeakMps > 0;
+  const primaryMr = mrEro >= 0.4 && c.hemodynamics.regurgitation.mr?.timing === 'late-systolic';
+  const eOverEPrime = 200 * ph.ePeakMps / (ph.ePrimeSeptalCmps + ph.ePrimeLateralCmps);
+  const load = msConduitScale < 1 || primaryMr ? 0 : smoothstep(8, 16, eOverEPrime);
+  return {
+    sMps: s, dMps: d,
+    arMps: organized ? 0.24 + 0.16 * load : 0,
+    arMinusAS: organized ? -0.010 + 0.055 * load : 0,
+  };
 }

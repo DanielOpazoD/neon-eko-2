@@ -162,6 +162,8 @@ export interface FlowFieldParams {
     sMps: number;
     dMps: number;
     arMps: number;
+    arMinusAS: number;
+    mrPeakMlps: number;
   };
   /** Colour M-mode flow propagation velocity (cm/s) the conventional slope reads, and the filling-wave speed that gives it. */
   inflowPropagationCmps: number;
@@ -258,6 +260,7 @@ export function buildFlowParams(
       laCenter: A.laCenter,
       laR: A.laR,
       laReservoir: A.laReservoir,
+      mrPeakMlps: mrEroCm2 > 0 ? tables.mrFlowMlps.reduce((peak, q) => Math.max(peak, q), 0) : 0,
       ...pulmonaryVeinPeaks(c),
     },
     inflowPropagationCmps,

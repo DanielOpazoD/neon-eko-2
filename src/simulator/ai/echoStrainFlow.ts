@@ -6,11 +6,14 @@ const S = FLOW_INPUT_SIZE;
 const S2 = S * S;
 const NUM_SEGMENTS = 6;
 const SUB_PER_SEG = 6;
+// Half a frame at 20 samples/RR. A missed closure requires another beat.
+export const AVC_PHASE_TOLERANCE = 0.025;
+export const STRAIN_LAYER = 'mid-miocárdico' as const;
 export const STRAIN_KNOTS = NUM_SEGMENTS * SUB_PER_SEG + 1; // 37 knots
 
 /** Apical views supporting 2D longitudinal speckle-tracking strain & GLS. */
 export type StrainApicalView = 'a4c' | 'a2c' | 'a3c' | 'a5c';
-/** Canonical ASE/EACVI triplane apical views eligible for 17-segment AHA bull's-eye & 2P/3P GLS fusion. */
+/** Canonical apical views eligible for 16-region AHA strain and multi-view GLS. */
 export type TriplaneStrainView = 'a4c' | 'a2c' | 'a3c';
 
 export function isStrainApicalView(v: AiViewClass | null | undefined): v is StrainApicalView {
@@ -22,7 +25,7 @@ export function isTriplaneStrainView(v: string | null | undefined): v is Triplan
 }
 
 /**
- * Standard ASE/EACVI 17-segment AHA mapping for the 6 longitudinal wall segments
+ * AHA regions 1..16 for the 6 longitudinal wall segments per view,
  * ordered counter-clockwise from left mitral annulus -> apex -> right mitral annulus:
  *   [0: basal-left, 1: mid-left, 2: apical-left, 3: apical-right, 4: mid-right, 5: basal-right]
  */
@@ -392,21 +395,24 @@ function smoothArch(
 
 export interface BeatStrainResult {
   view: StrainApicalView;
-  /** Global longitudinal strain (%) — negative in normal contraction (e.g. -20.5%). */
+  /** Aortic valve closure of this beat, in RR fractions. */
+  ejectionEnd: number;
+  layer: typeof STRAIN_LAYER;
+  /** Global longitudinal strain at AVC (%) — negative in normal contraction (e.g. -20.5%). */
   glsPct: number;
-  /** Peak systolic strain (%) per segment (6 segments ordered left-base -> apex -> right-base). */
+  /** End-systolic strain at AVC (%) per segment, retaining the legacy field name (6 segments ordered left-base -> apex -> right-base). */
   segmentPeakPct: [number, number, number, number, number, number];
   /** Live strain (%) per segment at each tracked frame index `t`. */
   segmentCurvesPct: [number[], number[], number[], number[], number[], number[]];
   /** Global strain curve (%) across tracked frames. */
   glsCurvePct: number[];
-  /** Cardiac phase [0, 1) of each tracked frame. */
+  /** Acquired phases, with the closing ED frame unwrapped into the next RR. */
   phases: number[];
   /** 37 mid-myocardial Lagrangian knots in normalized [0, 1] crop space at each frame. */
   knotsByFrame: KnotPt[][];
-  /** Index of end-systolic peak frame in `knotsByFrame`. */
+  /** Nearest acquired frame to AVC (legacy field name), independent of curve minima. */
   peakFrameIdx: number;
-  /** AHA 17-segment IDs corresponding to `segmentPeakPct[0..5]`. */
+  /** AHA IDs 1..16 corresponding to `segmentPeakPct[0..5]`. */
   ahaIds: readonly [number, number, number, number, number, number];
   /** Short clinical wall labels for the 6 segments. */
   segmentLabels: readonly [string, string, string, string, string, string];
@@ -998,19 +1004,29 @@ export function advanceStrainKnots(
 /**
  * Finalize a recorded raw knot trajectory `[0..T-1]` (in 96×96 flow coordinates) into a full
  * `BeatStrainResult` with physical aspect correction (`aspectX = crop.sw / crop.sh`), diastolic-weighted
- * cyclic drift closure (avoiding systolic shortening attenuation), systolic peak search, and confidence.
+ * cyclic drift closure (avoiding systolic shortening attenuation), end-systolic strain at aortic valve closure, and confidence.
  */
 export function finalizeBeatStrainFromTrajectories(
   rawKnots: readonly KnotPt[][],
   phases: readonly number[],
   view: StrainApicalView,
-  applyCyclicClosure = true,
-  aspectX = 1,
+  applyCyclicClosure: boolean,
+  aspectX: number,
+  ejectionEnd: number,
 ): BeatStrainResult | null {
   const T = rawKnots.length;
   if (T < 4 || T !== phases.length) return null;
   const knots0 = rawKnots[0]!;
-  if (knots0.length !== STRAIN_KNOTS) return null;
+  // Select by acquisition time alone. On an exact tie keep the earlier frame,
+  // and never substitute a later minimum for a missed valve closure.
+  if (!(ejectionEnd > phases[0]! && ejectionEnd < 1)) return null;
+  let avcIdx = 0;
+  for (let i = 0; i < T; i++) {
+    const p = phases[i]!;
+    if (!Number.isFinite(p) || (i > 0 && p <= phases[i - 1]!) || rawKnots[i]!.length !== STRAIN_KNOTS) return null;
+    if (Math.abs(p - ejectionEnd) < Math.abs(phases[avcIdx]! - ejectionEnd) - 1e-12) avcIdx = i;
+  }
+  if (!avcIdx || Math.abs(phases[avcIdx]! - ejectionEnd) > AVC_PHASE_TOLERANCE + 1e-12) return null;
 
   // Reject heavily drifted trajectories (untrackable beat / sudden probe motion)
   let meanDrift = 0;
@@ -1024,7 +1040,8 @@ export function finalizeBeatStrainFromTrajectories(
   // Diastolic-weighted cyclic drift closure: power curve (frac^2.2) concentrates drift closure in
   // diastolic recovery rather than linearly attenuating peak end-systolic shortening!
   const closedKnots = rawKnots.map((arr, t) => {
-    const w = applyCyclicClosure && T >= 5 ? Math.pow(t / (T - 1), 2.2) : 0;
+    const elapsed = (phases[t]! - phases[0]!) / (phases[T - 1]! - phases[0]!);
+    const w = applyCyclicClosure && T >= 5 ? Math.pow(elapsed, 2.2) : 0;
     // Regularize displacement so both ends of the closed beat retain the exact MYO seed.
     const motion = smoothArch(arr.map((p, k) => ({
       x: p.x - knots0[k]!.x - w * (lastRaw[k]!.x - knots0[k]!.x),
@@ -1039,41 +1056,24 @@ export function finalizeBeatStrainFromTrajectories(
 
   const segCurves: [number[], number[], number[], number[], number[], number[]] = [[], [], [], [], [], []];
   const glsCurve: number[] = [];
-  let peakIdxSys = -1;
-  let minGlsSys = Infinity;
-  let peakIdxAny = 0;
-  let minGlsAny = 0;
-
   for (let t = 0; t < T; t++) {
     const lt = measureSegmentLengths(closedKnots[t]!, aspectX);
     const totalT = lt[0] + lt[1] + lt[2] + lt[3] + lt[4] + lt[5];
     const gls = Math.max(-42, Math.min(15, ((totalT - total0) / total0) * 100));
     glsCurve.push(gls);
-    if (gls < minGlsAny) {
-      minGlsAny = gls;
-      peakIdxAny = t;
-    }
-    const ph = phases[t]!;
-    if (ph >= 0.14 && ph <= 0.58 && gls < minGlsSys) {
-      minGlsSys = gls;
-      peakIdxSys = t;
-    }
     for (let s = 0; s < NUM_SEGMENTS; s++) {
       const eps = len0[s]! > 1e-3 ? ((lt[s]! - len0[s]!) / len0[s]!) * 100 : 0;
       segCurves[s]!.push(Math.max(-45, Math.min(20, eps)));
     }
   }
 
-  const peakIdx = peakIdxSys >= 0 ? peakIdxSys : peakIdxAny;
-  const minGls = peakIdxSys >= 0 ? Math.min(0, minGlsSys) : minGlsAny;
-
-  const segPeak: [number, number, number, number, number, number] = [
-    segCurves[0][peakIdx]!,
-    segCurves[1][peakIdx]!,
-    segCurves[2][peakIdx]!,
-    segCurves[3][peakIdx]!,
-    segCurves[4][peakIdx]!,
-    segCurves[5][peakIdx]!,
+  const segAtAvc: [number, number, number, number, number, number] = [
+    segCurves[0][avcIdx]!,
+    segCurves[1][avcIdx]!,
+    segCurves[2][avcIdx]!,
+    segCurves[3][avcIdx]!,
+    segCurves[4][avcIdx]!,
+    segCurves[5][avcIdx]!,
   ];
 
   // Normalize pixel-center knots `(p + 0.5) / 96` into [0, 1] crop space for exact mirror-symmetric overlay rendering
@@ -1086,13 +1086,15 @@ export function finalizeBeatStrainFromTrajectories(
 
   return {
     view,
-    glsPct: minGls,
-    segmentPeakPct: segPeak,
+    ejectionEnd,
+    layer: STRAIN_LAYER,
+    glsPct: glsCurve[avcIdx]!,
+    segmentPeakPct: segAtAvc,
     segmentCurvesPct: segCurves,
     glsCurvePct: glsCurve,
     phases: [...phases],
     knotsByFrame,
-    peakFrameIdx: peakIdx,
+    peakFrameIdx: avcIdx,
     ahaIds: APICAL_VIEW_AHA_SEGMENTS[view],
     segmentLabels: APICAL_SEGMENT_SHORT_LABELS[view],
     confidence,
@@ -1111,13 +1113,14 @@ export function interpolateStrainAtPhase(
   if (T === 0) {
     return { knots01: [], segPct: [0, 0, 0, 0, 0, 0], glsPct: 0 };
   }
-  const p = Number.isFinite(phase) ? ((phase % 1) + 1) % 1 : 0;
+  const wrapped = Number.isFinite(phase) ? ((phase % 1) + 1) % 1 : 0;
   let i0 = 0;
   let i1 = 0;
   let w = 0;
   if (T >= 2) {
     const pFirst = res.phases[0]!;
     const pLast = res.phases[T - 1]!;
+    const p = wrapped < pFirst && pLast > 1 ? wrapped + 1 : wrapped;
     if (p >= pLast || p < pFirst) {
       // Smooth wrap across [pLast -> 1 -> 0 -> pFirst]
       const span = 1 - pLast + pFirst;
@@ -1172,8 +1175,9 @@ export function computeBeatStrainFromPixels(
   phases: readonly number[],
   edMask128: Uint8Array,
   view: StrainApicalView,
-  applyCyclicClosure = true,
-  aspectX = 1,
+  applyCyclicClosure: boolean,
+  aspectX: number,
+  ejectionEnd: number,
 ): BeatStrainResult | null {
   if (frames96.length < 4 || frames96.length !== phases.length) return null;
   const knots0 = extractLvWallKnotsFromMask(edMask128, aspectX);
@@ -1184,7 +1188,7 @@ export function computeBeatStrainFromPixels(
   for (let t = 0; t < T - 1; t++) {
     rawKnots.push(advanceStrainKnots(rawKnots[t]!, frames96[t]!, frames96[t + 1]!));
   }
-  return finalizeBeatStrainFromTrajectories(rawKnots, phases, view, applyCyclicClosure, aspectX);
+  return finalizeBeatStrainFromTrajectories(rawKnots, phases, view, applyCyclicClosure, aspectX, ejectionEnd);
 }
 
 export interface BullseyeStrainSummary {
@@ -1200,7 +1204,7 @@ const EMPTY_BULLSEYE: BullseyeStrainSummary = {
 };
 
 /**
- * Multi-view 17-segment AHA bull's-eye cache: populates segments strictly from the 3 canonical
+ * Multi-view 16-region AHA bull's-eye cache: populates segments strictly from the 3 canonical
  * triplane apical views (`A4C`, `A2C`, `A3C` — excluding `A5C` so LVOT/aortic root views never
  * double-count lateral walls or contaminate AHA segment 2). Memoized for zero per-frame allocations.
  */
@@ -1254,7 +1258,7 @@ export class AiBullseyeStrainCache {
     };
   }
 
-  /** Returns cached 17-element map (segmentId 1..17 -> peak systolic strain %) + triplane/available GLS %. */
+  /** Returns acquired segments (AHA 1..16 → strain at AVC) + triplane/available GLS %. */
   getBullseye(studyKey: string): BullseyeStrainSummary {
     if (studyKey !== this.studyKey || this.byView.size === 0) {
       return EMPTY_BULLSEYE;

@@ -77,6 +77,7 @@ export function computePhaseMarks(tables: BeatTables): PhaseMarks {
   const t = tables.timings;
   const rr = tables.rrS;
   return {
+    mitralClose: t.mvcS / rr,
     ejectionStart: t.ejectionStartS / rr,
     ejectionEnd: t.ejectionEndS / rr,
     endSystole: tables.endSystoleS / rr,

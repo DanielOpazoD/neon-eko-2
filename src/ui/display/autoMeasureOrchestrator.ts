@@ -2357,6 +2357,11 @@ export async function runGuidedAutoMeasure(
           heldFrame.strip.acquisitionId !== hud0?.strip.acquisitionId || !matchesAcquisition(spec, heldFrame, true))
         return { ok: false, cancelled: isCancelled(token), message: 'La tira cambió al congelar. Repite la medición.' };
     }
+    const borderHint = (...frames: { borderContrast?: { qualityHint: string | null } | null }[]) => {
+      if (st0.mode === 'exam') return '';
+      const hint = frames.find(frame => frame?.borderContrast?.qualityHint)?.borderContrast?.qualityHint;
+      return hint ? ' ' + hint : '';
+    };
     // Exam mode, or the learner's own image: measure the acquired frame/strip — zero navigation or auto-gating.
     if (!presetsEnabled || source !== 'preset' || reuseLive) {
       emit('Analizando imagen actual…');
@@ -2371,27 +2376,27 @@ export async function runGuidedAutoMeasure(
         const res = await deps.runAutoChamberVolume('lv', current, actionId === 'lv-a2c' ? 'a2c' : undefined);
         if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         return res.ok
-          ? { ok: true, message: `VI trazado (FEVI ${res.efPct.toFixed(0)} %).` }
+          ? { ok: true, message: `VI trazado (FEVI ${res.efPct.toFixed(0)} %).` + borderHint(res.ed, res.es) }
           : { ok: false, message: examChamberWarning(res.reason, res.message) };
       }
       if (actionId === 'la-a4c' || actionId === 'la-a2c') {
         const res = await deps.runAutoLaVolume(current);
         if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         return res.ok
-          ? { ok: true, message: `AI: ${formatAtrialSize(res.areaCm2, res.volumeMl)}.` }
+          ? { ok: true, message: `AI: ${formatAtrialSize(res.areaCm2, res.volumeMl)}.` + borderHint(res) }
           : { ok: false, message: examChamberWarning(res.reason, res.message) };
       }
       if (actionId === 'ra-area') {
         const res = await deps.runAutoRaArea(current);
         if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
-        return res.ok ? { ok: true, message: `Área AD ${res.areaCm2.toFixed(1)} cm².` }
+        return res.ok ? { ok: true, message: `Área AD ${res.areaCm2.toFixed(1)} cm².` + borderHint(res) }
           : { ok: false, message: examChamberWarning(res.reason, res.message) };
       }
       if (actionId === 'rv-2d') {
         const res = await deps.runAutoChamberVolume('rv', current);
         if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
         return res.ok
-          ? { ok: true, message: rvAreaSummary(res) }
+          ? { ok: true, message: rvAreaSummary(res) + borderHint(res.ed, res.es) }
           : { ok: false, message: examChamberWarning(res.reason, res.message) };
       }
       if (actionId === 'ivc-full') {
@@ -2520,7 +2525,7 @@ export async function runGuidedAutoMeasure(
         if (!res.ok) return { ok: false, message: res.message };
         return {
           ok: true,
-          message: `VI ${actionId === 'lv-a4c' ? 'A4C' : 'A2C'}: FEVI ${res.efPct.toFixed(0)} % (VTD ${res.ed.volumeMl.toFixed(0)} / VTS ${res.es.volumeMl.toFixed(0)} mL).`,
+          message: `VI ${actionId === 'lv-a4c' ? 'A4C' : 'A2C'}: FEVI ${res.efPct.toFixed(0)} % (VTD ${res.ed.volumeMl.toFixed(0)} / VTS ${res.es.volumeMl.toFixed(0)} mL).` + borderHint(res.ed, res.es),
         };
       }
       if (actionId === 'la-a4c' || actionId === 'la-a2c') {
@@ -2540,7 +2545,7 @@ export async function runGuidedAutoMeasure(
         if (!res.ok) return { ok: false, message: res.message };
         return {
           ok: true,
-          message: `AI ${actionId === 'la-a4c' ? 'A4C' : 'A2C'}: ${formatAtrialSize(res.areaCm2, res.volumeMl)}.`,
+          message: `AI ${actionId === 'la-a4c' ? 'A4C' : 'A2C'}: ${formatAtrialSize(res.areaCm2, res.volumeMl)}.` + borderHint(res),
         };
       }
       if (actionId === 'ra-area') {
@@ -2552,14 +2557,14 @@ export async function runGuidedAutoMeasure(
         emit('Adquiriendo un latido enfocado en la AD…');
         if (!(await acquireFramedBeat(token)) || !current()) return { ok: false, message: 'Adquiere otro latido con la sonda estable.' };
         const res = await measureFramedChamber(() => deps.runAutoRaArea(current), token, emit);
-        return res.ok ? { ok: true, message: `Área AD ${res.areaCm2.toFixed(1)} cm².` } : { ok: false, message: res.message };
+        return res.ok ? { ok: true, message: `Área AD ${res.areaCm2.toFixed(1)} cm².` + borderHint(res) } : { ok: false, message: res.message };
       }
       const res = await measureFramedChamber(() => deps.runAutoChamberVolume('rv', current, 'rv-focused'), token, emit);
       if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
       if (!res.ok) return { ok: false, message: res.message };
       return {
         ok: true,
-        message: rvAreaSummary(res),
+        message: rvAreaSummary(res) + borderHint(res.ed, res.es),
       };
     }
 

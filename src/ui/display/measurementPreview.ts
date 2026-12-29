@@ -1,6 +1,7 @@
 import type { SimOutput } from '@/simulator/core/protocol';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
 import type { MeasurementTool } from '@/simulator/measurements/protocol';
+import { signedVelocityMps, velocityReadingMps } from '@/simulator/measurements/stripPoint';
 import { discProfileFromContour, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
@@ -107,11 +108,13 @@ export function computeLivePreview(
   }
 
   if (tool === 'velocity') {
-    const vMps = Math.abs(stripVelocityAtY(cursor.y, strip));
+    const vMps = velocityReadingMps(activeMeasurementId, signedVelocityMps(hud, cursor.y));
     const units = MODALITIES[modality].velocityUnits;
     const label =
       units === 'cm/s'
         ? `${Math.round(vMps * 100)} cm/s`
+        : activeMeasurementId === 'pv-s' || activeMeasurementId === 'ao-desc-edv'
+        ? `${vMps.toFixed(2)} m/s`
         : `${vMps.toFixed(2)} m/s · ΔP ${(4 * vMps * vMps).toFixed(0)} mmHg`;
     return {
       shape: 'guide',

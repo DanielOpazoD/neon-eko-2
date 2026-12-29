@@ -6,7 +6,6 @@ import {
   aorticPulse,
   meanPulmonaryPressureMmHg,
   pulmonaryAccelerationTimeS,
-  SYSTOLIC_CLOSURE_S,
   type BeatOptions,
   type BeatTables,
 } from './cycleState';
@@ -93,11 +92,11 @@ export function buildBeatTables(
     sbp = hemo.systolicBpMmHg;
   const ivr = Math.max(0.01, timings.mitralOpenS - timings.ejectionEndS);
   const lvPressure = (t: number, gradient: (t: number) => number): number => {
-    if (t < SYSTOLIC_CLOSURE_S || t >= timings.mitralOpenS) return lap;
+    if (t < timings.mvcS || t >= timings.mitralOpenS) return lap;
     if (t < timings.ejectionStartS) {
       // isovolumic contraction: from the atrium's pressure to the aorta's diastolic one
       const x =
-        (t - SYSTOLIC_CLOSURE_S) / Math.max(1e-3, timings.ejectionStartS - SYSTOLIC_CLOSURE_S);
+        (t - timings.mvcS) / Math.max(1e-3, timings.ejectionStartS - timings.mvcS);
       return lap + (dbp - lap) * 0.5 * (1 - Math.cos(Math.PI * x));
     }
     if (t < timings.ejectionEndS) {
@@ -123,7 +122,7 @@ export function buildBeatTables(
   // Separate the initial slit from the later, much larger billowing orifice.
   // Express both relative to ejection, so their timing follows the beat.
   const prolapseOnsetS = timings.ejectionStartS + 0.22 * et;
-  const mrSpanS = Math.max(1e-3, timings.mitralOpenS - SYSTOLIC_CLOSURE_S);
+  const mrSpanS = Math.max(1e-3, timings.mitralOpenS - timings.mvcS);
   const orificeOpen = (t: number): number => {
     if (prolapseJet) {
       // The initial slit and the late billow each recruit half of a single
@@ -138,7 +137,7 @@ export function buildBeatTables(
       return Math.min(open, 1 - 2 ** -23) * smoothstep(0, 0.025, timings.mitralOpenS - t);
     }
     if (functionalJet) {
-      const x = Math.min(1, Math.max(0, (t - SYSTOLIC_CLOSURE_S) / mrSpanS));
+      const x = Math.min(1, Math.max(0, (t - timings.mvcS) / mrSpanS));
       // Severe tethering persists even at peak closing force. The 25%
       // modulation is a model assumption (0.315–0.42 cm² in the HFrEF case).
       return 1 - 0.25 * Math.sin(Math.PI * x);
@@ -267,29 +266,42 @@ export function buildBeatTables(
   const eCm = physiology.ePeakMps * 100 * Math.sqrt(preload);
   const aCm = timings.hasAWave ? physiology.aPeakMps * 100 : 0;
   const aDur = timings.hasAWave ? timings.aEndS - timings.aStartS : 0;
-  const aShapeAt = (t: number): number =>
-    timings.hasAWave && t > timings.aStartS && t < timings.aEndS
-      ? aWaveShape((t - timings.aStartS) / aDur)
-      : 0;
+  const aPeakTime = timings.hasAWave ? timings.aStartS + 0.5 * aDur : 0;
+  const isStenoticMv = hemo.mvEffectiveAreaCm2 !== undefined && hemo.mvEffectiveAreaCm2 < 2.2;
+  // Evaluate both filling waves on the same unwrapped clock. TV opens
+  // earlier and the right atrial pulse finishes at its own later closure.
+  const fillTime = (t: number, rv = false) =>
+    timings.hasAWave && t < (rv ? timings.tvcS : timings.mvcS) ? t + rrS : t;
+  const aShapeAt = (t: number, rv = false): number => {
+    if (!timings.hasAWave) return 0;
+    const a = aWaveShape((t - timings.aStartS) / aDur);
+    // A fixed stenotic orifice carries a large residual E gradient into
+    // presystole. Give its combined pulse a shorter hydraulic fall than
+    // the mechanical leaflet return, preserving VTI and the CW gradient.
+    return isStenoticMv && !rv && t > aPeakTime ? a ** 5 : a;
+  };
   // The end of atrial contraction closes the valve: an E wave still running then decays with the second half of the A
   // wave and nothing enters after it (decision 101). Cut only by the next beat, it kept entering through the last 10 ms of
   // the beat (0.33 m/s in tamponade) and the flow and the leaflets stopped at once with the R wave.
-  const eAt = (t: number, shape = eWaveFlowShape): number => {
-    if (t <= timings.mitralOpenS) return 0;
-    const e = eCm * shape(t - timings.mitralOpenS, timings.eAccelS, timings.eDecelS);
-    if (!timings.hasAWave || t <= timings.aStartS + aDur / 2) return e;
-    return e * aShapeAt(t);
+  const tvLag = timings.tvcS - timings.mvcS;
+  const eAt = (t: number, shape = eWaveFlowShape, rv = false): number => {
+    const open = rv ? timings.tricuspidOpenS : timings.mitralOpenS;
+    if (t <= open) return 0;
+    const e = eCm * shape(t - open, timings.eAccelS, timings.eDecelS);
+    const ta = rv ? t - tvLag : t;
+    if (!timings.hasAWave || ta <= aPeakTime) return e;
+    return e * aShapeAt(ta, rv);
   };
   // The case E and A are the peaks a Doppler trace shows, and the A wave is measured from the baseline over whatever E
   // flow is still running (decision 97). Solve `aScale` directly at `aPeakTime` (where `aShapeAt === 1`) so a decaying
   // E tail in HFrEF never erases the atrial crest. In severe rheumatic MS (sinus rhythm), preserve clear presystolic
   // accentuation above the persistent holodiastolic gradient.
-  const isStenoticMv = hemo.mvEffectiveAreaCm2 !== undefined && hemo.mvEffectiveAreaCm2 < 2.2;
-  const aPeakTime = timings.hasAWave ? timings.aStartS + 0.5 * aDur : 0;
   const eAtAPeak = timings.hasAWave ? eAt(aPeakTime) : 0;
+  // With the later atrial peak the residual E is smaller. Preserve
+  // the stenotic presystolic accentuation after VTI normalization.
   const aTargetCm =
     isStenoticMv && aCm > 0
-      ? Math.max(aCm, Math.min(eCm * 0.94, eAtAPeak + 0.28 * aCm))
+      ? Math.max(aCm, Math.min(eCm * 0.94, eAtAPeak + 0.345 * aCm))
       : aCm;
   let aScale =
     timings.hasAWave && aCm > 0
@@ -300,7 +312,7 @@ export function buildBeatTables(
     const windowMax = (scale: number): number => {
       let peak = 0;
       for (let i = 0; i < n; i++) {
-        const t = (i + 0.5) * dt;
+        const t = fillTime((i + 0.5) * dt);
         const aShape = aShapeAt(t);
         if (aShape > 0) peak = Math.max(peak, eAt(t) + scale * aCm * aShape);
       }
@@ -331,10 +343,9 @@ export function buildBeatTables(
   const tvVelocityScale = hemo.mvEffectiveAreaCm2
     ? Math.min(1, 0.65 / Math.max(0.1, physiology.ePeakMps))
     : 1;
-  // the tricuspid valve opens TRICUSPID_LEAD_S before the mitral one (decision 162): its early wave runs that much earlier
-  const tvLead = timings.mitralOpenS - timings.tricuspidOpenS;
   for (let i = 0; i < n; i++) {
-    const t = (i + 0.5) * dt;
+    const sampleTime = (i + 0.5) * dt;
+    const t = fillTime(sampleTime);
     const atrial = aScale * aCm * aShapeAt(t);
     const v = eAt(t) * mitralEFactor + atrial;
     mvVelocity[i] = v;
@@ -348,8 +359,15 @@ export function buildBeatTables(
       ? aShapeAt(t) * Math.max(0, spectralE - eAtAPeak * mitralEFactor)
       : 0;
     mitralSpectral[i] = spectralE + atrial - overlap;
-    tvVelocity[i] = (eAt(t + tvLead) * tricuspidEFactor + atrial) * tvVelocityScale;
-    velIntegralCm += v * dt;
+    const tvTime = fillTime(sampleTime, true);
+    const tvAtrial = aScale * aCm * aShapeAt(tvTime - tvLag, true);
+    tvVelocity[i] = (eAt(tvTime, eWaveFlowShape, true) * tricuspidEFactor + tvAtrial) * tvVelocityScale;
+    // End the final interpolation interval at zero by closure. Apply
+    // this before VTI normalization so no filling volume is discarded.
+    if (sampleTime < timings.mvcS && sampleTime + dt > timings.mvcS)
+      mvVelocity[i] = mitralSpectral[i] = 0;
+    if (sampleTime < timings.tvcS && sampleTime + dt > timings.tvcS) tvVelocity[i] = 0;
+    velIntegralCm += mvVelocity[i]! * dt;
     tvIntegralCm += tvVelocity[i]! * dt;
   }
   // a beat of atrial fibrillation fills through the case's orifice for as long as its diastole lasts (decision 107)
@@ -462,14 +480,18 @@ export function buildBeatTables(
     rvEndVolumeChangeMl += (tricuspidFlow[i]! - pulmonaryFlow[i]! - tr.flowMlps[i]!) * dt;
     rvVolumeChangeMl[i] = rvEndVolumeChangeMl;
   }
-  // Integrate volume; then remove the residual drift so V(0)=V(RR)=EDV exactly (ensures periodicity).
+  // EDV is reached at MVC, after the final inflow bins of the previous A
+  // wave. Count them exactly once, including for chained sinus beats.
+  let terminalFillMl = 0;
+  for (let i = 0; (i + 0.5) * dt < timings.mvcS; i++)
+    terminalFillMl += mitralFlow[i]! * dt;
   const vol = new Float32Array(n);
-  let v = edv;
+  let v = edv - terminalFillMl;
   for (let i = 0; i < n; i++) {
     v += ((mitralFlow[i] ?? 0) + (arFlow[i] ?? 0) - (aorticFlow[i] ?? 0) - (mrFlow[i] ?? 0)) * dt;
     vol[i] = v;
   }
-  const drift = v - edv;
+  const drift = v + terminalFillMl - edv;
   // a beat of atrial fibrillation does not close on itself: what it filled beyond what it ejected starts the next one
   if (!af) for (let i = 0; i < n; i++) vol[i] = (vol[i] ?? 0) - (drift * (i + 1)) / n;
   let minV = Infinity,
@@ -520,7 +542,7 @@ export function buildBeatTables(
     lvVolumeMl: vol,
     volumeSlopes: volumeSlopes(vol, rrS, !!af),
     volumeCorrectionMl: af ? 0 : drift,
-    endVolumeMl: v,
+    endVolumeMl: v + terminalFillMl,
     endSystoleS: annular.endSystoleS,
     endLongitudinal: annular.longitudinal[n - 1] ?? 0,
     endRvLongitudinal: rv.rvLongitudinal[n - 1] ?? 0,

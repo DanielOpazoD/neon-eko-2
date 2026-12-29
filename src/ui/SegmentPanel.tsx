@@ -158,7 +158,7 @@ export function SegmentPanel() {
       })
     : null;
   const isStrain = bullseyeMode === 'strain';
-  const activeModel: SegmentModelChoice = isStrain ? 'LV_AHA17' : model;
+  const activeModel: SegmentModelChoice = isStrain ? 'LV_16' : model;
   const effectiveSelected = activeModel === 'LV_16' && selected === 17 ? null : selected;
   const coverage = held ? (activeModel === 'LV_AHA17' ? held.aha17 : held.lv16) : [];
   const covOf = (id: number) => coverage.find((c) => c.segmentId === id);
@@ -167,10 +167,10 @@ export function SegmentPanel() {
   const select = (id: number | null) => setUi({ selectedSegment: id === effectiveSelected ? null : id });
   const switchBullseyeMode = (next: BullseyeMode) => {
     setBullseyeMode(next);
-    if (next === 'strain' && model !== 'LV_AHA17') {
-      // Keep 3D heart / cut-map segment model aligned with the 17-segment ASE Bull's-Eye
-      setUi({ segmentModel: 'LV_AHA17' });
-    } else if (next === 'anatomy' && model === 'LV_16' && selected === 17) {
+    if (next === 'strain' && model !== 'LV_16') {
+      // Exclude the apical cap from strain and keep the 3D cut map aligned.
+      setUi({ segmentModel: 'LV_16', selectedSegment: selected === 17 ? null : selected });
+    } else if (model === 'LV_16' && selected === 17) {
       setUi({ selectedSegment: null });
     }
   };
@@ -196,7 +196,7 @@ export function SegmentPanel() {
             {
               id: 'strain',
               label: 'Strain · GLS',
-              title: 'Mapa polar ASE/EACVI de strain longitudinal pico sistólico (17 segmentos) y GLS del modelo biomecánico',
+              title: 'Strain longitudinal al cierre aórtico en 16 segmentos y GLS del modelo biomecánico',
             },
           ]}
         />
@@ -391,7 +391,7 @@ export function SegmentPanel() {
             <span className={`gls-badge ${strainMap.category}`}>
               {strainMap.categoryLabelEs}
             </span>
-            <InfoTip text="Strain longitudinal pico sistólico de 17 segmentos derivado de la biomecánica del modelo (ASE/EACVI: normal ≤ −18 %, limítrofe −16 a −18 %, reducido > −16 %)." />
+            <InfoTip text="GLS biomecánico al cierre aórtico (AVC). Promedio de 16 segmentos, sin el casquete apical." />
           </div>
           <div className="gls-scale" aria-hidden="true">
             <div className="gls-bar-wrap">
@@ -464,7 +464,7 @@ export function SegmentPanel() {
           <dl>
             {isStrain && selStrain && (
               <>
-                <dt>Strain pico</dt>
+                <dt>Strain al AVC</dt>
                 <dd>
                   <b>{formatStrainPct(selStrain.strainPct)}</b>
                   {selStrain.delayed ? ' · acortamiento postsistólico' : ''}

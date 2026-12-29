@@ -317,7 +317,7 @@ test('22D · canonical IAS contrast reverses with incidence across ED and ES', t
   const spec = polarSpecFor(acq, 'high');
   const median = (a: number[]) => a.sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)]!;
   const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
-  for (const phase of [0, 0.36] as const) {
+  for (const phase of [tables.timings.mvcS / tables.rrS, 0.36] as const) {
     const heartPose = computeHeartPose(heart, cycleStateAt(tables, phase));
     const scene = { heart, thorax, heartPose, physics: scenePhysicsFor(c, acq) };
     const classify = sceneClassifier(scene);

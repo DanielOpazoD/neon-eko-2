@@ -20,6 +20,57 @@ function rotationPolynomial(series: readonly number[]): string {
   return series.map(v => v.toExponential(16)).reduceRight((sum, v) => `(${v} + t * ${sum})`);
 }
 
+// Both fields use exactly the same AHA ring interpolation. The delay
+// field is the precomputed longitudinal position difference for this frame.
+function regionalField(suffix: '' | 'Lag', base: string) {
+  return /* glsl */ `
+float wall${suffix}MotionSegment(float id) {
+  return min(1.0, P(${base} + int(id + 0.5)));
+}
+// lvGeometry.ts ringMotion: n segments from id first, blended by a smoothstep over the borders
+float wall${suffix}MotionRing(float deg, float n, float offsetDeg, float first) {
+  float span = 360.0 / n;
+  float u = (deg + offsetDeg) / span;
+  float k = floor(u);
+  float f = u - k;
+  float hw = ${WALL_MOTION_BORDER_DEG.toFixed(8)} / span;
+  float here = wall${suffix}MotionSegment(first + (k - 1.0 - n * floor((k - 1.0) / n)));
+  if (f < hw) {
+    float prev = wall${suffix}MotionSegment(first + (k - 2.0 - n * floor((k - 2.0) / n)));
+    return prev + (here - prev) * smoothstep(-hw, hw, f);
+  }
+  if (f > 1.0 - hw) {
+    float next = wall${suffix}MotionSegment(first + (k - n * floor(k / n)));
+    return here + (next - here) * smoothstep(1.0 - hw, 1.0 + hw, f);
+  }
+  return here;
+}
+// lvGeometry.ts lvRegionalMotion: basal, mid and apical rings blended across the level borders, the cap (17) at the end
+${suffix ? '' : '// src/simulator/anatomy/lvGeometry.ts: lvRegionalMotion'}
+float lvRegional${suffix}Motion(float az, float levelFrac) {
+  float raw = (az - (RV_AZA + RV_AZP) * 0.5) * 180.0 / PI + 180.0;
+  float deg = raw - 360.0 * floor(raw / 360.0);
+  float h = ${WALL_MOTION_BORDER_LEVEL.toFixed(8)};
+  if (levelFrac < 1.0 / 3.0 + h) {
+    float basal = wall${suffix}MotionRing(deg, 6.0, 0.0, 1.0);
+    if (levelFrac <= 1.0 / 3.0 - h) return basal;
+    float mid = wall${suffix}MotionRing(deg, 6.0, 0.0, 7.0);
+    return basal + (mid - basal) * smoothstep(1.0 / 3.0 - h, 1.0 / 3.0 + h, levelFrac);
+  }
+  if (levelFrac < 2.0 / 3.0 + h) {
+    float mid = wall${suffix}MotionRing(deg, 6.0, 0.0, 7.0);
+    if (levelFrac <= 2.0 / 3.0 - h) return mid;
+    float apical = wall${suffix}MotionRing(deg, 4.0, 45.0, 13.0);
+    return mid + (apical - mid) * smoothstep(2.0 / 3.0 - h, 2.0 / 3.0 + h, levelFrac);
+  }
+  float apical = wall${suffix}MotionRing(deg, 4.0, 45.0, 13.0);
+  if (levelFrac <= 1.0 - h) return apical;
+  float t = smoothstep(1.0 - h, 1.0, levelFrac);
+  return apical * (1.0 - t) + wall${suffix}MotionSegment(17.0) * t;
+}
+`;
+}
+
 /**
  * GLSL chamber & great-vessel geometry helpers (LV bullet profile, wall thickness, RV crescent
  * & inflow, aortic extension, pulmonary trunk, pulmonary veins, and coronary sinus).
@@ -207,50 +258,11 @@ float lvCavitySdf(float xs, float y, float z, out vec3 n) {
 }
 
 // ---- regional wall motion (lvGeometry.ts), continuous across the AHA segment borders ----
-// a segment's share of the normal motion: its amplitude, no more than normal
-float wallMotionSegment(float id) {
-  return min(1.0, P(SEG_AMP_BASE + int(id + 0.5)));
-}
-// lvGeometry.ts ringMotion: n segments from id first, blended by a smoothstep over the borders
-float wallMotionRing(float deg, float n, float offsetDeg, float first) {
-  float span = 360.0 / n;
-  float u = (deg + offsetDeg) / span;
-  float k = floor(u);
-  float f = u - k;
-  float hw = ${WALL_MOTION_BORDER_DEG.toFixed(8)} / span;
-  float here = wallMotionSegment(first + (k - 1.0 - n * floor((k - 1.0) / n)));
-  if (f < hw) {
-    float prev = wallMotionSegment(first + (k - 2.0 - n * floor((k - 2.0) / n)));
-    return prev + (here - prev) * smoothstep(-hw, hw, f);
-  }
-  if (f > 1.0 - hw) {
-    float next = wallMotionSegment(first + (k - n * floor(k / n)));
-    return here + (next - here) * smoothstep(1.0 - hw, 1.0 + hw, f);
-  }
-  return here;
-}
-// lvGeometry.ts lvRegionalMotion: basal, mid and apical rings blended across the level borders, the cap (17) at the end
-// src/simulator/anatomy/lvGeometry.ts: lvRegionalMotion
-float lvRegionalMotion(float az, float levelFrac) {
-  float raw = (az - (RV_AZA + RV_AZP) * 0.5) * 180.0 / PI + 180.0;
-  float deg = raw - 360.0 * floor(raw / 360.0);
-  float h = ${WALL_MOTION_BORDER_LEVEL.toFixed(8)};
-  if (levelFrac < 1.0 / 3.0 + h) {
-    float basal = wallMotionRing(deg, 6.0, 0.0, 1.0);
-    if (levelFrac <= 1.0 / 3.0 - h) return basal;
-    float mid = wallMotionRing(deg, 6.0, 0.0, 7.0);
-    return basal + (mid - basal) * smoothstep(1.0 / 3.0 - h, 1.0 / 3.0 + h, levelFrac);
-  }
-  if (levelFrac < 2.0 / 3.0 + h) {
-    float mid = wallMotionRing(deg, 6.0, 0.0, 7.0);
-    if (levelFrac <= 2.0 / 3.0 - h) return mid;
-    float apical = wallMotionRing(deg, 4.0, 45.0, 13.0);
-    return mid + (apical - mid) * smoothstep(2.0 / 3.0 - h, 2.0 / 3.0 + h, levelFrac);
-  }
-  float apical = wallMotionRing(deg, 4.0, 45.0, 13.0);
-  if (levelFrac <= 1.0 - h) return apical;
-  float t = smoothstep(1.0 - h, 1.0, levelFrac);
-  return apical * (1.0 - t) + wallMotionSegment(17.0) * t;
+${regionalField('', 'SEG_AMP_BASE')}
+${regionalField('Lag', 'SEG_LAG_BASE')}
+// src/simulator/anatomy/basalMotion.ts: longitudinalLag
+float longitudinalLag(float az, float level, float lat) {
+  return LV_LAG_CM != 0.0 ? (LV_LAG_CM + LV_LAG_DELTA_CM * lat) * lvRegionalLagMotion(az, level) : 0.0;
 }
 // the field, or 1 without reading it when the case has no regional abnormality: SEG_AMP[0], which no AHA id uses, holds
 // the heart's regionalMeanFrac (paramLayout.ts), 0 exactly when the field is 1 everywhere

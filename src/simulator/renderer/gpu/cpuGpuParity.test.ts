@@ -119,6 +119,7 @@ import {
   heartAnchors,
   type HeartPose,
 } from '@/simulator/anatomy/heartModel';
+import { longitudinalLag } from '@/simulator/anatomy/basalMotion';
 import { lvRegionalMotion, regionalCavityOffset } from '@/simulator/anatomy/lvGeometry';
 import {
   lvCavityRadius,
@@ -506,6 +507,8 @@ const FRAME_ORIGINALS: Record<string, (f: Frame) => Original | null> = {
   },
   lvRadialOffsetFactor: ({ heart, pose }) => (az: number, z: number) =>
     lvRadialOffsetFactor(heart.lv.shape, pose.prof, az, z),
+  longitudinalLag: ({ pose }) => (az: number, level: number, lat: number) =>
+    pose.basal ? longitudinalLag(pose.basal, az, level, lat) : 0,
   lvRegionalMotion: ({ heart }) => (az: number, levelFrac: number) => lvRegionalMotion(heart.segAmp, az, levelFrac),
   regionalCavityOffset: ({ heart, pose }) => (az: number, levelFrac: number, motion: number) =>
     regionalCavityOffset(heart.lv, pose.rMax, az, levelFrac, motion),
@@ -595,6 +598,7 @@ test('the noise lattices the GPU reads are the CPU speckle lattices and the hear
 const STRUCTURE_NAMES = new Map<number, string>([
   [Structure.LvCavity, 'LvCavity'],
   [Structure.LvWallSeptal, 'LvWallSeptal'],
+  [Structure.AortomitralCurtain, 'AortomitralCurtain'],
   [Structure.LvWallLateral, 'LvWallLateral'],
   [Structure.LvWallAnterior, 'LvWallAnterior'],
   [Structure.LvWallInferior, 'LvWallInferior'],
@@ -831,7 +835,7 @@ const MIN_LABELLED: [string, number][] = [
   ['classifyAorticRoot AorticRoot', 1000],
   ['classifyAorticRoot Lvot', 400],
   // the aortomitral curtain
-  ['classifyAorticRoot LvWallSeptal', 40],
+  ['classifyAorticRoot AortomitralCurtain', 40],
   ['classifyAorticRoot leaves', 25000],
   ['classifyAtria LaCavity', 2000],
   ['classifyAtria LaWall', 500],

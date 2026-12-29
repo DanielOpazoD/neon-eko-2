@@ -68,7 +68,8 @@ export function measureModel(
 ): ModelMeasurements {
   // the models the app images (decision 237)
   const { heart, thorax, tables } = buildCaseModels(c, patient);
-  const edPose = computeHeartPose(heart, cycleStateAt(tables, 0.0));
+  const edPose = computeHeartPose(heart, cycleStateAt(tables, tables.timings.mvcS / tables.rrS));
+  const rvEdPose = computeHeartPose(heart, cycleStateAt(tables, tables.timings.tvcS / tables.rrS));
   const esPose = computeHeartPose(heart, cycleStateAt(tables, tables.endSystoleS / tables.rrS));
   let maxLongPhase = 0;
   for (let i = 0, best = -1; i < 64; i++) {
@@ -197,7 +198,7 @@ export function measureModel(
   // used to start at the height of the valve centre along the heart axis, a plane that cut 6-8 mL of infundibulum off every
   // right ventricle and moved with the valve: placing the pulmonary root beside the aortic root (decision 112) took another
   // 4-23 mL off without changing the chamber.
-  const rvED = vol(edPose, rvStructs, [-8.5, -3.5, -8.5], [1.5, 7, 8.5]);
+  const rvED = vol(rvEdPose, rvStructs, [-8.5, -3.5, -8.5], [1.5, 7, 8.5]);
   // the right ventricle ends its systole at pulmonary closure, with the aortic one in this model: a regurgitant mitral
   // valve moves the left ventricle's end-systole to mitral opening (decision 245), not the right one's
   const rvEsPose = computeHeartPose(
@@ -265,7 +266,7 @@ export function measureModel(
   const apexT = runAt(edPose, [Structure.LvApex, ...myoStructs], [0, 0, L + 0.2], 2, 3);
   const lvLenED = maxZ(edPose, cav, [0, 0, 4]) - edPose.zAnn;
   const lvLenES = maxZ(longPose, cav, [0, 0, 4]) - longPose.zAnn;
-  const { basalDiameterCm: rvBasal, midDiameterCm: rvMid, lengthCm: rvLen } = rvDimensions(heart, edPose);
+  const { basalDiameterCm: rvBasal, midDiameterCm: rvMid, lengthCm: rvLen } = rvDimensions(heart, rvEdPose);
   const lvBasalA4C =
     lvCavityRadiusAt(heart, edPose, 0, 2.2) + lvCavityRadiusAt(heart, edPose, Math.PI, 2.2);
   // RV free wall measured radially at the inflow (azimuth 180°, mid level) where the wall is perpendicular to x

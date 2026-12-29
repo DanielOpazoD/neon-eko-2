@@ -102,18 +102,20 @@ it('37 · the aortic closure line is continuous, with dark blood on both sides a
 const MV_TIP_RAD = 0.16;
 
 it('37 · one stationary PLAX pencil resolves the full anterior M and simultaneous posterior W', t => {
-  const { line, dr } = plaxScan('normal-excellent-window', MV_TIP_RAD);
+  const { line, dr, tables } = plaxScan('normal-excellent-window', MV_TIP_RAD);
   const beat = Array.from({ length: 100 }, (_, i) => line(i / 100));
   const anterior = beat.map(l => ridge(l, Structure.MitralAnterior));
-  const posterior = beat.slice(60, 95).map(l => ridge(l, Structure.MitralPosterior));
+  const tm = tables.timings;
+  const peakA = Math.round(50 * (tm.aStartS + tm.aEndS) / tm.rrS);
+  const posterior = beat.slice(60, peakA + 2).map(l => ridge(l, Structure.MitralPosterior));
   const minA = Math.min(...anterior.map(x => x.peak)), minP = Math.min(...posterior.map(x => x.peak));
   const depth = (i: number) => anterior[i]!.row * dr;
-  const d = depth(51), e = depth(63), f = depth(79), a = depth(93), c = depth(0);
+  const d = depth(51), e = depth(63), f = depth(79), a = depth(peakA), c = depth(Math.ceil(100 * tm.mvcS / tm.rrS));
   const mirror = (i: number) => posterior[i - 60]!.row * dr;
-  t.diagnostic(JSON.stringify({ minA, minP, d, e, f, a, c, pml: [mirror(63), mirror(79), mirror(93)] }));
+  t.diagnostic(JSON.stringify({ minA, minP, d, e, f, a, c, pml: [mirror(63), mirror(79), mirror(peakA)] }));
   assert.ok(minA >= 100 && minP >= 100);
   assert.ok(d > f && c > f && f - e > 1 && a > e && f - a > 0.5);
-  assert.ok(Math.min(mirror(63), mirror(93)) - mirror(79) > 0.15);
+  assert.ok(Math.min(mirror(63), mirror(peakA)) - mirror(79) > 0.15);
 });
 
 it('37 · opening and closure survive the tightest live budget and a cached second beat', t => {
@@ -193,9 +195,11 @@ it('37 · concordant MS leaflet motion and a delayed HFrEF A–C shoulder with h
   const hf = plaxScan('hfref-severe-mr', 0.11);
   const at = (phase: number) => ridge(hf.line(phase), Structure.MitralAnterior).row * hf.dr * 10;
   const epss = at(0.76) - hf.line(0.76).structure.lastIndexOf(Structure.LvWallSeptal) * hf.dr * 10;
-  const b = at(0.95), bump = at(0.94) - b, release = at(0.97) - b;
+  const tm = hf.tables.timings;
+  const lateA = (u: number) => at(((tm.aStartS + (tm.aEndS - tm.aStartS) * u) / tm.rrS) % 1);
+  const b = lateA(0.74), bump = lateA(0.68) - b, release = lateA(0.86) - b;
   t.diagnostic(JSON.stringify({ epss, bump, release }));
-  assert.ok(epss > 20 && bump >= 1 && Math.abs(at(0.945) - b) < 0.8 && release > 3.5);
+  assert.ok(epss > 20 && bump >= 1 && Math.abs(lateA(0.71) - b) < 0.8 && release > 3.5);
 });
 
 it('37 · both SAM limbs stay visible through systolic septal contact at +0.12 rad', t => {
@@ -217,9 +221,12 @@ it('37 · both SAM limbs stay visible through systolic septal contact at +0.12 r
 });
 
 it('37 · diastolic RV indentation and anechoic posterior fluid in tamponade', t => {
-  const { line, dr } = plaxScan('pericardial-effusion-tamponade', -0.04);
+  const { line, dr, tables } = plaxScan('pericardial-effusion-tamponade', -0.04);
   const inner = (p: number) => line(p).structure.indexOf(Structure.RvCavity) * dr * 10;
-  const indentation = inner(0.625) - Math.max(inner(0.56), inner(0.70));
+  const tm = tables.timings;
+  const filling = (tm.mitralOpenS + 0.006) / tm.rrS;
+  assert.ok(line(filling).state.mvOpen > 0);
+  const indentation = inner(filling) - Math.max(inner(tm.pulmonaryCloseS / tm.rrS), inner(0.97));
   const fluid: number[] = [];
   for (let i = 0; i < 40; i++) {
     const { structure: s, grey } = line(i / 40);
@@ -412,7 +419,8 @@ it('37 · paired PLAX and A4C sectors resolve chordae in filling and ejection wh
   for (const view of ['plax', 'a4c'] as const) {
     const control = canonicalControl(getViewTarget(view), heart, thorax);
     const beam = beamFrameFromPose(poseFromControl(thorax, control));
-    for (const phase of [0, 0.24, 0.62]) {
+    const mvc = tables.timings.mvcS / tables.rrS;
+    for (const phase of [0, mvc, 0.24, 0.62]) {
       const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
       const acquire = (chordae: Float64Array) => {
         const heartPose = { ...hp, valves: { ...hp.valves, chordae } };
@@ -432,7 +440,7 @@ it('37 · paired PLAX and A4C sectors resolve chordae in filling and ejection wh
       t.diagnostic(view + ' φ=' + phase + ' chordal cells=' + visible.length + ' median=' + visible[visible.length >> 1]);
       assert.ok(visible.length >= (view === 'plax' ? 90 : 30) && visible[visible.length >> 1]! >= 45);
 
-      if (view === 'plax' && phase === 0) {
+      if (view === 'plax' && phase === mvc) {
         // Same whole-region, un-eroded histograms as R115, including all interfaces.
         const pdf = (labels: Uint8Array, id: number) => {
           const h = new Uint32Array(256);
@@ -445,7 +453,7 @@ it('37 · paired PLAX and A4C sectors resolve chordae in filling and ejection wh
         t.diagnostic('PLAX LV gCNR=' + gCNR.toFixed(6));
         assert.ok(gCNR >= 0.928);
       }
-      if (view === 'a4c' && phase === 0) {
+      if (view === 'a4c' && phase === mvc) {
         // Two independent fibres coincident within the beam must return
         // more energy than a single fibre. Max pooling gives identical frames.
         const p1 = hp.valves.chordae.slice(10 * CHORD_STRIDE, 11 * CHORD_STRIDE);

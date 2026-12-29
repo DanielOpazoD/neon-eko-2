@@ -141,7 +141,9 @@ test('Wave 40 · A4C mid-basal dropout, weak lateral lung texture and retro-atri
       assert.equal(gain(1, 0.04, 0.2), 1);
     }
   }
-  for (const phase of [0, 0.36]) {
+  const { tables } = buildCaseModels(loadCaseById(NORMAL), REST_PATIENT);
+  // At TVC both AV valves have reached apposition in the four-chamber image.
+  for (const phase of [tables.timings.tvcS / tables.rrS, 0.36]) {
     const { frame, u8, spec } = acquire('a4c', NORMAL, phase);
     const { samples, lines, depthCm, sectorRad } = spec;
     const dr = depthCm / samples;

@@ -108,6 +108,13 @@ export interface MitralValve {
  */
 export const SAM_CONTACT_SEVERITY = 0.6;
 export const SAM_MAX_BLEND = 1.2;
+
+/** Load P2 during ejection and release in relaxation. Excursion alone
+ * would recreate a hood in diastasis as the leaflets drift together. */
+export function mitralProlapseLoad(u = Number.NaN): number {
+  return Number.isFinite(u) ? smoothstep(0.14, 0.55, u) * (1 - smoothstep(1, 1.24, u)) : 1;
+}
+
 /**
  * Time course of the drag, in ejection times from aortic valve opening (`CycleState.ejectionProgress`). SAM begins with
  * the ejection, at low outflow velocity (Sherrid et al., J Am Coll Cardiol 2000;36:1344–1354), and the drag grows
@@ -495,11 +502,9 @@ export function buildMitralValve(
     centralAreaCm2 = Math.max(effectiveAreaCm2 + ends, ends * Math.hypot(1, p.prolapse));
   }
   const halfGap = p.prolapse > 0 ? effectiveAreaCm2 / (2 * 1.6 * R) : 0;
-  // Residual chordal tension restrains the free edges early, then falls
-  // as the ventricle empties. Offset about two fifths of the tip
-  // displacement in the opposite direction to steady the P2 belly.
-  const chordalLoad = 0.16 * p.prolapse * (1 - contraction * contraction) * (1 - excursion);
-  const billow = 1.03 * p.prolapse + 0.4 * chordalLoad;
+  const prolapseLoad = mitralProlapseLoad(ejectionProgress) * (1 - excursion);
+  const billow = p.prolapse * prolapseLoad;
+  const chordalLoad = 0.16 * billow * (1 - contraction * contraction);
   const ar = dome <= 0 ? Math.max(0, Math.min(1.5, arImpingement)) : 0;
   // During partial opening a mobile leaflet sweeps an arc, retaining
   // axial reach as the radial gap falls. Limit this to the free swing
@@ -610,7 +615,7 @@ export function buildMitralValve(
       D,
       saddle,
       lift,
-      0.35 - (registeredProfile ? 0.5 * p.prolapse : billow - halfGap),
+      0.35 - (registeredProfile ? 0.5 * p.prolapse : 0.20 * billow - halfGap),
       tetherAL,
       tetherPM,
       anteriorProfile,
@@ -623,7 +628,7 @@ export function buildMitralValve(
       D,
       saddle,
       lift,
-      0.35 - (registeredProfile ? (reference ? 1.4 : 1.15) * p.prolapse : billow + halfGap),
+      0.35 - (registeredProfile ? (reference ? 1.4 : 1.15) * p.prolapse : 1.18 * billow + halfGap),
       tetherAL,
       tetherPM,
       openProfile(postAngles, p.posteriorLeafletLengthCm / 3),

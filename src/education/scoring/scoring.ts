@@ -57,7 +57,7 @@ export function truthFor(id: string, t: StructuredEchoTruth): MeasurementTruth |
   if (!spec) return null;
   const value = spec.truth(t);
   // a truth that does not exist in this case (no TR jet, no A wave in AF) can be neither scored nor compared with
-  if (value === null || !Number.isFinite(value) || value <= 0) return null;
+  if (value === null || !Number.isFinite(value) || value === 0 || (value < 0 && id !== 'pv-s')) return null;
   return {
     value,
     units: spec.units,
@@ -344,7 +344,7 @@ export function scoreMeasurements(
       }
       t = { ...t, value: radii.reduce((sum, r) => sum + r, 0) / beats.length };
     }
-    const errorPct = (Math.abs(m.value - t.value) / t.value) * 100;
+    const errorPct = (Math.abs(m.value - t.value) / Math.abs(t.value)) * 100;
     // e′ is read to about 0.5 cm/s between observers: more than 12 % of a low e′ (4 cm/s on the HFrEF septum)
     const tolerancePct = Math.max(req.tolerancePct, req.measurementId.startsWith('e-prime-') ? 50 / t.value : 0);
     let points = errorPct <= tolerancePct ? 100 : Math.max(0, 100 - (errorPct - tolerancePct) * 3);

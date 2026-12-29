@@ -47,13 +47,13 @@ describe('10-case Doppler waveform morphology, ECG sync, TDI, PV, and sweep fide
 
       if (tm.hasAWave) {
         assert.ok(
-          tm.aStartS < tm.aEndS && tm.aEndS < rrS,
-          `${c.id}: sinus A-wave should complete before next QRS`,
+          tm.aStartS < rrS && tm.aEndS === rrS + tm.mvcS && tm.mvcS < tm.ejectionStartS,
+          `${c.id}: sinus A-wave should end exactly at MVC across QRS`,
         );
         const mvcToRMs = (rrS - tm.aEndS + rPeakS) * 1000;
         assert.ok(
-          mvcToRMs >= 10 && mvcToRMs <= 42,
-          `${c.id}: mitral closure to R-peak should sit at 10–42 ms, got ${mvcToRMs.toFixed(1)} ms`,
+          Math.abs(mvcToRMs) <= 5,
+          `${c.id}: mitral closure to R-peak should be within 5 ms, got ${mvcToRMs.toFixed(1)} ms`,
         );
       }
     }

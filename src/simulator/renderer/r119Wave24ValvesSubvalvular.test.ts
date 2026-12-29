@@ -29,7 +29,9 @@ function checkFreeEdges(models: ReturnType<typeof buildCaseModels>, n: number, l
   for (let i = 0; i <= n; i++) {
     const phase = ((start + i) % n + 0.5) / n;
     const mv = computeChamberPose(heart, cycleStateAt(tables, phase)).valves.mitral;
-    if (phase <= 0.04) assert.equal(mv.open, 0);
+    const time = phase * tables.rrS;
+    if (time >= tables.timings.mvcS && time <= tables.timings.ejectionEndS) assert.equal(mv.open, 0);
+    if (time < tables.timings.mvcS) assert.ok(mv.open > 0);
     for (const leaf of [0, 1] as const) {
       for (let j = 0; j < 19; j++) {
         const offset = (19 * leaf + j) * 3;

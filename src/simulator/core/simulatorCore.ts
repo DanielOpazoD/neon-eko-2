@@ -261,6 +261,7 @@ export class SimulatorCore {
     this.truth = computeGroundTruth(caseDef, this.tables, {
       breathing: input.patient.respiration === 'free-breathing',
       heart: this.heart,
+      thorax: this.thorax,
     });
     this.syncBeatTables(false);
     this.consoleState = createConsoleState(caseDef.seed);
@@ -384,6 +385,7 @@ export class SimulatorCore {
         this.truth = computeGroundTruth(this.caseDef, this.nominalTables, {
           breathing: nowBreathing,
           heart: this.heart,
+          thorax: this.thorax,
         });
         this.truthVersion++;
       }

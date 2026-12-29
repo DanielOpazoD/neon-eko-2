@@ -74,6 +74,7 @@ const EXHAUSTIVE_SLOW_TESTS = [
  * Ordered longest-first for optimal LPT utilization across workers.
  */
 const PR_FLAGSHIP_TESTS = [
+  'src/simulator/core/r146Wave51WiggersStrainVisualConcordance.test.ts',
   'src/simulator/core/r145Wave50ReportPisaAse2025.test.ts',
   'src/simulator/core/r144Wave49ManualValidation2dPlanimetry.test.ts',
   'src/simulator/core/r143Wave48DopplerMmodePlacement.test.ts',

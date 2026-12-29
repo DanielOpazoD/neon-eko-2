@@ -517,14 +517,17 @@ test('32C · lateral tricuspid hinge follows the epicardium and the moderator ba
 });
 
 test('32C · every papillary section attaches to ventricular myocardium', () => {
-  for (const s of [slice('rv-focused', 0.98), slice('rv-focused', 0, normal, false),
+  const { tables } = buildCaseModels(loadCaseById(normal), REST_PATIENT);
+  const ed = tables.timings.mvcS / tables.rrS;
+  for (const s of [slice('rv-focused', ed), slice('rv-focused', ed, normal, false),
     slice('rv-focused', 0.44, normal, false),
-    slice('psax-pm', 0), slice('psax-pm', 0.45)]) {
+    slice('psax-pm', ed), slice('psax-pm', 0.45)]) {
     const muscle = sectionComponents(s, [S.PapillaryMuscle]);
     for (const { border } of muscle)
-      assert.ok([S.LvWallAnterior, S.LvWallLateral, S.LvWallInferior, S.LvWallSeptal].some(l => border.has(l)));
+      assert.ok([S.LvWallAnterior, S.LvWallLateral, S.LvWallInferior, S.LvWallSeptal].some(l => border.has(l)),
+        `Detached papillary section at phase ${s.pose.state.phase}, neighbours ${[...border].join(', ')}`);
   }
-  assert.ok(slice('psax-pm', 0).area(S.PapillaryMuscle) > 0.5);
+  assert.ok(slice('psax-pm', ed).area(S.PapillaryMuscle) > 0.5);
 });
 
 test('32D · PSAX-AV has a continuous anterior wall and connected right and posterior chambers', () => {

@@ -220,6 +220,7 @@ describe('R79 · Myocardial-only strain knots across all apical windows & clear 
       studyKey: 's|1|analytic',
       sessionEpoch: 1,
       glsPct: -19.2,
+      layer: 'mid-miocárdico',
       viewCount: 3,
       viewsAcquired: ['a4c', 'a2c', 'a3c'],
       primaryView: 'a4c',
@@ -269,6 +270,8 @@ describe('R79 · Myocardial-only strain knots across all apical windows & clear 
       filterAiReportByManualMeasurements({ studyKey: 's|1|analytic', strain: rwmaSnap }, []),
     );
     assert.ok(rwmaLines.some((l) => l.includes('Reducido leve') && l.includes(GLS_ASE_REFERENCE_LINE)));
+    assert.ok(rwmaLines.some(l => l.includes('GLS parcial · 1 vista')));
+    assert.ok(rwmaLines.some(l => l.includes('A2C') && l.includes('mid-miocárdico') && l.includes('AVC')));
     assert.ok(rwmaLines.some((l) => l.includes('Niveles VI (6/16 seg.)') && l.includes('Basal') && l.includes('Apical')));
     assert.ok(rwmaLines.some((l) => l.includes('Inf. medio')));
 
@@ -331,6 +334,8 @@ describe('R79 · Myocardial-only strain knots across all apical windows & clear 
 
     const sandboxHtml = renderWithLiveStore();
     assert.match(sandboxHtml, /cr-ai-strain-card/);
+    assert.match(sandboxHtml, /GLS parcial · 1 vista/);
+    assert.match(sandboxHtml, /mid-miocárdico al cierre aórtico \(AVC\)/);
     assert.match(sandboxHtml, /Reducido severo/);
     assert.match(sandboxHtml, /Referencia ASE\/EACVI/);
     assert.match(sandboxHtml, /Normal ≤ −18 %/);
@@ -341,6 +346,7 @@ describe('R79 · Myocardial-only strain knots across all apical windows & clear 
     store.getState().setMode('exam', 'hfref-severe-mr');
     const examHtml = renderWithLiveStore();
     assert.doesNotMatch(examHtml, /cr-ai-strain-card/);
+    assert.doesNotMatch(examHtml, /mid-miocárdico/);
     assert.doesNotMatch(examHtml, /Referencia ASE\/EACVI/);
     assert.doesNotMatch(examHtml, /cr-ai-bullseye/);
 

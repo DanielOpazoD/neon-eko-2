@@ -211,7 +211,7 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
         | 'subcostal-4c'
         | 'subcostal-ivc'
         | 'suprasternal-arch',
-      phase: number,
+      at: number | 'ed',
       opts?: {
         depthCm?: number;
         gainDb?: number;
@@ -222,6 +222,7 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
     ) => {
       const c = loadCaseById(caseId);
       const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      const phase = at === 'ed' ? tables.timings.mvcS / tables.rrS : at;
       const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
       const ctrl = { ...canonicalControl(getViewTarget(viewId)!, heart, thorax) };
       if (opts?.vDelta) ctrl.v += opts.vDelta;
@@ -328,7 +329,7 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
     };
 
     // 1. Normal A4C ED & ES (depth 18 cm): all 5 chambers segmented with very high Dice + 20-disc LVEF & ES LA vol
-    const ed = renderAndSegment('normal-excellent-window', 'a4c', 0.0, { depthCm: 18 });
+    const ed = renderAndSegment('normal-excellent-window', 'a4c', 'ed', { depthCm: 18 });
     const es = renderAndSegment('normal-excellent-window', 'a4c', 0.36, { depthCm: 18 });
     assert.equal(ed.res.viewClass, 'a4c', `expected a4c, got ${ed.res.viewClass}`);
     assert.equal(es.res.viewClass, 'a4c', `expected a4c at ES (18 cm), got ${es.res.viewClass}`);
@@ -349,14 +350,14 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
     assert.ok(ef >= 45 && ef <= 72, `AI 20-disc LVEF=${ef.toFixed(1)}% outside normal [45, 72]%`);
 
     // 2. Horizontal mirror invariance (invertLR = true)
-    const edFlip = renderAndSegment('normal-excellent-window', 'a4c', 0.0, { depthCm: 18, invertLR: true });
+    const edFlip = renderAndSegment('normal-excellent-window', 'a4c', 'ed', { depthCm: 18, invertLR: true });
     assert.equal(edFlip.res.viewClass, 'a4c');
     assert.ok(edFlip.lvDice >= 0.90, `invertLR LV Dice=${edFlip.lvDice.toFixed(3)}`);
     assert.ok(edFlip.rvDice >= 0.85, `invertLR RV Dice=${edFlip.rvDice.toFixed(3)}`);
     assert.ok(Math.abs((edFlip.res.lvVolumeMl ?? 0) - ed.res.lvVolumeMl!) <= 12);
 
     // 3. A2C: suppresses RV/RA cleanly, high LV/LA Dice, produces 20-disc Simpson profiles for biplane fusion
-    const a2cEd = renderAndSegment('normal-excellent-window', 'a2c', 0.0, { depthCm: 18 });
+    const a2cEd = renderAndSegment('normal-excellent-window', 'a2c', 'ed', { depthCm: 18 });
     const a2cEs = renderAndSegment('normal-excellent-window', 'a2c', 0.36, { depthCm: 18 });
     assert.equal(a2cEd.res.viewClass, 'a2c');
     assert.equal(a2cEd.res.rvPixels, 0);
@@ -366,7 +367,7 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
     assert.ok((a2cEd.res.foreshorteningDeg ?? 99) < 10);
 
     // 4. Pixel-only Foreshortening detection on foreshortened A4C (v+2.5, tilt-12)
-    const fsRes = renderAndSegment('normal-excellent-window', 'a4c', 0.0, {
+    const fsRes = renderAndSegment('normal-excellent-window', 'a4c', 'ed', {
       depthCm: 16,
       vDelta: 2.5,
       tiltDelta: -12,
@@ -388,25 +389,25 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
     assert.equal(hfref18.res.laTruncated, false, 'Dilated HFrEF LA at 18 cm depth fits cleanly inside sector');
     assert.ok((hfref18.res.laVolumeMl ?? 0) >= 75, `HFrEF ES LA vol=${hfref18.res.laVolumeMl?.toFixed(0)} expected >= 75 mL`);
 
-    const hfrefEd = renderAndSegment('hfref-severe-mr', 'a4c', 0.0, { depthCm: 18 });
+    const hfrefEd = renderAndSegment('hfref-severe-mr', 'a4c', 'ed', { depthCm: 18 });
     assert.equal(hfrefEd.res.viewClass, 'a4c');
     assert.ok(hfrefEd.res.confidence >= 0.80);
     assert.ok((hfrefEd.res.lvVolumeMl ?? 0) >= 180, `HFrEF A4C EDV=${hfrefEd.res.lvVolumeMl?.toFixed(1)} expected >= 180 mL`);
 
     // 6. RV-focused (Pulmonary Hypertension + HFrEF): high confidence stays clean green even if LA touches bottom arc
-    const phEd = renderAndSegment('pulmonary-hypertension-rv', 'rv-focused', 0.0, { depthCm: 16 });
+    const phEd = renderAndSegment('pulmonary-hypertension-rv', 'rv-focused', 'ed', { depthCm: 16 });
     const phEs = renderAndSegment('pulmonary-hypertension-rv', 'rv-focused', 0.36, { depthCm: 16 });
     assert.equal(phEd.res.viewClass, 'rv-focused');
     assert.equal(phEd.res.laTruncated, false, 'rv-focused must never flag apical-LV laTruncated');
     assert.ok(phEd.rvDice >= 0.88, `PH RV Dice=${phEd.rvDice.toFixed(3)}`);
     assert.ok(phEd.raDice >= 0.85, `PH RA Dice=${phEd.raDice.toFixed(3)}`);
     assert.ok(phEd.res.rvAreaCm2 !== null && phEs.res.rvAreaCm2 !== null && phEd.res.rvAreaCm2 > phEs.res.rvAreaCm2);
-    const hfrefRv = renderAndSegment('hfref-severe-mr', 'rv-focused', 0.0, { depthCm: 16 });
+    const hfrefRv = renderAndSegment('hfref-severe-mr', 'rv-focused', 'ed', { depthCm: 16 });
     assert.equal(hfrefRv.res.laTruncated, false, 'HFrEF rv-focused must not set laTruncated');
     assert.equal(formatAiReadout(hfrefRv.res, null, '2d').tone, 'high', 'high-conf rv-focused must not turn amber');
 
     // 7. PSAX-PM
-    const psaxEd = renderAndSegment('normal-excellent-window', 'psax-pm', 0.0, { depthCm: 16 });
+    const psaxEd = renderAndSegment('normal-excellent-window', 'psax-pm', 'ed', { depthCm: 16 });
     const psaxEs = renderAndSegment('normal-excellent-window', 'psax-pm', 0.36, { depthCm: 16 });
     assert.equal(psaxEd.res.viewClass, 'psax-pm');
     assert.equal(psaxEd.res.lvVolumeMl, null);
@@ -417,7 +418,7 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
 
     // 8. View-only acoustic windows: 100% accurate view ID, zero hallucinated pixels
     for (const viewOnly of ['plax', 'psax-av', 'subcostal-4c', 'subcostal-ivc', 'suprasternal-arch'] as const) {
-      const vo = renderAndSegment('normal-excellent-window', viewOnly, 0.0, { depthCm: 16 });
+      const vo = renderAndSegment('normal-excellent-window', viewOnly, 'ed', { depthCm: 16 });
       assert.equal(vo.res.viewClass, viewOnly, `View recognition failed on ${viewOnly}: got ${vo.res.viewClass}`);
       assert.ok(vo.res.viewConfidence >= 0.85, `${viewOnly} viewConf=${vo.res.viewConfidence.toFixed(3)}`);
       assert.equal(vo.res.segMode, 'view-only');
@@ -426,7 +427,7 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
     }
 
     // 9. Blackout, whiteout, and heavy HD zoom collapse honestly
-    const dark = renderAndSegment('normal-excellent-window', 'a4c', 0.0, { depthCm: 16, gainDb: -24 });
+    const dark = renderAndSegment('normal-excellent-window', 'a4c', 'ed', { depthCm: 16, gainDb: -24 });
     assert.ok(dark.res.confidence < 0.45 && dark.res.viewConfidence < 0.45);
     const white = new Float32Array(AI_INPUT_SIZE * AI_INPUT_SIZE).fill(0.95);
     const whiteRes = segmentGrayscale128(white, ed.crop, ed.pxPerCm);
@@ -655,9 +656,10 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
   });
 
   it('R64 · MobileEchoUNet v3.1 sustains high 5-chamber Dice & view confidence on Realismo HD (neuralRefiner=1) HIGH frames', () => {
-    const evalCaseHd = (caseId: string, viewId: 'a4c', phase: number) => {
+    const evalCaseHd = (caseId: string, viewId: 'a4c') => {
       const c = loadCaseById(caseId);
       const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+      const phase = tables.timings.mvcS / tables.rrS;
       const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
       const ctrl = canonicalControl(getViewTarget(viewId)!, heart, thorax);
       const acq = { ...DEFAULT_ACQUISITION, depthCm: 18, persistence: 0, neuralRefiner: 1 };
@@ -751,7 +753,7 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
       };
     };
 
-    const normHd = evalCaseHd('normal-excellent-window', 'a4c', 0.0);
+    const normHd = evalCaseHd('normal-excellent-window', 'a4c');
     assert.equal(normHd.res.viewClass, 'a4c');
     assert.ok(normHd.res.viewConfidence >= 0.90, `Normal A4C HD viewConf=${normHd.res.viewConfidence.toFixed(3)}`);
     assert.ok(normHd.lv >= 0.95, `Normal A4C HD LV Dice=${normHd.lv.toFixed(3)}`);
@@ -761,7 +763,7 @@ describe('R60 · On-Device MobileEchoUNet v3 (128×128 3-Head QAT + 20-Disc Auto
     assert.ok(normHd.rv >= 0.90, `Normal A4C HD RV Dice=${normHd.rv.toFixed(3)}`);
     assert.ok(normHd.ra >= 0.90, `Normal A4C HD RA Dice=${normHd.ra.toFixed(3)}`);
 
-    const hfrefHd = evalCaseHd('hfref-severe-mr', 'a4c', 0.0);
+    const hfrefHd = evalCaseHd('hfref-severe-mr', 'a4c');
     assert.equal(hfrefHd.res.viewClass, 'a4c');
     assert.ok(hfrefHd.res.viewConfidence >= 0.90, `HFrEF A4C HD viewConf=${hfrefHd.res.viewConfidence.toFixed(3)}`);
     assert.ok(hfrefHd.lv >= 0.95, `HFrEF A4C HD LV Dice=${hfrefHd.lv.toFixed(3)}`);

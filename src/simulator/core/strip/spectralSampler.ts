@@ -9,7 +9,6 @@ import { heartSwingX } from '@/simulator/anatomy/heartPose';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
 import { tvShortening } from '@/simulator/anatomy/valveSkirt';
-import { SYSTOLIC_CLOSURE_S } from '@/simulator/cardiac-cycle/cycleState';
 import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import { annularKinematics } from '@/simulator/cardiac-cycle/materialMotion';
 import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
@@ -267,6 +266,7 @@ export function sampleSpectralColumn(
       ctx.caseDef.hemodynamics.regurgitation.mr?.timing === 'functional'
     ? hp.state.mrEffectiveAreaCm2 ?? 0 : 0;
   const mrOrigin = functionalArea > 0 ? mitralRegurgitantOrigin(ctx.flow, hp) : undefined;
+  const mrSpeed = mrOrigin ? sampleTable(ctx.tables.mrVelocityMps, phase) : 0;
   const classifyScene = sceneClassifier(scene);
   const lx = beam.lateral.x * ct - beam.forward.x * sn,
     ly = beam.lateral.y * ct - beam.forward.y * sn,
@@ -506,6 +506,28 @@ export function sampleSpectralColumn(
     const obliquity = tr ? 1 - Math.min(1, axialSample ** 2 / Math.max(1e-8, speedSq)) : 0;
     if (tr) factor *= 1 - (0.14 + 0.4 * obliquity + 0.32 * crossing) *
       (1 - smoothstep(0.40, 0.99, trFraction)) - 0.012 * crossing;
+    // A tethered slit is narrower than a spatial tap along its short
+    // axis. Average the unresolved margins into the received velocity
+    // (up to a 15% deficit at vanishing fill), leaving the flow field
+    // and the fully resolved velocity unchanged.
+    const centreFactor = factor;
+    let slitPower = 1, coreShare = 0;
+    if (mrOrigin && flowSample.vz < 0 && (st === Structure.LaCavity ||
+        (st === Structure.LvCavity && inMitralPocket(hp, hx - hp.swingX - mrOrigin.x, hy - mrOrigin.y, hz - mrOrigin.z)))) {
+      const footprint = Math.PI * Math.sqrt(cwOverlapWidthSq(r, focusCm)) * sliceHalfWidthCm(r);
+      const missed = smoothstep(0.7, 1.8, -flowSample.vz) * footprint / (functionalArea + footprint);
+      factor *= 1 - 0.15 * missed;
+      // The coherent core requires overlap on both transmit and receive
+      // (power ∝ squared amplitude). Mixed blood contributes over the
+      // whole illuminated fraction.
+      const fill = 1 - missed;
+      const core = smoothstep(0.74, 0.96, -flowSample.vz / Math.max(0.1, mrSpeed));
+      slitPower = fill * (1 - core * (1 - fill ** 3));
+      // Retain the narrow, undiluted vena-contracta return at its own
+      // Doppler frequency. A single averaged speed underestimates VTI.
+      // Model 2.4% of the scatterers in the fast core at full recruitment.
+      coreShare = 0.024 * core;
+    }
     // During opening the outer mitral convergence field extends into
     // the subaortic gate before the return vortex is established. Across
     // the anterior leaflet only slow washout is present. Keep the filling
@@ -526,15 +548,7 @@ export function sampleSpectralColumn(
     let occupancy = isCw ? cwMitralJetOccupancy(ctx.flow, hp, tissueSample.structure, hz, flowSample, r, focusCm) : 1;
     // A sub-resolution eccentric neck also occupies only part of the
     // overlapping transmit and receive apertures of the CW image.
-    let cwPowerFactor = occupancy * occupancy;
-    // A functional MR slit fills only a fraction of the CW aperture. That
-    // reduces the power of its fast return, not the Doppler frequency of
-    // the blood in the core. Spatial taps already sample the slower margins.
-    if (mrOrigin && flowSample.vz < 0 && (st === Structure.LaCavity ||
-        (st === Structure.LvCavity && inMitralPocket(hp, hx - hp.swingX - mrOrigin.x, hy - mrOrigin.y, hz - mrOrigin.z)))) {
-      const footprint = Math.PI * Math.sqrt(cwOverlapWidthSq(r, focusCm)) * sliceHalfWidthCm(r);
-      cwPowerFactor *= 1 - smoothstep(0.7, 1.8, -flowSample.vz) * footprint / (functionalArea + footprint);
-    }
+    let cwPowerFactor = occupancy * occupancy * slitPower;
     if (origins && isCw) {
       // The lateral taps move apart with defocus. Account for the
       // reduced power per unit width in the split receive aperture.
@@ -616,9 +630,22 @@ export function sampleSpectralColumn(
     // Resolve the slower blood entrained at the leaflet tips as the
     // filling column decelerates. The scatterers stay inside the PW band.
     const inflow = !isCw && diastole && Math.abs(diastole.mitral) > 0.05;
+    if (coreShare > 0) {
+      // Partition the same backscatter between the shear layer and the
+      // narrow core. Half-amplitude overlap gives a quarter of its power.
+      samples.push({
+        v: -axialSample * centreFactor,
+        weight: power * occupancy * coreShare,
+        cwPowerFactor: 0.25 * cwPowerFactor,
+        mixingWidthMps: flowSample.mixingWidthMps,
+        dispersion: flowSample.dispersion,
+        vPerp: Math.sqrt(Math.max(0, speedSq - axialSample ** 2)) * centreFactor,
+        depthCm: r, focusCm, gateLengthCm: null, frequencyMHz: f0MHz,
+      });
+    }
     samples.push({
       v: -axial,
-      weight: power * occupancy,
+      weight: power * occupancy * (1 - coreShare),
       cwPowerFactor,
       mixingWidthMps: flowSample.mixingWidthMps,
       dispersion: inflow ? Math.max(flowSample.dispersion,
@@ -1036,7 +1063,7 @@ export function computeGateInfo(
         // mitral closure to opening holds the systolic jets (AS, MR, TR, LVOT) and the isovolumic AR, collinear with
         // the aortic jet; the rest of the beat holds the filling and the diastolic AR (which can outrun the forward
         // jet on an off-axis line: the systolic specs are then graded on the forward jet)
-        const halfIdx = tS >= SYSTOLIC_CLOSURE_S && tS < ctx.tables.timings.mitralOpenS ? 0 : 1;
+        const halfIdx = tS >= ctx.tables.timings.mvcS && tS < ctx.tables.timings.mitralOpenS ? 0 : 1;
         const half = halves[halfIdx]!;
         const diastolicRay = tS >= ctx.tables.timings.ejectionEndS ? ray : undefined;
         const sc = ctx.scene(ph);

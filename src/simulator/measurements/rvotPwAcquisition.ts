@@ -133,8 +133,11 @@ export function focusRvotPw(
   // short axis while bringing the pulmonary hinge into the same slice.
   const candidates = [];
   const seen = new Set<string>();
-  for (let i = -5; i <= 2; i++)
-    for (let j = -8; j <= -5; j++) {
+  // If the survey is far from the pulmonary axis, allow two more
+  // 2 mm slides before giving up. Keep the echo and angle checks.
+  for (const j of [-8, -7, -6, -5, -8.5, -9]) {
+    if (j < -8 && candidates.length) break;
+    for (let i = -5; i <= 2; i++) {
       const skin = clampToIntercostal(thorax, canonical.u + 0.18 * i, canonical.v + 0.4 * j, 0.15);
       const key = [skin.u, skin.v].join();
       if (seen.has(key) || windowFromSkin(skin.u, skin.v) !== 'parasternal') continue;
@@ -182,6 +185,7 @@ export function focusRvotPw(
         candidates.push({ control, gate, cost });
       }
     }
+  }
   candidates.sort((a, b) => a.cost - b.cost);
   let chosen = candidates[0];
   let bestScore = -1;

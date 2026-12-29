@@ -4,6 +4,7 @@ import { branchPapillaryHeads, buildChordae, PAP_AXIS_COUNT, PAP_AXIS_STRIDE } f
 import { radiusPreservingSeptalVolume } from './septalVolume';
 import { buildAorticExtension, type AorticExtension } from './aorticExtension';
 import { cycleStateAt, type CycleState } from '@/simulator/cardiac-cycle/cycleModel';
+import { RV_COLLAPSE_INSPIRATORY_REDUCTION } from '@/simulator/cardiac-cycle/respiration';
 import { Structure } from './tissue';
 import { smin } from './sdf';
 import { fitOpenRotation, openProfile } from './openLeafletFit';
@@ -34,6 +35,7 @@ import {
   fitOpenLeaflets,
   rheumaticDomingFactor,
   mitralInflowSdf,
+  mitralProlapseLoad,
   MV_SYSTOLIC_SHORTENING,
   papillaryTether,
   type MitralValve,
@@ -178,17 +180,6 @@ export interface ValveGeometry {
   tvRing: [number, number, number, number];
 }
 
-/** Early-diastolic RV free-wall collapse window (tamponade): after the semilunar valves close, until the ventricle relaxes. */
-const RV_COLLAPSE_CLOSURE = 0.25;
-function rvCollapseWindow(state: CycleState): number {
-  // early diastole (decision 269): from the closure of the semilunar valves, while the ventricle is still contracted,
-  // until it relaxes as it fills. A window fixed at 0.5 of the cycle fell inside the ejection whenever the heart rate
-  // stretched systole (the tamponade's ends at 0.57): the free wall collapsed while the aortic valve was open.
-  // the aortic valve's last quarter of closing stands for the closure of both semilunar valves
-  if (state.rvRelaxationWindow !== undefined) return state.rvRelaxationWindow * state.contraction;
-  const a = Math.min(1, state.avOpen / RV_COLLAPSE_CLOSURE);
-  return (1 - a * a * (3 - 2 * a)) * state.contraction;
-}
 /**
  * Late-diastolic / early-systolic RA inversion window (tamponade, Gillam et al. / ASE 2013):
  * peaks right at QRS (`phase = 0.02`) and sustains concave RA inversion through early ventricular
@@ -400,7 +391,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
   // angles from +z (apical) toward inward (−ρ); positive = pointing to the orifice centre
   const antClosed = [1.2 - samShift, 1.1 - samShift, 0.8 - samShift];
   const antOpen = [-0.61 * openScale, -0.7 * openScale, -0.79 * openScale];
-  const prol = m.anatomy.mitral.prolapse;
+  const prol = m.anatomy.mitral.prolapse * mitralProlapseLoad(state.ejectionProgress);
   // prolapse: the closed leaflet body billows beyond the annular plane into the LA (angles beyond π/2 point basally)
   const postClosed = [1.05 + 1.1 * prol, 0.85 + 1.5 * prol, 0.6 + 1.7 * prol];
   const postOpen = [-0.61 * openScale, -0.79 * openScale, -0.96 * openScale];
@@ -412,7 +403,11 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
   const cusps = m.anatomy.aorticValve.bicuspid ? 2 : 3;
   const tvZ = m.physiology.tapseCm * state.rvLongitudinal;
   const pvZ = PV_ROOT_EXCURSION * zAnn;
-  const rvCollapse = tamp * rvCollapseWindow(state);
+  // This single pose parameter drives the CPU and WebGL RV radii.
+  // Held inspiration uses the patient state, free breathing the beat clock.
+  const heldInspiration = state.ivcCollapse === undefined && m.ivcCollapse > 0;
+  const rvCollapse = tamp * (state.rvRelaxationWindow ?? 0) *
+    (heldInspiration ? 1 - RV_COLLAPSE_INSPIRATORY_REDUCTION : 1);
   // Mitral opening and chordal reach are calibrated against the basal
   // envelope before the apical cap thickens. Keep that mechanical limit
   // independent of the extra cavity shortening and wider volume radius.
