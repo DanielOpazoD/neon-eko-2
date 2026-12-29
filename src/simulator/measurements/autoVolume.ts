@@ -1,3 +1,4 @@
+import { contourContrast, type ContourContrast } from './contourContrast';
 import { connectRvApex } from './rvContour';
 import {
   acousticShadowFailure,
@@ -165,6 +166,7 @@ export interface AutoChamberFrameSnapshot {
   viewId: string | null;
   viewScore: number | null;
   gainScore: number | null;
+  borderContrast?: ContourContrast | null;
   acquisition: FrameAcquisition;
   /** Structure ids sampled inside `contourPx` on this frame for technique evaluation. */
   interiorStructures: number[];
@@ -537,6 +539,15 @@ export function traceChamberContour(
       if (!widest) return;
       const len = widest.s1 - widest.s0;
       if (len < 1.5 || len > 7.5) return;
+      // A partially open tricuspid leaflet can run along the basal
+      // chord at QRS. Keep transverse crossings, but avoid placing
+      // RVD1 along a leaflet instead of across the ventricular cavity.
+      if (t < height / 3) {
+        let leafletCm = 0;
+        for (let s = widest.s0; s <= widest.s1; s += stepCm)
+          if (sampleSt(ox + tx * s, oy + ty * s) === Structure.TricuspidValve) leafletCm += stepCm;
+        if (leafletCm > 0.15 * len) return;
+      }
       // The outer probe can step past a thin RV free wall into lung.
       const wallAt = (s: number) => isWall(sampleSt(ox + tx * s, oy + ty * s));
       if (!wallAt(widest.s0 - 0.06) && !wallAt(widest.s0 - 0.14)) return;
@@ -988,6 +999,7 @@ export function computeAutoChamberVolume(
       viewId: cf.analysis?.bestViewId ?? null,
       viewScore: cf.analysis?.score ?? null,
       gainScore: cf.analysis ? Math.round(cf.analysis.components.gain * 100) : null,
+      borderContrast: contourContrast(cf, ext.contourCm),
       acquisition: cf.acquisition,
       interiorStructures,
     };

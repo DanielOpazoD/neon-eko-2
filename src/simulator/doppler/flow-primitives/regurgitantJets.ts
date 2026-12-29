@@ -427,12 +427,13 @@ export function mrWallJetCentre(
   };
 }
 
-const orifices = new WeakMap<HeartPose, Vec3>();
+const orifices = new WeakMap<HeartPose, { prolapse: boolean; point: Vec3 }>();
 
-/** Midpoint of the facing A2/P2 free edges in the analytic anatomy, in the flow sampler's unswung coordinates. */
-export function mitralRegurgitantOrigin(_p: FlowFieldParams, hp: HeartPose): Vec3 {
+/** Effective opening between the facing A2/P2 free edges in the flow sampler's unswung coordinates. */
+export function mitralRegurgitantOrigin(p: FlowFieldParams, hp: HeartPose): Vec3 {
+  const prolapse = !!p.mrProlapseGapCm;
   const cached = orifices.get(hp);
-  if (cached) return cached;
+  if (cached?.prolapse === prolapse) return cached.point;
   const tips = ([0, 1] as const).map((l) => {
     const point: [number, number, number] = [0, 0, 0];
     mitralFreeEdge(hp.valves.mitral, l, 0, point);
@@ -443,7 +444,23 @@ export function mitralRegurgitantOrigin(_p: FlowFieldParams, hp: HeartPose): Vec
     b = tips[1]!;
   const samBlend = hp.valves.mitral.samBlend;
   let point: Vec3;
-  if (samBlend > 0) {
+  if (prolapse) {
+    // The initial slit recruits on the anterolateral half of P2. As the
+    // full scallop opens, its centre returns to the midline. Follow the
+    // same quadratic coaptation arc as the finite-aperture Color sampler.
+    const mv = hp.valves.mitral;
+    const u = hp.state.ejectionProgress ?? 1;
+    const slit = smoothstep(0.22, 0.33, u);
+    const side = 0.20 * mv.R * slit * (1 - smoothstep(0.33, 0.39, u));
+    const arch = 0.31 * side * side / mv.R;
+    // The raised posterior margin guides the stream. Keep the focus
+    // inside the measured gap as P2 separates from the stationary A2.
+    point = {
+      x: (a[0] + b[0]) * 0.5 - hp.swingX + side * mv.uy + arch * mv.ux,
+      y: (a[1] + b[1]) * 0.5 - side * mv.ux + arch * mv.uy,
+      z: (a[2] + b[2]) * 0.5 + (b[2] - a[2]) * 0.18 * slit,
+    };
+  } else if (samBlend > 0) {
     // During SAM, the anterior leaflet tip swings anteriorly/apically into the LVOT while the
     // posterior coaptation leak stays anchored near the posterior leaflet tip / annular plane.
     const samW = Math.min(1, samBlend);
@@ -461,7 +478,7 @@ export function mitralRegurgitantOrigin(_p: FlowFieldParams, hp: HeartPose): Vec
       z: (a[2] + b[2]) * 0.5,
     };
   }
-  orifices.set(hp, point);
+  orifices.set(hp, { prolapse, point });
   return point;
 }
 
@@ -484,14 +501,16 @@ const P2_CLEARANCE = 0.70;
  * scallop of a prolapsing valve shields the back of the sink. Project the finite
  * orifice onto the mitral AP axis and reopen the cone beyond the annulus. During
  * SAM it is the anterior leaflet that separates convergence from the LVOT. */
-export function mitralInletWeight(hp: HeartPose, o: Vec3, dx: number, dy: number, dz: number): number {
+export function mitralInletWeight(hp: HeartPose, o: Vec3, dx: number, dy: number, dz: number, prolapse: boolean): number {
   const mv = hp.valves.mitral;
   const ap = dx * mv.ux + dy * mv.uy;
   if (mv.samBlend > 0) return 1 - smoothstep(0.24, 0.48, ap);
-  if (o.z >= hp.zAnn) return 1;
+  if (!prolapse && o.z >= hp.zAnn) return 1;
   const radius = Math.sqrt((hp.state.mrEffectiveAreaCm2 ?? 0) / Math.PI);
   if (radius === 0) return 0;
-  const depth = hp.zAnn - o.z;
+  // The P2 margin shields the posterior saddle even when the effective
+  // opening is still apical to the annular plane during slit recruitment.
+  const depth = Math.max(prolapse ? mv.saddle : 0, hp.zAnn - o.z);
   const opening = 0.28 + (P2_CLEARANCE - 0.28) * smoothstep(0.55 * depth, depth, dz);
   const clearance = ap + radius * opening + 0.32 * Math.max(0, dz - depth);
   return smoothstep(0, 0.09 * radius, clearance);
@@ -855,7 +874,7 @@ export function sampleRegurgitantJets(
           // Convergence normal to the coaptation plane can only carry the normal
           // component of a tilted jet, particularly under anterior leaflet drag.
           sampleInlet(out, dx, dy, dz, 0, 0, 1, dz, Math.hypot(dx, dy), q, -dir.z * vj, rVc, rMax,
-            mitralInletWeight(hp, origin, dx, dy, dz), neckScale, !!p.mrProlapseGapCm && oz < hp.zAnn);
+            mitralInletWeight(hp, origin, dx, dy, dz, !!p.mrProlapseGapCm), neckScale, !!p.mrProlapseGapCm && oz < hp.zAnn);
         }
       }
     }

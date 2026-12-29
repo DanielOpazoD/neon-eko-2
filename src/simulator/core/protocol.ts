@@ -356,6 +356,7 @@ export interface SimOutput {
 
 /** Cardiac phase landmarks (fractions of RR) sent with the ready message. */
 export interface PhaseMarks {
+  mitralClose?: number; // absent from older saved acquisitions
   ejectionStart: number;
   ejectionEnd: number;
   /** The least left ventricular volume (decision 245): aortic closure, or later with mitral regurgitation. */

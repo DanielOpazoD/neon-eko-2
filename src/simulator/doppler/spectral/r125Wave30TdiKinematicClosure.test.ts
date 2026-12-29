@@ -4,7 +4,7 @@ import { listCases, loadCaseById } from '@/cases';
 import { fastAtan2 } from '@/core/noise';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { computeHeartPose, heartAnchors, type HeartPose } from '@/simulator/anatomy/heartModel';
-import { LV_CUFF_CM, myocardialZ, tetherShare } from '@/simulator/anatomy/basalMotion';
+import { LV_CUFF_CM, longitudinalLag, myocardialZ, tetherShare } from '@/simulator/anatomy/basalMotion';
 import { mitralHingeZ } from '@/simulator/anatomy/mitralValve';
 import { skirtOffset } from '@/simulator/anatomy/valveSkirt';
 import { Structure, Tissue } from '@/simulator/anatomy/tissue';
@@ -56,7 +56,7 @@ for (const { id } of listCases()) test(`30A · ${id} · projected MAPSE/TAPSE, b
     const muscle = [0, 1].map(lat => {
       const x = a.mvCenter.x + (2 * lat - 1) * a.mvR, y = a.mvCenter.y;
       const share = tetherShare(heart, fastAtan2(y, x), 0, lat, b.septal, b.lateral);
-      const base = (b.lv + lat * b.delta) * share;
+      const base = (b.lv + lat * b.delta) * share + longitudinalLag(b, fastAtan2(y, x), 0, lat);
       const z = base + 0.2;
       assert.ok(Math.abs(myocardialZ(z, 0, length, base, LV_CUFF_CM) - 0.2) < 1e-10);
       return { x: x + hp.swingX, y, z, kind: lat ? Structure.LvWallLateral : Structure.LvWallSeptal };

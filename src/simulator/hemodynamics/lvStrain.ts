@@ -1,8 +1,12 @@
+import { lvActivation } from '@/simulator/cardiac-cycle/materialMotion';
+import { computeCycleTimings } from '@/simulator/cardiac-cycle/timing';
 import type { CaseDefinition } from '@/cases/schema';
 import { LV_AHA17, type LvSegmentInfo } from '@/clinical/segmentation/catalog';
 
 /**
- * ASE/EACVI 17-segment peak systolic regional longitudinal strain and Global Longitudinal Strain (GLS)
+ * Model estimate of longitudinal strain at aortic closure. GLS averages AHA 1..16,
+ * matching the available regions in the tracked 2D report. Segment 17 remains
+ * available to anatomical tools only. Model shortening is
  * derived purely from each case's biomechanical parameters (MAPSE/L, EF, regional `wallMotion[].amplitude`,
  * asymmetric/concentric wall thickness, myofibrillar disarray, and RV septal pressure overload) — never from
  * categorical visual wall-motion scores (1–4).
@@ -16,7 +20,7 @@ export type GlsCategory = 'normal' | 'borderline' | 'reduced';
 
 export interface SegmentStrain {
   segmentId: number;
-  /** Peak systolic longitudinal strain (%, negative = shortening). */
+  /** End-systolic longitudinal strain at AVC (%, negative = shortening). */
   strainPct: number;
   /** Mechanical contraction amplitude from the anatomy model (1 = normal, 0 = akinetic, <0 = dyskinetic). */
   amplitude: number;
@@ -27,7 +31,7 @@ export interface SegmentStrain {
 export interface LvStrainMap {
   /** All 17 AHA segments in ascending ID order (1..17). */
   segments: SegmentStrain[];
-  /** Global Longitudinal Strain = unweighted mean across the 17 AHA segments (%). */
+  /** Global Longitudinal Strain = unweighted mean over segments 1..16 (%). */
   glsPct: number;
   /** ASE/EACVI clinical classification of GLS magnitude. */
   category: GlsCategory;
@@ -53,10 +57,12 @@ export function classifyGls(glsPct: number): { category: GlsCategory; labelEs: s
 }
 
 /**
- * Compute biomechanical 17-segment peak systolic longitudinal strain and GLS for a clinical case.
+ * Compute the case reference at nominal AVC. Each live 2D scan uses its own acquired beat.
  */
 export function computeLvStrain(c: CaseDefinition): LvStrainMap {
   const lv = c.anatomy.lv;
+  const tm = computeCycleTimings(60 / c.rhythm.heartRateBpm, c.physiology, c.rhythm);
+  const avc = tm.ejectionEndS / tm.rrS;
   const phys = c.physiology;
   const edv = Math.max(1, phys.edvMl);
   const efPct = clamp(((edv - phys.esvMl) / edv) * 100, 5, 85);
@@ -85,8 +91,8 @@ export function computeLvStrain(c: CaseDefinition): LvStrainMap {
   };
 
   let ampSum = 0;
-  for (let id = 1; id <= 17; id++) ampSum += clamp(ampOf(id), 0, 1.2);
-  const meanAmp = Math.max(0.25, ampSum / 17);
+  for (let id = 1; id <= 16; id++) ampSum += clamp(ampOf(id), 0, 1.2);
+  const meanAmp = Math.max(0.25, ampSum / 16);
 
   // Global longitudinal shortening from mitral annular descent (MAPSE/L) blended with systolic EF.
   // When focal RWMA depresses global MAPSE/EF (meanAmp < 1), recover remote normal-wall baseline so
@@ -133,20 +139,23 @@ export function computeLvStrain(c: CaseDefinition): LvStrainMap {
       // Dyskinesia: paradoxical systolic lengthening (positive strain %, continuous from 0)
       strainPct = clamp(-amp * 14, 0, 16);
     } else {
-      const localMag = baseMag * grad * lvhFactor * disarrayFactor * rvLoadFactor * amp;
+      // Only active shortening is delayed. The same fraction drives
+      // the tracked longitudinal material in lvGeometry.lvActivationLag.
+      const activation = lvActivation(tm, avc, delay).position;
+      const localMag = baseMag * grad * lvhFactor * disarrayFactor * rvLoadFactor * amp * activation;
       strainPct = -clamp(localMag, 0, 28);
     }
     const rounded = Math.round(strainPct * 10) / 10 || 0;
-    sumStrain += rounded;
+    if (id <= 16) sumStrain += rounded;
     segments.push({
       segmentId: id,
       strainPct: rounded,
       amplitude: amp,
-      delayed: delay >= 0.03,
+      delayed: amp > 0 && delay > 0,
     });
   }
 
-  const glsPct = Math.round((sumStrain / segments.length) * 10) / 10 || 0;
+  const glsPct = Math.round((sumStrain / 16) * 10) / 10 || 0;
   const { category, labelEs } = classifyGls(glsPct);
   return { segments, glsPct, category, categoryLabelEs: labelEs };
 }

@@ -3,6 +3,7 @@ import { classifyHeart } from '@/simulator/anatomy/classify';
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
 import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
+import { eWaveFlowShape } from '@/simulator/cardiac-cycle/timing';
 import { smoothstep } from '@/core/vec3';
 import { atrialScale } from '@/simulator/anatomy/classify/atria';
 import { PV_OSTIUM_FLARE_CM, PV_RADIUS, PV_REACH, pulmonaryVeinSegment } from '@/simulator/anatomy/pulmonaryVeins';
@@ -42,6 +43,36 @@ function inferiorTubeLength(p: FlowFieldParams, hp: HeartPose, i: number, length
   return tube;
 }
 
+/** Signed velocity along the vein axis, positive towards the LA. */
+export function pulmonaryVeinVelocityMps(p: FlowFieldParams, tables: BeatTables, phase: number): number {
+  const pv = p.pulmonaryVeins;
+  const tm = tables.timings;
+  const t = (phase - Math.floor(phase)) * tables.rrS;
+  // Antegrade S follows annular descent. In reversal the actual MR flow
+  // supplies the envelope, including the coapted interval of late MVP.
+  const uS = (t - tm.ejectionStartS + 0.03) / (tm.ejectionEndS - tm.ejectionStartS + 0.08);
+  const sWave = pv.sMps < 0
+    ? (pv.mrPeakMlps > 0 ? sampleTable(tables.mrFlowMlps, phase) / pv.mrPeakMlps : 0)
+    : uS > 0 && uS < 1 ? Math.pow(Math.sin(Math.PI * uS), 0.9) : 0;
+
+  // Drive D with E alone. Reading total transmitral flow during fusion
+  // would copy A into the forward wave and cut it off abruptly at E-end.
+  // Scale by this beat's E relative to nominal E to retain respiration.
+  const ref = p.venousReferencePeaks ?? p.flowPeaks;
+  const eScale = (p.flowPeaks.mitralE ?? p.flowPeaks.mitral) / Math.max(1e-6, ref.mitralE ?? ref.mitral);
+  const dWave = eScale * eWaveFlowShape(t - tm.mitralOpenS, tm.eAccelS, tm.eDecelS);
+  const conduit = tm.hasAWave
+    ? 1 - smoothstep(tm.aStartS, Math.min(tm.rrS, (tm.aStartS + tm.aEndS) / 2), t)
+    : 1;
+
+  // A-end is unwrapped (RR + MVC). Read the same Ar pulse on either side
+  // of QRS, even when the pressure-dependent Ar−A interval is negative.
+  const elapsed = t - tm.aStartS + (t < tm.aStartS ? tm.rrS : 0);
+  const arDuration = tm.aEndS - tm.aStartS + pv.arMinusAS;
+  const arWave = tm.hasAWave && elapsed < arDuration ? Math.sin(Math.PI * elapsed / arDuration) : 0;
+  return pv.sMps * sWave + pv.dMps * dWave * conduit - pv.arMps * arWave;
+}
+
 /** Pulmonary venous flow in the four vein stubs and their ostia (geometry mirrors heartModel's veins). */
 export function samplePulmonaryVeins(
   p: FlowFieldParams,
@@ -62,22 +93,7 @@ export function samplePulmonaryVeins(
   const zTop = la.z - lr.z;
   const zBottom = hp.zAnn + 0.25;
   const czL = (zTop + zBottom) / 2;
-  const tm = tables.timings;
-  const t = phase * tables.rrS;
-  // S: during ventricular systole (annular descent pulls blood into the LA; reverses in severe MR)
-  const uS = (t - tm.ejectionStartS + 0.03) / (tm.ejectionEndS - tm.ejectionStartS + 0.08);
-  const sWave = uS > 0 && uS < 1 ? Math.pow(Math.sin(Math.PI * uS), 0.9) : 0;
-  // D: mirrors the mitral E wave (conduit), read against the nominal beat's E-wave peak so it keeps this beat's
-  // respiratory variation in phase with mitral E without being damped when A > E (e.g. impaired relaxation in severe AS).
-  const refPeaks = p.venousReferencePeaks ?? p.flowPeaks;
-  const qmvMax = refPeaks.mitral;
-  const qmvE = refPeaks.mitralE ?? 0;
-  const qmvRef = qmvE > 1e-3 && qmvE < 0.98 * qmvMax ? qmvE : qmvMax;
-  const inE = t > tm.mitralOpenS && t < tm.mitralOpenS + tm.eAccelS + tm.eDecelS + 0.02;
-  const inA = tm.hasAWave && t > tm.aStartS && t < tm.aEndS + 0.03;
-  const dWave = inE ? sampleTable(tables.mitralFlowMlps, phase) / (inA ? qmvMax : qmvRef) : 0;
-  const arWave = inA ? Math.sin((Math.PI * (t - tm.aStartS)) / (tm.aEndS + 0.03 - tm.aStartS)) : 0;
-  const vAlong = pv.sMps * sWave + pv.dMps * dWave - pv.arMps * arWave; // + = into the LA, − = reversal
+  const vAlong = pulmonaryVeinVelocityMps(p, tables, phase);
   if (Math.abs(vAlong) < 0.02) return;
   const rzL = (zBottom - zTop) / 2;
   const bo = atrialScale(hp.laBooster, pv.laReservoir, hp.state.contraction);

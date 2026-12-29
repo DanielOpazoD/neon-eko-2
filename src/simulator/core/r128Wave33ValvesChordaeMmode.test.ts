@@ -180,9 +180,15 @@ it('33A · peak SAM reaches the septum within 5% of unloaded anterior leaflet le
 
 it('33A · systolic MVP crosses the annular line in both actual PLAX and A4C cuts', () => {
   const { heart, thorax, tables } = buildCaseModels(loadCaseById('mvp-primary-mr'), REST_PATIENT);
-  const mv = computeHeartPose(heart, cycleStateAt(tables, 0.21)).valves.mitral;
+  const tm = tables.timings;
+  const late = (tm.ejectionStartS + 0.75 * (tm.ejectionEndS - tm.ejectionStartS)) / tm.rrS;
+  const mv = computeHeartPose(heart, cycleStateAt(tables, late)).valves.mitral;
   for (const view of ['plax', 'a4c'] as const) {
-    const beam = beamFrameFromPose(poseFromControl(thorax, canonicalControl(getViewTarget(view), heart, thorax)));
+    const control = canonicalControl(getViewTarget(view), heart, thorax);
+    // The centred four-chamber ray crosses the P1 shoulder. Fan 1° toward
+    // P2 to track the same prolapsing scallop as the long-axis cut.
+    if (view === 'a4c') control.tiltDeg -= 1;
+    const beam = beamFrameFromPose(poseFromControl(thorax, control));
     const cut = (leaf: 0 | 1, along: number) => {
       let distance = Infinity, x = 0, y = 0;
       const p: number[] = [];
@@ -199,10 +205,14 @@ it('33A · systolic MVP crosses the annular line in both actual PLAX and A4C cut
       return { x, y };
     };
     const a = cut(0, 0), b = cut(1, 0);
-    const p = view === 'a4c' ? cut(0, 0.4) : cut(1, 0.6);
+    const p = cut(1, 0.6);
     const dx = b.x - a.x, dy = b.y - a.y;
     const height = ((p.x - a.x) * dy - (p.y - a.y) * dx) / Math.hypot(dx, dy);
     assert.ok((view === 'plax' ? height : -height) > 0.20, `${view} billowing ${height} cm`);
+    const aml = cut(0, 0.4);
+    const antHeight = ((aml.x - a.x) * dy - (aml.y - a.y) * dx) / Math.hypot(dx, dy);
+    // The oblique A4C line joins two low points on the saddle.
+    assert.ok(view === 'plax' ? antHeight <= 0 : -antHeight < 0.1, `${view} anterior height ${antHeight} cm`);
   }
 });
 
@@ -345,13 +355,15 @@ it('33C · rheumatic E–F descent and a late closing shelf in the dilated ventr
   const e = anterior(hf, 0.76);
   const septum = hf.line(0.76).structure.lastIndexOf(Structure.LvWallSeptal) * hf.dr;
   assert.ok(septum > 0 && e - septum > 2);
-  const b = anterior(hf, 0.95);
-  assert.ok(Math.abs(b - anterior(hf, 0.945)) < 0.08 && anterior(hf, 0.97) > b + 0.35);
+  const tm = hf.tables.timings;
+  const lateA = (u: number) => anterior(hf, ((tm.aStartS + u * (tm.aEndS - tm.aStartS)) / tm.rrS) % 1);
+  const b = lateA(0.74);
+  assert.ok(Math.abs(b - lateA(0.71)) < 0.08 && lateA(0.86) > b + 0.35);
 });
 
 it('33D · thin normal echo, pressure-driven box edges and a resolved HOCM notch', () => {
   const mv = plaxScan('normal-excellent-window', 0.225);
-  const { amplitude, structure, state } = mv.line(0);
+  const { amplitude, structure, state } = mv.line(mv.tables.timings.tvcS / mv.tables.rrS);
   assert.equal(state.tvOpen, 0);
   const hinge = structure.indexOf(Structure.MitralAnterior);
   assert.ok(hinge > 0);
@@ -384,8 +396,16 @@ it('33E · separate calcified cusp returns delimit a dark slit and cast a distal
   const as = plaxScan('aortic-stenosis-severe', 0.49);
   const { grey, transmission, structure } = as.line(0.30);
   const a = structure.indexOf(Structure.AorticValve), b = structure.lastIndexOf(Structure.AorticValve);
-  const lumen = structure.indexOf(Structure.AorticRoot, a);
-  const back = structure.indexOf(Structure.AorticValve, lumen);
+  // A calcified cusp can contain a tiny sinus pocket on this ray. Resolve
+  // the actual orifice flanked by both cusps, including the far cusp.
+  let lumen = a, back = a;
+  for (let j = a + 1; j < b; j++) {
+    if (structure[j] !== Structure.AorticRoot) continue;
+    const start = j;
+    while (j < b && structure[j] === Structure.AorticRoot) j++;
+    if (structure[start - 1] === Structure.AorticValve && structure[j] === Structure.AorticValve &&
+        j - start > back - lumen) { lumen = start; back = j; }
+  }
   const slit = (back - lumen) * as.dr;
   const floor = Math.min(...grey.slice(lumen, back));
   const near = Math.max(...grey.slice(a, lumen)), far = Math.max(...grey.slice(back, b));

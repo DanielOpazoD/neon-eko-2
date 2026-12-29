@@ -8,6 +8,8 @@ const SYSTOLIC_TAU_S = 0.03;
 const RV_SYSTOLIC_TAU_S = 0.012;
 /** Time constant (s) of the annuli following the atrial contraction. */
 const ATRIAL_TAU_S = 0.035;
+/** Faster recoil while atrial contraction overlaps the E-wave summit. */
+const LV_FUSED_ATRIAL_TAU_S = 0.015;
 /** Slightly crisper RV atrial-kick coupling (s) during tachycardic E/A fusion (matches SYSTOLIC_TAU_S). */
 const RV_FUSED_ATRIAL_TAU_S = 0.03;
 
@@ -210,11 +212,14 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
   const rvContraction = new Float32Array(n);
   if (useRvCurve) {
     const closeIdx = Math.min(n - 1, Math.floor(timings.pulmonaryCloseS / dt));
+    // Volume is tabulated relative to QRS. The end-diastolic reference
+    // includes the tricuspid A-wave tail between QRS and TVC.
+    const rvAtEd = rvVolumeChangeMl![Math.round(timings.tvcS / dt) - 1] ?? 0;
     const rvAtClose = rvVolumeChangeMl![closeIdx] ?? -(pulmonaryStrokeVolumeMl ?? 0);
-    const rvBeatOutflow = Math.max(-rvAtClose, pulmonaryStrokeVolumeMl ?? 0, 1e-6);
+    const rvBeatOutflow = Math.max(rvAtEd - rvAtClose, pulmonaryStrokeVolumeMl ?? 0, 1e-6);
     let rvPeakAboveEsv = 0;
     for (let i = closeIdx; i < n; i++) {
-      const above = rvBeatOutflow + (rvVolumeChangeMl![i] ?? 0);
+      const above = rvBeatOutflow - rvAtEd + (rvVolumeChangeMl![i] ?? 0);
       if (above > rvPeakAboveEsv) rvPeakAboveEsv = above;
     }
     const rvRefStroke = Math.max(rvNominalStrokeVolumeMl ?? rvBeatOutflow, 1e-6);
@@ -222,7 +227,7 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     const rvDiaScale = Math.max(rvPeakAboveEsv, 1e-6);
     for (let i = 0; i < n; i++) {
       const t = (i + 0.5) * dt;
-      const rvAboveEsv = Math.max(0, rvBeatOutflow + (rvVolumeChangeMl![i] ?? 0));
+      const rvAboveEsv = Math.max(0, rvBeatOutflow - rvAtEd + (rvVolumeChangeMl![i] ?? 0));
       const scale = t <= timings.pulmonaryCloseS ? rvSysScale : rvDiaScale;
       rvContraction[i] = Math.min(1, Math.max(0, 1 - rvAboveEsv / scale));
     }
@@ -271,10 +276,9 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
   // the early course is compressed over the E wave, holding the diastasis value once it is reached (never running into
   // atrial filling); a fused E/A beat that cannot reach e′ that way lifts the cap below
   let earlyCap = Math.min(eWaveEnd, earlyEnd);
-  // Fused E/A: the atria contract on the upstroke of the E wave, before it crests (the tamponade at 108 bpm; over 600
-  // chained beats of every other case they contract 14 ms or more after it), or the early recoil cannot reach e′ before
-  // they contract (the lifted cap below). Its atrial course is solved apart, with `fallBack` and `steadiness`.
-  let fused = timings.hasAWave && timings.aStartS < timings.mitralOpenS + timings.eAccelS;
+  // Treat atrial onset on the upstroke or within 20 ms of the E peak as
+  // fusion. The early recoil and atrial course then share the same crest.
+  let fused = timings.hasAWave && timings.aStartS < timings.mitralOpenS + timings.eAccelS + 0.020;
   let fallBack = 0;
   let steadiness = 0;
   // Independent RV diastolic parameters used when `useRvCurve` is active so LV inspiratory E-drop
@@ -311,7 +315,7 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
     let l = start;
     const earlyReach = Math.min(cap, openS + (earlyEnd - openS) * speed);
     const reached = curveAt(curve, earlyReach);
-    const filled = curveAt(curve, timings.aEndS);
+    const filled = af ? curve[n - 1]! : curveAt(curve, timings.aEndS);
     const aDur = timings.aEndS - timings.aStartS;
     const aCrest = timings.aStartS + aDur / 2;
     let atOnset = start;
@@ -363,7 +367,7 @@ export function solveAnnularMotion(input: AnnularMotionInput): AnnularMotionResu
             Math.min(timings.aEndS, timings.aStartS + (t - timings.aStartS) * aSpeed),
           );
         else target = curve[i] ?? 0;
-        const aTau = isRv && isFused ? RV_FUSED_ATRIAL_TAU_S : ATRIAL_TAU_S;
+        const aTau = isFused ? (isRv ? RV_FUSED_ATRIAL_TAU_S : LV_FUSED_ATRIAL_TAU_S) : ATRIAL_TAU_S;
         const tau =
           t < ejEnd
             ? isRv

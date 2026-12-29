@@ -197,7 +197,7 @@ function plaxLines(id: string) {
     applyConsole(line, acq, createConsoleState(pulse), grey, NO_ARTIFACTS, { noisePulses: 6, edgeStep: n / spec.samples });
     return { ...line, grey };
   };
-  return { at, trace, beam, dr, spec, renderer };
+  return { at, trace, beam, dr, spec, renderer, tables };
 }
 
 it('27B · fixed PLAX cursors preserve the central ray and resolve in-beam leaflets and cusp edges across a beat', () => {
@@ -207,7 +207,7 @@ it('27B · fixed PLAX cursors preserve the central ray and resolve in-beam leafl
     ['hocm-sam', 0.10, false], ['normal-excellent-window', 0.53, true],
     ['hocm-sam', 0.50, true], ['aortic-stenosis-severe', 0.49, true],
     // Separate fixed alignment. Never reposition the atlas cursor during a beat.
-    ['normal-excellent-window', 0.225, false],
+    ['normal-excellent-window', 0.22, false],
   ] as const;
   for (const [id, angle, ao] of scans) {
     const { at, trace, beam, dr, spec } = plaxLines(id);
@@ -280,7 +280,7 @@ it('27B · fixed PLAX cursors preserve the central ray and resolve in-beam leafl
     const fraction = id === 'aortic-stenosis-severe' ? 0.65 : 0.95;
     assert.ok(bright(second) >= fraction * second.length, detail);
     assert.ok(seen >= (ao ? 47 : 30), detail);
-    if (id === 'normal-excellent-window' && angle === 0.225) assert.equal(seen, 48, detail);
+    if (id === 'normal-excellent-window' && angle === 0.22) assert.equal(seen, 48, detail);
   }
 });
 
@@ -304,7 +304,7 @@ it('27B · systolic aortic separation, mid-systolic notch and early-diastolic ta
     if (id === 'hocm-sam') assert.ok(mid < peak * 0.6 && gap(0.375) > mid + 0.12);
     else assert.ok(mid > peak * 0.7);
   }
-  const { at, trace, dr } = plaxLines('pericardial-effusion-tamponade');
+  const { at, trace, dr, tables } = plaxLines('pericardial-effusion-tamponade');
   const wall = (phase: number) => {
     const { structure, grey } = trace(at(phase), -0.04, 5);
     const a = structure.indexOf(Structure.RvWall);
@@ -316,7 +316,9 @@ it('27B · systolic aortic separation, mid-systolic notch and early-diastolic ta
     assert.ok(Math.max(...grey.slice(a, b)) > grey[b + 12]! + 50);
     return b * dr;
   };
-  assert.ok(wall(0.625) > Math.max(wall(0.56), wall(0.70)) + 0.25);
+  const { pulmonaryCloseS, mitralOpenS } = tables.timings;
+  assert.ok(wall((mitralOpenS + 0.006) / tables.rrS) >
+    Math.max(wall(pulmonaryCloseS / tables.rrS), wall(0.97)) + 0.25);
 });
 
 it('27B · a subsegment of the deepest lung curtain keeps mean AMM amplitude within 3 dB of B', () => {

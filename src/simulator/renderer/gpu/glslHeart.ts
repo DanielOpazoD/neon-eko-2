@@ -463,7 +463,8 @@ bool classifyHeart(vec3 p0, out Sample s) {
       float floorShare = ${LV_LONG_TETHER_SHARE.toFixed(8)};
       float level = longitudinalLevel(z, zAnn, LV_APEX_Z, ${BASAL_ANNULAR_CUFF_CM.toFixed(8)});
       float share = floorShare + (1.0 - floorShare) * clamp(lvMotionAt(fastAtan2(y, x), level), 0.0, 1.0);
-      float excursion = (BASAL_LV + BASAL_DELTA * lateral) * min(1.0, share / refShare);
+      float excursion = (BASAL_LV + BASAL_DELTA * lateral) * min(1.0, share / refShare)
+        + longitudinalLag(fastAtan2(y, x), level, lateral);
       float u = max(0.0, 1.0 + (z - LV_APEX_Z) / max(0.1, 0.6 - inward));
       materialZ = myocardialZ(z + inward * u * u, 0.0, LV_LEN, excursion, ${LV_CUFF_CM.toFixed(8)}) - LV_LEN;
     }
@@ -505,12 +506,12 @@ bool classifyHeart(vec3 p0, out Sample s) {
   if (inAnnularRegion && z > zAnn - 1.2) {
     if (inFront > 0.0 && rootT > -90.0 && inCurtainSpan) {
       float toLumen = rootRr - rootR - AORTIC_ROOT_WALL_CM;
-      setSample(s, T_FIBROUS, -max(0.0, min(inFront, toLumen)), vec3(MVL_UX, MVL_UY, 0.0), p, 0.0, S_LV_SEPT);
+      setSample(s, T_FIBROUS, -max(0.0, min(inFront, toLumen)), vec3(MVL_UX, MVL_UY, 0.0), p, 0.0, S_AM_CURTAIN);
       return true;
     }
     if (z >= zHinge - LV_WALL_BASAL_OVERHANG_CM) {
       float dShelf = min(0.15, z - (zHinge - LV_WALL_BASAL_OVERHANG_CM));
-      setSample(s, T_FIBROUS, -dShelf, vec3(0.0, 0.0, 1.0), p, 0.0, S_LV_SEPT);
+      setSample(s, T_FIBROUS, -dShelf, vec3(0.0, 0.0, 1.0), p, 0.0, S_AM_CURTAIN);
       return true;
     }
   }

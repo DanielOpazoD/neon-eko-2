@@ -347,7 +347,8 @@ test('26C · anterior mitral hinge reaches its supporting tissue between angular
       for (let k = 0; k < 130; k++) {
         const d = k * 0.01;
         if (!classifyHeart(heart, hp, x + hp.swingX + dx * d, y + dy * d, z - mv.saddle * d / mv.R, q)) break;
-        if (q.structure === S.MitralAnnulus || q.structure === S.AortomitralCurtain || q.tissue === Tissue.Valve) continue;
+        // The fibrous aortomitral shelf itself is supporting tissue.
+        if (q.structure === S.MitralAnnulus || q.tissue === Tissue.Valve) continue;
         if (q.tissue === Tissue.Myocardium || q.tissue === Tissue.VesselWall || q.tissue === Tissue.Fibrous) {
           supported++;
           assert.equal(gap, 0, `φ=${phase} θ=${angle}: ${gap / 10} mm before tissue`);

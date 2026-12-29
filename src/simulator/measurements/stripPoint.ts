@@ -37,3 +37,8 @@ export function evidenceColumn(hud: Pick<SimOutput, 'strip' | 'stripEvidence'>, 
 export function signedVelocityMps(hud: Pick<SimOutput, 'strip' | 'acquisition'>, y: number): number {
   return stripVelocityAtY(y, hud.strip) * (hud.acquisition?.spectral?.invert ? -1 : 1);
 }
+
+/** Pulmonary venous S can change direction. Other velocity protocols report speed. */
+export function velocityReadingMps(id: string | null | undefined, signedMps: number): number {
+  return id === 'pv-s' ? signedMps : Math.abs(signedMps);
+}

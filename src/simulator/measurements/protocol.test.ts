@@ -15,6 +15,25 @@ import type { Measurement } from './types';
 
 const AR_CASE = 'aortic-regurgitation-severe';
 
+test('suprasternal PW grades descending-aorta reversal at the QRS boundary', () => {
+  const c = loadCaseById(AR_CASE);
+  const models = buildCaseModels(c, REST_PATIENT);
+  const t = computeGroundTruth(c, models.tables, models);
+  const spec = getMeasurementSpec('ao-desc-edv')!;
+  const edv = spec.truth(t)!;
+  assert.ok(edv > 0.2 && edv === truthFor(spec.id, computeGroundTruth(c))?.value);
+  assert.equal(spec.truth(computeGroundTruth(loadCaseById('normal-excellent-window'))), null);
+  const assess = (phase: number, signedMps = edv) => evaluateTechnique(spec, {
+    modality: 'pw', viewId: 'suprasternal-arch', viewScore: 90,
+    phaseMarks: computePhaseMarks(models.tables), phase,
+    gate: { structure: Structure.AorticArch, tissue: 1, lineStructures: [], flowPresent: true, flowAngleDeg: 6 },
+    spectralPoint: { signedMps, reversedS: false, supported: true },
+  });
+  for (const phase of [0.999, 0, 0.03]) assert.equal(assess(phase).score, 1);
+  assert.ok(assess(0.65).findings.some(f => f.code === 'phase' && f.level === 'invalid'));
+  assert.ok(assess(0, -edv).findings.some(f => f.code === 'polarity' && f.level === 'invalid'));
+});
+
 test('the pericardial effusion is an end-diastolic 2D caliper on parasternal, apical and subcostal windows, scored only where there is one', () => {
   const spec = getMeasurementSpec('pericardial-effusion')!;
   assert.deepEqual([spec.tool, spec.phase, spec.placement?.segment, spec.group], ['caliper', 'ed', 'space', 'pericardium']);

@@ -70,6 +70,11 @@ test('35B · no LVOT wrap or clipping, rounded transmitral band and bidirectiona
   const arch = capture(ar, 'arch', 'suprasternal-arch');
   headroom(arch, -1);
   assert.ok(arch.peak(arch.during(arch.eject(1) + 0.06, arch.rrS), 1) > 0.25);
+  // Check the received PW edge through the QRS boundary, including the
+  // final part of filling before mitral closure.
+  for (const frames of [arch.during(arch.eject(1) + 0.06, arch.rrS), arch.during(0, arch.tm.mvcS)]) {
+    assert.ok(frames.length && frames.every(i => arch.edge(i, 1) > 0.24));
+  }
   for (const id of [normal, preserved, reduced]) {
     const r = capture(id, 'mitral');
     if (id === preserved) headroom(r, 1);

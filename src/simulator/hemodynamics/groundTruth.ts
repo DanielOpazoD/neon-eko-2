@@ -24,7 +24,9 @@ import {
   aorticRootProfile,
   buildAorticValve,
 } from '@/simulator/anatomy/aorticValve';
-import { calibrateAorticOpenings } from '@/simulator/anatomy/caseModels';
+import { buildCaseModels, calibrateAorticOpenings, REST_PATIENT } from '@/simulator/anatomy/caseModels';
+import type { ThoraxModel } from '@/simulator/anatomy/thoraxModel';
+import { buildAorticNetwork, descendingAortaReversalMps } from '@/simulator/doppler/flow-primitives/aorticNetwork';
 import {
   mitralFreeEdge,
   mitralHalfThickness,
@@ -120,6 +122,8 @@ export interface StructuredEchoTruth {
       regurgitantFractionPct: number;
       vmaxMps: number;
       phtMs: number;
+      /** Suprasternal end-diastolic reversal just beyond the left subclavian. */
+      descendingEdvMps?: number;
       /**
        * Expected vena contracta width (cm), 2·√(eroaCm2/π): the AR jet neck is built from the declared orifice
        * (regurgitantJets.ts). A value to read a caliper against, never a grading criterion. Optional for archived reports.
@@ -143,7 +147,7 @@ export interface StructuredEchoTruth {
     wmsi: number;
     description: string;
   };
-  pulmonaryVein: { sMps: number; dMps: number; arMps: number; sdRatio: number };
+  pulmonaryVein: { sMps: number; dMps: number; arMps: number; arMinusAS?: number; sdRatio: number };
   rv: {
     basalDiameterCm: number;
     midDiameterCm?: number;
@@ -215,6 +219,15 @@ export interface GroundTruthOptions {
   breathing?: boolean;
   /** Optional already-built heart model (avoids rebuilding it when the caller has one). */
   heart?: HeartModel;
+  thorax?: ThoraxModel;
+}
+
+function descendingEdvMps(c: CaseDefinition, tables: BeatTables, options: GroundTruthOptions): number {
+  const { heart, thorax } = options.heart && options.thorax
+    ? { heart: options.heart, thorax: options.thorax }
+    : buildCaseModels(c, REST_PATIENT);
+  const pose = computeHeartPose(heart, cycleStateAt(tables, 0));
+  return descendingAortaReversalMps(buildAorticNetwork(heart, thorax, tables, pose, 0));
 }
 
 /** PLAX anteroseptal–inferolateral caliper direction (azimuth 120° / −60°, perpendicular to the LV long axis). */
@@ -316,7 +329,7 @@ export function geometricEdd(
     buildBeatTables(60 / c.rhythm.heartRateBpm, c.physiology, c.rhythm, c.hemodynamics, {
       outflow: caseOutflow(c),
     });
-  const edState = { ...cycleStateAt(t, 0), lvVolumeMl: edvMl };
+  const edState = { ...cycleStateAt(t, t.timings.mvcS / t.rrS), lvVolumeMl: edvMl };
   const edPose = computeHeartPose(h, edState);
   return measurePlaxLvDiameter(h, edPose, PLAX_EDD_Z_CM);
 }
@@ -639,13 +652,14 @@ export function computeGroundTruth(
     calibrateAorticOpenings(heart, c);
     heart.referenceBeat = t;
   }
-  const edPose = computeHeartPose(heart, { ...cycleStateAt(t, 0), lvVolumeMl: exp.edvMl });
+  const edPose = computeHeartPose(heart, { ...cycleStateAt(t, t.timings.mvcS / t.rrS), lvVolumeMl: exp.edvMl });
   const esPose = computeHeartPose(heart, {
     ...cycleStateAt(t, t.endSystoleS / t.rrS),
     lvVolumeMl: exp.esvMl,
   });
   const edd = measurePlaxLvDiameter(heart, edPose, PLAX_EDD_Z_CM);
-  const rv = rvDimensions(heart, edPose);
+  const rvEdPose = computeHeartPose(heart, cycleStateAt(t, t.timings.tvcS / t.rrS));
+  const rv = rvDimensions(heart, rvEdPose);
   const peakE = (t.timings.mitralOpenS + t.timings.eAccelS) / t.rrS;
   const ePose = peakE < 1 ? computeHeartPose(heart, cycleStateAt(t, peakE)) : null;
   const root = aorticRootProfile(c.anatomy);
@@ -722,6 +736,7 @@ export function computeGroundTruth(
               regurgitantFractionPct: (exp.arVolumeMl / Math.max(sv, 1)) * 100,
               vmaxMps: m.arVmaxMps,
               phtMs: m.arPhtMs,
+              descendingEdvMps: descendingEdvMps(c, t, options),
               expectedVenaContractaCm: venaContractaFromEroaCm(arCfg.eroaCm2),
             }
           : null,

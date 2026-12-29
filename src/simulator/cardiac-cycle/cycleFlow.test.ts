@@ -6,11 +6,13 @@ import { heartAnchors, computeHeartPose, createHeartModel } from '@/simulator/an
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
 import { CardiacClock } from './clock';
 import { caseOutflow } from './outflow';
+import { BREATH_PERIOD_S, INSPIRATION_FRACTION } from './respiration';
 import { tricuspidRegurgitation } from './rightHeartFlow';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Tissue } from '@/simulator/anatomy/tissue';
 import { baseInput } from '@/simulator/core/baseInput';
-import { buildChainedBeatTables } from '@/simulator/core/beatChaining';
+import { buildChainedBeatTables, computePhaseMarks } from '@/simulator/core/beatChaining';
+import { inPhaseWindow } from '@/simulator/measurements/phaseWindow';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { autoTraceSpectralEnvelope } from '@/simulator/core/strip/autoTrace';
 import { sampleSpectralColumn } from '@/simulator/core/strip/spectralSampler';
@@ -163,6 +165,10 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       const dt = t.rrS / n;
       const { ejectionStartS: start, ejectionEndS: end } = t.timings;
       let forward = 0, earlyForward = 0, regurgitant = 0;
+      // Before MVC, the remaining A-wave volume still has to enter the LV.
+      let remaining = t.mitralFlowMlps.reduce((sum, q, i) =>
+        (i + 0.5) * dt < t.timings.mvcS ? sum + q * dt : sum, 0);
+      assert.ok(remaining > 0);
       for (let i = 0; i < n; i++) {
         const time = (i + 0.5) * dt;
         const q = t.aorticFlowMlps[i]!;
@@ -170,8 +176,11 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
         forward += q * dt;
         if (time < start + (end - start) / 3) earlyForward += q * dt;
         regurgitant += t.mrFlowMlps[i]! * dt;
-        if (time < t.timings.mitralOpenS)
-          assert.ok(Math.abs(t.lvVolumeMl[i]! + forward + regurgitant - t.edvMl) < 0.001);
+        if (time < t.timings.mitralOpenS) {
+          if (time >= t.timings.mvcS) assert.equal(t.mitralFlowMlps[i], 0);
+          remaining -= t.mitralFlowMlps[i]! * dt;
+          assert.ok(Math.abs(t.lvVolumeMl[i]! + remaining + forward + regurgitant - t.edvMl) < 0.001);
+        }
       }
       assert.ok(earlyForward > 0.6 * forward && earlyForward < forward);
       assert.ok(Math.abs(forward + regurgitant - t.strokeVolumeMl) < 0.001);
@@ -203,7 +212,7 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       `E-wave mid-deceleration should be linear/faintly concave (0.44–0.505), got ${midDecel.toFixed(3)}`,
     );
 
-    // 2. ECG R-peak aligns cleanly shortly after A-wave closure (no 50 ms dead gap)
+    // 2. MVC follows the R peak by only a few ms, after the QRS onset.
     let rPeakS = 0;
     let rPeakV = -Infinity;
     for (let i = 0; i < 200; i++) {
@@ -215,9 +224,13 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
       }
     }
     const mvcToRMs = (tables.rrS - tm.aEndS + rPeakS) * 1000;
+    const marks = computePhaseMarks(tables);
+    assert.equal(inPhaseWindow('late-diastole', 0.999, marks), true);
+    assert.equal(inPhaseWindow('late-diastole', 0.001, marks), true);
+    assert.equal(inPhaseWindow('late-diastole', (tm.mvcS + 0.001) / tm.rrS, marks), false);
     assert.ok(
-      mvcToRMs >= 10 && mvcToRMs <= 38,
-      `Mitral closure should sit right at QRS onset (~10–38 ms before R peak), got ${mvcToRMs.toFixed(1)} ms`,
+      Math.abs(mvcToRMs) <= 5,
+      `Mitral closure should sit within 5 ms of the R peak, got ${mvcToRMs.toFixed(1)} ms`,
     );
 
     // 3. Place PW gate at the anatomical mitral leaflet tips in the A4C plane
@@ -888,6 +901,23 @@ describe('Cardiac cycle model & Doppler hemodynamic physiology', () => {
     ).raReservoir;
     assert.equal(bigLa, baseRa, 'Changing LA volume must not alter RA reservoir');
     assert.ok(bigRa > baseRa + 0.05, `Dilating RA volume must raise RA reservoir (${baseRa} -> ${bigRa})`);
+  });
+
+  it('attenuates tamponade RV collapse during both held and tidal inspiration', () => {
+    const c = loadCaseById('pericardial-effusion-tamponade');
+    const { heart, tables } = buildCaseModels(c, REST_PATIENT);
+    const held = buildCaseModels(c, { ...REST_PATIENT, respiration: 'inspiration' });
+    const t = tables.timings.mitralOpenS + 0.02;
+    const phase = t / tables.rrS;
+    const endExpiration = computeHeartPose(heart, cycleStateAt(tables, phase)).rvCollapse;
+    const endInspiration = computeHeartPose(held.heart, cycleStateAt(held.tables, phase)).rvCollapse;
+    assert.ok(endInspiration > 0 && endInspiration < endExpiration);
+    for (const [time, expected] of [[0, endExpiration], [BREATH_PERIOD_S * INSPIRATION_FRACTION, endInspiration]] as const) {
+      const ivcBreath = { startS: time - t, maxCollapse: c.anatomy.ivc.collapsePct / 100 };
+      const state = cycleStateAt({ ...tables, ivcBreath }, phase);
+      assert.ok(state.mvOpen > 0);
+      assert.ok(Math.abs(computeHeartPose(heart, state).rvCollapse - expected) < 1e-8);
+    }
   });
 
   it('drives tricuspid excursion (rvLongitudinal / TAPSE) from RV volume in free-breathing and AF without inspiratory collapse', () => {

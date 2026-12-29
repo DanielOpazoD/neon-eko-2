@@ -178,7 +178,10 @@ export function mitralShortAxisControl(
           )
         : 0;
       const score =
-        0.7 * duration +
+        // Prefer sustained two-leaflet coverage to a single favourable
+        // frame. A small change in atrial timing can otherwise move the
+        // cut off the tips during the E deceleration.
+        1.6 * duration +
         0.6 * earlyFilling -
         2 * Math.max(0, 0.46 - widths[1]!) +
         0.14 * tips +
@@ -186,7 +189,9 @@ export function mitralShortAxisControl(
         (0.32 + 5.68 * openMobility * openMobility) * maxLaIntrusionCm -
         ((3.0 + 4.0 * openMobility) * meanLaIntrusionCm + (1160.0 - 160.0 * openMobility) * meanLaIntrusionCm * meanLaIntrusionCm) -
         (0.9 + 0.08 * stenotic) * apObliquity -
-        0.0005 * turn * turn -
+        // Keep fused commissures in short axis. An oblique turn can
+        // expose a leaflet belly while missing the stenotic orifice.
+        (0.0005 + 0.0015 * stenotic) * turn * turn -
         0.00008 * tilt * tilt;
       if (score > bestScore) {
         best = candidate;
@@ -194,5 +199,8 @@ export function mitralShortAxisControl(
       }
     }
   }
+  // At a fused orifice favour the basal half of the winning angular
+  // cell. The moving tips otherwise leave the plane during deceleration.
+  if (stenotic > 0) best = nudgedControl(best, 0.125 * stenotic, 0);
   return { ...best, grip: gripAt(best) };
 }

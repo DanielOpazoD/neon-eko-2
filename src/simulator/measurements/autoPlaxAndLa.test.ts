@@ -698,7 +698,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
     }
   });
 
-  it('re-running frozen autoPlax preserves ED and accepts only post-A closure before the next QRS', () => {
+  it('re-running frozen autoPlax preserves ED and distinguishes legacy pre-QRS closure from wrapped A waves', () => {
     const { core, inp } = runCoreCine('pericardial-effusion-tamponade', 'plax', {
       sectorDeg: 100,
       steps: 42,
@@ -726,8 +726,13 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       const midCal = live.result.calipers.find((c) => c.phaseBucket === 'mid-systole')!;
       const midFrame = cine.select(midCal.offset)!;
       const esFrame = cine.select(esCal.offset)!;
+      // Older studies placed MVC 4 ms before QRS, so phase 0.997
+      // legitimately falls in the next beat's ED window.
+      const marks = edFrame.acquisition.phaseMarks;
+      const legacyMarks = { ...marks, aEnd: 1 - 0.004 / edFrame.rrS, mitralClose: undefined };
+      const legacyEd = { ...edFrame, acquisition: { ...edFrame.acquisition, phaseMarks: legacyMarks } };
       const onlyNext: CineFrame[] = [
-        { ...edFrame, frameId: 101, beatIndex: 1, phase: 0.997, timeS: 0.54 } as CineFrame,
+        { ...legacyEd, frameId: 101, beatIndex: 1, phase: 0.997, timeS: 0.54 } as CineFrame,
         { ...midFrame, frameId: 102, beatIndex: 2, timeS: 0.68 } as CineFrame,
         { ...esFrame, frameId: 103, beatIndex: 2, timeS: 0.78 } as CineFrame,
       ];
@@ -752,6 +757,20 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
       assert.ok(nextRes.ok, `frozen pre-QRS with only beat+1 complete must succeed: ${JSON.stringify(nextRes)}`);
       assert.equal(nextRes.calipers[0]!.beatIndex, 2);
 
+      // On a current beat the same pre-QRS phase is still on the A
+      // descent. Its MVC frame pairs with that beat's own systole.
+      const current = [{ ...onlyNext[0]!, acquisition: edFrame.acquisition }, ...onlyNext.slice(1)];
+      const frozen = (frames: CineFrame[]) => computeAutoPlaxMeasurements(
+        mkMock(frames), frames[0]!, marks, { width: 640, height: 480 }, { invertLR: false, zoom: 1 }, true,
+      );
+      const before = frozen(current);
+      assert.ok(!before.ok && before.reason === 'incomplete-cycle');
+      assert.ok(marks.aEnd > 1 && marks.mitralClose != null);
+      const closed = frozen([{ ...current[0]!, beatIndex: 2, phase: marks.mitralClose, timeS: 0.58 }, ...current.slice(1)]);
+      assert.ok(closed.ok);
+      assert.equal(closed.edFrameId, 101);
+      assert.equal(closed.calipers[0]!.beatIndex, 2);
+
       const openMitral = [{ ...onlyNext[0]!, phase: 0.97 }, ...onlyNext.slice(1)];
       const invalid = computeAutoPlaxMeasurements(
         mkMock(openMitral), openMitral[0]!, edFrame.acquisition.phaseMarks,
@@ -764,7 +783,7 @@ describe('Automatic 2D PLAX linear dimensions & LA volume (Paquete 1)', () => {
         { ...edFrame, frameId: 201, beatIndex: 1, phase: 0.01, timeS: 0.01 } as CineFrame,
         { ...midFrame, frameId: 202, beatIndex: 1, timeS: 0.14 } as CineFrame,
         { ...esFrame, frameId: 203, beatIndex: 1, timeS: 0.24 } as CineFrame,
-        { ...edFrame, frameId: 204, beatIndex: 1, phase: 0.997, timeS: 0.54 } as CineFrame,
+        { ...legacyEd, frameId: 204, beatIndex: 1, phase: 0.997, timeS: 0.54 } as CineFrame,
       ];
       const prevRes = computeAutoPlaxMeasurements(
         mkMock(onlyPrev),

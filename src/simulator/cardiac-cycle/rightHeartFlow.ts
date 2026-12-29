@@ -1,6 +1,6 @@
 import type { HemodynamicConfig } from '@/cases/schema';
-import { aorticPulse, SYSTOLIC_CLOSURE_S } from './cycleState';
-import { TRICUSPID_LAG_S, type CycleTimings } from './timing';
+import { aorticPulse } from './cycleState';
+import type { CycleTimings } from './timing';
 
 /**
  * Time constant (s) of RV isovolumic relaxation: shorter than the LV's 45 ms because the right
@@ -30,7 +30,7 @@ export function tricuspidRegurgitation(
 
   // Tricuspid closes TRICUSPID_LAG_S after mitral closure (T1 after M1), leaving a genuine RV IVCT
   // before pulmonary opening; TR ends when the tricuspid valve opens after RV IVRT.
-  const tClose = Math.min(timings.pulmonaryOpenS - 0.01, SYSTOLIC_CLOSURE_S + TRICUSPID_LAG_S);
+  const tClose = timings.tvcS;
   const tPvOpen = timings.pulmonaryOpenS;
   const tPvClose = timings.pulmonaryCloseS;
   const tTvOpen = timings.tricuspidOpenS;

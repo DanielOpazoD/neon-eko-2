@@ -213,7 +213,8 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
       assert.equal(vtiGot, vtiRef, `${label}: mitral VTI must be 100% invariant`);
       assert.equal(peakGot, peakRef, `${label}: mitral peak velocity must be 100% invariant`);
 
-      // 2. Zero spurious residual diastolic inflow during early systole (phase = 0.01..0.25)
+      // 2. No spurious inflow after MVC. Between QRS and closure only
+      // the previous A wave can still enter at the leaflet tips.
       for (let ph = 0.01; ph <= 0.25; ph += 0.005) {
         for (const zr of [1.5, 2.8, 4.8, 5.8, 6.8]) {
           const qMv = inflowFlow(
@@ -224,9 +225,10 @@ describe('R31.2: Color M-mode beat-wrap continuity & Vp invariance', () => {
             tables.mitralFlowMlps,
             flow.inflowTailFadeCapPhase,
           );
+          const terminal = zr <= INFLOW_CORE_CM && ph < tables.timings.mvcS / tables.rrS;
           assert.equal(
             qMv,
-            0,
+            terminal ? sampleTable(tables.mitralFlowMlps, ph) : 0,
             `${label} ph=${ph.toFixed(3)} zr=${zr}: spurious early-systole mitral inflow ${qMv}`,
           );
         }

@@ -170,6 +170,9 @@ export const PAPILLARY_AXES = [
   { rootLevel: 0.625, tipLevel: 0.32, tipTurn: 0.42, tipRadiusFrac: 0.75, referenceAz: -2.4 },
 ] as const;
 
+/** Commissure registration about the flow axis, shared by valve, sinuses and Doppler. */
+export const AV_CUSP_AZIMUTH_RAD = 0.45;
+
 /** Keep the reference collar fixed. Effusion limits root motion with the
  * same compliance factor used by the neighbouring atrial roof. */
 function rootMobility(m: HeartModel): number {
@@ -688,8 +691,7 @@ export function anchorsCached(m: HeartModel): AnchorsCached {
     const mobility = rootMobility(m);
     // Register the commissures about the flow axis, independently of the
     // posterior bend. The valve, sinuses and velocity field use one frame.
-    const azimuth = 0.45 * mobility;
-    const cos = Math.cos(azimuth), sin = Math.sin(azimuth);
+    const cos = Math.cos(AV_CUSP_AZIMUTH_RAD), sin = Math.sin(AV_CUSP_AZIMUTH_RAD);
     const avBend = scale(e2, -deflection * mobility);
     const helperP = Math.abs(base.paDir.y) < 0.9 ? v3(0, 1, 0) : v3(1, 0, 0);
     const pvE1 = normalize(cross(helperP, base.paDir));

@@ -8,7 +8,7 @@ import type { SimOutput, StripInfo } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
-import { signedVelocityMps } from '@/simulator/measurements/stripPoint';
+import { signedVelocityMps, velocityReadingMps } from '@/simulator/measurements/stripPoint';
 import { discProfileFromContour, lvReferenceLengthCm, openAnnularTrace, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import { OBLIQUE_A2C, showsAorticOutflow } from '@/simulator/measurements/simpsonPlane';
 import type { Measurement } from '@/simulator/measurements/types';
@@ -389,7 +389,7 @@ export function handleMeasurementToolClick(
   if (st.activeTool === 'velocity') {
     if (strip.kind !== 'spectral' || p.y < strip.y) return;
     const signedMps = signedVelocityMps(hud, p.y);
-    const v = Math.abs(signedMps);
+    const v = velocityReadingMps(spec?.id, signedMps);
     commit(
       {
         kind: 'velocity',

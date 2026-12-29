@@ -1,5 +1,5 @@
 import type { HeartModel } from './heartModel';
-import { lvRegionalMotion } from './lvGeometry';
+import { lvActivationLag, lvRegionalMotion } from './lvGeometry';
 import { RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD } from './lvSegments';
 
 /** Rigid translation before tapering to the fixed apex. The basal LV
@@ -71,8 +71,12 @@ export function basalDisplacement(m: HeartModel, k: import('@/simulator/cardiac-
   const [septal, lateral] = lvSiteShares(m);
   const { mapseCm } = m.physiology;
   const lateralExtra = lateralMapseExtraCm(m.physiology);
+  const lag = lvActivationLag(m, k);
+  const active = lag ? (1 - LV_LONG_TETHER_SHARE) * k.stroke : 0;
   return {
-    septal, lateral,
+    septal, lateral, lag,
+    lagCm: active * mapseCm,
+    lagDeltaCm: active * lateralExtra,
     lv: mapseCm * k.lv.position + k.iso.position,
     delta: lateralExtra * k.lv.position,
     lvRate: mapseCm * k.lv.rate + k.iso.rate,
@@ -87,4 +91,14 @@ export function tetherShare(
   if (!(m.regionalMeanFrac > 0)) return 1;
   const reference = septal + (lateral - septal) * lat;
   return Math.min(1, lvLongShare(m, az, level) / reference);
+}
+
+/** Same correction in B-mode (position) and tissue Doppler (derivative). */
+export function longitudinalLag(
+  b: ReturnType<typeof basalDisplacement>, az: number, level: number, lat: number, velocity = false,
+): number {
+  if (!b.lag) return 0;
+  const field = velocity ? b.lag.rate : b.lag.position;
+  return (b.lagCm + b.lagDeltaCm * lat) * lvRegionalMotion(field, az, level) *
+    (velocity ? b.lag.rateScale : 1);
 }

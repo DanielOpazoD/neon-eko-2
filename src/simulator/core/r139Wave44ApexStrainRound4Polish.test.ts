@@ -46,18 +46,20 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
 
 // Model calipers in cm on 0ab2de9, recorded independently of the new shell.
 // The two MR cases were remeasured after Wave 50 changed LV emptying timing.
+// Wave 51 updates only ED to the new reference at MVC (30 ms after QRS).
+// At QRS the closing leaflet can still cross this line. ES is unchanged.
 const basalDiameters: Record<string, [number, number]> = {
-  'normal-excellent-window': [4.5703125, 3.166875],
+  'normal-excellent-window': [4.57, 3.166875],
   'hfref-severe-mr': [6.184375, 5.369375],
-  'inferior-rwma': [4.9175, 4.0775],
-  'aortic-stenosis-severe': [4.6878125, 3.1665625],
-  'hocm-sam': [4.321875, 2.68625],
-  'mvp-primary-mr': [5.4759375, 3.6196875],
-  'pulmonary-hypertension-rv': [4.1496875, 2.9871875],
-  'pericardial-effusion-tamponade': [4.091875, 2.9390625],
-  'aortic-regurgitation-severe': [6.029375, 4.370625],
-  'mitral-stenosis-severe': [4.2734375, 2.8971875],
-  'hfpef-concentric-lvh': [4.3309375, 2.901875],
+  'inferior-rwma': [4.918125, 4.0775],
+  'aortic-stenosis-severe': [4.6871875, 3.1665625],
+  'hocm-sam': [4.320625, 2.68625],
+  'mvp-primary-mr': [5.475, 3.6196875],
+  'pulmonary-hypertension-rv': [4.1453125, 2.9871875],
+  'pericardial-effusion-tamponade': [4.0853125, 2.9390625],
+  'aortic-regurgitation-severe': [6.02875, 4.370625],
+  'mitral-stenosis-severe': [4.2725, 2.8971875],
+  'hfpef-concentric-lvh': [4.3290625, 2.901875],
 };
 
 // Trace the zero crossing in fixed heart coordinates. A width at a
@@ -264,6 +266,11 @@ function renderStrainBeat(id: string, view: 'a4c' | 'a2c' | 'a3c', W: number, H:
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
   const beam = beamFrameFromPose(poseFromControl(thorax, canonicalControl(getViewTarget(view), heart, thorax)));
   const state = createConsoleState(c.seed);
+  // Trigger the nearest acquisition slot at real AVC even in this 13-frame sequence.
+  const ejectionEnd = tables.timings.ejectionEndS / tables.rrS;
+  phases[0] = tables.timings.mvcS / tables.rrS;
+  phases[12] = 1 + phases[0]!;
+  phases[Math.round(12 * ejectionEnd)] = ejectionEnd;
   const frames = phases.map(ph => {
     const heartPose = computeHeartPose(heart, cycleStateAt(tables, ph % 1));
     renderer.render({ heart, thorax, heartPose, physics: scenePhysicsFor(c, acq) }, beam, spec, ph % 1, frame);
@@ -276,19 +283,19 @@ function renderStrainBeat(id: string, view: 'a4c' | 'a2c' | 'a3c', W: number, H:
     });
   });
   const { mask } = segmentGrayscale128(frames[0]!, crop, layout.pxPerCm, false, 1, layout);
-  return { spec, frame, layout, crop, aspect: crop.sw / crop.sh, frames, phases, mask };
+  return { spec, frame, layout, crop, aspect: crop.sw / crop.sh, frames, phases, mask, ejectionEnd };
 }
 
 test('44 · HFrEF A2C at 16 cm starts tracking across the ED dropout in both crops', t => {
   const toMask = (v: number) => Math.floor((v + 0.5) * AI_INPUT_SIZE / FLOW_INPUT_SIZE);
   for (const [w, h, limit] of [[868, 810, 6 / 5], [512, 400, Infinity]] as const) {
-    const { spec, frames, phases, mask, aspect } = renderStrainBeat('hfref-severe-mr', 'a2c', w, h, limit);
+    const { spec, frames, phases, mask, aspect, ejectionEnd } = renderStrainBeat('hfref-severe-mr', 'a2c', w, h, limit);
     assert.equal(spec.depthCm, 16);
     const knots = extractLvWallKnotsFromMask(mask, aspect);
     assert.ok(knots && knots.length === 37, 'a rejected ED arch leaves the overlay in waiting-ed');
     const labels = knots.map(({ x, y }) => mask[toMask(y) * AI_INPUT_SIZE + toMask(x)]);
     assert.ok(!labels.includes(AI_CLASS_LA) && labels.filter(cls => cls !== AI_CLASS_MYO).length <= 3);
-    const beat = computeBeatStrainFromPixels(frames.map(f => downsample128To96(f)), phases, mask, 'a2c', true, aspect);
+    const beat = computeBeatStrainFromPixels(frames.map(f => downsample128To96(f)), phases, mask, 'a2c', true, aspect, ejectionEnd);
     assert.ok(beat);
     t.diagnostic(JSON.stringify({ w, h, gls: beat.glsPct, confidence: beat.confidence }));
     assert.ok(beat.glsPct > -14 && beat.glsPct < 0 && beat.confidence >= 0.7);
@@ -302,7 +309,7 @@ test('44 · mirrored ED arch stays in myocardium and tracks normal, diffuse and 
   let myo = 0, total = 0;
   for (const [id, view] of [[normal, 'a4c'], [normal, 'a2c'], [normal, 'a3c'],
     ['hfref-severe-mr', 'a4c'], ['inferior-rwma', 'a2c']] as const) {
-    const { spec, frame, layout, crop, aspect, frames, phases, mask } = renderStrainBeat(id, view, 512, 400);
+    const { spec, frame, layout, crop, aspect, frames, phases, mask, ejectionEnd } = renderStrainBeat(id, view, 512, 400);
     const raw = extractLvWallSeeds128(mask, aspect);
     const knots = extractLvWallKnotsFromMask(mask, aspect);
     const mirror = extractLvWallKnotsFromMask(mask.map((_, i) => mask[i ^ (M - 1)]!), aspect);
@@ -327,7 +334,7 @@ test('44 · mirrored ED arch stays in myocardium and tracks normal, diffuse and 
       if (s >= Structure.LvWallSeptal && s <= Structure.LvApex) myo++;
       total++;
     });
-    const beat = computeBeatStrainFromPixels(frames.map(f => downsample128To96(f)), phases, mask, view, true, aspect);
+    const beat = computeBeatStrainFromPixels(frames.map(f => downsample128To96(f)), phases, mask, view, true, aspect, ejectionEnd);
     assert.ok(beat);
     beat.knotsByFrame.forEach(continuousSpline);
     for (const curve of [...beat.segmentCurvesPct, beat.glsCurvePct]) {

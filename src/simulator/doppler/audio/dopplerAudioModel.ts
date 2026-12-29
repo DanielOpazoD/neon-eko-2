@@ -85,6 +85,8 @@ export function mapAudibleDopplerHz(rawHz: number, maxHz = AUDIO_MAX_HZ): number
 /** Band layout of one frame: how a bin's velocity reaches the two nearest bands of its channel. */
 interface BandMap {
   bandCenters: Float64Array;
+  echoCutoffMps: number;
+  noiseCutoffMps: number;
   /** Adds power `p` of a bin displayed at velocity `v` to the bands of its channel (positive → toward). */
   deposit(posPower: Float64Array, negPower: Float64Array, v: number, p: number): void;
 }
@@ -364,8 +366,17 @@ export function computeDopplerAudioFrame(
     const frac = (i + 0.5) / AUDIO_BANDS;
     bandCenters[i] = Math.exp(logMin + frac * logSpan);
   }
+  // Keep TDI echoes whose bins straddle the receiver cutoff. The sound
+  // lifts slow tissue to AUDIO_MIN_HZ. Piling all the noise below that
+  // frequency into the same band would mask weak tissue returns at IVCT.
+  const cutoff = wfMps * 0.85;
+  const tissueHalfBin = opts.tissue && column?.length ? span / (2 * Math.min(SPECTRAL_BINS, column.length)) : 0;
   const bands: BandMap = {
     bandCenters,
+    echoCutoffMps: cutoff - tissueHalfBin,
+    noiseCutoffMps: opts.tissue && f0Hz > 0
+      ? Math.max(cutoff, AUDIO_MIN_HZ * SPEED_OF_SOUND_MPS / (2 * f0Hz))
+      : cutoff,
     deposit(posPower, negPower, v, p) {
       const rawFd = (2 * f0Hz * Math.abs(v)) / SPEED_OF_SOUND_MPS;
       const fHz = mapAudibleDopplerHz(rawFd, ceilingHz);
@@ -381,10 +392,6 @@ export function computeDopplerAudioFrame(
 
   const signalPower = opts.signalPower ?? 1;
   const hasColumn = Boolean(column && Number.isFinite(f0Hz) && f0Hz > 0 && span > 0);
-  // At ±28 cm/s the first audible TDI return can straddle the audio cutoff.
-  // Keep an echo bin whose outer edge reaches it, even if its centre falls short.
-  // Noise-only bins and blood flow retain their centre-based selection.
-  const tissueHalfBin = opts.tissue && column?.length ? span / (2 * Math.min(SPECTRAL_BINS, column.length)) : 0;
   const flowColumn = hasColumn
     ? stripClickPedestal(column!, vMax, span, wfMps, opts.gainDb ?? 0, opts.clickWeight)
     : null;
@@ -398,7 +405,6 @@ export function computeDopplerAudioFrame(
       signalPower,
       opts.gainDb ?? 0,
       bands,
-      tissueHalfBin,
       opts.clickWeight,
     );
 
@@ -431,7 +437,7 @@ export function computeDopplerAudioFrame(
       if (amp <= noiseFloor) continue;
       const v = vMax - ((b + 0.5) / nBins) * span;
       const isEcho = amp > noiseCeiling;
-      if (Math.abs(v) + (isEcho ? tissueHalfBin : 0) < wfMps * 0.85) continue;
+      if (Math.abs(v) < (isEcho ? bands.echoCutoffMps : bands.noiseCutoffMps)) continue;
 
       const excess = (amp - noiseFloor) / Math.max(1e-4, 1 - noiseFloor);
       const p = excess * excess * (isEcho ? 1 : HISS_POWER);
@@ -550,7 +556,6 @@ function reducedPowerFrame(
   signalPower: number,
   gainDb: number,
   bands: BandMap,
-  tissueHalfBin: number,
   clickWeight?: number,
 ): DopplerAudioFrame {
   const nBins = Math.min(SPECTRAL_BINS, column.length);
@@ -603,7 +608,7 @@ function reducedPowerFrame(
   let echoes = 0;
   for (let b = 0; b < nBins; b++) {
     const v = vMax - ((b + 0.5) / nBins) * span;
-    if (Math.abs(v) + (isEcho[b] ? tissueHalfBin : 0) < wfMps * 0.85) continue;
+    if (Math.abs(v) < (isEcho[b] ? bands.echoCutoffMps : bands.noiseCutoffMps)) continue;
     const canEdge = aliasing && (shifted ? straddlesZero : Math.abs(v) > edgeFloor);
     const atTop = canEdge && vMax - v < topBand && (vMax <= 0 || v > 0);
     const atBot = canEdge && v - vMin < botBand && (vMin >= 0 || v < 0);

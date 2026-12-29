@@ -4,7 +4,7 @@
  */
 export const A5C_2D_FRAMING_TILT_DEG = -3.0;
 /** A short anterior fan from canonical keeps the accelerating LVOT and proximal ascending aorta together. */
-export const A5C_COLOR_FRAMING_TILT_DEG = 1.5;
+export const A5C_COLOR_FRAMING_TILT_DEG = 1.25;
 
 import {
   clearResidualSteering,
@@ -373,10 +373,10 @@ export function spectralCursorForView(
   const steerRad = Number.isFinite(steerDeg) ? (steerDeg * Math.PI) / 180 : 0;
   if (modality === 'pw' && viewId === 'suprasternal-arch') {
     // Interrogate both limbs of high-volume AR just beyond the arch branches.
-    // The shallower gate retains the full duplex PRF and aligns with the local
-    // lumen axis instead of sampling the faster descending turn.
+    // Keep full duplex PRF but move away from the slower wall layer
+    // (0.76 radii at 0.188 rad), which hid the end-diastolic return.
     if (caseId && (loadCaseById(caseId).hemodynamics.regurgitation?.ar?.eroaCm2 ?? 0) >= 0.15) {
-      return { cursorThetaRad: clampTheta(0.188 - steerRad), gateDepthCm: clampDepth(8.6) };
+      return { cursorThetaRad: clampTheta(0.26 - steerRad), gateDepthCm: clampDepth(8.6) };
     }
     // Distal aortic arch / proximal descending thoracic aorta lumen in SSN across cases (avoids central wall/RPA).
     return { cursorThetaRad: clampTheta(0.22), gateDepthCm: clampDepth(9.5) };

@@ -723,6 +723,42 @@ function clearClass(mask: Uint8Array, targetClass: number): void {
   }
 }
 
+/** A thin RV apex in A4C can lose a strip of blood to the background
+ * class. Recover only a single layer of dark, nonblank samples adjacent
+ * to the connected cavity. Stay above its centroid, away from the TV,
+ * and leave isolated pixels and extensive acoustic dropout alone. */
+function refineRvApex(
+  mask: Uint8Array, gray: Float32Array, confidence: Float32Array,
+  queue: Int32Array, candidates: Uint8Array, area: number,
+): number {
+  let sumY = 0;
+  for (let i = 0; i < S2; i++) if (mask[i] === AI_CLASS_RV) sumY += Math.floor(i / S);
+  const limit = Math.min(S - 1, Math.floor(sumY / area));
+  candidates.fill(0);
+  let count = 0;
+  for (let y = 1; y < limit; y++) {
+    for (let i = y * S + 1; i < (y + 1) * S - 1; i++) {
+      if (mask[i] !== AI_CLASS_BG || !(gray[i]! > 0 && gray[i]! < 0.125)) continue;
+      if (mask[i - 1] === AI_CLASS_RV || mask[i + 1] === AI_CLASS_RV ||
+          mask[i - S] === AI_CLASS_RV || mask[i + S] === AI_CLASS_RV) {
+        candidates[i] = 1;
+        queue[count++] = i;
+      }
+    }
+  }
+  if (count > 0.05 * area) return area;
+  for (let k = 0; k < count; k++) {
+    const i = queue[k]!;
+    if (!(candidates[i - 1] || candidates[i + 1] ||
+          candidates[i - S - 1] || candidates[i - S] || candidates[i - S + 1] ||
+          candidates[i + S - 1] || candidates[i + S] || candidates[i + S + 1])) continue;
+    mask[i] = AI_CLASS_RV;
+    confidence[i] = Math.min(0.5, 1 - confidence[i]!);
+    area++;
+  }
+  return area;
+}
+
 export interface AiSimpson20Profile {
   /** 20 orthogonal disc diameters (cm) ordered strictly from mitral annulus base (0) to apex/roof (19). */
   diametersCm: number[];
@@ -1169,7 +1205,9 @@ export function segmentGrayscale128(
   const MIN_MYO_PX = 20;
   const lvPixels = keepLargestComponent(mask, AI_CLASS_LV, MIN_VENT_PX, net.visited, net.queue);
   const laPixels = keepLargestComponent(mask, AI_CLASS_LA, MIN_ATR_PX, net.visited, net.queue);
-  const rvPixels = keepLargestComponent(mask, AI_CLASS_RV, MIN_VENT_PX, net.visited, net.queue);
+  const rvArea = keepLargestComponent(mask, AI_CLASS_RV, MIN_VENT_PX, net.visited, net.queue);
+  const rvPixels = viewClass === 'a4c' && rvArea > 0 && signalQuality >= 0.75
+    ? refineRvApex(mask, feed, maxProb, net.queue, net.visited, rvArea) : rvArea;
   const raPixels = keepLargestComponent(mask, AI_CLASS_RA, MIN_ATR_PX, net.visited, net.queue);
   cleanMyocardiumComponents(mask, MIN_MYO_PX, net.visited, net.queue);
 

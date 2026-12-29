@@ -33,9 +33,11 @@ function renderPerturbedView96(
   delta: { u?: number; v?: number; rot?: number; tilt?: number; rock?: number } = {},
   opts: { invertLR?: boolean; caseId?: string; phase?: number; via128?: boolean; depthCm?: number } = {},
 ) {
-  const { invertLR = false, caseId = 'normal-excellent-window', phase = 0.0, via128 = true } = opts;
+  const { invertLR = false, caseId = 'normal-excellent-window', via128 = true } = opts;
   const c = loadCaseById(caseId);
   const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+  // Same early closure phase as the independent sweeps in scripts/calibrateEchoNav.mjs.
+  const phase = opts.phase ?? 0.04;
   const renderer = new ProceduralSliceRenderer();
   const baseCtrl = canonicalControl(getViewTarget(viewId)!, heart, thorax);
   const ctrl = {

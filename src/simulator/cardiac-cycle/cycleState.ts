@@ -1,8 +1,8 @@
 import { annularKinematics, materialSpline, type lvMaterialStroke } from './materialMotion';
 import { smoothstep } from '@/core/vec3';
 import { measureFlowPeaks, type FlowPeaks } from './flowPeaks';
-import { respiratoryDepth } from './respiration';
-import { aWaveShape, TRICUSPID_LAG_S, type CycleTimings } from './timing';
+import { respiratoryDepth, RV_COLLAPSE_INSPIRATORY_REDUCTION } from './respiration';
+import { aWaveShape, type CycleTimings } from './timing';
 
 /**
  * Per-beat tabulated model of LV volume and transvalvular flows. Built from the case physiology so
@@ -67,7 +67,7 @@ export interface BeatTables extends ReturnType<typeof lvMaterialStroke> {
    * normalised on this table it is discretisation only (decision 95); `validateCase` rejects a case that needs more.
    */
   volumeCorrectionMl: number;
-  /** Volume (mL) and annular displacements when the beat ends: where the next beat of atrial fibrillation starts. */
+  /** Preload (mL) including the terminal A-wave bins, and annular displacements for the next beat. */
   endVolumeMl: number;
   /**
    * End-systole (s): the least left ventricular volume, never before aortic closure (decision 245). Without mitral
@@ -208,7 +208,7 @@ export interface CycleState {
   ivcCollapse?: number;
   /** Atrial contraction 0..1 (0 in AF). */
   atrialContraction: number;
-  /** 1 from the end of the A wave until ejection starts (the atria stay at their minimal volume), 0 in AF. */
+  /** Atrial shortening sustained from peak A into ventricular contraction, 0 in AF. */
   atrialHold: number;
   mitralFlowMlps: number;
   aorticFlowMlps: number;
@@ -245,8 +245,7 @@ const ARTERIAL_DECAY_TAU_S = 1.5;
 // Angular excursion is smaller than the residual area fraction at F.
 export const DIASTASIS_OPENING = 0.38;
 
-/** Time (s) the leaflets take to close from diastasis at the onset of systole when no atrial contraction closes them first. */
-export const SYSTOLIC_CLOSURE_S = 0.03;
+export { SYSTOLIC_CLOSURE_S } from './timing';
 
 /**
  * Aortic pressure over ejection as a fraction of the pulse pressure above the diastolic one (decision 245): up to the
@@ -296,7 +295,9 @@ export function lvedpBBump(tables: BeatTables, u: number, registration = false):
   if (!(tables.edvMl >= 190) || !(ef < 0.35) || !(tm.eDecelS <= 0.165)) return 0;
   // The transient pressure rise interrupts the A–C descent. Spread the
   // shoulder over the late A limb, releasing with zero endpoint velocity.
-  if (!registration) return 0.24 * smoothstep(0.62, 0.74, u) * (1 - smoothstep(0.74, 0.94, u));
+  // The faster hydraulic deceleration of the wrapped A wave leaves less
+  // residual excursion. Maintain the mechanical shelf as forward flow falls.
+  if (!registration) return 0.31 * smoothstep(0.62, 0.74, u) * (1 - smoothstep(0.74, 0.94, u));
   // Preserve the original CT registration.
   const t = (u - 0.62) / 0.32;
   const s = Math.sin(Math.PI * Math.pow(t, 0.78));
@@ -316,27 +317,32 @@ function inflowOpening(
   let flow = Math.min(1, Math.pow(Math.max(0, sampleTable(table, x)) / qMax, 0.6));
   const tm = tables.timings;
   const t = x * tables.rrS;
-  // the tricuspid valve opens at its own time and closes TRICUSPID_LAG_S after the mitral one (T1 after M1, decision 162)
-  const openS = side === 'tricuspid' ? tm.tricuspidOpenS : tm.mitralOpenS;
-  // closing runs on a clock TRICUSPID_LAG_S late: before it reaches zero the valve is still in the previous beat's end
-  const tc = t - (side === 'tricuspid' ? TRICUSPID_LAG_S : 0);
+  const right = side === 'tricuspid';
+  const openS = right ? tm.tricuspidOpenS : tm.mitralOpenS;
+  const closeS = right ? tm.tvcS : tm.mvcS;
+  const lag = closeS - tm.mvcS;
+  // Unwrap terminal filling through QRS, including the tricuspid lag.
+  // Interpolation of the last nonzero flow bin must never reopen a closed valve.
+  const fillT = t < closeS ? t + tm.rrS : t;
+  const toClose = tm.rrS + closeS - fillT;
+  if (t >= closeS - 1e-12 && t < openS - 0.012) return 0;
   // Take up the thickness of the apposed rheumatic tips before forward
   // filling and settle back into coaptation as the A wave ends. This is
   // leaflet excursion only, with no added diastolic flow.
   const restriction = tables.mitralStenosis ?? 0;
   if (restriction > 0 && side === 'mitral' && !registration && tm.hasAWave) {
-    const separate = smoothstep(openS - 0.012, openS + 0.002, t);
-    // Use the inflow excursion exponent for the terminal 6.8 ms so that
-    // the domed tips return continuously, even across the RR boundary.
-    const close = Math.min(tables.rrS, tm.aEndS + 0.006);
-    const settle = Math.min(1, Math.pow(Math.max(0, close - t) / 0.0068, 0.6));
-    flow = Math.max(flow, restriction * 0.30 * separate * settle);
+    const separate = smoothstep(openS - 0.012, openS + 0.002, fillT);
+    // The thickened leaflets follow the mechanical A limb as the
+    // stenotic jet decelerates, then ease into apposition at closure.
+    const a = (fillT - tm.aStartS) / (tm.aEndS - tm.aStartS);
+    const atrial = 0.80 * aWaveShape(a);
+    const settle = smoothstep(0, 0.016, toClose);
+    flow = Math.max(flow, restriction * Math.max(atrial, 0.30 * separate * settle));
   }
-  const afterE = t >= openS + tm.eAccelS;
+  const afterE = fillT >= openS + tm.eAccelS;
   let floor = 0;
   if (tm.hasAWave) {
-    const tw = ((tc % tables.rrS) + tables.rrS) % tables.rrS;
-    const u = (tw - tm.aStartS) / (tm.aEndS - tm.aStartS);
+    const u = (fillT - lag - tm.aStartS) / (tm.aEndS - tm.aStartS);
     // The short late filling impulse does not have time to deploy the
     // leaflet as far as the longer E wave. Flow itself is unchanged.
     if (side === 'mitral' && !registration && u > 0 && u < 1) {
@@ -346,16 +352,10 @@ function inflowOpening(
     else if (u >= 0.5 && u < 1) {
       floor = resting * aWaveShape(u) + (side === 'mitral' ? lvedpBBump(tables, u, registration) : 0);
     }
-  } else if (afterE || tc < 0) floor = resting;
-  else if (tc < SYSTOLIC_CLOSURE_S) floor = resting * (1 - tc / SYSTOLIC_CLOSURE_S);
-  // Apposition begins on the descending A limb. The final tensioning of
-  // the tricuspid apparatus (T1) still lags M1 in the pressure/flow model.
-  // Keep AF on its own early-systolic closure clock.
-  if (!registration && side === 'tricuspid' && tm.hasAWave) {
-    if (t < openS) return 0;
-    const approach = 1 - smoothstep(tm.aEndS - 0.036, tm.aEndS, t);
-    flow *= approach;
-    floor *= approach;
+    flow *= smoothstep(0, tm.rrS / tables.n, toClose);
+  } else if (afterE) {
+    // In AF pressure still closes both valves at their own IVCT onset.
+    floor = resting * smoothstep(0, tm.mvcS, toClose);
   }
   // C0/C1 smooth-max rounds the E-F slope -> diastasis transition with zero step near 0
   if (flow <= 0) return floor;
@@ -412,11 +412,10 @@ export function valveEventTimes(tables: BeatTables): {
   pulmonary: [number, number];
 } {
   const tm = tables.timings;
-  const mitral: [number, number] = [tm.mitralOpenS, tm.hasAWave ? tm.aEndS : SYSTOLIC_CLOSURE_S];
   return {
-    mitral,
+    mitral: [tm.mitralOpenS, tm.mvcS],
     aortic: [tm.ejectionStartS, tm.ejectionEndS],
-    tricuspid: [tm.tricuspidOpenS, mitral[1] + TRICUSPID_LAG_S],
+    tricuspid: [tm.tricuspidOpenS, tm.tvcS],
     pulmonary: [tm.pulmonaryOpenS, tm.pulmonaryCloseS],
   };
 }
@@ -436,10 +435,13 @@ export function cycleStateAt(
   const { mitral: qmvMax, tricuspid: qtvMax, aortic: qaoMax } = peaks;
   const t = p * tables.rrS;
   const tm = tables.timings;
-  let atrial = 0;
-  if (tm.hasAWave && t > tm.aStartS && t < tm.aEndS)
-    atrial = Math.sin((Math.PI * (t - tm.aStartS)) / (tm.aEndS - tm.aStartS));
-  const atrialHold = tm.hasAWave && (t >= tm.aEndS || t < tm.ejectionStartS) ? 1 : 0;
+  const fillT = t < tm.mvcS ? t + tm.rrS : t;
+  const uA = (fillT - tm.aStartS) / (tm.aEndS - tm.aStartS);
+  const atrial = uA > 0 && uA < 1 ? Math.sin(Math.PI * uA) : 0;
+  const atrialHold = tm.hasAWave && (uA >= 0.5 || t < tm.ejectionStartS)
+    ? (t < tm.ejectionStartS ? 1 - smoothstep(tm.mvcS, tm.ejectionStartS, t) : 1)
+    : 0;
+  const inspiration = tables.ivcBreath ? respiratoryDepth(tables.ivcBreath.startS + t) : 0;
   const mvOpen = inflowOpening(tables, p, qmvMax);
   const avOpen = cuspOpening(tables, p, qaoMax);
   const tvOpen = inflowOpening(tables, p, qtvMax, tables.tricuspidFlowMlps, 'tricuspid');
@@ -475,15 +477,11 @@ export function cycleStateAt(
     ejectionProgress: (t - tm.ejectionStartS) / Math.max(1e-3, tm.ejectionEndS - tm.ejectionStartS),
     tvOpen,
     rvRelaxationWindow:
-      // External pressure buckles the relaxing free wall just before
-      // tricuspid inflow. Filling restores it by early mitral opening.
-      smoothstep(tm.ejectionEndS + 0.008, tm.ejectionEndS + 0.023, t) *
-      (1 -
-        smoothstep(
-          tm.tricuspidOpenS - 0.014,
-          tm.mitralOpenS + 0.006,
-          t,
-        )),
+      // The unloaded free wall buckles after P2, through the open
+      // mitral E wave. Inspiratory right-sided filling opposes collapse.
+      smoothstep(tm.pulmonaryCloseS, tm.tricuspidOpenS + 0.012, t) *
+      (1 - smoothstep(tm.mitralOpenS + 0.045, tm.mitralOpenS + tm.eAccelS + 0.55 * tm.eDecelS, t)) *
+      (1 - RV_COLLAPSE_INSPIRATORY_REDUCTION * inspiration),
     pvOpen,
     mvSnap,
     avSnap,
@@ -498,7 +496,8 @@ export function cycleStateAt(
       mvOpen: inflowOpening(tables, p, qmvMax, tables.mitralFlowMlps, 'mitral', true),
       tvOpen: inflowOpening(tables, p, qtvMax, tables.tricuspidFlowMlps, 'tricuspid', true),
       avOpen: Math.min(1, Math.pow(qao / qaoMax, 0.5)),
-      rvRelaxationWindow: smoothstep(tm.ejectionEndS, tm.ejectionEndS + 0.018, t) *
+      rvRelaxationWindow: (tables.edvMl - vol) / Math.max(tables.edvMl - tables.esvMl, 1e-6) *
+        smoothstep(tm.ejectionEndS, tm.ejectionEndS + 0.018, t) *
         (1 - smoothstep(tm.ejectionEndS + 0.45 * (tm.tricuspidOpenS - tm.ejectionEndS), tm.tricuspidOpenS + 0.022, t)),
       longitudinal: sampleTable(tables.mitralPlane, p),
       rvLongitudinal: sampleTable(tables.rvRegistration.rvLongitudinal, p),
@@ -506,7 +505,7 @@ export function cycleStateAt(
     // A respiratory extremum can occur between R waves. Use the same clock as the
     // diaphragm at every 2D frame and M pulse. Keep endpoint-only beat tables valid.
     ivcCollapse: tables.ivcBreath
-      ? tables.ivcBreath.maxCollapse * respiratoryDepth(tables.ivcBreath.startS + t)
+      ? tables.ivcBreath.maxCollapse * inspiration
       : tables.ivcCollapse
         ? tables.ivcCollapse[0] + (tables.ivcCollapse[1] - tables.ivcCollapse[0]) * p
         : undefined,

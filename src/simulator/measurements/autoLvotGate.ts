@@ -148,7 +148,8 @@ export function findLvotGateFromPolar(
   }
 
   const cells: LvotCell[] = [];
-  const outletPts: { x: number; y: number; weight: number }[] = [];
+  const outletPts: { x: number; y: number; leaflet: boolean }[] = [];
+  let leafletSamples = 0;
   const inletPts: { x: number; y: number }[] = [];
   let areaSum = 0;
   let cxSum = 0;
@@ -195,11 +196,12 @@ export function findLvotGateFromPolar(
         const nst = structure[nl * samples + ns]!;
         if (nst === Structure.AorticValve || nst === Structure.AorticRoot) {
           const nr = (ns + 0.5) * dr;
-          const weight = nst === Structure.AorticValve ? 2.5 : 1.0;
+          const leaflet = nst === Structure.AorticValve;
+          if (leaflet) leafletSamples++;
           outletPts.push({
             x: nr * sinTable[nl]!,
             y: nr * cosTable[nl]!,
-            weight,
+            leaflet,
           });
         } else if (nst === Structure.LvCavity && Math.abs(dl) <= 1 && Math.abs(ds) <= 1) {
           const nr = (ns + 0.5) * dr;
@@ -228,10 +230,15 @@ export function findLvotGateFromPolar(
   let avX = 0;
   let avY = 0;
   let avW = 0;
+  // Thin cusps sparsely mark the annulus. Limit their total weight to
+  // 10% of the sampled interface. A broad calcified leaflet otherwise
+  // biases the estimated axis toward one cusp and into the stenotic jet.
+  const leafletWeight = Math.min(2.5, 0.1 * outletPts.length / Math.max(1, leafletSamples));
   for (const p of outletPts) {
-    avX += p.x * p.weight;
-    avY += p.y * p.weight;
-    avW += p.weight;
+    const weight = p.leaflet ? leafletWeight : 1;
+    avX += p.x * weight;
+    avY += p.y * weight;
+    avW += weight;
   }
 
   // Fallback to scanning nearby AorticValve/AorticRoot pixels if LVOT was slightly separated by leaflet thickness.

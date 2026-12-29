@@ -71,7 +71,13 @@ export function phaseWindow(
       return { lo: m.ejectionEnd - 0.02, hi: 1.02, label: 'diástole' };
     case 'late-diastole':
       return m.hasAWave
-        ? { lo: m.aStart - 0.02, hi: Math.min(m.aEnd + 0.03, 1 - Number.EPSILON), label: 'diástole tardía (onda A)' }
+        ? {
+          lo: m.aStart - 0.02,
+          // A now crosses QRS and ends at the next MVC. Older captures
+          // placed A-end before QRS and retain the original tolerance.
+          hi: m.aEnd > 1 ? m.aEnd : Math.min(m.aEnd + 0.03, 1 - Number.EPSILON),
+          label: 'diástole tardía (onda A)',
+        }
         : null;
     default:
       return null;

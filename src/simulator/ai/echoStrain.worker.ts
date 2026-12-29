@@ -14,6 +14,7 @@ export type StrainWorkerRequest =
       ctxKey: string;
       frameId: number;
       view: StrainApicalView;
+      ejectionEnd: number;
       phase: number;
       aspectX: number;
       knots0: KnotPt[];
@@ -32,6 +33,7 @@ export type StrainWorkerRequest =
       generation: number;
       ctxKey: string;
       frameId: number;
+      phase: number;
       frame96: Float32Array;
     }
   | {
@@ -70,6 +72,7 @@ interface ActiveWorkerBeat {
   generation: number;
   ctxKey: string;
   view: StrainApicalView;
+  ejectionEnd: number;
   aspectX: number;
   prev96: Float32Array;
   rawKnots: KnotPt[][];
@@ -112,6 +115,7 @@ workerScope.onmessage = (ev: MessageEvent<StrainWorkerRequest>) => {
       generation: msg.generation,
       ctxKey: msg.ctxKey,
       view: msg.view,
+      ejectionEnd: msg.ejectionEnd,
       aspectX: msg.aspectX,
       prev96: msg.frame96,
       rawKnots: [msg.knots0],
@@ -176,13 +180,14 @@ workerScope.onmessage = (ev: MessageEvent<StrainWorkerRequest>) => {
 
   // msg.type === 'finish'
   active.rawKnots.push(nextKnots);
-  active.phases.push(1.0);
+  active.phases.push(msg.phase);
   const result = finalizeBeatStrainFromTrajectories(
     active.rawKnots,
     active.phases,
     active.view,
     true,
     active.aspectX,
+    active.ejectionEnd,
   );
   // Keep msg.frame96 inside worker? No, beat is done: recycle prev96 now and clear active.
   active = null;

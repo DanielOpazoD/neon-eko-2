@@ -414,6 +414,11 @@ export function ReportScreen() {
                               {filteredAi.strain.viewsAcquired.map((v) => v.toUpperCase()).join(' · ')}
                               {aiStrainSummary.acquiredCount > 0 && ` · ${aiStrainSummary.acquiredCount}/16 seg.`}
                             </div>
+                            {filteredAi.strain.layer && (
+                              <div className="cr-ai-strain-meta">
+                                Strain {filteredAi.strain.layer} al cierre aórtico (AVC)
+                              </div>
+                            )}
                           </div>
                           <div className="cr-ai-strain-val-group">
                             <strong className="cr-ai-strain-val">

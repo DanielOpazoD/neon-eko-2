@@ -478,7 +478,7 @@ test('LV EDD and ESD ground truth match the PLAX anteroseptal-inferolateral SDF 
     const c = loadCaseById(id);
     const { heart, tables } = buildCaseModels(c, REST_PATIENT);
     const truth = computeGroundTruth(c, tables, { heart });
-    const edPose = computeHeartPose(heart, cycleStateAt(tables, 0));
+    const edPose = computeHeartPose(heart, cycleStateAt(tables, tables.timings.mvcS / tables.rrS));
     const esPose = computeHeartPose(heart, cycleStateAt(tables, tables.endSystoleS / tables.rrS));
     const measurePlax = (pose: ReturnType<typeof computeHeartPose>, z: number) => {
       const inside = (u: number) =>

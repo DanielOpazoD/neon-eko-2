@@ -172,7 +172,8 @@ describe('R95 · Rheumatic Severe MS "Fish-Mouth" PSAX Orifice & Monotonic PLAX 
     // 4. Normal PLAX EPSS stays strictly physiological (< 8 mm)
     const normDef = loadCaseById('normal-excellent-window');
     const { heart: nH, thorax: nT, tables: nTab } = buildCaseModels(normDef, REST_PATIENT);
-    const nHp = computeHeartPose(nH, cycleStateAt(nTab, 0.57));
+    const ePeak = (nTab.timings.mitralOpenS + nTab.timings.eAccelS) / nTab.rrS;
+    const nHp = computeHeartPose(nH, cycleStateAt(nTab, ePeak));
     const nCls = sceneClassifier({ heart: nH, thorax: nT, heartPose: nHp });
     const bmPlax = beamFrameFromPose(
       poseFromControl(nT, canonicalControl(getViewTarget('plax')!, nH, nT)),

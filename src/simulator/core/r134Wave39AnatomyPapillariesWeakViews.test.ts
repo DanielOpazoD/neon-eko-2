@@ -329,7 +329,9 @@ test('39 · the left atrial reservoir fills the A4C roof while thin free walls r
 });
 
 test('39 · PSAX-AV exposes the lateral RA and the retrohepatic field carries textured soft tissue', t => {
-  const a = sector('psax-av', 0.92);
+  const { tables } = buildCaseModels(loadCaseById(normal), REST_PATIENT);
+  const { aStartS, aEndS } = tables.timings;
+  const a = sector('psax-av', (aStartS + aEndS) / (2 * tables.rrS));
   // The lateral arc follows the RA, including after a change of steering.
   // Cover 8–10 o’clock about the actual right atrial blood centroid.
   let cx = 0, cy = 0, n = 0;

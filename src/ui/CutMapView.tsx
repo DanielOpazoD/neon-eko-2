@@ -616,19 +616,29 @@ export function drawBeamForeground(ctx: CanvasRenderingContext2D, k: BeamMarks):
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  if (k.gate.length) {
+  const focus = k.focus;
+  if (focus) {
+    strokeCutMark(ctx, () => {
+      focus.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+      ctx.closePath();
+    }, '#ffc857', 1.5);
+  }
+  const drawBars = (bars: BeamMarks['gate'], ghost: boolean) => {
     strokeCutMark(
       ctx,
       () => {
-        for (const g of k.gate) {
+        for (const g of bars) {
           ctx.moveTo(g.x0, g.y0);
           ctx.lineTo(g.x1, g.y1);
         }
       },
-      '#ffc857',
-      2,
+      ghost ? 'rgba(255, 200, 87, 0.65)' : '#ffc857',
+      ghost ? 1.5 : 2,
+      ghost ? [2, 2] : [],
     );
-  }
+  };
+  if (k.ghostGates?.length) drawBars(k.ghostGates, true);
+  if (k.gate.length) drawBars(k.gate, false);
   ctx.setLineDash([]);
   if (k.tag) {
     ctx.font = canvasFont(11, 'ui', 600);

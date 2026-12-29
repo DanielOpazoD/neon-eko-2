@@ -261,7 +261,11 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
     if (!(signedMps * (reversedS ? -1 : spec.direction) > 0))
       add('polarity', 'invalid', 'La dirección del flujo o del movimiento no corresponde a la onda seleccionada. Revisa la inversión del espectro.');
     if (!supported) add('signal', 'invalid', 'Marca el pico sobre la banda espectral de la columna adquirida.');
-    const w = ctx.phaseMarks && phaseWindow(spec.phase, ctx.phaseMarks);
+    // The last PW column before QRS is valid for descending-aortic EDV.
+    // Chamber ED calipers instead wait until the mitral A wave has ended.
+    const w = ctx.phaseMarks && (spec.id === 'ao-desc-edv'
+      ? { lo: -0.03, hi: Math.min(0.05, ctx.phaseMarks.ejectionStart / 2), label: 'telediástole al inicio del QRS' }
+      : phaseWindow(spec.phase, ctx.phaseMarks));
     const valid = w && inWindow(ctx.phase, w.lo, w.hi);
     add('phase', valid ? 'ok' : 'invalid', valid ? `Columna en ${w.label}.`
       : w ? `El pico debe estar en ${w.label}.` : 'No se identifica esa onda en este latido.');

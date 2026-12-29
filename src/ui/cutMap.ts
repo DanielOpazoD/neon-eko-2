@@ -11,7 +11,9 @@ import { ammEndpointsPx } from '@/simulator/core/anatomicalMmode';
 import type { FrameAcquisition, GateInfo } from '@/simulator/core/protocol';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import { clampColorBox, clampCursorTheta, clampGateDepth } from '@/simulator/renderer/beamGeometry';
-import { orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
+import { cwFocusDiamond, orientationMarker, polarToPixel, type SectorMapping } from '@/simulator/renderer/scanConvert';
+import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
+import { DEFAULT_ACQUISITION } from '@/simulator/renderer/types';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 
 /**
@@ -1765,7 +1767,10 @@ export interface MapSegment {
 export type BeamAcquisition = Pick<
   FrameAcquisition,
   'modality' | 'cursorThetaRad' | 'gateDepthCm' | 'spectral' | 'color' | 'anatomicalMmode'
-> & { probe?: Pick<FrameAcquisition['probe'], 'u' | 'v'> };
+> & {
+  probe?: Pick<FrameAcquisition['probe'], 'u' | 'v'>;
+  settings?: Pick<FrameAcquisition['settings'], 'frequencyMHz'>;
+};
 
 /** A name drawn on the map beside a mark, centred at `x, y` (map pixels). */
 export interface MapTag {
@@ -1786,6 +1791,9 @@ export interface BeamMarks {
   line: (MapSegment & { kind: 'm-mode' | 'spectral' }) | null;
   /** The PW/TDI sample volume: one bar across the beam at each end. CW has none: it integrates the whole line. */
   gate: MapSegment[];
+  /** CW has a focus but no discrete sample volume. Ambiguous PW gates stay separate from the primary gate. */
+  focus?: MapPoint[];
+  ghostGates?: MapSegment[];
   /** The colour box outline, closed (the last point repeats the first). Colour mode only, as on the image. */
   box: MapPoint[] | null;
   /**
@@ -1914,14 +1922,23 @@ export function beamMarks(
       const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
       const ux = -(b.y - a.y) / len;
       const uy = (b.x - a.x) / len;
-      const nx = ux * GATE_BAR_HALF_PX;
-      const ny = uy * GATE_BAR_HALF_PX;
-      for (const r of [depth - half, depth + half]) {
+      const bars = (centre: number, radius: number) => [centre - half, centre + half].map(r => {
         const g = polarToPixel(m, r, th);
-        marks.gate.push({ x0: g.x - nx, y0: g.y - ny, x1: g.x + nx, y1: g.y + ny });
+        const nx = ux * radius, ny = uy * radius;
+        return { x0: g.x - nx, y0: g.y - ny, x1: g.x + nx, y1: g.y + ny };
+      });
+      marks.gate = bars(depth, GATE_BAR_HALF_PX);
+      if (acq.modality === 'pw' && acq.spectral.hprf) {
+        const { ghostDepthsCm } = depthLimitedPulsedAcquisition(
+          depth, acq.spectral.gateLengthCm, acq.settings?.frequencyMHz ?? DEFAULT_ACQUISITION.frequencyMHz,
+          acq.spectral.scaleMps, undefined, true,
+        );
+        marks.ghostGates = ghostDepthsCm.flatMap(r => bars(r, 0.75 * GATE_BAR_HALF_PX));
       }
       const text = gate ? gateTagText(acq, gate, segments) : null;
       if (text) marks.tag = gateTag(m, polarToPixel(m, depth, th), ux, uy, text, measure(text));
+    } else if (acq.modality === 'cw' && Number.isFinite(depth)) {
+      marks.focus = cwFocusDiamond(m, depth, th);
     }
   } else if (mode.colorField && !mode.strip) {
     const { boxThetaMinRad: t0, boxThetaMaxRad: t1, boxRMinCm: r0, boxRMaxCm: r1 } =

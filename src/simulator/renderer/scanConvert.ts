@@ -106,6 +106,26 @@ export function orientationMarker(m: SectorMapping): {
   };
 }
 
+/** The four corners of the CW focus diamond at `depthCm` on the cursor line, in display pixels. */
+export function cwFocusDiamond(
+  m: SectorMapping,
+  depthCm: number,
+  thetaRad: number,
+  halfPx = 5,
+): { x: number; y: number }[] {
+  const c = polarToPixel(m, depthCm, thetaRad);
+  const a = polarToPixel(m, depthCm + 1, thetaRad);
+  const l = Math.hypot(a.x - c.x, a.y - c.y) || 1;
+  const ux = (a.x - c.x) / l,
+    uy = (a.y - c.y) / l;
+  return [
+    { x: c.x + ux * halfPx, y: c.y + uy * halfPx },
+    { x: c.x - uy * halfPx, y: c.y + ux * halfPx },
+    { x: c.x - ux * halfPx, y: c.y - uy * halfPx },
+    { x: c.x + uy * halfPx, y: c.y - ux * halfPx },
+  ];
+}
+
 export interface ScanLut {
   key: string;
   idx: Int32Array; // polar index of the (l0,s0) corner, −1 outside the sector

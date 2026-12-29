@@ -58,6 +58,16 @@ function lvEjection(u: number, duration: number, from: number, to: number) {
   };
 }
 
+/** Fraction of the active longitudinal stroke. A delayed fibre finishes
+ * after AVC, before the shared filling recoil. No extrapolation into a new
+ * beat, even for a configured delay longer than the available IVRT. */
+export function lvActivation(tm: CycleTimings, phase: number, delayPhase = 0) {
+  const duration = tm.ejectionEndS - tm.ejectionStartS;
+  const lag = Math.max(0, Math.min(delayPhase * tm.rrS, tm.mitralOpenS - tm.ejectionEndS));
+  const u = (phase * tm.rrS - tm.ejectionStartS - lag) / duration;
+  return lvEjection(Math.max(0, Math.min(1, u)), duration, 0, 1);
+}
+
 /** A limb with speed V − (V − B)·|u|^p returns duration·(pV+B)/(p+1).
  * Solve its integral for one MAPSE. In long diastoles shorten both
  * parabolic pulses together. In short diastoles let E and A overlap:
@@ -197,7 +207,7 @@ export function lvMaterialStroke(
 export function isovolumicMotion(t: number, tm: CycleTimings, referenceCmps: number, rv: boolean) {
   const close = rv ? tm.pulmonaryCloseS : tm.ejectionEndS;
   const relax = t > close;
-  const start = (relax ? close : 0) + 0.002;
+  const start = relax ? close + 0.002 : rv ? tm.tvcS : tm.mvcS;
   // Keep the LV relaxation margin. Allow the RV free wall to move
   // closer to tricuspid opening so its last lobe joins early recoil.
   const opening = relax ? (rv ? tm.tricuspidOpenS : tm.mitralOpenS)
@@ -235,6 +245,7 @@ export function annularKinematics(t: BeatTables, phase: number) {
   const rvIso = isovolumicMotion(p * t.rrS, t.timings, t.tricuspidPeakCmps, true);
   return {
     lv, mitral, rv, iso, rvIso, volume,
+    phase: p, timings: t.timings, stroke: t.lvStroke.to - t.lvStroke.from,
     // Only the annuli need a differentiable diameter. The cavity and
     // blood flow retain the original time interpolation of their volumes.
     ringContraction: (t.edvMl - volume.position) / span,

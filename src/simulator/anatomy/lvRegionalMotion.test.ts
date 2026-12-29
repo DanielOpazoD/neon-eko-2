@@ -12,6 +12,7 @@ import {
   type HeartPose,
 } from './heartModel';
 import { torsoToHeart } from './heartFrame';
+import { longitudinalLag } from './basalMotion';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { makeSample, Structure } from './tissue';
@@ -225,6 +226,20 @@ test('regionalMeanFraction: the area-weighted share of the excursion withheld, o
     Math.abs(heart.regionalMeanFrac - num / den) < 1e-3,
     `regionalMeanFrac ${heart.regionalMeanFrac.toFixed(4)} vs ${(num / den).toFixed(4)}`,
   );
+});
+
+test('inferior infarction: delayed longitudinal fibres finish after AVC and TDI follows the same displacement', () => {
+  const { heart, tables, midPhase } = rwma();
+  const avc = tables.timings.ejectionEndS / tables.rrS;
+  const lag = (phase: number, velocity = false, deg = 270) =>
+    longitudinalLag(computeHeartPose(heart, cycleStateAt(tables, phase)).basal!, azOf(deg), 0.1, 0.5, velocity);
+  assert.ok(lag(midPhase) < 0 && lag(avc) < 0, 'segment 4 lags behind through AVC');
+  assert.equal(lag(midPhase, false, 90), 0, 'remote anterior wall is synchronous');
+  assert.equal(lag(avc + 0.051), 0, 'segment 4 catches up after its 0.05 RR delay');
+  const h = 1e-4;
+  const rate = (lag(avc + h) - lag(avc - h)) / (2 * h * tables.rrS);
+  assert.ok(lag(avc, true) > 0);
+  assert.ok(Math.abs(lag(avc, true) - rate) < 0.001);
 });
 
 test('inferior infarction: endocardium and epicardium continuous around the ventricle and along its axis', () => {

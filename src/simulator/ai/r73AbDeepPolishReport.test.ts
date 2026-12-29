@@ -72,7 +72,7 @@ import { Structure } from '@/simulator/anatomy/tissue';
 function renderHighCrop(
   caseId: string,
   ctrl: ProbeControl,
-  phase: number,
+  at: number | 'ed',
   opts: { depthCm?: number; sectorDeg?: number; style?: 'vivid' | 'epiq' | 'pocus'; neuralRefiner?: number } = {},
 ) {
   const c = loadCaseById(caseId);
@@ -89,6 +89,7 @@ function renderHighCrop(
   const spec = polarSpecFor(acq, 'high');
   const frame = allocPolarFrame(spec);
   const display = new Uint8ClampedArray(spec.lines * spec.samples);
+  const phase = at === 'ed' ? tables.timings.mvcS / tables.rrS : at;
   const hp = computeHeartPose(heart, cycleStateAt(tables, phase));
   const bm = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
   renderer.render({ heart, heartPose: hp, thorax, physics: scenePhysicsFor(c, acq) }, bm, spec, phase, frame);
@@ -205,22 +206,25 @@ describe('R73 · Deep Polish A2 + B2 + B1 + 1-Click GLS/IA Report Bridge', () =>
 
     // 4. StrainWorkerClient sync parity & generation reset guard on a real HIGH A4C beat
     const c = loadCaseById('normal-excellent-window');
-    const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
+    const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+    const ejectionEnd = tables.timings.ejectionEndS / tables.rrS;
+    const edPhase = tables.timings.mvcS / tables.rrS;
     const ctrl = canonicalControl(getViewTarget('a4c')!, heart, thorax);
-    const f0 = renderHighCrop('normal-excellent-window', ctrl, 0);
+    const f0 = renderHighCrop('normal-excellent-window', ctrl, edPhase);
     const aspectX = f0.crop.sw / f0.crop.sh;
     const seg0 = segmentGrayscale128(f0.gray128, f0.crop, f0.layout.pxPerCm, false, f0.cov);
     const knots0 = extractLvWallKnotsFromMask(seg0.mask, aspectX)!;
     assert.ok(knots0);
 
     const frames96 = [f0.gray96];
-    const phases = [0];
+    const phases = [edPhase];
     for (let k = 1; k <= 12; k++) {
-      const fk = renderHighCrop('normal-excellent-window', ctrl, (k / 12) % 1);
+      const phase = k === 12 ? 1 + edPhase : k === Math.round(12 * ejectionEnd) ? ejectionEnd : k / 12;
+      const fk = renderHighCrop('normal-excellent-window', ctrl, phase % 1);
       frames96.push(fk.gray96);
-      phases.push(k / 12);
+      phases.push(phase);
     }
-    const batchRes = computeBeatStrainFromPixels(frames96, phases, seg0.mask, 'a4c', true, aspectX);
+    const batchRes = computeBeatStrainFromPixels(frames96, phases, seg0.mask, 'a4c', true, aspectX, ejectionEnd);
     // Pure mid-myocardial basal anchors (R79, removing mitral-leaflet hook artifact): bilinear single-frame helper yields ~-17.2% (live continuous cine yields ~-18.7%)
     assert.ok(batchRes && batchRes.glsPct <= -16.5 && batchRes.glsPct >= -23.0, `Normal A4C GLS v2=${batchRes?.glsPct.toFixed(2)}%`);
 
@@ -231,24 +235,28 @@ describe('R73 · Deep Polish A2 + B2 + B1 + 1-Click GLS/IA Report Bridge', () =>
       onStepped: () => { steppedCount++; },
       onFinished: (ev) => { workerRes = ev.result; },
     });
-    client.start({ ctxKey: 'ctx-a', frameId: 1, view: 'a4c' as StrainApicalView, phase: 0, aspectX, knots0, frame96: frames96[0]! });
+    client.start({ ctxKey: 'ctx-a', frameId: 1, view: 'a4c' as StrainApicalView, phase: edPhase, ejectionEnd, aspectX, knots0, frame96: frames96[0]! });
     for (let k = 1; k < 12; k++) {
       client.step({ ctxKey: 'ctx-a', frameId: k + 1, phase: phases[k]!, frame96: frames96[k]! });
     }
-    client.finish({ ctxKey: 'ctx-a', frameId: 13, frame96: frames96[12]! });
+    client.finish({ ctxKey: 'ctx-a', frameId: 13, phase: edPhase, frame96: frames96[12]! });
     assert.equal(steppedCount, 11);
     const resolvedWorker = workerRes as ReturnType<typeof computeBeatStrainFromPixels>;
     assert.ok(resolvedWorker);
+    assert.equal(resolvedWorker.phases[0], edPhase);
+    assert.equal(resolvedWorker.phases[resolvedWorker.peakFrameIdx], ejectionEnd);
+    assert.equal(resolvedWorker.phases.at(-1), 1 + edPhase);
+    assert.equal(resolvedWorker.layer, 'mid-miocárdico');
     assert.ok(Math.abs(resolvedWorker.glsPct - batchRes!.glsPct) < 1e-9, 'Worker client must match batch GLS bit-for-bit');
     // React 19 StrictMode / route remount guard: dispose() terminates worker but preserves callbacks for next start()
     client.dispose();
     workerRes = null;
     steppedCount = 0;
-    client.start({ ctxKey: 'ctx-remount', frameId: 20, view: 'a4c' as StrainApicalView, phase: 0, aspectX, knots0, frame96: frames96[0]! });
+    client.start({ ctxKey: 'ctx-remount', frameId: 20, view: 'a4c' as StrainApicalView, phase: edPhase, ejectionEnd, aspectX, knots0, frame96: frames96[0]! });
     for (let k = 1; k < 12; k++) {
       client.step({ ctxKey: 'ctx-remount', frameId: 20 + k, phase: phases[k]!, frame96: frames96[k]! });
     }
-    client.finish({ ctxKey: 'ctx-remount', frameId: 32, frame96: frames96[12]! });
+    client.finish({ ctxKey: 'ctx-remount', frameId: 32, phase: edPhase, frame96: frames96[12]! });
     assert.equal(steppedCount, 11, 'Callbacks must survive dispose() across StrictMode / ReportScreen remounts');
     assert.ok(workerRes !== null, 'Beat must finish cleanly after dispose() + remount');
     client.dispose();
@@ -261,19 +269,19 @@ describe('R73 · Deep Polish A2 + B2 + B1 + 1-Click GLS/IA Report Bridge', () =>
 
     // 1. Real A4C overview (-6° steer, 100°, 18 cm) & A5C (-4.25°, 80°, 16 cm) recognize on-plane
     const a4cOv = steerSectorInPlane(canonicalControl(getViewTarget('a4c')!, heart, thorax), -6);
-    const navA4cOv = predictProbeNavigation(renderHighCrop('normal-excellent-window', a4cOv, 0.0, { depthCm: 18, sectorDeg: 100 }).gray96, 'a4c');
+    const navA4cOv = predictProbeNavigation(renderHighCrop('normal-excellent-window', a4cOv, 'ed', { depthCm: 18, sectorDeg: 100 }).gray96, 'a4c');
     assert.equal(navA4cOv.predictedView, 'a4c');
     assert.equal(navA4cOv.cue.axis, 'ok', `A4C overview -6° should be Plano óptimo, got ${navA4cOv.cue.label} (op=${navA4cOv.onPlaneProb.toFixed(2)})`);
 
     const a5cAlt = nudgedControl(canonicalControl(getViewTarget('a5c')!, heart, thorax), -4.25, 0);
-    const navA5c = predictProbeNavigation(renderHighCrop('normal-excellent-window', a5cAlt, 0.0, { depthCm: 16, sectorDeg: 80 }).gray96, 'a5c');
+    const navA5c = predictProbeNavigation(renderHighCrop('normal-excellent-window', a5cAlt, 'ed', { depthCm: 16, sectorDeg: 80 }).gray96, 'a5c');
     assert.equal(navA5c.predictedView, 'a5c');
     assert.equal(navA5c.cue.axis, 'ok', `A5C -4.25° should be Plano óptimo, got ${navA5c.cue.label} (op=${navA5c.onPlaneProb.toFixed(2)})`);
 
     // 2. All 3 newly added views (psax-apex, subcostal-ivc, suprasternal-arch) recognized & on-plane!
     for (const vid of ['psax-apex', 'subcostal-ivc', 'suprasternal-arch'] as const) {
       const ctrl = canonicalControl(getViewTarget(vid)!, heart, thorax);
-      const nav = predictProbeNavigation(renderHighCrop('normal-excellent-window', ctrl, 0.0, { depthCm: vid === 'subcostal-ivc' ? 18 : 16 }).gray96, vid);
+      const nav = predictProbeNavigation(renderHighCrop('normal-excellent-window', ctrl, 'ed', { depthCm: vid === 'subcostal-ivc' ? 18 : 16 }).gray96, vid);
       assert.equal(nav.predictedView, vid, `Expected ${vid}, got ${nav.predictedView}`);
       assert.equal(nav.cue.axis, 'ok', `Canonical ${vid} should be Plano óptimo, got ${nav.cue.label}`);
     }
@@ -296,7 +304,7 @@ describe('R73 · Deep Polish A2 + B2 + B1 + 1-Click GLS/IA Report Bridge', () =>
     const hf = loadCaseById('hfref-severe-mr');
     const { heart: hfH, thorax: hfT } = buildCaseModels(hf, REST_PATIENT);
     const hfOv = steerSectorInPlane(canonicalControl(getViewTarget('a4c')!, hfH, hfT), -6);
-    const hfEd = renderHighCrop('hfref-severe-mr', hfOv, 0.0, { depthCm: 18, sectorDeg: 100, style: 'vivid', neuralRefiner: 1 });
+    const hfEd = renderHighCrop('hfref-severe-mr', hfOv, 'ed', { depthCm: 18, sectorDeg: 100, style: 'vivid', neuralRefiner: 1 });
     const hfEs = renderHighCrop('hfref-severe-mr', hfOv, 0.35, { depthCm: 18, sectorDeg: 100, style: 'vivid', neuralRefiner: 1 });
     const segEd = segmentGrayscale128(hfEd.gray128, hfEd.crop, hfEd.layout.pxPerCm, false, hfEd.cov);
     const segEs = segmentGrayscale128(hfEs.gray128, hfEs.crop, hfEs.layout.pxPerCm, false, hfEs.cov);
@@ -569,7 +577,7 @@ describe('R73 · Deep Polish A2 + B2 + B1 + 1-Click GLS/IA Report Bridge', () =>
     // P0-1: Canonical PLAX targeting suprasternal-arch (high classifier conf + even high raw onPlane) NEVER locks Plano óptimo!
     const c = loadCaseById('normal-excellent-window');
     const { heart, thorax } = buildCaseModels(c, REST_PATIENT);
-    const plaxFrame = renderHighCrop('normal-excellent-window', canonicalControl(getViewTarget('plax')!, heart, thorax), 0.0);
+    const plaxFrame = renderHighCrop('normal-excellent-window', canonicalControl(getViewTarget('plax')!, heart, thorax), 'ed');
     const crossPred = predictProbeNavigation(plaxFrame.gray96, 'suprasternal-arch');
     assert.equal(crossPred.predictedView, 'plax');
     assert.equal(crossPred.cue.axis, 'adjust', `Cross-window PLAX->suprasternal must abstain, got ${crossPred.cue.label}`);
@@ -650,8 +658,8 @@ describe('R73 · Deep Polish A2 + B2 + B1 + 1-Click GLS/IA Report Bridge', () =>
     const z96 = new Float32Array(96 * 96);
     const dummyKnots = Array.from({ length: 37 }, (_, i) => ({ x: i, y: i }));
     // Start gen 1 -> still in-flight -> start gen 2 (now 2 FIFO replies pending) -> queue step gen 2 -> stale gen 1 ack MUST NOT drain gen 2 step yet!
-    asyncClient.start({ ctxKey: 'c1', frameId: 1, view: 'a4c', phase: 0, aspectX: 1, knots0: dummyKnots, frame96: z96 });
-    asyncClient.start({ ctxKey: 'c2', frameId: 2, view: 'a4c', phase: 0, aspectX: 1, knots0: dummyKnots, frame96: z96 });
+    asyncClient.start({ ctxKey: 'c1', frameId: 1, view: 'a4c', phase: 0, ejectionEnd: 0.4, aspectX: 1, knots0: dummyKnots, frame96: z96 });
+    asyncClient.start({ ctxKey: 'c2', frameId: 2, view: 'a4c', phase: 0, ejectionEnd: 0.4, aspectX: 1, knots0: dummyKnots, frame96: z96 });
     asyncClient.step({ ctxKey: 'c2', frameId: 3, phase: 0.2, frame96: z96 });
     assert.equal(posted.length, 2, 'Step must stay queued while start replies are in-flight');
     mockW!.onmessage!({ data: { type: 'started', generation: 1, ctxKey: 'c1', frameId: 1, recycledBuf: null } } as MessageEvent);
@@ -659,7 +667,7 @@ describe('R73 · Deep Polish A2 + B2 + B1 + 1-Click GLS/IA Report Bridge', () =>
     mockW!.onmessage!({ data: { type: 'started', generation: 2, ctxKey: 'c2', frameId: 2, recycledBuf: null } } as MessageEvent);
     assert.equal(posted.length, 3, 'Gen-2 step drains cleanly once FIFO queue reaches 0');
     // Queue finish and trigger async worker error -> must invoke onFinished(null) cleanly instead of stalling!
-    asyncClient.finish({ ctxKey: 'c2', frameId: 4, frame96: z96 });
+    asyncClient.finish({ ctxKey: 'c2', frameId: 4, phase: 0, frame96: z96 });
     mockW!.onerror!(new Event('error'));
     assert.equal(finishedCount, 1, 'Worker error during finish must resolve recording via onFinished(null)');
     assert.equal(lastFinishedResult, null);

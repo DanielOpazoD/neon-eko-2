@@ -9,6 +9,7 @@ import {
 } from '@/simulator/ai/mobileEchoUnet';
 import {
   AiBullseyeStrainCache,
+  AVC_PHASE_TOLERANCE,
   FLOW_INPUT_SIZE,
   downsample128To96,
   extractLvWallKnotsFromMask,
@@ -24,7 +25,7 @@ import {
   type TriplaneStrainView,
 } from '@/simulator/ai/echoStrainFlow';
 import { StrainWorkerClient } from '@/simulator/ai/strainWorkerClient';
-import { classifyGlsStrain } from '@/simulator/ai/aiReportTypes';
+import { classifyGlsStrain, strainViewLabel } from '@/simulator/ai/aiReportTypes';
 import { clearLiveAiSnapshot, publishLiveAiSnapshot } from '@/ui/aiLiveSnapshots';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { ImagingModality } from '@/simulator/renderer/types';
@@ -60,7 +61,8 @@ const SEG_CURVE_COLORS = [
 
 interface StrainRecording {
   view: StrainApicalView;
-  viewConf: number;
+  ejectionEnd: number;
+  beatIndex: number;
   aspectX: number;
   liveKnots: KnotPt[];
   liveSegPct: [number, number, number, number, number, number];
@@ -135,6 +137,7 @@ function publishStrainReportSnapshot(
     viewCount,
     viewsAcquired,
     primaryView: res.view,
+    layer: res.layer,
     segments,
     modelVersion: 'EchoFlowNet-Int8 v2',
     capturedAt: new Date().toISOString(),
@@ -171,7 +174,7 @@ function nowClockMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 
-/** Reset live speckle-tracking strain state and 17-segment bull's-eye cache (on toggle off or exam entry). */
+/** Reset live speckle-tracking strain state and 16-region bull's-eye cache (on toggle off or exam entry). */
 export function resetAiStrainOverlay(): void {
   const alreadyIdle =
     strainState.status === 'idle' &&
@@ -442,8 +445,10 @@ function drawStrainCard(
         ? bullseye.viewsAcquired.map((v) => v.toUpperCase()).join('+')
         : res.view.toUpperCase();
 
+  const provenance = isTriplane ? strainViewLabel(nViews) : 'A5C exploratoria';
   if (compact) {
-    drawStatusPill(ctx, `GLS ${formatStrainValue(displayGls)} · ${viewTag}`, 'active', x, bottomY);
+    const label = nViews === 3 || !isTriplane ? provenance : `GLS · ${provenance}`;
+    drawStatusPill(ctx, `${label} ${formatStrainValue(displayGls)} · AVC · ${res.layer}`, 'active', x, bottomY);
     return;
   }
 
@@ -473,7 +478,7 @@ function drawStrainCard(
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#f8fafc';
-  const glsPrefix = nViews >= 3 ? 'GLS 3P' : nViews === 2 ? 'GLS 2P' : 'GLS';
+  const glsPrefix = !isTriplane ? 'Strain' : nViews >= 3 ? 'GLS 3P' : nViews === 2 ? 'GLS 2P' : 'GLS';
   const glsText = `${glsPrefix} ${formatStrainValue(displayGls)}`;
   ctx.fillText(glsText, x + 19, hdrY + 0.5);
 
@@ -495,12 +500,14 @@ function drawStrainCard(
 
   const gx = x + 10;
   const gy = y + 31;
-  const gw = 132;
-  const gh = 74;
+  const gw = isTriplane ? 132 : W - 20;
+  const gh = 69;
   const values = res.segmentCurvesPct.flat();
   const yMaxPct = Math.max(5, ...values) + 1;
   const yMinPct = Math.min(-26, ...values) - 1;
-  const mapX = (ph: number) => gx + Math.max(0, Math.min(1, ph)) * gw;
+  const first = res.phases[0]!;
+  const span = res.phases[res.phases.length - 1]! - first;
+  const mapX = (ph: number) => gx + Math.max(0, Math.min(1, (ph - first) / span)) * gw;
   const mapY = (pct: number) =>
     gy + Math.max(0, Math.min(1, (yMaxPct - pct) / (yMaxPct - yMinPct))) * gh;
 
@@ -538,7 +545,22 @@ function drawStrainCard(
   ctx.stroke();
   ctx.setLineDash([]);
 
-  const cxPhase = mapX(((livePhase % 1) + 1) % 1);
+  // The curves include post-systolic shortening. Mark the reporting event separately.
+  const avcX = mapX(res.ejectionEnd);
+  ctx.strokeStyle = 'rgba(251, 191, 36, 0.8)';
+  ctx.beginPath();
+  ctx.moveTo(avcX, gy);
+  ctx.lineTo(avcX, gy + gh);
+  ctx.stroke();
+  ctx.font = canvasFont(8, 'mono');
+  ctx.fillStyle = '#fbbf24';
+  ctx.textAlign = 'left';
+  ctx.fillText('AVC', avcX + 2, gy + 2);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillText(`${provenance} · ${res.layer}`, gx, y + H - 6);
+
+  const wrapped = ((livePhase % 1) + 1) % 1;
+  const cxPhase = mapX(wrapped < first ? wrapped + 1 : wrapped);
   ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
   ctx.lineWidth = 1.0;
   ctx.beginPath();
@@ -553,7 +575,8 @@ function drawStrainCard(
   ctx.fillStyle = 'rgba(52, 211, 153, 0.78)';
   ctx.fillText('Ref −18%', gx, mapY(-18) + 9);
 
-  drawMiniBullseye(ctx, x + W - 51, y + 69, 42, bullseye.segments);
+  // A5C is exploratory. Its trace must not inherit a map from earlier apical views.
+  if (isTriplane) drawMiniBullseye(ctx, x + W - 51, y + 69, 42, bullseye.segments);
   ctx.restore();
 }
 
@@ -686,13 +709,20 @@ export function drawAiStrainLayer(
     ensureInputCanvas();
 
   if (canSample && !strainState.result) {
-    const phase = ((hud.phase % 1) + 1) % 1;
+    const phase = hud.phase >= 0 && hud.phase < 1 ? hud.phase : ((hud.phase % 1) + 1) % 1;
+    // Freeze the landmark with the ED frame. At completion the HUD belongs
+    // to the next beat, whose ejection time can differ (especially in AF).
+    const marks = acq?.phaseMarks ?? st.phaseMarks;
+    const ejectionEnd = marks?.ejectionEnd;
+    // Aim for the frame nearest MVC. At QRS onset the closing leaflets
+    // can still shift the inferred basal endpoints by several pixels.
+    const halfFrame = 0.5 / Math.max(1, hud.cadenceHz * hud.rrS);
+    const edStart = Math.max(0, (marks?.mitralClose ?? 0) - Math.min(halfFrame, 0.015));
+    const nearEd = phase >= edStart && phase < edStart + ED_PHASE_WINDOW &&
+      ejectionEnd !== undefined && ejectionEnd > phase && ejectionEnd < 1;
     const rec = strainState.recording;
 
     if (!rec) {
-      // Use the first frame at the R wave. Late filling can leave the
-      // annular endpoints several pixels short of the ED reference.
-      const nearEd = phase < ED_PHASE_WINDOW;
       const cooldown =
         strainState.status === 'waiting-ed' && nearEd
           ? WAITING_ED_PROBE_COOLDOWN_MS
@@ -747,15 +777,14 @@ export function drawAiStrainLayer(
               downsample128To96(strainState.buf128, strainState.buf96);
               strainState.recording = {
                 view: seg.viewClass,
-                viewConf: seg.viewConfidence,
+                ejectionEnd,
+                beatIndex: hud.beatIndex,
                 aspectX,
                 liveKnots: knots0,
                 liveSegPct: [0, 0, 0, 0, 0, 0],
                 sampleCount: 1,
-                // Schedule from the R wave, so initial sampling latency
-                // doesn't shift every subsequent frame past the peak.
-                lastPhase: 0,
-                maxPhase: 0,
+                lastPhase: phase,
+                maxPhase: phase,
                 lastStepMs: nowMs,
                 finishing: false,
               };
@@ -765,7 +794,8 @@ export function drawAiStrainLayer(
                 ctxKey,
                 frameId: hud.frameId,
                 view: seg.viewClass,
-                phase: 0,
+                phase,
+                ejectionEnd,
                 aspectX,
                 knots0,
                 frame96: strainState.buf96,
@@ -779,25 +809,32 @@ export function drawAiStrainLayer(
       }
     } else if (!rec.finishing) {
       const prevPhase = rec.lastPhase;
-      const wrapped = phase < prevPhase - 0.35;
+      const wrapped = hud.beatIndex !== rec.beatIndex || phase < prevPhase - 0.35;
+      // Bypass ordinary decimation for the closest frame(s) at closure.
+      const gap = Math.abs(phase - rec.ejectionEnd);
+      const nearAvc = phase > prevPhase && gap <= AVC_PHASE_TOLERANCE &&
+        gap < Math.abs(prevPhase - rec.ejectionEnd);
       const progressed = phase - prevPhase >= STEP_MIN_PHASE;
       const due = nowMs - rec.lastStepMs >= STEP_MIN_MS;
 
-      if (wrapped && rec.sampleCount >= MIN_WRAP_SAMPLES && rec.maxPhase >= MIN_WRAP_MAX_PHASE) {
+      const nextBeat = hud.beatIndex === rec.beatIndex + 1;
+      if (nextBeat && nearEd && rec.sampleCount >= MIN_WRAP_SAMPLES &&
+          rec.maxPhase >= Math.max(MIN_WRAP_MAX_PHASE, rec.ejectionEnd + AVC_PHASE_TOLERANCE)) {
         strainState.lastSampledFrameId = hud.frameId;
         sampleCropGray128(sourceCanvas!, crop, Boolean(m.invertLR), strainState.buf128);
         downsample128To96(strainState.buf128, strainState.buf96);
         rec.finishing = true;
         strainState.worker.finish({
           ctxKey,
+          phase,
           frameId: hud.frameId,
           frame96: strainState.buf96,
         });
-      } else if (wrapped) {
+      } else if (wrapped && !(nextBeat && phase < edStart)) {
         strainState.worker.reset();
         strainState.recording = null;
         strainState.status = 'waiting-ed';
-      } else if (progressed && due && rec.sampleCount < MAX_BEAT_SAMPLES) {
+      } else if (nearAvc || (progressed && due && rec.sampleCount < MAX_BEAT_SAMPLES)) {
         strainState.lastSampledFrameId = hud.frameId;
         sampleCropGray128(sourceCanvas!, crop, Boolean(m.invertLR), strainState.buf128);
         downsample128To96(strainState.buf128, strainState.buf96);

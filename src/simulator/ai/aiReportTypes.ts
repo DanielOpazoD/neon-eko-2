@@ -1,5 +1,5 @@
 import type { Measurement } from '@/simulator/measurements/types';
-import type { TriplaneStrainView } from './echoStrainFlow';
+import type { BeatStrainResult, TriplaneStrainView } from './echoStrainFlow';
 
 /** Pixel-only Auto-Strain GLS snapshot eligible for the assisted AI report block (A5C & foreshortened excluded). */
 export interface AiStrainSnapshot {
@@ -11,7 +11,9 @@ export interface AiStrainSnapshot {
   viewCount: 1 | 2 | 3;
   viewsAcquired: TriplaneStrainView[];
   primaryView: TriplaneStrainView;
-  /** AHA-17 regional peak systolic strain (%) keyed by segment 1..16 (seg 17 excluded per ASE/EACVI 2015). */
+  /** Present on beats tracked at AVC. Older snapshots used a peak search. */
+  layer?: BeatStrainResult['layer'];
+  /** Longitudinal strain at AVC for AHA segments 1..16. The apical cap is anatomical only. */
   segments: Record<number, number>;
   modelVersion: string;
   capturedAt: string;
@@ -262,7 +264,7 @@ export interface AiStrainSummary {
     mid: number | null;
     apical: number | null;
   };
-  /** Segments with clearly impaired regional peak systolic strain (> −10 %), sorted worst-first. */
+  /** Segments with clearly impaired regional end-systolic strain (> −10 %), sorted worst-first. */
   reducedSegments: AiStrainSegmentItem[];
   /** True when >= 75 % of acquired segments are impaired (diffuse global hypokinesis). */
   diffuseImpairment: boolean;
@@ -325,7 +327,15 @@ export function summarizeAiStrain(strain: AiStrainSnapshot): AiStrainSummary {
   };
 }
 
+export function strainViewLabel(count: number): string {
+  return count === 3 ? 'GLS triplanar' : count === 2 ? '2 vistas' : '1 vista';
+}
+
 export function formatAiStrainLabel(s: AiStrainSnapshot): string {
+  if (s.layer) {
+    const views = strainViewLabel(s.viewCount);
+    return s.viewCount === 3 ? views : `GLS parcial · ${views}`;
+  }
   if (s.viewCount >= 3) return 'GLS 3P';
   if (s.viewCount === 2) return `GLS 2P (${s.viewsAcquired.map((v) => v.toUpperCase()).join('+')})`;
   return `GLS parcial (${s.primaryView.toUpperCase()})`;
@@ -340,6 +350,10 @@ export function formatAiReportLines(filtered: FilteredAiStudyReport): string[] {
     lines.push(
       `- ${formatAiStrainLabel(s)}: ${formatStrainPctEs(s.glsPct)} — ${sum.classification.label} (ref. ASE/EACVI: ${GLS_ASE_REFERENCE_LINE})`,
     );
+    if (s.layer) {
+      const views = s.viewsAcquired.map(v => v.toUpperCase()).join(' + ');
+      lines.push(`- ${views} · Strain ${s.layer} al cierre aórtico (AVC)`);
+    }
     const levelParts: string[] = [];
     if (sum.levels.basal !== null) levelParts.push(`Basal ${formatStrainPctEs(sum.levels.basal)}`);
     if (sum.levels.mid !== null) levelParts.push(`Medio ${formatStrainPctEs(sum.levels.mid)}`);

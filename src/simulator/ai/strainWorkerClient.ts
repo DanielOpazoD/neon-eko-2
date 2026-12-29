@@ -1,5 +1,6 @@
 import {
   FLOW_INPUT_SIZE,
+  AVC_PHASE_TOLERANCE,
   advanceStrainKnots,
   finalizeBeatStrainFromTrajectories,
   measureSegmentLengths,
@@ -34,6 +35,7 @@ interface PendingJob {
 interface SyncBeatState {
   ctxKey: string;
   view: StrainApicalView;
+  ejectionEnd: number;
   aspectX: number;
   prev96: Float32Array;
   rawKnots: KnotPt[][];
@@ -55,6 +57,7 @@ export class StrainWorkerClient {
   private workerFactory: (() => Worker) | null;
   private generation = 0;
   private activeCtxKey = '';
+  private ejectionEnd = NaN;
   private inFlightCount = 0;
   private pending: PendingJob | null = null;
   private pool: Float32Array[] = [];
@@ -172,30 +175,14 @@ export class StrainWorkerClient {
       return;
     }
     this.inFlightCount++;
-    const req: StrainWorkerRequest =
-      job.type === 'finish'
-        ? {
-            type: 'finish',
-            generation: job.generation,
-            ctxKey: job.ctxKey,
-            frameId: job.frameId,
-            frame96: job.frame96,
-          }
-        : {
-            type: 'step',
-            generation: job.generation,
-            ctxKey: job.ctxKey,
-            frameId: job.frameId,
-            phase: job.phase,
-            frame96: job.frame96,
-          };
-    w.postMessage(req, [job.frame96.buffer]);
+    w.postMessage(job, [job.frame96.buffer]);
   }
 
   start(params: {
     ctxKey: string;
     frameId: number;
     view: StrainApicalView;
+    ejectionEnd: number;
     phase: number;
     aspectX: number;
     knots0: KnotPt[];
@@ -203,6 +190,7 @@ export class StrainWorkerClient {
   }): void {
     this.generation++;
     this.activeCtxKey = params.ctxKey;
+    this.ejectionEnd = params.ejectionEnd;
     if (this.pending) {
       this.recycleBuf(this.pending.frame96);
       this.pending = null;
@@ -220,6 +208,7 @@ export class StrainWorkerClient {
         ctxKey: params.ctxKey,
         frameId: params.frameId,
         view: params.view,
+        ejectionEnd: params.ejectionEnd,
         phase: params.phase,
         aspectX: params.aspectX,
         knots0: params.knots0.map((p) => ({ x: p.x, y: p.y })),
@@ -233,6 +222,7 @@ export class StrainWorkerClient {
     this.syncBeat = {
       ctxKey: params.ctxKey,
       view: params.view,
+      ejectionEnd: params.ejectionEnd,
       aspectX: params.aspectX,
       prev96: copy,
       rawKnots: [params.knots0.map((p) => ({ x: p.x, y: p.y }))],
@@ -257,8 +247,10 @@ export class StrainWorkerClient {
         frame96: copy,
       };
       if (this.inFlightCount > 0) {
-        // Keep a queued finish intact; otherwise replace stale pending step with newest frame
-        if (this.pending?.type === 'finish') {
+        // Keep the closest AVC frame even if optical flow falls behind.
+        const pendingGap = this.pending ? Math.abs(this.pending.phase - this.ejectionEnd) : Infinity;
+        if (this.pending?.type === 'finish' ||
+            (pendingGap <= AVC_PHASE_TOLERANCE && pendingGap <= Math.abs(params.phase - this.ejectionEnd))) {
           this.recycleBuf(copy);
         } else {
           if (this.pending) this.recycleBuf(this.pending.frame96);
@@ -297,7 +289,7 @@ export class StrainWorkerClient {
     });
   }
 
-  finish(params: { ctxKey: string; frameId: number; frame96: Float32Array }): void {
+  finish(params: { ctxKey: string; frameId: number; phase: number; frame96: Float32Array }): void {
     if (params.ctxKey !== this.activeCtxKey) return;
     const copy = this.allocBuf();
     copy.set(params.frame96.subarray(0, S2));
@@ -309,7 +301,7 @@ export class StrainWorkerClient {
         generation: this.generation,
         ctxKey: params.ctxKey,
         frameId: params.frameId,
-        phase: 1.0,
+        phase: 1 + params.phase,
         frame96: copy,
       };
       if (this.inFlightCount > 0) {
@@ -332,8 +324,8 @@ export class StrainWorkerClient {
     const prev = sb.prev96;
     const lastKnots = advanceStrainKnots(sb.rawKnots[sb.rawKnots.length - 1]!, prev, copy);
     sb.rawKnots.push(lastKnots);
-    sb.phases.push(1.0);
-    const result = finalizeBeatStrainFromTrajectories(sb.rawKnots, sb.phases, sb.view, true, sb.aspectX);
+    sb.phases.push(1 + params.phase);
+    const result = finalizeBeatStrainFromTrajectories(sb.rawKnots, sb.phases, sb.view, true, sb.aspectX, sb.ejectionEnd);
     this.recycleBuf(prev);
     this.recycleBuf(copy);
     this.callbacks?.onFinished({ ctxKey: params.ctxKey, frameId: params.frameId, result });

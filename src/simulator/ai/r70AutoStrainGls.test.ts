@@ -82,12 +82,14 @@ function renderBeatCrops(caseId: string, viewId: StrainApicalView, numFrames = 1
     return out;
   };
 
+  const ejectionEnd = tables.timings.ejectionEndS / tables.rrS;
   const frames96: Float32Array[] = [];
   const phases: number[] = [];
   let edMask128: Uint8Array | null = null;
 
   for (let i = 0; i < numFrames; i++) {
-    const phase = i / (numFrames - 1);
+    // Trigger the closest slot of this sparse cine at actual valve closure.
+    const phase = i === Math.round(ejectionEnd * (numFrames - 1)) ? ejectionEnd : i / (numFrames - 1);
     const evalPhase = phase >= 1 ? 0 : phase;
     const hp = computeHeartPose(heart, cycleStateAt(tables, evalPhase));
     renderer.render({ heart, thorax, heartPose: hp, physics: scenePhysicsFor(c, settings) }, beam, spec, evalPhase, frame);
@@ -106,7 +108,7 @@ function renderBeatCrops(caseId: string, viewId: StrainApicalView, numFrames = 1
     frames96.push(downsample128To96(g128));
     phases.push(phase);
   }
-  return { frames96, phases, edMask128: edMask128!, aspectX: crop.sw / Math.max(1, crop.sh) };
+  return { frames96, phases, ejectionEnd, edMask128: edMask128!, aspectX: crop.sw / Math.max(1, crop.sh) };
 }
 
 describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
@@ -150,7 +152,7 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
 
   it('tracks physiologic GLS purely from HIGH pixels with invertLR invariance: normal vs HFrEF vs focal inferior RWMA vs A3C', () => {
     const normA4c = renderBeatCrops('normal-excellent-window', 'a4c', 13, false);
-    const resNorm = computeBeatStrainFromPixels(normA4c.frames96, normA4c.phases, normA4c.edMask128, 'a4c', true, normA4c.aspectX);
+    const resNorm = computeBeatStrainFromPixels(normA4c.frames96, normA4c.phases, normA4c.edMask128, 'a4c', true, normA4c.aspectX, normA4c.ejectionEnd);
     assert.ok(resNorm, 'normal A4C beat strain should succeed');
     assert.ok(
       resNorm.glsPct <= -16.0 && resNorm.glsPct >= -25.0,
@@ -160,7 +162,7 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
 
     // invertLR=true mirror invariance on real HIGH echo frames
     const normA4cFlip = renderBeatCrops('normal-excellent-window', 'a4c', 13, true);
-    const resFlip = computeBeatStrainFromPixels(normA4cFlip.frames96, normA4cFlip.phases, normA4cFlip.edMask128, 'a4c', true, normA4cFlip.aspectX);
+    const resFlip = computeBeatStrainFromPixels(normA4cFlip.frames96, normA4cFlip.phases, normA4cFlip.edMask128, 'a4c', true, normA4cFlip.aspectX, normA4cFlip.ejectionEnd);
     assert.ok(resFlip, 'flipped normal A4C beat strain should succeed');
     assert.ok(
       Math.abs(resFlip.glsPct - resNorm.glsPct) < 0.8,
@@ -173,7 +175,7 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
     for (let t = 0; t < normA4c.frames96.length - 1; t++) {
       rawTraj.push(advanceStrainKnots(rawTraj[t]!, normA4c.frames96[t]!, normA4c.frames96[t + 1]!));
     }
-    const resInc = finalizeBeatStrainFromTrajectories(rawTraj, normA4c.phases, 'a4c', true, normA4c.aspectX);
+    const resInc = finalizeBeatStrainFromTrajectories(rawTraj, normA4c.phases, 'a4c', true, normA4c.aspectX, normA4c.ejectionEnd);
     assert.ok(resInc);
     assert.ok(Math.abs(resInc.glsPct - resNorm.glsPct) < 1e-9);
 
@@ -203,7 +205,7 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
 
     // HFrEF severely reduced GLS cleanly separated from Normal
     const hfrefA4c = renderBeatCrops('hfref-severe-mr', 'a4c', 13, false);
-    const resHfref = computeBeatStrainFromPixels(hfrefA4c.frames96, hfrefA4c.phases, hfrefA4c.edMask128, 'a4c', true, hfrefA4c.aspectX);
+    const resHfref = computeBeatStrainFromPixels(hfrefA4c.frames96, hfrefA4c.phases, hfrefA4c.edMask128, 'a4c', true, hfrefA4c.aspectX, hfrefA4c.ejectionEnd);
     assert.ok(resHfref, 'HFrEF A4C beat strain should succeed');
     assert.ok(resHfref.glsPct >= -10.5, `HFrEF GLS=${resHfref.glsPct.toFixed(1)}% expected >= -10.5%`);
     assert.ok(
@@ -214,7 +216,7 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
     // Focal inferior RWMA in A2C: impaired inferior wall (segments 0,1,2 — esp. akinetic mid-inferior seg 1)
     // vs preserved opposing anterior wall (3,4,5) with knots anchored strictly on LV myocardium (no LA/valve hook)
     const rwmaA2c = renderBeatCrops('inferior-rwma', 'a2c', 13, false);
-    const resRwma = computeBeatStrainFromPixels(rwmaA2c.frames96, rwmaA2c.phases, rwmaA2c.edMask128, 'a2c', true, rwmaA2c.aspectX);
+    const resRwma = computeBeatStrainFromPixels(rwmaA2c.frames96, rwmaA2c.phases, rwmaA2c.edMask128, 'a2c', true, rwmaA2c.aspectX, rwmaA2c.ejectionEnd);
     assert.ok(resRwma, 'inferior-rwma A2C beat strain should succeed');
     const infWall = (resRwma.segmentPeakPct[0] + resRwma.segmentPeakPct[1] + resRwma.segmentPeakPct[2]) / 3;
     const antWall = (resRwma.segmentPeakPct[3] + resRwma.segmentPeakPct[4] + resRwma.segmentPeakPct[5]) / 3;
@@ -229,7 +231,7 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
 
     // A3C normal view completes full 16-segment AHA regional polar map (seg 17 excluded per ASE/EACVI 2015), while A5C is excluded
     const normA3c = renderBeatCrops('normal-excellent-window', 'a3c', 13, false);
-    const resA3c = computeBeatStrainFromPixels(normA3c.frames96, normA3c.phases, normA3c.edMask128, 'a3c', true, normA3c.aspectX);
+    const resA3c = computeBeatStrainFromPixels(normA3c.frames96, normA3c.phases, normA3c.edMask128, 'a3c', true, normA3c.aspectX, normA3c.ejectionEnd);
     assert.ok(resA3c, 'normal A3C beat strain should succeed');
 
     const cache = new AiBullseyeStrainCache();
@@ -257,9 +259,22 @@ describe('R70 · Auto-Strain GLS via pixel-only EchoFlowNet-Int8', () => {
     assert.equal(cache.getBullseye('study-2').viewsAcquired.length, 0);
   });
 
+  it('rejects a missing AVC frame instead of publishing the post-systolic minimum', () => {
+    const knots = Array.from({ length: 37 }, (_, x) => ({ x, y: 1 }));
+    const beat = (avc: number) => finalizeBeatStrainFromTrajectories(
+      [knots, knots, knots, knots], [0.01, 0.40, 0.53, 1], 'a4c', true, 1, avc,
+    );
+    assert.equal(beat(0.44), null);
+    assert.equal(beat(NaN), null);
+    assert.equal(beat(0.425)?.peakFrameIdx, 1);
+    assert.equal(beat(0.426), null);
+  });
+
   it('maintains C0 phase-wrap continuity (0.999 -> 0.001) and handles empty trajectories safely', () => {
     const emptyRes: BeatStrainResult = {
       view: 'a4c',
+      ejectionEnd: 0.4,
+      layer: 'mid-miocárdico',
       glsPct: 0,
       segmentPeakPct: [0, 0, 0, 0, 0, 0],
       segmentCurvesPct: [[], [], [], [], [], []],

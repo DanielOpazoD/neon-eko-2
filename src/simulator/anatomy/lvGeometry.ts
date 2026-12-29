@@ -1,3 +1,4 @@
+import { lvActivation, type MaterialMotion } from '@/simulator/cardiac-cycle/materialMotion';
 import type { AnatomyConfig } from '@/cases/schema';
 import { smoothstep } from '@/core/vec3';
 import {
@@ -146,6 +147,36 @@ export function segmentAmplitudes(anatomy: AnatomyConfig): SegmentAmplitudes {
   const s = new Float32Array(18).fill(1);
   for (const wm of anatomy.wallMotion) s[wm.segment] = wm.amplitude;
   return s;
+}
+
+/**
+ * Relative displacement of the active longitudinal fibres, with their
+ * velocity for tissue Doppler. The radial field stays volume-driven and
+ * scar thinning/reflectivity stay fixed. A delayed region still follows
+ * passive tethering and the same isovolumic motion as its neighbours.
+ * Evaluate once per pose and pack the same field for WebGL2.
+ */
+export function lvActivationLag(heart: HeartModel, k: MaterialMotion) {
+  const { timings, phase } = k;
+  const t = phase * timings.rrS;
+  if (!(heart.regionalMeanFrac > 0) || heart.atrialVolumeReference ||
+      t <= timings.ejectionStartS || t >= timings.mitralOpenS) return;
+  const normal = lvActivation(timings, phase);
+  const position = new Float32Array(18);
+  const rate = new Float32Array(18);
+  // lvRegionalMotion interpolates values <= 1. Normalize by a bound on
+  // the derivative (peak active speed 1.75 strokes per ejection time).
+  const rateScale = 2 / (timings.ejectionEndS - timings.ejectionStartS);
+  let active = false;
+  for (const { segment, delayPhase } of heart.anatomy.wallMotion) {
+    if (!(delayPhase > 0)) continue;
+    const amp = Math.max(0, segmentMotion(heart.segAmp, segment));
+    const delayed = lvActivation(timings, phase, delayPhase);
+    position[segment] = amp * (delayed.position - normal.position);
+    rate[segment] = amp * (delayed.rate - normal.rate) / rateScale;
+    if (position[segment] || rate[segment]) active = true;
+  }
+  return active ? { position, rate, rateScale } : undefined;
 }
 
 /**
