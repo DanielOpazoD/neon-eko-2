@@ -47,7 +47,7 @@ import {
   type AutoMeasureActionId,
   type AutoMeasureSource,
 } from '../display/autoMeasureOrchestrator';
-import { MeasurementPanel } from '../MeasurementPanel';
+import { armManualMeasurement, MeasurementPanel } from '../MeasurementPanel';
 import { CaptureLightbox } from '../CaptureLightbox';
 import { chipLabel, cwPeakGradientMmHg } from '../display/overlayDraw';
 import {
@@ -59,7 +59,7 @@ import {
   summarizeAutoEf,
 } from './measureContext';
 import { useTip } from './useTip';
-import { matchingAutoMeasurements } from './autoMeasurementSearch';
+import { matchingAutoMeasurements, matchingManualMeasurements } from './autoMeasurementSearch';
 import { WallMotionWorksheet } from './WallMotionWorksheet';
 
 type MeasureSubTab = 'medir' | 'motilidad' | 'capturas';
@@ -315,7 +315,8 @@ function MeasureWorkspace() {
     setNotice(null);
     const beforeIds = new Set(useSimStore.getState().measurements.map((m) => m.id));
     // the learner's frozen image of this view and modality is measured as acquired, not acquired again
-    const own = measuresAcquiredImage(AUTO_MEASURE_SPECS[actionId], useHudStore.getState().hud, useSimStore.getState().frozen);
+    const own = policy.presetsEnabled &&
+      measuresAcquiredImage(AUTO_MEASURE_SPECS[actionId], useHudStore.getState().hud, useSimStore.getState().frozen);
     const res = await runGuidedAutoMeasure(actionId, undefined, undefined, own ? 'current' : source);
     if (!res.cancelled) {
       let quality: ReturnType<typeof techniqueQuality> = null;
@@ -396,10 +397,10 @@ function MeasureWorkspace() {
                     {modalityLabel(mod)}
                   </span>
                 ))}
-                {phaseTag(spec.phase) && <span className="mod-chip">{phaseTag(spec.phase)}</span>}
+                {policy.hintsEnabled && phaseTag(spec.phase) && <span className="mod-chip">{phaseTag(spec.phase)}</span>}
                 {showView && <span className="capture-views">{spec.views.map(viewLabel).join(' · ')}</span>}
               </div>
-              <p className="capture-hint">{spec.instruction}</p>
+              {policy.hintsEnabled && <p className="capture-hint">{spec.instruction}</p>}
             </>
           )}
         </Section>
@@ -486,23 +487,6 @@ function MeasureWorkspace() {
                 onRun={(id, source) => void runAction(id, source)}
                 onInspect={inspectFrame}
               />
-
-              {s.measurements.length > 0 && (
-                <details className="adv manual-details">
-                  <summary>Mediciones tomadas ({s.measurements.length})</summary>
-                  <div className="manual-details-body">
-                    <MeasureList
-                      s={s}
-                      showView={showIdentity}
-                      displayedFrameId={displayedFrameId}
-                      cineWindow={cineWindow}
-                      hudAcquisition={hudAcquisition}
-                      onInspect={inspectFrame}
-                      derivedText={listDerivedText}
-                    />
-                  </div>
-                </details>
-              )}
 
               <details className="adv manual-details">
                 <summary>Protocolo completo (manual)</summary>
@@ -594,7 +578,7 @@ const AUTO_GROUP_ACTIONS: Record<AutoGroupId, readonly AutoMeasureActionId[]> = 
   plax: ['plax-all'],
   lv: ['lv-a4c', 'lv-a2c', 'la-a4c', 'la-a2c'],
   lvot: ['lvot-vti', 'lvot-peak-velocity', 'av-vti', 'ar-pht'],
-  diastole: ['mitral-ea', 'mitral-mean-gradient', 'tdi-septal', 'tdi-lateral'],
+  diastole: ['mitral-ea', 'mitral-mean-gradient', 'mr-cw', 'tdi-septal', 'tdi-lateral'],
   rv: ['ra-area', 'rv-2d', 'tapse', 'rv-s-prime', 'tr-vmax', 'rvot-at', 'ivc-full'],
 };
 
@@ -706,7 +690,8 @@ export function viewSuggestedAutoActions(
   modality: SimStore['modality'],
 ): AutoMeasureActionId[] {
   if (!viewId) return [];
-  const allIds = Object.keys(AUTO_MEASURE_SPECS) as AutoMeasureActionId[];
+  // A view alone cannot identify a regurgitant jet. Offer MR via its tile or a matched frozen gate.
+  const allIds = Object.values(AUTO_MEASURE_SPECS).map((spec) => spec.id).filter((id) => id !== 'mr-cw');
   const direct = allIds.filter((id) => AUTO_MEASURE_SPECS[id].targetViewId === viewId);
   const accepted = allIds.filter((id) => AUTO_MEASURE_SPECS[id].acceptedViews?.includes(viewId));
 
@@ -782,6 +767,7 @@ export function OneClickAutoHub({
       arPht: aggregateValidProtocolMeasurement(measurements, 'ar-pht'),
       lvotDiam: aggregateValidProtocolMeasurement(measurements, 'lvot-diameter'),
       mitralGradient: measuredMitralGradient(measurements),
+      mrVti: aggregateValidProtocolMeasurement(measurements, 'mr-vti'),
       mitralPht: aggregateValidProtocolMeasurement(measurements, 'mitral-pht'),
       mitralE: aggregateValidProtocolMeasurement(measurements, 'mitral-e'),
       mitralA: aggregateValidProtocolMeasurement(measurements, 'mitral-a'),
@@ -853,7 +839,11 @@ export function OneClickAutoHub({
   const showAfHint = showIdentity && truth?.rhythm === 'atrial-fibrillation';
   const [query, setQuery] = useState(initialQuery);
   const filtering = query.trim().length > 0;
-  const matches = useMemo(() => matchingAutoMeasurements(query), [query]);
+  const matches = useMemo(() => matchingAutoMeasurements(query, { includeMrCw: true }), [query]);
+  const manualMatches = useMemo(() => {
+    const ids = matchingManualMeasurements(query);
+    return MEASUREMENT_SPECS.filter((spec) => ids.includes(spec.id));
+  }, [query]);
   const matching = new Set(matches);
 
   const laValue = (plane: typeof summary.la.a4c) => plane ? formatAtrialSize(plane.areaCm2, plane.volumeMl) : null;
@@ -894,6 +884,7 @@ export function OneClickAutoHub({
           .join(' · ')
       : null,
     'mitral-mean-gradient': agg.mitralGradient ? agg.mitralGradient.value.toFixed(1) + ' mmHg' : null,
+    'mr-cw': agg.mrVti ? `${agg.mrVti.value.toFixed(1)} cm` : null,
     'tdi-septal': agg.epSept ? `${agg.epSept.value.toFixed(1)}` : null,
     'tdi-lateral': agg.epLat ? `${agg.epLat.value.toFixed(1)}` : null,
     'ra-area': agg.raArea ? agg.raArea.value.toFixed(1) + ' cm²' : null,
@@ -915,7 +906,7 @@ export function OneClickAutoHub({
       plax: summary.plax.hasResult,
       lv: Boolean(summary.lv.hasResult || summary.lv.needsPair || summary.la.hasResult),
       lvot: Boolean(agg.lvotVti || agg.lvotPeak || agg.avVti || agg.arPht || agg.arVmax),
-      diastole: Boolean(agg.mitralE || agg.mitralGradient || agg.mitralPht || agg.epSept || agg.epLat),
+      diastole: Boolean(agg.mitralE || agg.mitralGradient || agg.mitralPht || agg.mrVti || agg.epSept || agg.epLat),
       rv: Boolean(
         agg.raArea ||
           summary.rv.hasResult ||
@@ -1062,7 +1053,7 @@ export function OneClickAutoHub({
           FA activa: repetir un botón Doppler en 3–5 latidos calcula automáticamente el promedio ASE.
         </p>
       )}
-      <input type="search" aria-label="Buscar automedición" placeholder="Buscar medida…"
+      <input type="search" aria-label="Buscar medida" placeholder="Buscar medida…"
         value={query} onChange={event => setQuery(event.target.value)}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
@@ -1071,14 +1062,29 @@ export function OneClickAutoHub({
             event.preventDefault();
             setQuery('');
           }
-          const [onlyMatch] = matches;
-          if (event.key === 'Enter' && !event.repeat && filtering && matches.length === 1 && onlyMatch &&
+          if (event.key === 'Enter' && !event.repeat && filtering && matches.length + manualMatches.length === 1 &&
               !closed && runningActionId === null) {
             event.preventDefault();
-            onRun(onlyMatch);
+            if (matches[0]) onRun(matches[0]);
+            else if (manualMatches[0]) armManualMeasurement(manualMatches[0]);
           }
         }} />
-      {matching.size === 0 && <p className="small" role="status">Ninguna automedición coincide con la búsqueda.</p>}
+      {manualMatches.length > 0 && (
+        <div className="auto-tile-grid">
+          {manualMatches.map((spec) => (
+            <button key={spec.id} type="button" className="auto-tile"
+              data-manual-action={spec.id} data-tip={spec.instruction}
+              disabled={closed || runningActionId !== null}
+              onClick={() => armManualMeasurement(spec)}>
+              <span className="auto-tile-name">{spec.shortLabel}</span>
+              <span className="mod-chip">Manual</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {matching.size === 0 && manualMatches.length === 0 && (
+        <p className="small" role="status">Ninguna medida coincide con la búsqueda.</p>
+      )}
 
       {/* 1. PLAX 2D */}
       <details
@@ -1359,6 +1365,7 @@ export function OneClickAutoHub({
           <div className="auto-tile-grid">
             {renderTile('mitral-ea', { wide: true })}
             {renderTile('mitral-mean-gradient')}
+            {renderTile('mr-cw')}
             {renderTile('tdi-septal')}
             {renderTile('tdi-lateral')}
           </div>
@@ -1527,6 +1534,7 @@ function ExamAutoRow({
               { id: 'av-vti', label: 'Auto VTI VAo' },
               { id: 'ar-pht', label: 'Auto PHT / Vmáx IAo' },
               { id: 'mitral-mean-gradient', label: 'Auto gradiente / PHT mitral' },
+              { id: 'mr-cw', label: 'Auto VTI / Vmáx IM' },
               { id: 'lvot-peak-velocity', label: 'Auto gradiente TSVI' },
               { id: 'tr-vmax', label: 'Auto Vmáx IT' },
             ]

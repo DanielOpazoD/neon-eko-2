@@ -3,9 +3,9 @@
  * 3-tier native Node test runner (`node --import tsx --test`) with LPT (longest-first) scheduling.
  *
  * Apple Silicon timings determine the order within each tier.
- *   fast — 126 files (<= 20 s each: unit, math, store, UI, shader mirrors, acoustics, AI) -> ~20–30 s wall
- *   pr   — 194 files (fast + 68 flagship and medium physics, parity, anatomy & Doppler gates) -> ~70–95 s wall
- *   full — all 242 files (adds 48 exhaustive multi-case sweeps, scheduled longest-first) -> ~7–8 min wall
+ *   fast — 127 files (<= 20 s each: unit, math, store, UI, shader mirrors, acoustics, AI) -> ~20–30 s wall
+ *   pr   — 195 files (fast + 68 flagship and medium physics, parity, anatomy & Doppler gates) -> ~70–95 s wall
+ *   full — all 243 files (adds 48 exhaustive multi-case sweeps, scheduled longest-first) -> ~7–8 min wall
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -150,6 +150,8 @@ const PR_SET = new Set(PR_FLAGSHIP_TESTS);
 const LPT_RANK = new Map([
   ...EXHAUSTIVE_SLOW_TESTS.map((f, i) => [f, i]),
   ...PR_FLAGSHIP_TESTS.map((f, i) => [f, EXHAUSTIVE_SLOW_TESTS.length + i]),
+  // Start the real CW acquisitions early, including in the fast tier.
+  ['src/ui/r140Wave45AutoMeasureMinimalNav.test.ts', EXHAUSTIVE_SLOW_TESTS.length + PR_FLAGSHIP_TESTS.length],
 ]);
 
 function walkTests(dir, out = []) {

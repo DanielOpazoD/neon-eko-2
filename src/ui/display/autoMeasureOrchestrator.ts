@@ -14,10 +14,11 @@ import { gateOnTarget } from '@/education/technique';
 import type { TrWindow, TrWindowSeries } from '@/simulator/measurements/types';
 import { frameBus } from '@/app/frameBus';
 import { formatAtrialSize } from '../format';
+import { cwPhaseSignalCompatible, cwRayCompatible } from '../console/measureContext';
 import { acquireGuidedPlaxSweep, recoverGuidedPlaxRoot } from './guidedPlaxSweep';
 import { placeAppProbe } from './appProbe';
 import { examClosed, modePolicy } from '@/app/modePolicy';
-import { A5C_2D_FRAMING_TILT_DEG } from '@/app/store/acquisitionSlice';
+import { A5C_2D_FRAMING_TILT_DEG, a4cCwValveCursor } from '@/app/store/acquisitionSlice';
 import { useHudStore, useSimStore } from '@/app/store';
 import { clampProbe, clampSettings } from '@/app/store/helpers';
 import { sameAcquisitionPose, sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
@@ -96,6 +97,7 @@ export type AutoMeasureActionId =
   | 'ar-pht'
   | 'mitral-ea'
   | 'mitral-mean-gradient'
+  | 'mr-cw'
   | 'tdi-septal'
   | 'tdi-lateral'
   | 'ra-area'
@@ -210,6 +212,11 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
     modalityBadge: 'CW', targetViewId: 'a4c', acceptedViews: ['a4c', 'a3c'], targetModality: 'cw', posture: 'left-lateral',
     tip: 'Localiza en color el llenado mitral en A4C o A3C y traza en CW la diástole completa. En estenosis añade E y PHT.',
   },
+  'mr-cw': {
+    id: 'mr-cw', label: 'VTI / Vmáx IM', shortLabel: 'VTI IM',
+    modalityBadge: 'CW', targetViewId: 'a4c', acceptedViews: ['a4c', 'a3c', 'a2c'], targetModality: 'cw', posture: 'left-lateral',
+    tip: 'Traza la envolvente sistólica de la insuficiencia mitral en CW y marca su velocidad máxima.',
+  },
   'mitral-ea': {
     id: 'mitral-ea',
     label: 'Mitral E / A / TD',
@@ -281,7 +288,7 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
   },
   'lvot-peak-velocity': {
     id: 'lvot-peak-velocity', label: 'Gradiente dinámico TSVI', shortLabel: 'Gradiente TSVI',
-    modalityBadge: 'CW', targetViewId: 'a5c', targetModality: 'cw', posture: 'left-lateral',
+    modalityBadge: 'CW', targetViewId: 'a5c', acceptedViews: ['a5c', 'a3c'], targetModality: 'cw', posture: 'left-lateral',
     tip: 'Localiza la aceleración con color y tres muestras PW en A5C y A3C. Marca el pico tardío en la mejor envolvente CW subaórtica.',
   },
   'tr-vmax': {
@@ -290,6 +297,7 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
     shortLabel: 'Vmáx IT',
     modalityBadge: 'CW',
     targetViewId: 'rv-focused',
+    acceptedViews: ['rv-focused', 'a4c', 'psax-av', 'subcostal-4c'],
     targetModality: 'cw',
     posture: 'left-lateral',
     tip: 'Compara el CW del chorro de IT en apical y paraesternal. Calcula la PSVD con la presión auricular estimada por la VCI.',
@@ -318,9 +326,9 @@ export const AUTO_MEASURE_SPECS: Record<AutoMeasureActionId, AutoMeasureSpec> = 
 
 /**
  * Where an automatic measurement measures: 'preset' acquires the canonical image in practice; 'current' measures the
- * frozen image on screen, as the exam always does. 'current-pw' is the earlier name of 'current'.
+ * acquired image with optional scale adjustment. The frozen overlay never permits re-acquisition.
  */
-export type AutoMeasureSource = 'preset' | 'current' | 'current-pw';
+export type AutoMeasureSource = 'preset' | 'current' | 'current-pw' | 'frozen-in-place';
 
 /**
  * Practice flows that keep their own acquisition: those that compare windows or acquire twice, and the two e′ sites,
@@ -335,7 +343,7 @@ const ACQUIRING_ACTIONS: ReadonlySet<AutoMeasureActionId> = new Set([
   'tdi-lateral',
 ]);
 
-export type OneClickAimFocus = 'default' | 'la' | 'ra' | 'ar' | 'rvot';
+export type OneClickAimFocus = 'default' | 'la' | 'ra' | 'ar' | 'rvot' | 'mr';
 export interface OneClickAim {
   pose: ProbeControl;
   focus: OneClickAimFocus;
@@ -345,6 +353,7 @@ function aimFocusForAction(actionId: AutoMeasureActionId): OneClickAimFocus {
   if (actionId === 'la-a4c' || actionId === 'la-a2c') return 'la';
   if (actionId === 'ra-area') return 'ra';
   if (actionId === 'ar-pht') return 'ar';
+  if (actionId === 'mr-cw') return 'mr';
   if (actionId === 'rvot-at') return 'rvot';
   return 'default';
 }
@@ -380,6 +389,13 @@ const STRIP_TARGET_SPEC_ID: Partial<Record<AutoMeasureActionId, string>> = {
   'av-vti': 'av-vti',
   'ar-pht': 'ar-vmax',
   'mitral-mean-gradient': 'mitral-vti',
+  'mr-cw': 'mr-vti',
+  'mitral-ea': 'mitral-e',
+  'tdi-septal': 'e-prime-septal',
+  'tdi-lateral': 'e-prime-lateral',
+  'tr-vmax': 'tr-vmax',
+  'lvot-peak-velocity': 'lvot-peak-velocity',
+  'rvot-at': 'rvot-acceleration-time',
   tapse: 'tapse',
   'rv-s-prime': 'rv-s-prime',
 };
@@ -395,17 +411,31 @@ export function measuresAcquiredImage(
   hud: Pick<SimOutput, 'acquisition' | 'view' | 'gate'> | null,
   frozen: boolean,
 ): boolean {
-  if (!frozen || ACQUIRING_ACTIONS.has(spec.id) || !hud?.acquisition || !hud.view) return false;
+  return frozen && !ACQUIRING_ACTIONS.has(spec.id) && matchesAcquisition(spec, hud, false);
+}
+
+/** In-place actions use the displayed gate, even when the corresponding preset normally acquires multiple windows. */
+export function matchesAcquisition(
+  spec: AutoMeasureSpec,
+  hud: Pick<SimOutput, 'acquisition' | 'view' | 'gate'> | null,
+  inPlace: boolean,
+): boolean {
+  if (!hud?.acquisition || !hud.view) return false;
   const modality = hud.acquisition.modality;
   const viewId = hud.view.bestViewId;
   const modalities = spec.acceptedModalities ?? [spec.targetModality];
   const views = spec.acceptedViews ?? [spec.targetViewId];
   if (!viewId || !modalities.includes(modality) || !views.includes(viewId)) return false;
+  if (inPlace && (modality === 'cmm' || hud.view.score < 35)) return false;
+  // A 2D cava frame normally has no sample volume. Never infer a second respiratory phase.
+  if (spec.id === 'ivc-full') return !hud.gate || hud.gate.structure === Structure.Ivc;
   if (spec.id === 'tapse' && hud.acquisition.anatomicalMmode?.enabled) return false;
-  if (aimedForOtherPlane(spec.id, hud.acquisition.probe)) return false;
+  if ((!inPlace || modality === '2d') && aimedForOtherPlane(spec.id, hud.acquisition.probe)) return false;
 
   const isSecondary = viewId !== spec.targetViewId || modality !== spec.targetModality;
-  if (!isSecondary && spec.id !== 'ar-pht') return true;
+  const needsGate = isSecondary || spec.id === 'ar-pht' || spec.id === 'mr-cw' ||
+    ACQUIRING_ACTIONS.has(spec.id) || (inPlace && hud.gate);
+  if (!needsGate) return true;
 
   const needsWideA4c =
     spec.id === 'rv-2d' ||
@@ -430,18 +460,33 @@ export function measuresAcquiredImage(
           }
         : hud.gate;
     if (gateOnTarget(protocolSpec, gate, modality) !== true) return false;
-    // On A5C/A3C CW, ar-vmax placement includes LvCavity (crossed by every apical line); confirm an aortic/LVOT ray.
-    if (spec.id === 'ar-pht' && modality === 'cw') {
-      const avSpec = specFor('av-vti');
-      if (avSpec && gateOnTarget(avSpec, hud.gate, modality) !== true) return false;
+    if (modality === 'cw' && (!cwRayCompatible(protocolSpec, gate) || !cwPhaseSignalCompatible(protocolSpec, gate))) return false;
+    if (spec.id === 'tdi-septal' || spec.id === 'tdi-lateral') {
+      // The annulus is common to both protocols. Its dominant moving wall identifies the side.
+      const site = gate.peakFlowStructure ?? gate.structure;
+      return spec.id === 'tdi-septal'
+        ? site === Structure.LvWallSeptal || site === Structure.InteratrialSeptum
+        : site === Structure.LvWallLateral;
     }
     // On A3C CW (e.g. HOCM-SAM), an aortic ray can graze the anterior mitral leaflet; never treat an aortic ray as mitral.
-    if (spec.id === 'mitral-mean-gradient' && modality === 'cw') {
+    if ((spec.id === 'mitral-mean-gradient' || spec.id === 'mr-cw') && modality === 'cw') {
       const avSpec = specFor('av-vti');
       if (avSpec && gateOnTarget(avSpec, hud.gate, modality) === true) return false;
     }
   }
   return true;
+}
+
+/** Reuse only a full strip acquired at the current controls, never the last HUD of a previous study or cursor. */
+function readyLiveStrip(spec: AutoMeasureSpec, hud: SimOutput | null, state: ReturnType<typeof useSimStore.getState>): boolean {
+  return !state.frozen && !state.presetAnim && state.modality === spec.targetModality &&
+    acquiredForStudy(hud, state) && !hud.frozen && !!hud.gate && !!hud.strip.hasCompleteBeat &&
+    hud.strip.kind === STRIP_PIPELINES[spec.id]?.expectedKind &&
+    hud.strip.acquisitionId === hud.acquisition.stripAcquisitionId &&
+    matchesAcquisition(spec, hud, true) &&
+    sameCineProbePosition(hud.acquisition.probe, state.probe, true) &&
+    patientKey(hud.acquisition.patient) === patientKey(state.patient) &&
+    stripAcquisitionKey(hud.acquisition) === stripAcquisitionKey(state);
 }
 
 export interface OrchestratorProgress {
@@ -1260,7 +1305,7 @@ interface StripPipelineConfig {
   expectedKind: 'spectral' | 'm-mode';
   needsDiastole: boolean;
   stripAction:
-    | { kind: 'vti'; id: 'lvot-vti' | 'av-vti' }
+    | { kind: 'vti'; id: 'lvot-vti' | 'av-vti' | 'mr-vti' }
     | { kind: 'strip'; target: AutoStripMeasureTarget; tdiSite?: 'septal' | 'lateral' };
   placingLabel: string;
   capturingLabel: string;
@@ -1301,6 +1346,12 @@ const STRIP_PIPELINES: Partial<Record<AutoMeasureActionId, StripPipelineConfig>>
     dopplerTarget: 'mitral-cw', desired2dPhase: 'early-diastole', expectedModality: 'cw',
     expectedKind: 'spectral', needsDiastole: true, stripAction: {kind: 'strip', target: 'mitral-mean-gradient'},
     placingLabel: 'Localizando el llenado mitral en color…', capturingLabel: 'Adquiriendo la diástole en CW…',
+  },
+  'mr-cw': {
+    dopplerTarget: 'mitral-cw', desired2dPhase: 'mid-systole', expectedModality: 'cw',
+    // Wait past mitral opening so the holosystolic trace is complete before the first freeze.
+    expectedKind: 'spectral', needsDiastole: true, stripAction: { kind: 'vti', id: 'mr-vti' },
+    placingLabel: 'Alineando CW sobre el chorro mitral…', capturingLabel: 'Capturando el espectro CW de IM…',
   },
   'mitral-ea': {
     dopplerTarget: 'mitral-inflow',
@@ -1422,8 +1473,12 @@ async function adaptStripForMeasurement(
   token: number,
   current: () => boolean,
   emit: (label: string) => void,
+  frozenInPlace = false,
 ): Promise<string | null> {
   const measure = pipe.stripAction;
+  // The MR tracer checks clipping on its own holosystolic envelope. A scale for aortic
+  // ejection or transmitral filling would judge a different part of this same CW strip.
+  if (measure.kind === 'vti' && measure.id === 'mr-vti') return null;
   const target = measure.kind === 'vti' ? (measure.id === 'av-vti' ? 'aortic' : 'lvot') : measure.target;
   for (let attempt = 0; attempt < 3; attempt++) {
     const hud = useHudStore.getState().hud;
@@ -1447,6 +1502,11 @@ async function adaptStripForMeasurement(
       return 'La adquisición cambió durante el ajuste. Repite la medición.';
     const setup = recommendation?.kind === 'autoStripScale' ? recommendation.setup : null;
     if (!setup && target !== 'tapse') return null;
+    if (frozenInPlace) {
+      if (state.frozen && (target === 'tapse' || setup?.currentFits)) return null;
+      return pipe.expectedModality === 'pw' ? PW_RANGE_WARNING
+        : 'La señal alcanza el borde de la escala. Ajusta la escala y adquiere otro latido.';
+    }
     // Once a calibrated sweep contains the target envelope, an opposite
     // regurgitant or inflow return on the next beat must not restart the adjustment.
     if (
@@ -1569,6 +1629,8 @@ function formatStripSuccess(
   res: Awaited<ReturnType<typeof runAutoSpectralVti>> | Awaited<ReturnType<typeof runAutoStripMeasure>>,
 ): string {
   if ('vtiCm' in res && !('target' in res)) {
+    if (cfg.stripAction.kind === 'vti' && cfg.stripAction.id === 'mr-vti')
+      return `IM: VTI ${res.vtiCm.toFixed(1)} cm · Vmáx ${res.vmaxMps.toFixed(2)} m/s.`;
     return cfg.stripAction.kind === 'vti' && cfg.stripAction.id === 'av-vti'
       ? `VAo: VTI ${res.vtiCm.toFixed(1)} cm · Vmáx ${res.vmaxMps.toFixed(2)} m/s · ΔPm ${res.meanGradientMmHg.toFixed(0)} mmHg.`
       : `VTI TSVI ${res.vtiCm.toFixed(1)} cm (Vmáx ${Math.round(res.vmaxMps * 100)} cm/s).`;
@@ -2170,9 +2232,19 @@ export async function runGuidedAutoMeasure(
     return { ok: false, cancelled: true, message: 'Medición cancelada.' };
   }
 
+  const spec = AUTO_MEASURE_SPECS[actionId];
+  const presetsEnabled = modePolicy(st0.mode).presetsEnabled;
+  const hud0 = useHudStore.getState().hud;
+  const reuseLive = presetsEnabled && source === 'preset' && readyLiveStrip(spec, hud0, st0);
+  const frozenInPlace = source === 'frozen-in-place' || reuseLive;
+  if (source === 'frozen-in-place' &&
+      (!presetsEnabled || !st0.frozen || !acquiredForStudy(hud0, st0) || !hud0.frozen ||
+       !matchesAcquisition(spec, hud0, true))) {
+    return { ok: false, message: 'La imagen congelada no corresponde a esta medición.' };
+  }
+
   cancelGuidedAutoMeasure();
   const token = activeToken;
-  const spec = AUTO_MEASURE_SPECS[actionId];
   const emit = (phaseLabel: string) => {
     if (!isCancelled(token)) {
       const next: OrchestratorProgress = { actionId, phaseLabel };
@@ -2182,11 +2254,14 @@ export async function runGuidedAutoMeasure(
   };
 
   prepareCleanAcquisition();
-  const presetsEnabled = modePolicy(st0.mode).presetsEnabled;
+  let heldFrame = hud0;
   const current = () => {
     const st = useSimStore.getState();
+    const hud = useHudStore.getState().hud;
     return (
       !isCancelled(token) &&
+      (!frozenInPlace || (st.frozen && !!hud?.frozen && hud.frameId === heldFrame?.frameId &&
+        hud.strip.acquisitionId === heldFrame.strip.acquisitionId && hud.strip.headTimeS === heldFrame.strip.headTimeS)) &&
       st.sessionEpoch === st0.sessionEpoch &&
       st.mode === st0.mode &&
       st.examFinished === st0.examFinished &&
@@ -2209,8 +2284,16 @@ export async function runGuidedAutoMeasure(
       }
     });
     emit(`Preparando ${spec.shortLabel}…`);
+    if (reuseLive) {
+      st0.toggleFreeze();
+      const settled = await waitUntil(() => !!useHudStore.getState().hud?.frozen, 3000, token);
+      heldFrame = useHudStore.getState().hud;
+      if (!settled || !current() || !acquiredForStudy(heldFrame, st0) ||
+          heldFrame.strip.acquisitionId !== hud0?.strip.acquisitionId || !matchesAcquisition(spec, heldFrame, true))
+        return { ok: false, cancelled: isCancelled(token), message: 'La tira cambió al congelar. Repite la medición.' };
+    }
     // Exam mode, or the learner's own image: measure the acquired frame/strip — zero navigation or auto-gating.
-    if (!presetsEnabled || source !== 'preset') {
+    if (!presetsEnabled || source !== 'preset' || reuseLive) {
       emit('Analizando imagen actual…');
       if (actionId === 'plax-all') {
         const res = await deps.runAutoPlax(current);
@@ -2271,8 +2354,9 @@ export async function runGuidedAutoMeasure(
         await waitForCompleteStripBeat(pipe.expectedModality, pipe.expectedKind, pipe.needsDiastole, token);
         if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
       }
-      const warning = await adaptStripForMeasurement(pipe, token, current, emit);
+      const warning = await adaptStripForMeasurement(pipe, token, current, emit, frozenInPlace);
       if (isCancelled(token)) return { ok: false, cancelled: true, message: 'Medición cancelada.' };
+      if (!current()) return { ok: false, message: 'La adquisición cambió. Repite la medición.' };
       if (warning) return {ok:false, message:warning};
       if (pipe.stripAction.kind === 'vti') {
         const res = await deps.runAutoSpectralVti(pipe.stripAction.id, current);
@@ -2469,7 +2553,7 @@ export async function runGuidedAutoMeasure(
       const planned = await frameBus.request({kind: 'autoDopplerTarget', target: 'mitral-inflow'});
       if (!current()) return {ok: false, cancelled: true, message: 'Medición cancelada.'};
       if (planned?.kind !== 'autoDopplerTarget' || !planned.result.ok)
-        return {ok: false, message: planned?.kind === 'autoDopplerTarget' && !planned.result.ok ? planned.result.message : 'Sin cuadro mitral.'};
+        return {ok: false, message: planned?.kind === 'autoDopplerTarget' && !planned.result.ok ? planned.result.message : 'No se identificó el plano mitral en 2D. Repite en A4C.'};
       const {thetaRad, rCm} = planned.result;
       st.setModality('color');
       st.setCursor(thetaRad, rCm);
@@ -2483,10 +2567,33 @@ export async function runGuidedAutoMeasure(
       }, 5000, token);
       if (!colorReady || !current()) return {ok:false, message:'Falta una toma en color del llenado mitral.'};
     }
-    const place = () =>
-      pipe.dopplerTarget === 'lvot'
+    const place = async () => {
+      // The diastolic mitral target deliberately avoids reverse flow. Use the scanner's
+      // existing A4C mitral CW ray here and let the strip alone confirm the systolic jet.
+      if (actionId === 'mr-cw') {
+        const preset = await frameBus.request({ kind: 'canonicalControl', viewId });
+        if (!current() || preset?.kind !== 'canonicalControl')
+          return { ok: false, reason: 'no-frame', message: 'No se identificó el plano mitral en 2D. Repite en A4C.' } as const;
+        const probe = clampProbe(preset.mitralCw?.control ?? preset.control);
+        const st = useSimStore.getState();
+        const ray = preset.mitralCw ?? a4cCwValveCursor('mitral', st.settings.depthCm);
+        oneClickAim = { pose: probe, focus: 'mr' };
+        placeAppProbe(probe, [viewId], viewId);
+        st.setModality('cw');
+        const after = useSimStore.getState();
+        after.setSpectral({
+          scaleMps: 5,
+          baselineShiftMps: after.spectral.invert ? 2.5 : -2.5,
+          wallFilterMps: 0.2,
+          sweepSpeedMmPerS: 50,
+        });
+        after.setCursor(ray.cursorThetaRad, ray.gateDepthCm);
+        return { ok: true } as const;
+      }
+      return pipe.dopplerTarget === 'lvot'
         ? deps.runAutoLvotGate(true, false, selectedPwGate)
         : deps.runAutoDopplerTarget(pipe.dopplerTarget, actionId === 'av-vti', actionId === 'ar-pht');
+    };
     let gateRes = await place();
     while (
       !gateRes.ok &&

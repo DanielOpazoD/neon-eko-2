@@ -292,7 +292,7 @@ const MITRAL_STRUCTURES: ReadonlySet<number> = new Set([
  * Anatomical CW ray compatibility: keeps aortic/outflow rays disjoint from mitral rays on A3C/A5C
  * (where `LvCavity` or a grazed anterior mitral leaflet otherwise matched unrelated targets).
  */
-function cwRayCompatible(spec: MeasurementSpec, gate: ContextualGate): boolean {
+export function cwRayCompatible(spec: MeasurementSpec, gate: ContextualGate): boolean {
   if (gateOnTarget(spec, gate, 'cw') === false) return false;
   const line = gate.lineStructures;
   if (line.length === 0) return true;
@@ -317,7 +317,7 @@ function cwRayCompatible(spec: MeasurementSpec, gate: ContextualGate): boolean {
 }
 
 /** Whether the CW ray carries spectral flow in the cardiac half required by `spec`. */
-function cwPhaseSignalCompatible(spec: MeasurementSpec, gate: ContextualGate): boolean {
+export function cwPhaseSignalCompatible(spec: MeasurementSpec, gate: ContextualGate): boolean {
   const pa = gate.phaseAngleDeg;
   if (!pa) return true;
   if (CW_DIASTOLIC_IDS.has(spec.id) && pa.diastole === null) return false;

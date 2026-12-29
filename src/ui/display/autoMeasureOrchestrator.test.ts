@@ -1123,9 +1123,9 @@ describe('1-click guided auto-measurement orchestrator', () => {
     }
   });
 
-  it('defines all 20 clinical 1-click measurement specs with valid views and modality badges', () => {
+  it('defines all 21 clinical 1-click measurement specs with valid views and modality badges', () => {
     const ids = Object.keys(AUTO_MEASURE_SPECS);
-    assert.equal(ids.length, 20);
+    assert.equal(ids.length, 21);
     assert.equal(AUTO_MEASURE_SPECS['ra-area'].targetViewId, 'rv-focused');
     assert.equal(AUTO_MEASURE_SPECS['mitral-mean-gradient'].targetModality, 'cw');
     assert.equal(AUTO_MEASURE_SPECS['ar-pht'].targetModality, 'cw');

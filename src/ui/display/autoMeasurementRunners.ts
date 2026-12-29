@@ -9,7 +9,7 @@ import type { FrameAcquisition } from '@/simulator/core/protocol';
 import { circularArea } from '@/clinical/formulas';
 import { evaluateTechnique } from '@/education/technique';
 import { frameBus } from '@/app/frameBus';
-import { evaluateCapture, specFor } from '@/app/measurementCapture';
+import { evaluateCapture, phaseFlowAngleDeg, specFor } from '@/app/measurementCapture';
 import { useHudStore, useSimStore } from '@/app/store';
 import { modePolicy } from '@/app/modePolicy';
 import type { AutoTraceBeatFailure, AutoTraceBeatResult } from '@/simulator/core/strip/autoTrace';
@@ -648,7 +648,12 @@ export async function runAutoDopplerTarget(
   return res.result;
 }
 
-export function outflowWarning(failure: AutoTraceBeatFailure, exam: boolean) {
+export function outflowWarning(failure: AutoTraceBeatFailure, exam: boolean, measurementId?: string) {
+  if (exam && (measurementId === 'mr-vti' || failure.reason === 'unconfirmed-mitral-regurgitation')) {
+    if (failure.reason === 'clipped-envelope') return 'La señal está recortada. Ajusta la escala y registra otro latido.';
+    if (failure.reason === 'incomplete-beat') return 'Registra un latido completo y repite la medición.';
+    return 'La tira no permite identificar una envolvente medible. Revisa la adquisición.';
+  }
   if (exam && ['mixed-jet', 'subvalvular-flow', 'unconfirmed-aortic-flow'].includes(failure.reason)) {
     return 'La tira no permite identificar un espectro transaórtico medible. Revisa la adquisición.';
   }
@@ -657,16 +662,16 @@ export function outflowWarning(failure: AutoTraceBeatFailure, exam: boolean) {
 
 /**
  * Freeze the current spectral strip and automatically trace the newest complete systolic beat
- * envelope (LVOT VTI in PW, or AV VTI if in CW), committing a full protocol measurement.
+ * envelope (LVOT in PW, AV or MR in CW), committing a full protocol measurement.
  */
 export async function runAutoSpectralVti(
-  measurementId: 'lvot-vti' | 'av-vti' = 'lvot-vti',
+  measurementId: 'lvot-vti' | 'av-vti' | 'mr-vti' = 'lvot-vti',
   current = () => true,
 ): Promise<AutoTraceBeatResult> {
   const st = useSimStore.getState();
   const initialHud = useHudStore.getState().hud;
   const acquiredMod = initialHud?.acquisition?.modality ?? st.modality;
-  const expectedMod = measurementId === 'av-vti' ? 'cw' : 'pw';
+  const expectedMod = measurementId === 'lvot-vti' ? 'pw' : 'cw';
   if (acquiredMod !== expectedMod) {
     return {
       ok: false,
@@ -674,7 +679,9 @@ export async function runAutoSpectralVti(
       message:
         measurementId === 'lvot-vti'
           ? 'Activa Doppler pulsado (PW) sobre el TSVI para calcular el VTI automático.'
-          : 'Activa Doppler continuo (CW) sobre la válvula aórtica para calcular el VTI/Vmáx automático.',
+          : measurementId === 'mr-vti'
+            ? 'Activa Doppler continuo (CW) para medir el VTI y la Vmáx de IM.'
+            : 'Activa Doppler continuo (CW) sobre la válvula aórtica para calcular el VTI/Vmáx automático.',
     };
   }
   await freezeAndAwaitStripSync(st);
@@ -683,9 +690,18 @@ export async function runAutoSpectralVti(
       capture.acquisition.caseId !== st.caseId || capture.acquisition.sessionEpoch !== st.sessionEpoch) {
     return { ok: false, reason: 'incomplete-beat', message: 'Espera a que se congele la tira y repite el trazado.' };
   }
+  const spec = specFor(measurementId);
+  if (measurementId === 'mr-vti' && spec?.maxAngleDeg !== undefined) {
+    const angle = phaseFlowAngleDeg(spec, 'cw', capture.gate) ?? capture.gate?.flowAngleDeg;
+    if (angle != null && angle > spec.maxAngleDeg) {
+      return { ok: false, reason: 'unconfirmed-mitral-regurgitation',
+        message: st.mode === 'exam' ? 'Revisa la adquisición y repite la medición.' :
+          'El haz está fuera de eje. Realinea el CW con el chorro mitral y repite la adquisición.' };
+    }
+  }
   const res = await frameBus.request({
     kind: 'autoTraceBeat',
-    outflow: measurementId === 'av-vti' ? 'aortic' : 'lvot',
+    outflow: measurementId === 'mr-vti' ? 'mitral-regurgitation' : measurementId === 'av-vti' ? 'aortic' : 'lvot',
   });
   if (!res || res.kind !== 'autoTraceBeat') {
     return {
@@ -716,7 +732,7 @@ export async function runAutoSpectralVti(
       message: st.mode === 'exam' ? 'Revisa la posición de la muestra del VTI del TSVI.' :
         'La muestra incluye aceleración subaórtica. Retírala hacia el VI hasta obtener una envolvente de flujo laminar.' };
   }
-  if (!res.result.ok) return { ...res.result, message: outflowWarning(res.result, st.mode === 'exam') };
+  if (!res.result.ok) return { ...res.result, message: outflowWarning(res.result, st.mode === 'exam', measurementId) };
   const traced = res.result;
   const view = res.pwEjectionView ?? hud.view;
 
@@ -728,7 +744,6 @@ export async function runAutoSpectralVti(
     };
   }
   const strip = hud.strip;
-  const spec = specFor(measurementId);
   const modeNow = hud.acquisition?.modality ?? useSimStore.getState().modality;
   const geometry = traced.velocitiesMps.map((v, i) => ({
     x: wrapStripX(strip.x + traced.x0 + i * traced.pixelsPerColumn, strip),
@@ -773,16 +788,15 @@ export async function runAutoSpectralVti(
     createdAt: nowIso,
   });
 
-  // For transaortic CW auto-VTI, also record the drag-editable AV Vmax peak marker so continuity AVA,
-  // velocity ratio (DVI), and peak transaortic gradient populate in one clinical step.
-  if (measurementId === 'av-vti' && modeNow === 'cw' && geometry.length > 0) {
+  // Keep the editable CW peak on the exact beat and envelope used for VTI.
+  if (modeNow === 'cw' && geometry.length > 0) {
     const peakPt = geometry[envelopePeakIndex(traced.velocitiesMps)]!;
-    const vmaxSpec = specFor('av-vmax');
+    const vmaxSpec = specFor(measurementId === 'mr-vti' ? 'mr-vmax' : 'av-vmax')!;
     stateNow.addMeasurement({
       id: `m${baseId}v${Math.floor(Math.random() * 1e3)}`,
       kind: 'velocity',
-      label: vmaxSpec ? vmaxSpec.label : 'Vmax VAo',
-      measurementId: vmaxSpec ? vmaxSpec.id : 'av-vmax',
+      label: vmaxSpec.label,
+      measurementId: vmaxSpec.id,
       technique: evaluateCapture(
         vmaxSpec,
         hud,
@@ -806,7 +820,7 @@ export async function runAutoSpectralVti(
       viewScore: hud.view?.score ?? null,
       imageQualityScore: hud.view ? Math.round(hud.view.components.gain * 100) : null,
       userAssisted: true,
-      referenceGuidelineIds: vmaxSpec ? vmaxSpec.referenceIds : ['ase-eacvi-aortic-stenosis-2017'],
+      referenceGuidelineIds: vmaxSpec.referenceIds,
       createdAt: nowIso,
     });
   }

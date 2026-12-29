@@ -9,11 +9,14 @@ import { inPhaseWindow, type PhaseMarks } from '@/simulator/measurements/phaseWi
 import type { MeasurementSpec } from '@/simulator/measurements/protocol';
 import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import type { Measurement } from '@/simulator/measurements/types';
+import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/shallow';
 import { isTimeInCineWindow } from './console/measureContext';
+import { runGuidedAutoMeasure, useAutoMeasureProgress } from './display/autoMeasureOrchestrator';
 
 export interface ActiveChamberPhasePair {
   chamber: 'lv' | 'rv';
+  missingPlane?: 'a2c' | 'a4c';
   viewLabel: string | null;
   ed: Measurement;
   es: Measurement;
@@ -36,6 +39,7 @@ export interface FrozenPhaseStop {
 
 export interface ActiveFrozenPhaseGroup {
   kind: 'lv' | 'rv' | 'plax' | 'ivc';
+  missingPlane?: 'a2c' | 'a4c';
   title: string;
   stops: FrozenPhaseStop[];
   kpiLabel: string;
@@ -104,8 +108,10 @@ export function activeChamberPhasePair(
     }
     const onPlaneFrame = hud.frameId === plane.ed.frameId || hud.frameId === plane.es.frameId;
     if (!onPlaneFrame && hud.view?.bestViewId && hud.view.bestViewId !== view) continue;
+    const otherView = view === 'a4c' ? 'a2c' : 'a4c';
     candidates.push({
       chamber: 'lv',
+      missingPlane: showViewFeedback && !lv[otherView] ? otherView : undefined,
       viewLabel: showViewFeedback ? `Simpson ${view.toUpperCase()}` : 'Simpson VI',
       ed: plane.ed,
       es: plane.es,
@@ -198,6 +204,7 @@ export function activeFrozenPhaseGroup(
     const edMeasurementIds = [chamberPair.ed.id, ...rvBasalIds];
     groups.push({
       kind: chamberPair.chamber,
+      missingPlane: chamberPair.missingPlane,
       title: chamberPair.viewLabel ?? (chamberPair.chamber === 'lv' ? 'Simpson VI' : 'VD 2D'),
       stops: [
         {
@@ -412,6 +419,7 @@ export function ChamberPhaseBar() {
       activeTool: st.activeTool,
       modality: st.modality,
       mode: st.mode,
+      sessionEpoch: st.sessionEpoch,
       closed: examClosed(st),
       measurements: st.measurements,
       jumpCinePhase: st.jumpCinePhase,
@@ -419,14 +427,35 @@ export function ChamberPhaseBar() {
     })),
   );
   const hud = useHudStore((h) => (s.frozen ? h.hud : null));
+  const progress = useAutoMeasureProgress();
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setError(null), [s.sessionEpoch, s.mode, s.frozen, s.activeTool]);
+  const policy = modePolicy(s.mode);
+
+  // The second acquisition can fail before a phase pair exists on the new plane.
+  if (error && !progress && policy.presetsEnabled) {
+    return (
+      <div className="frozen-auto-notice err" role="status">
+        <span>{error}</span>
+        <button
+          type="button"
+          className="frozen-auto-notice-close"
+          aria-label="Cerrar aviso"
+          onClick={() => setError(null)}
+        >
+          ×
+        </button>
+      </div>
+    );
+  }
 
   if (!s.frozen || s.activeTool !== 'none' || (s.modality !== '2d' && s.modality !== 'color')) {
     return null;
   }
 
-  const showView = modePolicy(s.mode).showViewFeedback;
-  const group = activeFrozenPhaseGroup(s.measurements, hud, showView);
+  const group = activeFrozenPhaseGroup(s.measurements, hud, policy.showViewFeedback);
   if (!group) return null;
+  const nextPlane = s.mode !== 'exam' && policy.presetsEnabled ? group.missingPlane : undefined;
 
   return (
     <div
@@ -452,6 +481,23 @@ export function ChamberPhaseBar() {
         </button>
       ))}
       {group.kpiLabel && <span className="chamber-phase-kpi">{group.kpiLabel}</span>}
+      {nextPlane && (
+        <button
+          type="button"
+          className="chamber-phase-btn"
+          disabled={progress !== null}
+          data-auto-next={`lv-${nextPlane}`}
+          aria-label={`Medir Simpson en ${nextPlane.toUpperCase()} para completar FEVI biplana`}
+          data-tip={`Completar Simpson con ${nextPlane.toUpperCase()}`}
+          onClick={async () => {
+            if (!modePolicy(useSimStore.getState().mode).presetsEnabled) return;
+            const result = await runGuidedAutoMeasure(`lv-${nextPlane}`);
+            if (!result.ok && !result.cancelled) setError(result.message);
+          }}
+        >
+          → {nextPlane.toUpperCase()}
+        </button>
+      )}
       {!s.closed && (
         <button
           type="button"
