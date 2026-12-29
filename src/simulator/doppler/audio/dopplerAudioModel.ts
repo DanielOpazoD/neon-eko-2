@@ -22,6 +22,8 @@ export const AUDIO_MAX_HZ = 11500;
 const AUDIO_COMPRESS_KNEE_HZ = 7500;
 
 export interface DopplerAudioOptions {
+  /** The tissue receiver has already filtered the echo before distributing it across velocity bins. */
+  tissue?: boolean;
   /** True for pulsed modes (PW/TDI) where frequencies fold across ±PRF/2; false for CW. */
   aliasing?: boolean;
   /**
@@ -379,6 +381,10 @@ export function computeDopplerAudioFrame(
 
   const signalPower = opts.signalPower ?? 1;
   const hasColumn = Boolean(column && Number.isFinite(f0Hz) && f0Hz > 0 && span > 0);
+  // At ±28 cm/s the first audible TDI return can straddle the audio cutoff.
+  // Keep an echo bin whose outer edge reaches it, even if its centre falls short.
+  // Noise-only bins and blood flow retain their centre-based selection.
+  const tissueHalfBin = opts.tissue && column?.length ? span / (2 * Math.min(SPECTRAL_BINS, column.length)) : 0;
   const flowColumn = hasColumn
     ? stripClickPedestal(column!, vMax, span, wfMps, opts.gainDb ?? 0, opts.clickWeight)
     : null;
@@ -392,6 +398,7 @@ export function computeDopplerAudioFrame(
       signalPower,
       opts.gainDb ?? 0,
       bands,
+      tissueHalfBin,
       opts.clickWeight,
     );
 
@@ -423,10 +430,10 @@ export function computeDopplerAudioFrame(
       const amp = flowColumn[b] ?? 0;
       if (amp <= noiseFloor) continue;
       const v = vMax - ((b + 0.5) / nBins) * span;
-      if (Math.abs(v) < wfMps * 0.85) continue;
+      const isEcho = amp > noiseCeiling;
+      if (Math.abs(v) + (isEcho ? tissueHalfBin : 0) < wfMps * 0.85) continue;
 
       const excess = (amp - noiseFloor) / Math.max(1e-4, 1 - noiseFloor);
-      const isEcho = amp > noiseCeiling;
       const p = excess * excess * (isEcho ? 1 : HISS_POWER);
       totalPower += p;
 
@@ -543,6 +550,7 @@ function reducedPowerFrame(
   signalPower: number,
   gainDb: number,
   bands: BandMap,
+  tissueHalfBin: number,
   clickWeight?: number,
 ): DopplerAudioFrame {
   const nBins = Math.min(SPECTRAL_BINS, column.length);
@@ -595,7 +603,7 @@ function reducedPowerFrame(
   let echoes = 0;
   for (let b = 0; b < nBins; b++) {
     const v = vMax - ((b + 0.5) / nBins) * span;
-    if (Math.abs(v) < wfMps * 0.85) continue;
+    if (Math.abs(v) + (isEcho[b] ? tissueHalfBin : 0) < wfMps * 0.85) continue;
     const canEdge = aliasing && (shifted ? straddlesZero : Math.abs(v) > edgeFloor);
     const atTop = canEdge && vMax - v < topBand && (vMax <= 0 || v > 0);
     const atBot = canEdge && v - vMin < botBand && (vMin >= 0 || v < 0);
@@ -785,6 +793,7 @@ export function dopplerAudioInput(out: DopplerAudioSource): DopplerAudioInput {
     vMax: out.spectralRange.vMax,
     f0Hz: (out.strip.frequencyMHz ?? 0) * 1e6,
     opts: {
+      ...(acquisition?.modality === 'tdi' ? { tissue: true } : {}),
       aliasing: out.strip.aliasing,
       prfHz: out.strip.prfHz,
       wallFilterMps: out.strip.wallFilterMps,

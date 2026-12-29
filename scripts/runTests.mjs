@@ -4,8 +4,8 @@
  *
  * Apple Silicon timings determine the order within each tier.
  *   fast — 127 files (<= 20 s each: unit, math, store, UI, shader mirrors, acoustics, AI) -> ~20–30 s wall
- *   pr   — 195 files (fast + 68 flagship and medium physics, parity, anatomy & Doppler gates) -> ~70–95 s wall
- *   full — all 243 files (adds 48 exhaustive multi-case sweeps, scheduled longest-first) -> ~7–8 min wall
+ *   pr   — 196 files (fast + 69 flagship and medium physics, parity, anatomy & Doppler gates) -> ~70–95 s wall
+ *   full — all 244 files (adds 48 exhaustive multi-case sweeps, scheduled longest-first) -> ~7–8 min wall
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -75,6 +75,7 @@ const EXHAUSTIVE_SLOW_TESTS = [
  */
 const PR_FLAGSHIP_TESTS = [
   'src/simulator/doppler/spectral/r125Wave30TdiKinematicClosure.test.ts',
+  'src/simulator/core/r141Wave46TdiScaleFraming.test.ts',
   'src/simulator/core/r139Wave44ApexStrainRound4Polish.test.ts',
   'src/simulator/core/r132Wave37MmodeIvcTapseChordae.test.ts',
   'src/simulator/core/r133Wave38SpectralCwMvpTdi.test.ts',

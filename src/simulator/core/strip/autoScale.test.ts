@@ -4,6 +4,7 @@ import { DEFAULT_COLOR } from '@/simulator/doppler/color/colorDoppler';
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
 import {
   PW_HPRF_MAX_SCALE_MPS,
+  SPECTRAL_BINS,
   spectralDefaultsFor,
   type SpectralModality,
 } from '@/simulator/doppler/spectral/spectrum';
@@ -55,12 +56,14 @@ test('TDI retains both directions for the annular waves and negligible echoes ca
     { v: 4, weight: 0.0001, dispersion: 0 },
   ]);
   const s = scaleForRange('tdi', -lo, hi, capture('tdi', 0.4))!;
-  assert(
-    s.fits &&
-      s.scaleMps < 0.2 &&
-      s.scaleMps - s.baselineShiftMps > 0.085 &&
-      s.scaleMps + s.baselineShiftMps > 0.12,
-  );
+  assert.equal(s.scaleMps, 0.24);
+  assert.equal(s.baselineShiftMps, 0);
+  assert.ok(s.fits && s.currentFits);
+  const edge = s.scaleMps - 4 * (2 * s.scaleMps / SPECTRAL_BINS);
+  assert.ok(-lo < edge && hi < edge);
+  const low = scaleForRange('tdi', 0.04, 0.03, capture('tdi', 0.1))!;
+  assert.equal(low.scaleMps, 0.16);
+  assert.equal(low.baselineShiftMps, 0);
 });
 
 test('a small high-velocity contribution does not set the PW modal range, but remains visible to CW', () => {

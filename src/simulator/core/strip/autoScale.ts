@@ -55,6 +55,8 @@ export function receivedVelocityRange(
 }
 
 const PULSED_EDGE_BINS = 4;
+const TDI_AUTO_MIN_SCALE_MPS = 0.16;
+const TDI_AUTO_HEADROOM = 2.0;
 
 export function scaleForRange(
   mode: SpectralModality,
@@ -63,18 +65,18 @@ export function scaleForRange(
   acq: AcquiredStripCalibration,
   measuredSide: 'both' | 'above' | 'below' = 'both',
 ): AutoStripScale | null {
-  if (!(Math.max(below, above) > acq.spectral.wallFilterMps)) return null;
-  const padding = mode === 'tdi' ? 0.012 : 0.075;
-  const neg = 1.25 * below + padding,
-    pos = 1.25 * above + padding;
+  const peak = Math.max(below, above);
+  if (!(peak > acq.spectral.wallFilterMps)) return null;
+  const neg = 1.25 * below + 0.075,
+    pos = 1.25 * above + 0.075;
   // In pulsed modes, reserve the same 4-bin interior margin on each Nyquist edge that
   // detectSpectralAliasing checks (4 * 2*scale/SPECTRAL_BINS = 8/SPECTRAL_BINS * scale)
   // consistently across scale sizing, baseline shift, fits, and currentFits so fits => currentFits.
   const edgeFrac = mode === 'cw' ? 0 : (2 * PULSED_EDGE_BINS) / SPECTRAL_BINS;
-  const needed = Math.max(
-    (neg + pos) / (2 * (1 - edgeFrac)),
-    Math.max(neg, pos) / (1.78 - edgeFrac),
-  );
+  // Frame both annular directions around zero. Keep small waves small even at full auto zoom.
+  const needed = mode === 'tdi'
+    ? Math.max(TDI_AUTO_MIN_SCALE_MPS, TDI_AUTO_HEADROOM * peak)
+    : Math.max((neg + pos) / (2 * (1 - edgeFrac)), Math.max(neg, pos) / (1.78 - edgeFrac));
   const step = mode === 'tdi' ? 0.02 : 0.05;
   const range = SPECTRAL_SCALE_RANGE[mode];
   const hprf = mode === 'pw' && Boolean(acq.spectral.hprf);
@@ -106,10 +108,12 @@ export function scaleForRange(
       maxScale = limitAt(frequencyMHz);
     }
   }
-  const scaleMps = Math.min(maxScale, Math.max(range.min, Math.ceil(needed / step - 1e-8) * step));
+  // A Float32 TDI peak on a step boundary (e.g. 14 cm/s) can round just above it.
+  const stepTolerance = mode === 'tdi' ? 1e-6 : 1e-8;
+  const scaleMps = Math.min(maxScale, Math.max(range.min, Math.ceil(needed / step - stepTolerance) * step));
   const recSlack = mode === 'cw' ? 0 : -edgeFrac * scaleMps;
-  let shift = Math.max(-0.78 * scaleMps, Math.min(0.78 * scaleMps, (pos - neg) / 2));
-  if (mode !== 'cw') {
+  let shift = mode === 'tdi' ? 0 : Math.max(-0.78 * scaleMps, Math.min(0.78 * scaleMps, (pos - neg) / 2));
+  if (mode === 'pw') {
     // Keep shift inside the feasible 4-bin interior window whenever one exists at this scaleMps,
     // so clamping at ±0.78*scaleMps never pushes the opposite side past its 4-bin Nyquist margin.
     const usable = scaleMps + recSlack;
@@ -178,9 +182,10 @@ export function recommendStripScale(
   const c0 = cols > 0 ? Math.max(0, Math.min(cols - 1, start)) : 0;
   const c1 = cols > 0 ? Math.max(0, Math.min(cols - 1, end)) : -1;
   const count = cols > 0 && c1 >= 0 ? (c0 <= c1 ? c1 - c0 + 1 : cols - c0 + c1 + 1) : 0;
+  const recent = (i: number) => Boolean(times[i]) && newest - times[i]! <= 2.5;
   for (let k = 0; k < count; k++) {
     const i = (c0 + k) % cols;
-    if (!times[i] || newest - times[i]! > 2.5) continue;
+    if (!recent(i)) continue;
     const ph = phases[i]!;
     const source = (aorticCw || arCw) && origins?.[i];
     if (source) {
@@ -214,23 +219,25 @@ export function recommendStripScale(
         continue;
       }
     }
-    const lo = ranges[2 * i]!,
+    let lo = ranges[2 * i]!,
       hi = ranges[2 * i + 1]!;
+    if (mode === 'tdi') {
+      // Keep the velocity supported by two consecutive columns, even across column 0.
+      // A lone spike or a pair straddling the sweep head cannot set the scale.
+      const prev = (i + cols - 1) % cols;
+      const paired = (k > 0 || count === cols) && recent(prev) && times[prev]! < times[i]!;
+      lo = paired ? Math.max(lo, ranges[2 * prev]!) : 0;
+      hi = paired ? Math.min(hi, ranges[2 * prev + 1]!) : 0;
+    }
     lows.push(acq.spectral.invert ? hi : -lo);
     highs.push(acq.spectral.invert ? -lo : hi);
   }
   if (lows.length < 5) return null;
-  // One anomalous column cannot set the acquisition range; for full-cycle Auto-Optimize ('all')
-  // trim the top 3 % of columns, and for TDI trim at most 2–3 spike columns (~1 % capped at 3) so
-  // 1-column mitral leaflet spikes never shift the baseline without clipping narrow annular crests.
   const peak = (v: number[]) => {
+    // All TDI targets retain narrow s′ and a′ crests regardless of sweep length.
+    if (mode === 'tdi') return Math.max(...v);
     const sorted = v.slice().sort((a, b) => b - a);
-    const idx =
-      target === 'all'
-        ? Math.min(sorted.length - 1, Math.max(2, Math.floor(sorted.length * 0.03)))
-        : mode === 'tdi'
-          ? Math.min(sorted.length - 1, Math.min(3, Math.max(2, Math.floor(sorted.length * 0.01))))
-          : 1;
+    const idx = target === 'all' ? Math.min(sorted.length - 1, Math.max(2, Math.floor(sorted.length * 0.03))) : 1;
     return sorted[idx]!;
   };
   const forward = rootSpeed[0] >= rootSpeed[1] ? 0 : 1;
