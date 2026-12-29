@@ -40,6 +40,8 @@ export interface GateContext {
   cwMitralCoreMps?: number;
   /** M-mode: angle (deg) between the cursor line and the LV minor axis; absent in earlier saves */
   lvAxisObliquityDeg?: number;
+  /** M-mode: angle to the 3D excursion of the lateral tricuspid hinge. */
+  annularMotionAngleDeg?: number;
 }
 
 export interface MeasurementContext {
@@ -142,6 +144,40 @@ export const CW_MITRAL_CORE_MIN_MPS = 0.25;
 /** LV linear measurements an M-mode line must cut along the minor axis, and the obliquity (deg) beyond which it warns. */
 const LV_MMODE_LINEAR = new Set(['lv-edd', 'lv-esd', 'ivsd', 'lvpwd']);
 export const MMODE_LV_OBLIQUITY_WARN_DEG = 15;
+
+/** Same guidance while placing the cursor and when reviewing a saved strip measurement. */
+export function mModeTechniqueWarning(
+  spec: MeasurementSpec,
+  modality: string,
+  viewId: string | null,
+  gate: GateContext | null,
+): TechniqueFinding | null {
+  if (modality !== 'm-mode' && modality !== 'cmm') return null;
+  if (spec.id === 'tapse') {
+    const angle = gate?.annularMotionAngleDeg;
+    if (angle === undefined || spec.maxAngleDeg === undefined || angle <= spec.maxAngleDeg) return null;
+    const aim = viewId === 'rv-focused' ? 'Ajusta la sonda' : 'Usa la vista enfocada en el VD';
+    return {
+      code: 'alignment', level: 'warn',
+      message: `El cursor se desvía ${Math.round(angle)}° del movimiento del anillo y puede subestimar el TAPSE. ${aim} y alinea el cursor con la excursión del anillo lateral.`,
+    };
+  }
+  if (modality !== 'm-mode') return null;
+  if (spec.id === 'ivc-diameter' || spec.id === 'ivc-diameter-inspiration')
+    return {
+      code: 'ivc-translation', level: 'warn',
+      message: 'La traslación de la VCI con el diafragma puede causar pseudocolapso en modo M fijo. Confirma en 2D el diámetro perpendicular al eje de la VCI en el mismo sitio durante ambas fases respiratorias.',
+    };
+  const obl = gate?.lvAxisObliquityDeg;
+  if (viewId !== 'plax' || !LV_MMODE_LINEAR.has(spec.id) || obl === undefined || obl <= MMODE_LV_OBLIQUITY_WARN_DEG)
+    return null;
+  // The 1/cos estimate ceases to describe a short-axis cut as the cursor approaches the long axis.
+  const over = obl < 45 ? ` en ≈${Math.round((1 / Math.cos((obl * Math.PI) / 180) - 1) * 100)} %` : '';
+  return {
+    code: 'alignment', level: 'warn',
+    message: `Cursor a ${Math.round(obl)}° del eje corto del VI. El corte oblicuo puede sobrestimar la medida${over}. Mide en 2D o usa el modo M anatómico (AMM) perpendicular al eje largo.`,
+  };
+}
 
 /**
  * Whether the gate of a strip measurement is on its target: the PW/TDI sample volume in one of its structures, the
@@ -277,14 +313,6 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
             'La línea CW no cruza el núcleo del llenado mitral: alinéala con el color sobre las puntas mitrales.',
           );
         else add('placement', 'ok', `La línea del cursor atraviesa ${pl.label}.`);
-        // ASE 2015: an M-mode line oblique to the LV minor axis cuts the cavity and walls long by 1/cos α. In PLAX the
-        // window lies 20-26° off it, so an M-mode LVIDd through the mitral tips read 10-13 % over the truth in 6 of 7
-        // cases. A warn scales the item's points by 0.75: the intended cost of an off-axis M-mode (PSAX cuts a round cavity)
-        const obl = g.lvAxisObliquityDeg;
-        if (onTrace && hit && ctx.viewId === 'plax' && LV_MMODE_LINEAR.has(spec.id) && obl !== undefined && obl > MMODE_LV_OBLIQUITY_WARN_DEG) {
-          const over = Math.round((1 / Math.cos((obl * Math.PI) / 180) - 1) * 100);
-          add('alignment', 'warn', `Cursor a ${Math.round(obl)}° del eje corto del VI: el modo M sobrestima ≈${over} %. Mide en 2D o en PSAX.`);
-        }
       }
     } else if (
       spec.tool === 'caliper' &&
@@ -414,7 +442,11 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
 
   // alignment
   // a verified envelope is graded on its shape, not on a measured angle: no «dentro de 20°» it was never checked against
-  if (verifiedMitral) add('alignment', 'ok', 'La línea CW recoge el núcleo del llenado mitral.');
+  if (modalityFamily === 'm-mode' || modalityFamily === 'cmm') {
+    // A caliper drawn in the accompanying 2D sector does not use the fixed M-line.
+    const warning = !ctx.segmentStructures && mModeTechniqueWarning(spec, modalityFamily, ctx.viewId, ctx.gate);
+    if (warning) findings.push(warning);
+  } else if (verifiedMitral) add('alignment', 'ok', 'La línea CW recoge el núcleo del llenado mitral.');
   else if (verifiedTr || verifiedLvot) add('alignment', 'ok', 'El haz recoge la cresta del chorro.');
   else if (spec.maxAngleDeg !== undefined && ctx.gate) {
     const a = ctx.gate.flowAngleDeg;

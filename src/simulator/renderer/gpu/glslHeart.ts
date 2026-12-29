@@ -1216,7 +1216,8 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
     float dTrunk = pulmonaryTrunkDist(p);
     vec3 v = p - rvotB;
     if (dTrunk < 0.0) {
-      setSample(s, T_BLOOD, dTrunk, v, p, 0.0, S_PA);
+      bool ventricular = dot(v, vec3(PA_DX, PA_DY, PA_DZ)) < 0.0;
+      setSample(s, T_BLOOD, dTrunk, v, p, 0.0, ventricular ? S_RVOT : S_PA);
       return true;
     }
     if (dTrunk < PA_WALL_CM && dRvot > 0.0 && dRvU > 0.0 && (LA_FREE_WALL_CURVE < 0.5 || dCavRv > 0.0)) {

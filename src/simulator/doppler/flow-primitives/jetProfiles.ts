@@ -433,7 +433,20 @@ export function inflowJet(
       ? 1 / (1 + distalTaper * rNorm2 * (rNorm2 * (1 - rim) + rim * (1 + 0.6 * smoothstep(2, 5, zr))))
       : 1 / (1 + distalTaper * rNorm2 * rNorm2);
   const profile = jetProfile(rho, rHalf, shearS, jetShear);
-  const speed = (q / areaCm2 / 100) * annulusAccel * radialCore * profile * axial(zr);
+  // Between the open leaflets the shear layer grows from the rim, not
+  // through the potential core. Preserve the central column as the
+  // annulus recoils past a stationary PW gate. Leave the free jet,
+  // stenotic throat and centreline propagation (Vp) unchanged.
+  const throatSpeed = (q / areaCm2 / 100) * annulusAccel;
+  let localSpeed = throatSpeed * radialCore * profile;
+  if (mitral && !isStenoticAv && zr < INFLOW_CORE_CM + 0.8) {
+    // Retain a radial gradient even centrally so a translating heart
+    // changes the velocity sampled by a fixed CW or PW ray.
+    const plug = 0.85 * smoothstep(0, 0.3, zr) * fadeOut(rNorm, 0.60, 0.88) *
+      fadeOut(zr, INFLOW_CORE_CM, INFLOW_CORE_CM + 0.8);
+    localSpeed += plug * (throatSpeed - localSpeed);
+  }
+  const speed = localSpeed * axial(zr);
   out.vz += speed;
   if (isStenoticAv && zr < 0.5)
     out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, throatSpread(speed, re, zr));

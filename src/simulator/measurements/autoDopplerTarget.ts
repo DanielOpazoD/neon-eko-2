@@ -1,5 +1,6 @@
+import type { ProbeControl } from '@/simulator/probe/pose';
 import { Structure } from '@/simulator/anatomy/tissue';
-import { TR_CW_SETUP } from '@/simulator/doppler/spectral/spectrum';
+import { MITRAL_INFLOW_GATE_CM, RVOT_GATE_CM, TR_CW_SETUP } from '@/simulator/doppler/spectral/spectrum';
 import type { ImagingModality, PolarFrameSpec } from '@/simulator/renderer/types';
 import { findLvotGateFromPolar, type AutoLvotGateSuccess } from './autoLvotGate';
 
@@ -25,6 +26,10 @@ export interface AutoDopplerTargetSuccess {
   thetaRad: number;
   /** Optional clinical baseline shift (m/s) for aliasing headroom (e.g. -0.25 for apical LVOT, +0.25 for mitral E/A). */
   recommendedBaselineShiftMps?: number;
+  /** Apply together with the target so the very first column uses the intended sample volume. */
+  gateLengthCm?: number;
+  /** Intercostal alignment, only when targeting from an untouched live preset. */
+  probe?: ProbeControl;
   /** Concise Spanish status summary for the operator. */
   summary: string;
   aorticEjection?: { angleDeg: number; signalMps: number; diastolicAr?: boolean };
@@ -214,18 +219,18 @@ function clampPolar(lut: PolarLookup, x: number, y: number): { rCm: number; thet
 
 /**
  * Pure 2D polar locator for the highest-frequency clinical Doppler & M-mode targets (LVOT PW,
- * mitral inflow PW, septal/lateral TDI e′, lateral tricuspid TAPSE M-mode, and TR CW).
+ * mitral inflow PW, lateral tricuspid TAPSE M-mode, and TR CW). TDI needs the full beat (tdiAcquisition.ts).
  * Uses the acquired anatomy and, for mitral PW, the local simulated jet to avoid mixed spectra.
  */
 export function findDopplerTargetFromPolar(
   structure: Uint8Array,
   spec: Pick<PolarFrameSpec, 'lines' | 'samples' | 'sectorRad' | 'depthCm'>,
-  target: DopplerTargetId,
+  target: Exclude<DopplerTargetId, 'tdi-septal' | 'tdi-lateral' | 'rv-s-prime'>,
   opts?: {
     systolicFrame?: boolean;
     gateLengthCm?: number;
+    mitralCore?: { x: number; y: number };
     mitralGateInterference?: (x: number, y: number) => number;
-    adjacentWalls?: Uint8Array[];
     /** Return the observed TV insertion itself when tracking a cine. */
     tapseHinge?: boolean;
   },
@@ -292,81 +297,24 @@ export function findDopplerTargetFromPolar(
     const rvotCells = collectCells(structure, lut, (s) => s === Structure.Rvot);
     const paCells = collectCells(structure, lut, (s) => s === Structure.PulmonaryArtery);
     const aoCells = collectCells(structure, lut, (s) => s === Structure.AorticRoot);
-    if (
-      aoCells.length < 25 ||
-      (pvCells.length === 0 && (rvotCells.length < 12 || paCells.length < 20))
-    ) {
-      return {
-        ok: false,
-        target,
-        reason: 'structure-not-visible',
-        message:
-          'No se visualiza el TSVD y la válvula pulmonar en este corte. Usa eje corto de grandes vasos (PSAX Ao).',
-      };
-    }
-
-    // Place the PW sample volume on the proximal main PA lumen centerline (~0.65 cm distal to the
-    // pulmonary valve), maximizing physical distance from both medial and lateral PA walls rather
-    // than pulling laterally toward the distal PA bifurcation or hugging the wall at HIGH resolution.
-    let targetCell: PolarCell | null = null;
-    const paWallClearanceCm = (c: PolarCell): number => {
-      const latStepCm = Math.max(0.01, c.r * lut.dth);
-      const maxLat = Math.ceil(1.5 / latStepCm);
-      let left = 0;
-      while (left < maxLat && c.li - left - 1 >= 0 && structure[(c.li - left - 1) * lut.samples + c.si] === Structure.PulmonaryArtery) left++;
-      let right = 0;
-      while (right < maxLat && c.li + right + 1 < lut.lines && structure[(c.li + right + 1) * lut.samples + c.si] === Structure.PulmonaryArtery) right++;
-      const maxRad = Math.ceil(1.5 / lut.dr);
-      let up = 0;
-      while (up < maxRad && c.si - up - 1 >= 0 && structure[c.li * lut.samples + (c.si - up - 1)] === Structure.PulmonaryArtery) up++;
-      let down = 0;
-      while (down < maxRad && c.si + down + 1 < lut.samples && structure[c.li * lut.samples + (c.si + down + 1)] === Structure.PulmonaryArtery) down++;
-      return Math.min(Math.min(left, right) * latStepCm, Math.min(up, down) * lut.dr);
-    };
-    if (pvCells.length >= 2) {
-      const pvC = areaCentroid(pvCells)!;
-      if (paCells.length >= 4) {
-        const proximalPa = paCells.filter((c) => {
-          const d = Math.hypot(c.x - pvC.x, c.y - pvC.y);
-          return d >= 0.25 && d <= 1.35;
-        });
-        const pool = proximalPa.length >= 4 ? proximalPa : paCells;
-        let bestScore = -Infinity;
-        for (const c of pool) {
-          const dist = Math.hypot(c.x - pvC.x, c.y - pvC.y);
-          const clearCm = paWallClearanceCm(c);
-          const score = clearCm - 0.3 * Math.abs(dist - 0.65);
-          if (score > bestScore) {
-            bestScore = score;
-            targetCell = c;
-          }
-        }
-      } else {
-        const fallback = [...pvCells, ...paCells, ...rvotCells];
-        let bestD = Infinity;
-        for (const c of fallback) {
-          const d = Math.hypot(c.x - pvC.x, c.y - pvC.y);
-          if (d < bestD) {
-            bestD = d;
-            targetCell = c;
-          }
-        }
-      }
-    } else {
-      const junction = rvotCells.filter((c) =>
-        hasNeighbor(structure, lut, c.li, c.si, 4, (s) => s === Structure.PulmonaryArtery),
-      );
-      const pool = junction.length >= 2 ? junction : paCells;
-      const cMid = areaCentroid(pool);
-      if (cMid) {
-        let bestD = Infinity;
-        for (const c of pool) {
-          const d = Math.hypot(c.x - cMid.x, c.y - cMid.y);
-          if (d < bestD) {
-            bestD = d;
-            targetCell = c;
-          }
-        }
+    // The open cusps extend into the PA. Identify their hinge by the
+    // RVOT-to-root transition, not by averaging the distal leaflet tips.
+    const rim = rvotCells.filter(c => hasNeighbor(structure, lut, c.li, c.si, 1,
+      st => st === Structure.PulmonaryValve || st === Structure.PulmonaryArtery));
+    const valve = areaCentroid(rim.length ? rim : pvCells);
+    let targetCell: PolarCell | undefined;
+    if (valve && aoCells.length >= 25 && (pvCells.length || paCells.length >= 20)) {
+      // Search only on the ventricular side. Require the full 2 mm
+      // sample and a lateral margin to remain in outflow blood.
+      let best = Infinity;
+      for (const c of rvotCells) {
+        const d = Math.hypot(c.x - valve.x, c.y - valve.y);
+        if (d < 0.2 || d > 0.6 || hasNeighborCm(structure, lut, c, RVOT_GATE_CM / 2,
+          st => st !== Structure.Rvot)) continue;
+        let edge = Infinity;
+        for (const q of rim) edge = Math.min(edge, Math.hypot(c.x - q.x, c.y - q.y));
+        const cost = Math.abs(d - 0.4) + (rim.length ? Math.abs(edge - 0.4) : 0);
+        if (cost < best) { targetCell = c; best = cost; }
       }
     }
     if (!targetCell) {
@@ -385,12 +333,13 @@ export function findDopplerTargetFromPolar(
       rCm: p.rCm,
       thetaRad: p.thetaRad,
       recommendedBaselineShiftMps: -0.25,
-      summary: `Gate PW en TSVD / válvula pulmonar (${p.rCm.toFixed(1)} cm) listo para TAc pulmonar.`,
+      gateLengthCm: RVOT_GATE_CM,
+      summary: `Gate PW de 2 mm en TSVD antes de la válvula pulmonar (${p.rCm.toFixed(1)} cm) listo para TAc pulmonar.`,
     };
   }
 
-  // --- Left-heart apical targets (Mitral inflow PW, TDI septal e′, TDI lateral e′) ---
-  if (target === 'mitral-inflow' || target === 'tdi-septal' || target === 'tdi-lateral') {
+  // --- Mitral inflow PW ---
+  if (target === 'mitral-inflow') {
     const lvCells = collectCells(structure, lut, (s) => s === Structure.LvCavity);
     const laCells = collectCells(structure, lut, (s) => s === Structure.LaCavity);
     const lvC = areaCentroid(lvCells);
@@ -436,138 +385,85 @@ export function findDopplerTargetFromPolar(
     const uInX = dx / dist;
     const uInY = dy / dist;
 
-    if (target === 'mitral-inflow') {
-      // Centre the sample between the open leaflet tips on this patient's slice.
-      // A fixed offset from the leaflet centroid changes the sampling station as the valve remodels.
-      const tip = (id: Structure) => {
-        const leaflet = mvCells.filter(c => structure[c.li * lut.samples + c.si] === id);
-        const along = (c: PolarCell) => (c.x - annX) * uInX + (c.y - annY) * uInY;
-        const end = leaflet.reduce((v, c) => Math.max(v, along(c)), -Infinity);
-        // Weight the free edge most and taper to zero at the base of the
-        // cap so cells enter the tip centroid continuously as the leaflet moves.
-        const span = Math.max(lut.dr, 0.12);
-        return areaCentroid(
-          leaflet
-            .filter(c => along(c) > end - span)
-            .map(c => ({ ...c, area: c.area * (1 - (end - along(c)) / span) })),
-        );
-      };
-      const anterior = tip(Structure.MitralAnterior), posterior = tip(Structure.MitralPosterior);
-      const targetX = anterior && posterior ? (anterior.x + posterior.x) / 2 : annX + uInX * 1.05;
-      const targetY = anterior && posterior ? (anterior.y + posterior.y) / 2 : annY + uInY * 1.05;
-      let best = lvCells[0]!;
-      let bestScore = Infinity;
-      for (const c of lvCells) {
-        const d2 = (c.x - targetX) ** 2 + (c.y - targetY) ** 2;
-        const clear = sameStructClearance(structure, lut, c.li, c.si, Structure.LvCavity);
-        const wallPen = clear >= 2 ? 0 : clear === 1 ? 0.12 : 0.5;
-        const score = d2 + wallPen;
-        if (score < bestScore) {
-          bestScore = score;
-          best = c;
-        }
-      }
-      const interference = opts?.mitralGateInterference;
-      const centralJet = interference?.(best.x, best.y) ?? 0;
-      if (anterior && posterior && interference && centralJet > 0.3) {
-        // Stay inside the open orifice. A truly stenotic transmitral signal remains measurable
-        // at the same central station (or aliases); never walk down its velocity gradient.
-        const margin = Math.min(0.95, 0.4 * Math.hypot(anterior.x - posterior.x, anterior.y - posterior.y));
-        let cleanScore = Infinity;
-        for (const c of lvCells) {
-          const dx = c.x - targetX, dy = c.y - targetY;
-          const along = dx * uInX + dy * uInY, across = Math.abs(dx * uInY - dy * uInX);
-          if (Math.abs(along) > 0.45 || across > margin || sameStructClearance(structure,lut,c.li,c.si,Structure.LvCavity) < 1) continue;
-          const jetVelocity = interference(c.x, c.y);
-          if (jetVelocity > Math.min(1, 0.55 * centralJet)) continue;
-          const score = 3 * across * across + along * along + 0.15 * jetVelocity * jetVelocity;
-          if (score < cleanScore) { cleanScore = score; best = c; }
-        }
-      }
-      const p = clampPolar(lut, best.x, best.y);
-      return {
-        ok: true,
-        target,
-        modality: 'pw',
-        rCm: p.rCm,
-        thetaRad: p.thetaRad,
-        recommendedBaselineShiftMps: 0.25,
-        summary: `Gate PW en puntas mitrales (${p.rCm.toFixed(1)} cm) listo para E/A.`,
-      };
-    }
-
-    // TDI septal or lateral mitral annulus: locate basal myocardium right beside the annular plane
-    const wallStruct = target === 'tdi-septal' ? Structure.LvWallSeptal : Structure.LvWallLateral;
-    const wallCells = collectCells(structure, lut, (s) => s === wallStruct);
-    if (wallCells.length < 18) {
-      return {
-        ok: false,
-        target,
-        reason: 'structure-not-visible',
-        message:
-          target === 'tdi-septal'
-            ? 'No se visualiza el septo basal en este corte. Usa vista A4C.'
-            : 'No se visualiza la pared lateral basal en este corte. Usa vista A4C.',
-      };
-    }
-
-    // Basal anchor: deepest portion of that wall closest to LA / MitralAnnulus / IAS
-    const basalCells = wallCells.filter((c) =>
-      hasNeighbor(
-        structure,
-        lut,
-        c.li,
-        c.si,
-        5,
-        (s) =>
-          s === Structure.LaCavity ||
-          s === Structure.MitralAnnulus ||
-          s === Structure.InteratrialSeptum ||
-          s === Structure.MitralAnterior ||
-          s === Structure.MitralPosterior,
-      ),
-    );
-    const pool = basalCells.length >= 6 ? basalCells : wallCells;
-    // Anchor ~0.45 cm apical from the deepest basal edge and centered across mid-myocardial thickness
-    // so physiological annular bobbing keeps the TDI gate inside the wall even in thin-walled HFrEF.
-    let maxY = -Infinity;
-    for (const c of pool) if (c.y > maxY) maxY = c.y;
-    const desiredY = maxY - 0.45;
-    const bandCells = wallCells.filter((c) => c.y >= maxY - 1.1 && c.y <= maxY - 0.1);
-    const bandC = areaCentroid(bandCells.length >= 4 ? bandCells : pool);
-    const midWallX = bandC ? bandC.x : pool[0]!.x;
-    const candPool = bandCells.length >= 4 ? bandCells : pool;
-    let best = candPool[0]!;
+    // Centre the sample between the open leaflet tips on this patient's slice.
+    // A fixed offset from the leaflet centroid changes the sampling station as the valve remodels.
+    const tip = (id: Structure) => {
+      const leaflet = mvCells.filter(c => structure[c.li * lut.samples + c.si] === id);
+      const along = (c: PolarCell) => (c.x - annX) * uInX + (c.y - annY) * uInY;
+      const end = leaflet.reduce((v, c) => Math.max(v, along(c)), -Infinity);
+      // Weight the free edge most and taper to zero at the base of the
+      // cap so cells enter the tip centroid continuously as the leaflet moves.
+      const span = Math.max(lut.dr, 0.12);
+      return areaCentroid(
+        leaflet
+          .filter(c => along(c) > end - span)
+          .map(c => ({ ...c, area: c.area * (1 - (end - along(c)) / span) })),
+      );
+    };
+    const anterior = tip(Structure.MitralAnterior), posterior = tip(Structure.MitralPosterior);
+    const tipX = anterior && posterior ? (anterior.x + posterior.x) / 2 : annX + uInX * 1.05;
+    const tipY = anterior && posterior ? (anterior.y + posterior.y) / 2 : annY + uInY * 1.05;
+    // Intersect the opening on E with the projected A-wave core. Reject a
+    // projection far from the visible leaflets on a foreshortened view.
+    const core = opts?.mitralCore;
+    const station = core && Math.hypot(core.x - tipX, core.y - tipY) < 1.6
+      ? core : { x: tipX, y: tipY };
+    let best = lvCells[0]!;
     let bestScore = Infinity;
-    for (const c of candPool) {
-      const clear = sameStructClearance(structure, lut, c.li, c.si, wallStruct);
-      const dy2 = (c.y - desiredY) ** 2;
-      const dx2 = (c.x - midWallX) ** 2;
-      const wallPen = clear >= 2 ? 0 : clear === 1 ? 0.25 : 1.0;
-      const dropout = opts?.adjacentWalls?.filter(w => w[c.li * lut.samples + c.si] !== wallStruct).length ?? 0;
-      const score = dy2 * 2.0 + dx2 * 3.5 + wallPen + dropout;
+    for (const c of lvCells) {
+      const d2 = (c.x - station.x) ** 2 + (c.y - station.y) ** 2;
+      const clear = sameStructClearance(structure, lut, c.li, c.si, Structure.LvCavity);
+      const wallPen = clear >= 2 ? 0 : clear === 1 ? 0.12 : 0.5;
+      const score = d2 + wallPen;
       if (score < bestScore) {
         bestScore = score;
         best = c;
       }
     }
-    const p = clampPolar(lut, best.x, best.y);
+    const interference = opts?.mitralGateInterference;
+    const centralJet = interference?.(best.x, best.y) ?? 0;
+    let p = clampPolar(lut, best.x, best.y);
+    if (anterior && posterior && interference && centralJet > 0.2) {
+      // Search at a fixed physical pitch across the opening. A single
+      // low-tier scan line can span most of the gap between a mixed gate
+      // and a clean one. Avoid retreating to the slower annular station.
+      const margin = Math.min(0.95, 0.4 * Math.hypot(anterior.x - posterior.x, anterior.y - posterior.y));
+      const angle = Math.atan2(station.x, station.y);
+      const cs = Math.cos(angle), sn = Math.sin(angle);
+      let cleanScore = Infinity;
+      for (let i = -8; i <= 8; i++) for (let j = -19; j <= 19; j++) {
+        const along = i * 0.05, across = j * 0.05;
+        if (Math.abs(across) > margin) continue;
+        const x = station.x + cs * across + sn * along;
+        const y = station.y - sn * across + cs * along;
+        const li = Math.floor((Math.atan2(x, y) + lut.sectorRad / 2) / lut.dth);
+        const si = Math.floor(Math.hypot(x, y) / lut.dr);
+        if (li < 0 || li >= lut.lines || si < 0 || si >= lut.samples ||
+            structure[li * lut.samples + si] !== Structure.LvCavity ||
+            sameStructClearance(structure, lut, li, si, Structure.LvCavity) < 1) continue;
+        const jetVelocity = interference(x, y);
+        if (jetVelocity > 0.55 * centralJet) continue;
+        // Compare both costs in cm. Penalize jet travel over one 30 Hz
+        // frame, near the 35 ms persistence window of the strip guard.
+        const jetTravelCm = jetVelocity * 100 / 30;
+        const score = across ** 2 + along ** 2 + jetTravelCm ** 2;
+        if (score < cleanScore) { cleanScore = score; p = clampPolar(lut, x, y); }
+      }
+    }
     return {
       ok: true,
       target,
-      modality: 'tdi',
+      modality: 'pw',
       rCm: p.rCm,
       thetaRad: p.thetaRad,
-      recommendedBaselineShiftMps: 0,
-      summary:
-        target === 'tdi-septal'
-          ? `Gate TDI en anillo mitral septal (${p.rCm.toFixed(1)} cm) listo para e′.`
-          : `Gate TDI en anillo mitral lateral (${p.rCm.toFixed(1)} cm) listo para e′.`,
+      gateLengthCm: MITRAL_INFLOW_GATE_CM,
+      recommendedBaselineShiftMps: 0.25,
+      summary: `Gate PW en puntas mitrales (${p.rCm.toFixed(1)} cm) listo para E/A.`,
     };
   }
 
-  // --- Right-heart targets (TAPSE M-mode, RV S′, TR CW) ---
-  if (target !== 'tapse' && target !== 'rv-s-prime' && target !== 'tr-cw') {
+  // --- Right-heart targets (TAPSE M-mode, TR CW) ---
+  if (target !== 'tapse' && target !== 'tr-cw') {
     return {
       ok: false,
       target,
@@ -596,16 +492,13 @@ export function findDopplerTargetFromPolar(
   const midLen = Math.hypot(midX, midY) || 1;
   const align = Math.abs((rx * midX + ry * midY) / (rDist * midLen));
 
-  if (target === 'tapse' || target === 'rv-s-prime') {
+  if (target === 'tapse') {
     if (ry / rDist < 0.65) {
       return {
         ok: false,
         target,
         reason: 'misaligned-view',
-        message:
-          target === 'tapse'
-            ? 'TAPSE requiere vista apical A4C o enfocada en VD alineada con la pared libre.'
-            : 'S′ VD requiere vista apical A4C o enfocada en VD alineada con el anillo tricuspídeo lateral.',
+        message: 'TAPSE requiere vista apical A4C o enfocada en VD alineada con la pared libre.',
       };
     }
     const rvWallCells = collectCells(structure, lut, (s) => s === Structure.RvWall);
@@ -659,59 +552,6 @@ export function findDopplerTargetFromPolar(
             s === Structure.RaWall,
         ),
     );
-    // Both TAPSE and RV S' strictly anchor to the lateral RV free wall (`RvWall`) meeting the
-    // tricuspid annulus / RA (never the septal tricuspid hinge adjacent to LvWallSeptal).
-    if (target === 'rv-s-prime') {
-      const lateralRvWall = rvWallCells.filter(isLateral);
-      const rvPool = basalRvWall.length >= 4 ? basalRvWall : lateralRvWall;
-      if (!rvPool.length) {
-        return {
-          ok: false,
-          target,
-          reason: 'structure-not-visible',
-          message:
-            'No se identifica la pared libre basal del VD en este corte. Usa A4C o vista enfocada en VD.',
-        };
-      }
-      let maxY = -Infinity;
-      for (const c of rvPool) if (c.y > maxY) maxY = c.y;
-      const desiredY = maxY - 0.35;
-      const band = lateralRvWall.filter((c) => c.y >= maxY - 0.9 && c.y <= maxY - 0.05);
-      const candPool = band.length >= 3 ? band : rvPool;
-      const bandC = areaCentroid(candPool);
-      const midWallX = bandC ? bandC.x : candPool[0]!.x;
-      let bestRv = candPool[0]!;
-      let bestRvScore = Infinity;
-      for (const c of candPool) {
-        const clear = sameStructClearance(structure, lut, c.li, c.si, Structure.RvWall);
-        const nearFat = hasNeighbor(
-          structure,
-          lut,
-          c.li,
-          c.si,
-          1,
-          (s) => s === Structure.EpicardialFat || s === Structure.Pericardium,
-        );
-        const wallPen = (clear >= 1 ? 0 : 0.35) + (nearFat ? 0.5 : 0);
-        const dropout = opts?.adjacentWalls?.filter(w => w[c.li * lut.samples + c.si] !== Structure.RvWall).length ?? 0;
-        const score = (c.y - desiredY) ** 2 * 2.5 + (c.x - midWallX) ** 2 * 2.0 + wallPen + dropout;
-        if (score < bestRvScore) {
-          bestRvScore = score;
-          bestRv = c;
-        }
-      }
-      const p = clampPolar(lut, bestRv.x, bestRv.y);
-      return {
-        ok: true,
-        target,
-        modality: 'tdi',
-        rCm: p.rCm,
-        thetaRad: p.thetaRad,
-        recommendedBaselineShiftMps: 0,
-        summary: `Gate TDI en anillo tricuspídeo lateral (${p.rCm.toFixed(1)} cm) listo para S′ VD.`,
-      };
-    }
-
     // The fibrous annulus and the basal RV wall are distinct pixels. The wall junction
     // supplies a local anchor if the thin ring falls between two polar samples.
     const lateralTvAnn = tvAnnCells.filter(

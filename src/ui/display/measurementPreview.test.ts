@@ -187,14 +187,14 @@ describe('live measurement rubber-band preview & step prompts', () => {
       MOCK_SPECTRAL_HUD,
       'cw',
     );
-    assert.equal(pht?.label, 'PHT 58 ms');
+    assert.equal(pht?.label, 'PHT 50 ms');
 
     // an end above 75 % of E is ignored by the click on a mitral slope (90 % on another): the preview says so
     const tooHigh = 'Marca un punto más bajo y a la derecha';
     const near = (id: string | null, gate?: SimOutput['gate']) =>
       computeLivePreview('slope', id, [{ x: 100, y: 270 }], { x: 110, y: 276 }, { ...MOCK_SPECTRAL_HUD, gate }, 'pw')?.label;
     assert.equal(near('mitral-dt'), tooHigh);
-    assert.equal(near('ar-pht'), 'PHT 121 ms', '88 % of an AR peak is still a slope');
+    assert.equal(near('ar-pht'), 'PHT 136 ms', '88 % of an AR peak is still a slope');
     assert.equal(near(null, { structure: Structure.Lvot, lineStructures: [] } as unknown as SimOutput['gate']), 'TD 417 ms');
     assert.equal(near(null, { structure: Structure.LvCavity, lineStructures: [] } as unknown as SimOutput['gate']), tooHigh);
 

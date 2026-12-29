@@ -225,9 +225,11 @@ export function CutMapView() {
       // Resolve beam marks before drawing labels so the dashed cursor line and Color ROI box sit cleanly
       // beneath structure/segment names (never slicing across "VI"/"TIA"), while the PW/TDI gate, gate tag,
       // and probe index dot draw on top so the sample volume is never obscured.
+      const displayed = out.acquisition && out.gate?.trackedDepthCm !== undefined
+        ? { ...out.acquisition, gateDepthCm: out.gate.trackedDepthCm } : out.acquisition;
       let marks: BeamMarks;
       if (segIds) {
-        marks = beamMarks(mapping, out.acquisition);
+        marks = beamMarks(mapping, displayed);
         drawZoomWindow(ctx, zoomWindowOutline(out.sector, mapping));
         drawBeamGuides(ctx, marks);
         // segment numbers: every segment in the plane gets its number, still while the probe rests (decision 181)
@@ -341,7 +343,7 @@ export function CutMapView() {
         }
         if (leaders.length) drawLeaderLabels(ctx, leaders);
       } else {
-        marks = beamMarks(mapping, out.acquisition);
+        marks = beamMarks(mapping, displayed);
         drawZoomWindow(ctx, zoomWindowOutline(out.sector, mapping));
         drawBeamGuides(ctx, marks);
       }

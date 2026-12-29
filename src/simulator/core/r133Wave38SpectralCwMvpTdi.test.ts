@@ -175,7 +175,9 @@ test('38C · subaortic diastasis and pulmonary clicks stay quiet on the opposite
       const { peakVelocityMps, atMs, vtiCm } = result.result;
       t.diagnostic(JSON.stringify({ peakVelocityMps, atMs, vtiCm }));
       assert.ok(Math.abs(peakVelocityMps) >= 0.8 && Math.abs(peakVelocityMps) <= 1);
-      assert.ok(atMs >= 120 && atMs <= 145 && vtiCm > 19 && vtiCm < 22);
+      // Sample the narrower subvalvular RVOT. The former 19–22 cm
+      // interval described the slower, expanded distal trunk.
+      assert.ok(atMs >= 120 && atMs <= 145 && vtiCm > 21 && vtiCm < 24);
       alignment(core, t, normal);
     } });
     const clicks = r.columns.filter(i => r.clickWeights[i]! > 0.01);

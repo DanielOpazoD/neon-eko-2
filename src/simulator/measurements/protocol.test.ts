@@ -109,7 +109,7 @@ test('the diastole window holds the frames where the AR jet is strongest, which 
   assert.equal(phaseLevel(midSystole), 'invalid');
 });
 
-test('MAPSE is a manual M-mode excursion of the lateral mitral annulus, against the declared MAPSE, required by no case', () => {
+test('manual lateral MAPSE uses the lateral stroke without changing septal MAPSE or case requirements', () => {
   const spec = getMeasurementSpec('mapse')!;
   assert.ok(spec);
   assert.equal(spec.tool, 'tapse', 'the M-mode excursion caliper');
@@ -120,8 +120,11 @@ test('MAPSE is a manual M-mode excursion of the lateral mitral annulus, against 
   for (const input of CASE_INPUTS) {
     const caseDef = loadCaseById(input.id);
     const t = computeGroundTruth(caseDef);
-    assert.equal(truthFor('mapse', t)?.value, caseDef.physiology.mapseCm, input.id);
-    smallest = Math.min(smallest, caseDef.physiology.mapseCm);
+    const { mapseCm, ePrimeSeptalCmps, ePrimeLateralCmps } = caseDef.physiology;
+    assert.equal(t.lv.mapseCm, mapseCm, input.id);
+    assert.ok(Math.abs(t.lv.mapseLateralCm - mapseCm * ePrimeLateralCmps / ePrimeSeptalCmps) < 1e-9, input.id);
+    assert.equal(truthFor('mapse', t)?.value, t.lv.mapseLateralCm, input.id);
+    smallest = Math.min(smallest, t.lv.mapseLateralCm);
     assert.ok(!caseDef.requiredMeasurements.some((r) => r.measurementId === 'mapse'), `${input.id} requires MAPSE`);
   }
   // the structure map steps the rendered excursion by about 0.1 cm: a 0.1 cm click on the smallest MAPSE stays in

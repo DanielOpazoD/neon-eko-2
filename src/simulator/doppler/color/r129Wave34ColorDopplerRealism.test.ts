@@ -246,7 +246,11 @@ test('34 · PSAX-AV has blue RVOT and PA with physiologic peak speed and little 
   assert.ok(connected(S.Rvot, S.PulmonaryArtery));
   const pa = stats(S.PulmonaryArtery),
     rvot = stats(S.Rvot);
-  assert.ok(rvot.blue > 200 && pa.blue > 1000 && pa.red < 0.02 * pa.n, JSON.stringify({ pa, rvot }));
+  // The rounded cap on the ventricular side of the annulus contributes its deep blue to
+  // RVOT. Check the combined count and the coloured extent on both sides of the valve.
+  const report = JSON.stringify({ pa, rvot });
+  assert.ok(rvot.blue > 3400 && pa.blue > 300 && rvot.blue + pa.blue > 4000, report);
+  assert.ok(rvot.n > 5000 && pa.n > 11000 && pa.red < 0.02 * pa.n && rvot.red < 0.02 * rvot.n, report);
   const hb = new HeartFrameBeam(heart, beam, spec);
   let peak = 0;
   for (let i = 0; i < frame.structure.length; i++) {

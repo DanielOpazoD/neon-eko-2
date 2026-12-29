@@ -17,6 +17,7 @@ import {
   type HeartPose,
 } from '@/simulator/anatomy/heartModel';
 import { makeSample, Structure } from '@/simulator/anatomy/tissue';
+import { lateralMapseExtraCm } from '@/simulator/anatomy/basalMotion';
 import { effectivePlaxLvpwdCm } from '@/simulator/anatomy/lvWall';
 import { caseLvotObstruction, caseOutflow } from '@/simulator/cardiac-cycle/outflow';
 import { lvotNarrowing, pulmonaryVeinPeaks } from '@/simulator/doppler/flow-primitives/flowField';
@@ -57,7 +58,10 @@ export interface StructuredEchoTruth {
     efPct: number;
     strokeVolumeMl: number;
     cardiacOutputLpm: number;
+    /** Septal reference used by the LV long-axis model. */
     mapseCm: number;
+    /** Excursion at the lateral mitral insertion, including the basal motion gradient. */
+    mapseLateralCm: number;
   };
   lvot: {
     diameterCm: number;
@@ -599,6 +603,7 @@ export function computeGroundTruth(
       // volumes, matching pulmonaryStrokeVolumeMl (`sv - rvolAr`), while `lvot.strokeVolumeMl` keeps total LVOT SV.
       cardiacOutputLpm: cardiacOutput(Math.max(0, m.forwardSvMl - m.arVolumeMl), effectiveHrBpm),
       mapseCm: c.physiology.mapseCm,
+      mapseLateralCm: c.physiology.mapseCm + lateralMapseExtraCm(c.physiology),
     },
     lvot: {
       diameterCm: c.anatomy.aorta.lvotDiameterCm,

@@ -547,8 +547,9 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       ],
       label: 'el anillo tricuspídeo lateral',
     },
+    maxAngleDeg: 25,
     instruction:
-      'A4C, cursor de modo M sobre el anillo tricuspídeo lateral, lo más paralelo posible al movimiento longitudinal: caliper vertical entre la posición telediastólica y la telesistólica del anillo.',
+      'En A4C centrada en el VD, alinea el cursor de modo M con el movimiento longitudinal del anillo tricuspídeo lateral. Mide la excursión vertical entre telediástole y telesístole.',
     truth: (t) => t.rightHeart.tapseCm,
     tolerancePct: 12,
     referenceIds: ['ase-right-heart-2025'],
@@ -557,7 +558,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
   {
     // LV longitudinal function, as TAPSE is the RV's: the excursion of the lateral mitral annulus on an A4C M-mode, by
     // hand only (the TAPSE edge detector aimed at the mitral annulus read +50 to +240 %). The structure map steps the
-    // rendered excursion by about 0.1 cm (HFrEF 0.5 for 0.6), hence 20 %. No case requires it
+    // rendered excursion by about 0.1 cm, hence 20 %. No case requires it
     id: 'mapse',
     label: 'MAPSE (lateral)',
     shortLabel: 'MAPSE',
@@ -573,7 +574,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     },
     instruction:
       'A4C, cursor de modo M sobre el anillo mitral lateral: caliper vertical entre su posición telediastólica y telesistólica.',
-    truth: (t) => t.lv.mapseCm,
+    truth: (t) => t.lv.mapseLateralCm ?? null,
     tolerancePct: 20,
     referenceIds: ['ase-eacvi-chamber-2015'],
     group: 'lv',
@@ -644,7 +645,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'VCI 1–2 cm antes de su unión con la AD, perpendicular a su eje',
     },
     instruction:
-      'Subcostal, VCI en su eje largo: caliper de borde interno a borde interno, 1–2 cm antes de la desembocadura de las venas hepáticas, en espiración.',
+      'En subcostal, mide la VCI al final de la espiración, a 1–2 cm de la unión con la AD. Mide de borde interno a borde interno, perpendicular al eje largo de la VCI.',
     truth: (t) => t.rightHeart.ivcCm,
     tolerancePct: 12,
     referenceIds: ['ase-right-heart-2025'],
@@ -667,7 +668,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       label: 'VCI en el mismo sitio que en espiración, con el paciente en inspiración',
     },
     instruction:
-      'Subcostal, VCI en su eje largo, con la respiración en «Insp» (inspiración brusca, olfateo): caliper de borde interno a borde interno en el mismo sitio que el diámetro en espiración.',
+      'En subcostal, selecciona «Insp» (olfateo) y mide la VCI de borde interno a borde interno, perpendicular a su eje largo y en el mismo sitio que en espiración.',
     truth: (t) => t.rightHeart.ivcCm * (1 - t.rightHeart.ivcCollapsePct / 100),
     tolerancePct: 15,
     referenceIds: ['ase-right-heart-2025'],
@@ -706,11 +707,12 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     views: ['psax-av'],
     phase: 'systole',
     placement: {
-      structures: [Structure.Rvot, Structure.PulmonaryArtery, Structure.PulmonaryValve],
+      structures: [Structure.Rvot],
       label: 'el tracto de salida del VD, proximal a la válvula pulmonar',
     },
+    maxAngleDeg: 20,
     instruction:
-      'Eje corto a nivel de la válvula aórtica, Doppler pulsado en el tracto de salida del VD justo proximal a la válvula pulmonar: mide desde el comienzo del flujo sistólico hasta su pico de velocidad. Por debajo de 105 ms apoya hipertensión pulmonar.',
+      'En eje corto a nivel aórtico, coloca una muestra PW de 1–2 mm en el TSVD justo antes de la válvula pulmonar. Alinea el haz con el flujo (< 20°). Mide desde el inicio de la eyección hasta el pico de velocidad. Un tiempo menor de 105 ms apoya hipertensión pulmonar.',
     truth: (t) => t.rightHeart.rvotAccelerationTimeMs,
     tolerancePct: 15,
     referenceIds: ['ase-right-heart-2025'],

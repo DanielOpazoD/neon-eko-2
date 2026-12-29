@@ -311,12 +311,13 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
 
         core.setInput({
           ...base,
-          probe: ctrl,
+          probe: dop.result.probe ?? ctrl,
           modality: 'pw',
           cursorThetaRad: dop.result.thetaRad,
           gateDepthCm: dop.result.rCm,
           spectral: {
             ...base.spectral,
+            gateLengthCm: dop.result.gateLengthCm ?? base.spectral.gateLengthCm,
             baselineShiftMps: dop.result.recommendedBaselineShiftMps ?? -0.25,
           },
           quality: 'low',
@@ -390,8 +391,9 @@ describe('Automatic 2D & Doppler Right-Heart + IVC measurements (Paquete 2)', ()
       assert.ok(dop?.kind === 'autoDopplerTarget' && dop.result.ok, `${caseId}: ${JSON.stringify(dop)}`);
       let input = {
         ...base,
+        probe: dop.result.probe ?? ctrl,
         modality: 'pw' as const,
-        spectral: { ...spectralDefaultsFor('pw'), sweepSpeedMmPerS: 50 },
+        spectral: { ...spectralDefaultsFor('pw'), gateLengthCm: dop.result.gateLengthCm ?? base.spectral.gateLengthCm, sweepSpeedMmPerS: 50 },
         cursorThetaRad: dop.result.thetaRad,
         gateDepthCm: dop.result.rCm,
       };

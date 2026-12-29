@@ -208,7 +208,11 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
     vy = y - A.rvotB.y,
     vz = zo - A.rvotB.z;
   if (dTrunk < 0) {
-    setSample(out, Tissue.Blood, dTrunk, vx, vy, vz, x, y, z, 0, Structure.PulmonaryArtery);
+    // The rounded root cap overlaps the infundibulum. Keep its continuous blood
+    // surface, but separate the two flow domains at the moving pulmonary annulus.
+    const ventricular = vx * A.paDir.x + vy * A.paDir.y + vz * A.paDir.z < 0;
+    setSample(out, Tissue.Blood, dTrunk, vx, vy, vz, x, y, z, 0,
+      ventricular ? Structure.Rvot : Structure.PulmonaryArtery);
     return true;
   }
   if (dTrunk < PA_WALL_CM && dRvot > 0 && dRvU > 0 && (m.atrialVolumeReference || dCavRv > 0)) {

@@ -480,8 +480,8 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         gateDepthCm: 10.9,
       });
       assert.deepEqual(spectralCursorForView('pw', 'psax-av', 16, (80 * Math.PI) / 180), {
-        cursorThetaRad: 0.41,
-        gateDepthCm: 7.2,
+        cursorThetaRad: 0.26,
+        gateDepthCm: 5.57,
       });
       assert.deepEqual(spectralCursorForView('m-mode', 'rv-focused', 16, (80 * Math.PI) / 180), {
         cursorThetaRad: -0.31,
@@ -1277,8 +1277,7 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         cineOffset: 0,
         color: { ...DEFAULT_COLOR },
         spectral: { ...spectralDefaultsFor('pw'), ...rvotPw },
-        cursorThetaRad: 0.41,
-        gateDepthCm: 7.2,
+        ...spectralCursorForView('pw', 'psax-av', 16, (80 * Math.PI) / 180, 0, ph.id),
         quality: 'low' as const,
         display: { width: 640, height: 480 },
         rendererBackend: 'procedural' as const,
@@ -1305,7 +1304,7 @@ describe('R49 · Clinical Doppler Polish (AS A5C Sinus Plume, MS Inflow Featheri
         });
         for (let i = 0; i < 40; i++) core.step(0.025, false);
         const hud = core.step(0.025, true);
-        assert.ok((hud?.gate?.flowAngleDeg ?? 90) <= 22, `PH PSAX-AV RVOT PW angle ${hud?.gate?.flowAngleDeg} must be <= 22° (was 38°)`);
+        assert.ok((hud?.gate?.flowAngleDeg ?? 90) < 20, `PH PSAX-AV RVOT PW angle ${hud?.gate?.flowAngleDeg} must be < 20°`);
       } finally {
         core.dispose();
       }

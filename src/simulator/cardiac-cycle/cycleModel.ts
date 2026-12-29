@@ -344,7 +344,16 @@ export function buildBeatTables(
     const atrial = aScale * aCm * aShapeAt(t);
     const v = eAt(t) * mitralEFactor + atrial;
     mvVelocity[i] = v;
-    mitralSpectral[i] = eAt(t, eWaveShape) * mitralEFactor + atrial;
+    const spectralE = eAt(t, eWaveShape) * mitralEFactor;
+    // A is a peak above baseline, including residual E. While atrial
+    // contraction takes over, cross-fade the falling E into that peak.
+    // Adding the full residual throughout the upslope creates an earlier,
+    // higher crest on short RR beats. Do not reshape a fused or stenotic
+    // signal or change the flow integral used to solve chamber volumes.
+    const overlap = !isStenoticMv && eAtAPeak > 0 && aScale > 0 && t < aPeakTime
+      ? aShapeAt(t) * Math.max(0, spectralE - eAtAPeak * mitralEFactor)
+      : 0;
+    mitralSpectral[i] = spectralE + atrial - overlap;
     tvVelocity[i] = (eAt(t + tvLead) * tricuspidEFactor + atrial) * tvVelocityScale;
     velIntegralCm += v * dt;
     tvIntegralCm += tvVelocity[i]! * dt;

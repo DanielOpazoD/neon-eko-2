@@ -751,7 +751,7 @@ export function drawOverlay(
   const acq = hud.acquisition ?? st;
   const { modality, settings, spectral, anatomicalMmode } = acq;
   const cursorTheta = clampCursorTheta(acq.cursorThetaRad, m.sectorRad);
-  const gateDepth = clampGateDepth(acq.gateDepthCm, m.depthCm);
+  const gateDepth = clampGateDepth(hud.gate?.trackedDepthCm ?? acq.gateDepthCm, m.depthCm);
   const acqColor = modality === 'color' ? clampColorBox(acq.color, m.sectorRad, m.depthCm) : acq.color;
   const color =
     hud.frozen && hud.acquisition ? resolveFrozenColorSettings(acqColor, st.color) : acqColor;

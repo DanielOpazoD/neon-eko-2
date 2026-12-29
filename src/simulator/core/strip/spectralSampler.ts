@@ -1,13 +1,17 @@
+import { tdiAnchor, tdiOffset } from '@/simulator/doppler/spectral/tdiTracking';
 import { SpectralPacketStream } from '@/simulator/doppler/spectral/packetStream';
 import {
   TDI_CELLS, TDI_ELEVATION_SPAN, TDI_LATERAL_SPAN, tdiCellSigmaMps, tdiFibreVariance, tdiGateGradient,
 } from '@/simulator/doppler/spectral/tdiGate';
-import { smoothstep } from '@/core/vec3';
-import { ROOT_EXCURSION, type HeartPose } from '@/simulator/anatomy/heartModel';
+import { dot, radToDeg, smoothstep } from '@/core/vec3';
+import { heartAnchors, ROOT_EXCURSION, type HeartPose } from '@/simulator/anatomy/heartModel';
+import { heartSwingX } from '@/simulator/anatomy/heartPose';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
+import { tvShortening } from '@/simulator/anatomy/valveSkirt';
 import { SYSTOLIC_CLOSURE_S } from '@/simulator/cardiac-cycle/cycleState';
 import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
+import { annularKinematics } from '@/simulator/cardiac-cycle/materialMotion';
 import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
 import { PATH_STEP_CM, relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
 import {
@@ -211,7 +215,7 @@ export function sampleSpectralColumn(
   // PW keeps only the diastolic filling and AR returns of its gate: an AR jet there contaminates the mitral E/A
   const origins = isCw || inp.modality === 'pw' ? new Float32Array(CwSite.MitralOpenPhase + 1) : undefined;
   const gateLenOrNull = isCw ? null : inp.spectral.gateLengthCm;
-  const gateDepthCm = clampGateDepth(inp.gateDepthCm, spec.depthCm);
+  const anchorDepth = clampGateDepth(inp.gateDepthCm, spec.depthCm);
   const backscatterScale = rayleighBackscatterGain(f0MHz, isTdi);
   const theta = clampCursorTheta(inp.cursorThetaRad, spec.sectorRad);
   const ct = Math.cos(theta),
@@ -224,6 +228,13 @@ export function sampleSpectralColumn(
   const dx = beam.forward.x * ct + beam.lateral.x * sn;
   const dy = beam.forward.y * ct + beam.lateral.y * sn;
   const dz = beam.forward.z * ct + beam.lateral.z * sn;
+  const anchor = isTdi && !scene.testHeartClassifier
+    ? tdiAnchor(scene.heart, ctx.tables, beam.origin, { x: dx, y: dy, z: dz }, anchorDepth)
+    : undefined;
+  // The ED reference sets the pulsed PRF for the entire beat. Only the
+  // instantaneous receive range and its sampled volume move with tissue.
+  const gateDepthCm = anchor
+    ? clampGateDepth(anchorDepth + tdiOffset(anchor, scene.heartPose), spec.depthCm) : anchorDepth;
   const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
   const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
   const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
@@ -322,7 +333,7 @@ export function sampleSpectralColumn(
     if (timing) timing.accelChirpMs += performance.now() - tAccel;
   }
 
-  // The fixed gate can straddle moving walls or pass through blood.
+  // The gate can straddle moving walls or pass through blood.
   // Linearize each intercepted tissue independently at the gate centre.
   let tissueMass = 0;
   const tdi = isTdi ? {
@@ -495,14 +506,6 @@ export function sampleSpectralColumn(
     const obliquity = tr ? 1 - Math.min(1, axialSample ** 2 / Math.max(1e-8, speedSq)) : 0;
     if (tr) factor *= 1 - (0.14 + 0.4 * obliquity + 0.32 * crossing) *
       (1 - smoothstep(0.40, 0.99, trFraction)) - 0.012 * crossing;
-    // In functional MR the contracting slit is unresolved across the
-    // narrow dimension. Average its core with the slower margins of
-    // the same split-aperture cell, including the coaptation pocket.
-    if (mrOrigin && flowSample.vz < 0 && (st === Structure.LaCavity ||
-        (st === Structure.LvCavity && inMitralPocket(hp, hx - hp.swingX - mrOrigin.x, hy - mrOrigin.y, hz - mrOrigin.z)))) {
-      const footprint = Math.PI * Math.sqrt(cwOverlapWidthSq(r, focusCm)) * sliceHalfWidthCm(r);
-      factor *= 1 - 0.20 * smoothstep(0.7, 1.8, -flowSample.vz) * footprint / (functionalArea + footprint);
-    }
     // During opening the outer mitral convergence field extends into
     // the subaortic gate before the return vortex is established. Across
     // the anterior leaflet only slow washout is present. Keep the filling
@@ -524,6 +527,14 @@ export function sampleSpectralColumn(
     // A sub-resolution eccentric neck also occupies only part of the
     // overlapping transmit and receive apertures of the CW image.
     let cwPowerFactor = occupancy * occupancy;
+    // A functional MR slit fills only a fraction of the CW aperture. That
+    // reduces the power of its fast return, not the Doppler frequency of
+    // the blood in the core. Spatial taps already sample the slower margins.
+    if (mrOrigin && flowSample.vz < 0 && (st === Structure.LaCavity ||
+        (st === Structure.LvCavity && inMitralPocket(hp, hx - hp.swingX - mrOrigin.x, hy - mrOrigin.y, hz - mrOrigin.z)))) {
+      const footprint = Math.PI * Math.sqrt(cwOverlapWidthSq(r, focusCm)) * sliceHalfWidthCm(r);
+      cwPowerFactor *= 1 - smoothstep(0.7, 1.8, -flowSample.vz) * footprint / (functionalArea + footprint);
+    }
     if (origins && isCw) {
       // The lateral taps move apart with defocus. Account for the
       // reduced power per unit width in the split receive aperture.
@@ -657,7 +668,7 @@ export function sampleSpectralColumn(
   const hprfEnabled = inp.modality === 'pw' && Boolean(inp.spectral.hprf);
   const pulsedAcq = aliasing
     ? depthLimitedPulsedAcquisition(
-        gateDepthCm,
+        anchorDepth,
         inp.spectral.gateLengthCm,
         f0MHz,
         inp.spectral.scaleMps,
@@ -794,7 +805,7 @@ export function sampleSpectralColumn(
       ctx.caseDef.seed,
       timeS,
       column,
-      gateDepthCm,
+      anchorDepth,
       focusCm,
       isTdi,
       tdi && tissueMass > 0 ? Math.sqrt(tdi.shearEnergy / tissueMass) : 0,
@@ -954,10 +965,14 @@ export function computeGateInfo(
   const dx = beam.forward.x * ct + beam.lateral.x * sn;
   const dy = beam.forward.y * ct + beam.lateral.y * sn;
   const dz = beam.forward.z * ct + beam.lateral.z * sn;
-  const px = beam.origin.x + dx * r,
-    py = beam.origin.y + dy * r,
-    pz = beam.origin.z + dz * r;
   const gateScene = ctx.scene(phase);
+  const anchor = inp.modality === 'tdi' && !gateScene.testHeartClassifier
+    ? tdiAnchor(gateScene.heart, ctx.tables, beam.origin, { x: dx, y: dy, z: dz }, r)
+    : undefined;
+  const depth = anchor ? clampGateDepth(r + tdiOffset(anchor, gateScene.heartPose), spec.depthCm) : r;
+  const px = beam.origin.x + dx * depth,
+    py = beam.origin.y + dy * depth,
+    pz = beam.origin.z + dz * depth;
   const hf = gateScene.heart.frame;
   const hx =
     (px - hf.origin.x) * hf.ex.x + (py - hf.origin.y) * hf.ex.y + (pz - hf.origin.z) * hf.ex.z;
@@ -1118,9 +1133,13 @@ export function computeGateInfo(
         : null;
     phaseAngleDeg = { systole: halfAngle(gateFlow.phaseVec?.[0]), diastole: halfAngle(gateFlow.phaseVec?.[1]) };
   } else if (inp.modality === 'tdi') {
-    // TDI sample volume tracks longitudinal myocardial motion across the cardiac cycle so brief
-    // systolic annular bobbing never falsely marks a properly placed TDI gate as blood cavity.
-    const tdiKey = `tdi|${hx.toFixed(5)},${hy.toFixed(5)},${hz.toFixed(5)}|${ctx.modelVersion}|${ctx.tablesVersion}`;
+    // Cache the whole trajectory by its ED reference in the acquired
+    // heart frame. Inspiration moves that reference relative to the beam.
+    const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
+    const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
+    const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
+    const atEd = (coord: number, direction: number) => (coord + (r - depth) * direction).toFixed(5);
+    const tdiKey = `tdi|${atEd(hx, dhx)},${atEd(hy, dhy)},${atEd(hz, dhz)}|${dhx},${dhy},${dhz}|${ctx.modelVersion}|${ctx.tablesVersion}`;
     if (gateFlow.key !== tdiKey) {
       const counts = new Map<number, number>();
       let hits = 0;
@@ -1130,7 +1149,8 @@ export function computeGateInfo(
       const earlyEndS = hasAWave ? aStartS : ctx.tables.rrS;
       for (let k = 0; k < 16; k++) {
         const sc = ctx.scene(k / 16);
-        const inPh = sceneClassifier(sc)(px, py, pz, tissueSample) !== 0;
+        const dr = clampGateDepth(r + tdiOffset(anchor, sc.heartPose), spec.depthCm) - depth;
+        const inPh = sceneClassifier(sc)(px + dx * dr, py + dy * dr, pz + dz * dr, tissueSample) !== 0;
         if (inPh && tissueSample.tissue === Tissue.Myocardium) {
           hits++;
           counts.set(tissueSample.structure, (counts.get(tissueSample.structure) ?? 0) + 1);
@@ -1143,7 +1163,10 @@ export function computeGateInfo(
                 ? tS < earlyEndS ? [halves[1], halves[2]] : [halves[2]]
                 : [];
           if (into.length) {
-            const tv = sampleTissueVelocity(ctx.heart, ctx.tables, k / 16, hx, hy, hz, tissueSample.structure, sc.heartPose.swingX);
+            const tv = sampleTissueVelocity(
+              ctx.heart, ctx.tables, k / 16, hx + dr * dhx, hy + dr * dhy, hz + dr * dhz,
+              tissueSample.structure, sc.heartPose.swingX,
+            );
             const sp = Math.hypot(tv.vx, tv.vy, tv.vz);
             for (const half of into)
               if (sp > half[0]!) {
@@ -1172,9 +1195,6 @@ export function computeGateInfo(
     const onMyoNow = inScene && tissueSample.tissue === Tissue.Myocardium;
     if (onMyoNow || (gateFlow.best >= 4 && gateFlow.peakStructure !== undefined)) {
       flowPresent = true;
-      const dhx = dx * hf.ex.x + dy * hf.ex.y + dz * hf.ex.z;
-      const dhy = dx * hf.ey.x + dy * hf.ey.y + dz * hf.ey.z;
-      const dhz = dx * hf.ez.x + dy * hf.ez.y + dz * hf.ez.z;
       const halfAngle = (h: number[] | undefined): number | null =>
         h && h[0]! > 0.005
           ? (Math.acos(Math.min(1, Math.abs((h[1]! * dhx + h[2]! * dhy + h[3]! * dhz) / h[0]!))) * 180) / Math.PI
@@ -1273,20 +1293,38 @@ export function computeGateInfo(
   // the M-line against the LV minor axis: the long axis projected into the image plane, and the sine of its angle to the
   // ray. The PLAX window lies 20-26° off the short axis, so a line through the mitral tips cuts the cavity obliquely
   let lvAxisObliquityDeg: number | undefined;
+  let annularMotionAngleDeg: number | undefined;
   if (inp.modality === 'm-mode' || inp.modality === 'cmm') {
-    const ezf = hf.ez.x * beam.forward.x + hf.ez.y * beam.forward.y + hf.ez.z * beam.forward.z;
-    const ezl = hf.ez.x * beam.lateral.x + hf.ez.y * beam.lateral.y + hf.ez.z * beam.lateral.z;
+    const ezf = dot(hf.ez, beam.forward);
+    const ezl = dot(hf.ez, beam.lateral);
     const n = Math.hypot(ezf, ezl);
-    if (n > 1e-6) {
-      const dirF = ammSeg ? ammSeg.dir.y : ct;
-      const dirL = ammSeg ? ammSeg.dir.x : sn;
-      lvAxisObliquityDeg =
-        (Math.asin(Math.min(1, Math.abs(ezf * dirF + ezl * dirL) / n)) * 180) / Math.PI;
+    const dirF = ammSeg ? ammSeg.dir.y : ct;
+    const dirL = ammSeg ? ammSeg.dir.x : sn;
+    const lineZ = ezf * dirF + ezl * dirL;
+    if (n > 1e-6)
+      lvAxisObliquityDeg = radToDeg(Math.asin(Math.min(1, Math.abs(lineZ) / n)));
+
+    // ED to pulmonary closure at the lateral tricuspid hinge. The septal edge is
+    // fixed, so the lateral edge moves inward by the full diameter change at fixed y.
+    const { heart } = gateScene;
+    const a = heartAnchors(heart);
+    const end = ctx.tables.timings.pulmonaryCloseS / ctx.tables.rrS;
+    const ed = annularKinematics(ctx.tables, 0);
+    const es = annularKinematics(ctx.tables, end);
+    const inward = 2 * a.tvR * tvShortening(es.ringContraction - ed.ringContraction, a.rvRadialScale);
+    const excursionX = inward + heartSwingX(heart, end) - heartSwingX(heart, 0);
+    const excursionZ = a.rvTapseCm * (es.rv.position - ed.rv.position);
+    const excursion = Math.hypot(excursionX, excursionZ);
+    if (excursion > 1e-6) {
+      const lineX = dot(hf.ex, beam.forward) * dirF + dot(hf.ex, beam.lateral) * dirL;
+      const projection = lineX * excursionX + lineZ * excursionZ;
+      annularMotionAngleDeg = radToDeg(Math.acos(Math.min(1, Math.abs(projection) / excursion)));
     }
   }
   return {
     thetaRad: theta,
     depthCm: r,
+    ...(anchor ? { trackedDepthCm: depth } : {}),
     structure: inScene ? tissueSample.structure : 0,
     tissue: inScene ? tissueSample.tissue : 0,
     peakFlowStructure:
@@ -1300,5 +1338,6 @@ export function computeGateInfo(
     ...(phaseAngleDeg ? { phaseAngleDeg } : {}),
     lineStructures,
     ...(lvAxisObliquityDeg !== undefined ? { lvAxisObliquityDeg } : {}),
+    ...(annularMotionAngleDeg !== undefined ? { annularMotionAngleDeg } : {}),
   };
 }

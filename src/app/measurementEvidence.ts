@@ -65,7 +65,10 @@ export async function captureMeasurementEvidence(m: Measurement): Promise<Eviden
         h.strip.secondsPerColumn !== strip.secondsPerColumn) return;
     const png = await sharedImage(`strip:${frameKey}:${canvas.width}x${canvas.height}:${type}`,
       async () => encode(canvas, type));
-    return png ? { png, sector: h.sector, strip, flowAngleDeg: h.gate?.flowAngleDeg } : undefined;
+    return png ? {
+      png, sector: h.sector, strip, flowAngleDeg: h.gate?.flowAngleDeg,
+      trackedDepthCm: h.gate?.trackedDepthCm,
+    } : undefined;
   }
   const sector = m.captureSector;
   if (!sector) return;
