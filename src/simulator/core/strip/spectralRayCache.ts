@@ -114,6 +114,7 @@ export class SpectralRayCache {
     if (this.rayAccessKey !== rayKey) {
       this.rayAccessKey = rayKey;
       this.rayAccessBins.fill(undefined);
+      this.tdiLabels = new WeakMap();
     }
     const rayBin = Math.floor((((phase % 1) + 1) % 1) * 128) & 127;
     let received = this.rayAccessBins[rayBin];

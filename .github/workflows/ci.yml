@@ -3,30 +3,124 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'LICENSE'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'LICENSE'
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      run_full:
+        description: 'Run exhaustive 251-file full suite (5 LPT shards)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  verify:
-    name: Typecheck, Fast Suite & Build
+  lint-and-build:
+    name: Typecheck & Production Build
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
+          node-version: 24
+      - name: Cache node_modules
+        id: deps-cache
+        uses: actions/cache@v6
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node24-nm-${{ hashFiles('package.json', 'package-lock.json') }}
+      - name: Install dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
       - name: TypeScript typecheck
         run: npm run lint
-      - name: Fast unit & GPU-mirror test tier
-        env:
-          TEST_CONCURRENCY: 4
-        run: npm run test:fast
       - name: Production Vite build
         run: npm run build
+
+  test-pr:
+    name: PR Suite (Shard ${{ matrix.shard }}/5)
+    if: github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && inputs.run_full == true)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Cache node_modules
+        id: deps-cache
+        uses: actions/cache@v6
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node24-nm-${{ hashFiles('package.json', 'package-lock.json') }}
+      - name: Install dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+      - name: Run LPT-balanced PR shard ${{ matrix.shard }}/5
+        env:
+          TEST_CONCURRENCY: 3
+        run: node scripts/runTests.mjs pr --shard=${{ matrix.shard }}/5
+
+  test-full:
+    name: Nightly Full Suite (Shard ${{ matrix.shard }}/5)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_full == true)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Cache node_modules
+        id: deps-cache
+        uses: actions/cache@v6
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node24-nm-${{ hashFiles('package.json', 'package-lock.json') }}
+      - name: Install dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+      - name: Run LPT-balanced Full shard ${{ matrix.shard }}/5
+        env:
+          TEST_CONCURRENCY: 3
+        run: node scripts/runTests.mjs full --shard=${{ matrix.shard }}/5

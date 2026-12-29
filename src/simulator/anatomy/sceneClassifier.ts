@@ -9,7 +9,12 @@ import {
   skinZ,
 } from '@/simulator/anatomy/thoraxModel';
 import { anchorsCached } from './anchors';
-import { setSurfaceNormal, Surface } from './classify/surfaceGradient';
+import {
+  enterSkipSurfaceNormals,
+  exitSkipSurfaceNormals,
+  setSurfaceNormal,
+  Surface,
+} from './classify/surfaceGradient';
 import { torsoToHeart } from './heartFrame';
 import { PERICARDIUM_CM, sacSurface } from '@/simulator/anatomy/classify/pericardium';
 import { Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
@@ -17,18 +22,22 @@ import type { HeartModel, HeartPose } from './heartModel';
 import type { ThoraxModel } from './thoraxModel';
 
 /** Same precedence for imaging and Doppler propagation: anterior lung, heart, surrounding thorax. */
-export function sceneClassifier(scene: {
-  heart: HeartModel;
-  heartPose: HeartPose;
-  thorax: ThoraxModel;
-  testHeartClassifier?: (hx: number, hy: number, hz: number, out: TissueSample) => boolean;
-}) {
+export function sceneClassifier(
+  scene: {
+    heart: HeartModel;
+    heartPose: HeartPose;
+    thorax: ThoraxModel;
+    testHeartClassifier?: (hx: number, hy: number, hz: number, out: TissueSample) => boolean;
+  },
+  options?: { skipNormals?: boolean },
+) {
   const { heart, heartPose, thorax, testHeartClassifier } = scene;
+  const skipNormals = Boolean(options?.skipNormals);
   const hf = heart.frame;
   const daScale = descAortaScale(thorax, heartPose.state.aorticPressure);
   // Called only when the diaphragm follows the cardiac sac instead of the
   // liver dome. Keep the gradient magnitude until the contact fade is applied.
-  const contactGradient = testHeartClassifier ? undefined : (out: TissueSample) => {
+  const contactGradient = testHeartClassifier || skipNormals ? undefined : (out: TissueSample) => {
     const p = torsoToHeart(hf, { x: out.mx, y: out.my, z: out.mz });
     const length = setSurfaceNormal({
       m: heart, A: anchorsCached(heart), hp: heartPose, aaOuter: 99,
@@ -62,9 +71,19 @@ export function sceneClassifier(scene: {
       (px - hf.origin.x) * hf.ey.x + (py - hf.origin.y) * hf.ey.y + (pz - hf.origin.z) * hf.ey.z;
     const hz =
       (px - hf.origin.x) * hf.ez.x + (py - hf.origin.y) * hf.ez.y + (pz - hf.origin.z) * hf.ez.z;
-    let inHeart = testHeartClassifier
-      ? testHeartClassifier(hx, hy, hz, q)
-      : classifyHeart(heart, heartPose, hx, hy, hz, q);
+    let inHeart: boolean;
+    if (testHeartClassifier) {
+      inHeart = testHeartClassifier(hx, hy, hz, q);
+    } else if (skipNormals) {
+      const prevSkip = enterSkipSurfaceNormals();
+      try {
+        inHeart = classifyHeart(heart, heartPose, hx, hy, hz, q);
+      } finally {
+        exitSkipSurfaceNormals(prevSkip);
+      }
+    } else {
+      inHeart = classifyHeart(heart, heartPose, hx, hy, hz, q);
+    }
     if (
       inHeart &&
       heartPose.effusion > 0 &&

@@ -491,15 +491,23 @@ const SPECKLE_NODES =
   Math.round((SPECTRAL_BINS - 0.5) / SPECKLE_BINS) + 2 * SPECKLE_NODE_OFFSET + 1;
 const speckleBinNode = new Int16Array(SPECTRAL_BINS * 5);
 const speckleBinWeight = new Float64Array(SPECTRAL_BINS * 5);
+const speckleBinInvWb2 = new Float64Array(SPECTRAL_BINS);
 for (let b = 0; b < SPECTRAL_BINS; b++) {
   const bCells = (b + 0.5) / SPECKLE_BINS;
   const b0 = Math.round(bCells);
+  let wb2 = 0;
   for (let k = 0; k < 5; k++) {
     const e = b0 + k - 2 - bCells;
+    const w = Math.exp(-2 * e * e);
     speckleBinNode[b * 5 + k] = b0 + k - 2 + SPECKLE_NODE_OFFSET;
-    speckleBinWeight[b * 5 + k] = Math.exp(-2 * e * e);
+    speckleBinWeight[b * 5 + k] = w;
+    wb2 += w * w;
   }
+  speckleBinInvWb2[b] = 1 / wb2;
 }
+const speckleTimeBuf1 = new Float64Array(2 * SPECKLE_NODES);
+const speckleTimeBuf2 = new Float64Array(2 * SPECKLE_NODES);
+const speckleWt = new Float64Array(5);
 
 /** Lattice rows of complex Gaussian values (re, im per node) at one time index, kept while consecutive columns reuse them. */
 const speckleRows = new Map<string, Float64Array>();
@@ -537,49 +545,60 @@ function estimateSpeckleColumn(
   looks: 1 | 2 = 1,
 ): void {
   const t0 = Math.round(tCells);
-  const wt = [0, 0, 0, 0, 0];
   let wt2 = 0;
-  const rows: Float64Array[] = [];
-  const rows2: Float64Array[] | null = looks === 2 ? [] : null;
   for (let k = 0; k < 5; k++) {
     const e = t0 + k - 2 - tCells;
-    wt[k] = Math.exp(-2 * e * e);
-    wt2 += wt[k]! * wt[k]!;
-    rows.push(speckleRow(t0 + k - 2, seed, stream));
-    if (rows2) rows2.push(speckleRow(t0 + k - 2, seed, stream + 5));
+    const wk = Math.exp(-2 * e * e);
+    speckleWt[k] = wk;
+    wt2 += wk * wk;
   }
-  const norm = 2 * looks * wt2;
-  for (let b = 0; b < SPECTRAL_BINS; b++) {
-    let re = 0,
-      im = 0,
-      re2 = 0,
-      im2 = 0,
-      wb2 = 0;
-    for (let j = 0; j < 5; j++) {
-      const node = speckleBinNode[b * 5 + j]!;
-      const w = speckleBinWeight[b * 5 + j]!;
-      wb2 += w * w;
-      let nr = 0,
-        ni = 0;
-      for (let k = 0; k < 5; k++) {
-        nr += wt[k]! * rows[k]![2 * node]!;
-        ni += wt[k]! * rows[k]![2 * node + 1]!;
-      }
-      re += w * nr;
-      im += w * ni;
-      if (rows2) {
-        let nr2 = 0,
-          ni2 = 0;
-        for (let k = 0; k < 5; k++) {
-          nr2 += wt[k]! * rows2[k]![2 * node]!;
-          ni2 += wt[k]! * rows2[k]![2 * node + 1]!;
-        }
-        re2 += w * nr2;
-        im2 += w * ni2;
-      }
+  const w0 = speckleWt[0]!, w1 = speckleWt[1]!, w2 = speckleWt[2]!, w3 = speckleWt[3]!, w4 = speckleWt[4]!;
+  const r0 = speckleRow(t0 - 2, seed, stream);
+  const r1 = speckleRow(t0 - 1, seed, stream);
+  const r2 = speckleRow(t0, seed, stream);
+  const r3 = speckleRow(t0 + 1, seed, stream);
+  const r4 = speckleRow(t0 + 2, seed, stream);
+  // Separable 1D time convolution over SPECKLE_NODES once, then 5-tap frequency convolution per bin.
+  for (let idx = 0; idx < 2 * SPECKLE_NODES; idx++) {
+    speckleTimeBuf1[idx] =
+      w0 * r0[idx]! + w1 * r1[idx]! + w2 * r2[idx]! + w3 * r3[idx]! + w4 * r4[idx]!;
+  }
+  const invNorm = 1 / (2 * looks * wt2);
+  if (looks === 2) {
+    const s0 = speckleRow(t0 - 2, seed, stream + 5);
+    const s1 = speckleRow(t0 - 1, seed, stream + 5);
+    const s2 = speckleRow(t0, seed, stream + 5);
+    const s3 = speckleRow(t0 + 1, seed, stream + 5);
+    const s4 = speckleRow(t0 + 2, seed, stream + 5);
+    for (let idx = 0; idx < 2 * SPECKLE_NODES; idx++) {
+      speckleTimeBuf2[idx] =
+        w0 * s0[idx]! + w1 * s1[idx]! + w2 * s2[idx]! + w3 * s3[idx]! + w4 * s4[idx]!;
     }
-    const pwr = re * re + im * im + (rows2 ? re2 * re2 + im2 * im2 : 0);
-    out[b] = pwr / (norm * wb2);
+    for (let b = 0; b < SPECTRAL_BINS; b++) {
+      const base = b * 5;
+      let re = 0, im = 0, re2 = 0, im2 = 0;
+      for (let j = 0; j < 5; j++) {
+        const i2 = speckleBinNode[base + j]! * 2;
+        const w = speckleBinWeight[base + j]!;
+        re += w * speckleTimeBuf1[i2]!;
+        im += w * speckleTimeBuf1[i2 + 1]!;
+        re2 += w * speckleTimeBuf2[i2]!;
+        im2 += w * speckleTimeBuf2[i2 + 1]!;
+      }
+      out[b] = (re * re + im * im + re2 * re2 + im2 * im2) * (invNorm * speckleBinInvWb2[b]!);
+    }
+  } else {
+    for (let b = 0; b < SPECTRAL_BINS; b++) {
+      const base = b * 5;
+      let re = 0, im = 0;
+      for (let j = 0; j < 5; j++) {
+        const i2 = speckleBinNode[base + j]! * 2;
+        const w = speckleBinWeight[base + j]!;
+        re += w * speckleTimeBuf1[i2]!;
+        im += w * speckleTimeBuf1[i2 + 1]!;
+      }
+      out[b] = (re * re + im * im) * (invNorm * speckleBinInvWb2[b]!);
+    }
   }
 }
 
