@@ -303,6 +303,18 @@ export function sampleSpectralColumn(
   let pulmonaryPeak = 0;
   const aliasing = MODALITIES[inp.modality].aliasing;
 
+  // The same HeartPoseBinCache entry can serve several columns. Reuse only
+  // the tissue label at the exact same point in an otherwise static scene.
+  // The Doppler field is still evaluated at each column's continuous phase.
+  const memo = !isCw && !inp.spectral.hprf && !scene.testHeartClassifier &&
+    inp.patient.respiration !== 'free-breathing' ? options?.tdiLabels : undefined;
+  let labels = memo?.get(hp);
+  if (memo && !labels) {
+    labels = [];
+    memo.set(hp, labels);
+  }
+  let labelIndex = 0;
+
   // Estimate axial blood acceleration (dv/dt) at the PW gate center for intra-packet chirp physics.
   // Over ±4 ms cardiac geometry moves <0.4 mm, so reusing the column's already-computed HeartPose
   // while querying beat flow tables at pPrev/pNext preserves dv/dt without two redundant pose builds.
@@ -324,7 +336,21 @@ export function sampleSpectralColumn(
       (px0 - hf.origin.x) * hf.ey.x + (py0 - hf.origin.y) * hf.ey.y + (pz0 - hf.origin.z) * hf.ey.z;
     const hz0 =
       (px0 - hf.origin.x) * hf.ez.x + (py0 - hf.origin.y) * hf.ez.y + (pz0 - hf.origin.z) * hf.ez.z;
-    const gateCls = classifyScene(px0, py0, pz0, tissueSample);
+    const gEntry = labels?.[labelIndex];
+    const gCached = gEntry && gEntry.x === px0 && gEntry.y === py0 && gEntry.z === pz0 ? gEntry : undefined;
+    const gateCls = gCached?.hit ?? classifyScene(px0, py0, pz0, tissueSample);
+    if (gCached) {
+      tissueSample.tissue = gCached.tissue;
+      tissueSample.structure = gCached.structure;
+    }
+    if (labels) {
+      if (!gCached) {
+        labels[labelIndex] = {
+          x: px0, y: py0, z: pz0, hit: gateCls, tissue: tissueSample.tissue, structure: tissueSample.structure,
+        };
+      }
+      labelIndex++;
+    }
     const gateStructure =
       gateCls !== 0 && tissueSample.tissue === Tissue.Blood ? tissueSample.structure : undefined;
     sampleFlow(ctx.flow, ctx.tables, hp, pPrev, hx0, hy0, hz0, flowSample, gateStructure, diastole);
@@ -348,17 +374,6 @@ export function sampleSpectralColumn(
     shearEnergy: 0,
     rates: new Map<number, { gradient: ReturnType<typeof tdiGateGradient>; acceleration: number }>(),
   } : null;
-  // The same HeartPoseBinCache entry can serve several columns. Reuse only
-  // the tissue label at the exact same point in an otherwise static scene.
-  // The Doppler field is still evaluated at each column's continuous phase.
-  const memo = isTdi && !inp.spectral.hprf && !scene.testHeartClassifier &&
-    inp.patient.respiration !== 'free-breathing' ? options?.tdiLabels : undefined;
-  let labels = memo?.get(hp);
-  if (memo && !labels) {
-    labels = [];
-    memo.set(hp, labels);
-  }
-  let labelIndex = 0;
   const classify = (
     r: number,
     dr: number,
@@ -381,6 +396,10 @@ export function sampleSpectralColumn(
     const entry = labels?.[labelIndex];
     const cached = entry && entry.x === px && entry.y === py && entry.z === pz ? entry : undefined;
     const cls = cached?.hit ?? classifyScene(px, py, pz, tissueSample);
+    if (cached) {
+      tissueSample.tissue = cached.tissue;
+      tissueSample.structure = cached.structure;
+    }
     if (labels) {
       if (!cached) {
         labels[labelIndex] = {

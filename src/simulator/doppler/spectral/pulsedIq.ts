@@ -43,29 +43,80 @@ export function pulsedPacketTiming(
   return { prfHz, effectiveScaleMps, durationS: count / prfHz };
 }
 
+const FFT_256_BITREV = new Uint16Array(SPECTRAL_BINS);
+const FFT_256_COS = new Float64Array(SPECTRAL_BINS);
+const FFT_256_SIN = new Float64Array(SPECTRAL_BINS);
+{
+  const n = SPECTRAL_BINS;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    FFT_256_BITREV[i] = j;
+  }
+  for (let size = 2; size <= n; size <<= 1) {
+    const half = size >> 1;
+    const step = (-2 * Math.PI) / size;
+    for (let j = 0; j < half; j++) {
+      FFT_256_COS[half + j] = Math.cos(step * j);
+      FFT_256_SIN[half + j] = Math.sin(step * j);
+    }
+  }
+}
+
 /** In-place radix-2 complex FFT, forward convention exp(-i 2πkn/N). */
 export function complexFft(re: Float64Array, im: Float64Array): void {
   const n = re.length;
   if (n !== im.length || n < 2 || n & (n - 1))
     throw new Error('FFT needs equal power-of-two arrays');
+  if (n === SPECTRAL_BINS) {
+    for (let i = 1; i < n; i++) {
+      const j = FFT_256_BITREV[i]!;
+      if (i < j) {
+        const tr = re[i]!; re[i] = re[j]!; re[j] = tr;
+        const ti = im[i]!; im[i] = im[j]!; im[j] = ti;
+      }
+    }
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1;
+      for (let start = 0; start < n; start += size) {
+        for (let j = 0; j < half; j++) {
+          const wr = FFT_256_COS[half + j]!;
+          const wi = FFT_256_SIN[half + j]!;
+          const a = start + j;
+          const b = a + half;
+          const rb = re[b]!, ib = im[b]!;
+          const tr = wr * rb - wi * ib;
+          const ti = wr * ib + wi * rb;
+          const ra = re[a]!, ia = im[a]!;
+          re[b] = ra - tr;
+          im[b] = ia - ti;
+          re[a] = ra + tr;
+          im[a] = ia + ti;
+        }
+      }
+    }
+    return;
+  }
   for (let i = 1, j = 0; i < n; i++) {
     let bit = n >> 1;
     for (; j & bit; bit >>= 1) j ^= bit;
     j ^= bit;
     if (i < j) {
-      [re[i], re[j]] = [re[j]!, re[i]!];
-      [im[i], im[j]] = [im[j]!, im[i]!];
+      const tr = re[i]!; re[i] = re[j]!; re[j] = tr;
+      const ti = im[i]!; im[i] = im[j]!; im[j] = ti;
     }
   }
   for (let size = 2; size <= n; size <<= 1) {
     const c = Math.cos((-2 * Math.PI) / size),
       s = Math.sin((-2 * Math.PI) / size);
+    const half = size >> 1;
     for (let start = 0; start < n; start += size) {
       let wr = 1,
         wi = 0;
-      for (let j = 0; j < size / 2; j++) {
+      for (let j = 0; j < half; j++) {
         const a = start + j,
-          b = a + size / 2;
+          b = a + half;
         const tr = wr * re[b]! - wi * im[b]!,
           ti = wr * im[b]! + wi * re[b]!;
         re[b] = re[a]! - tr;
@@ -330,6 +381,23 @@ const re = new Float64Array(PACKET),
   im = new Float64Array(PACKET);
 const tissuePower = new Float64Array(PACKET);
 const tonePool: IqTone[] = [];
+let smpScratchCap = 0;
+let smpAperture = new Float64Array(0);
+let smpTau = new Float64Array(0);
+let smpBaseAccel = new Float64Array(0);
+let smpTurbFill = new Float64Array(0);
+let smpPeripheralShare = new Float64Array(0);
+let smpSubPower = new Float64Array(0);
+function ensureSmpScratch(n: number): void {
+  if (n <= smpScratchCap) return;
+  smpScratchCap = Math.max(n, 64);
+  smpAperture = new Float64Array(smpScratchCap);
+  smpTau = new Float64Array(smpScratchCap);
+  smpBaseAccel = new Float64Array(smpScratchCap);
+  smpTurbFill = new Float64Array(smpScratchCap);
+  smpPeripheralShare = new Float64Array(smpScratchCap);
+  smpSubPower = new Float64Array(smpScratchCap);
+}
 const hannCache = new Map<number, { win: Float64Array; power: number }>();
 const blackmanCache = new Map<number, { win: Float64Array; power: number }>();
 export function hannWindowFor(len: number): { win: Float64Array; power: number } {
@@ -413,40 +481,51 @@ export function accumulatePulsedSpectrum(
   // including fast reversals. The central 36% of dwell contains about
   // 87% of the Blackman packet's power.
   let tissueSpeed = 0;
-  if (isTdi) tissuePower.fill(0);
+  tissuePower.fill(0);
+  // Precompute sample-invariant physics once across all 8 Walsh ensembles.
+  const nSamples = samples.length;
+  ensureSmpScratch(nSamples);
+  for (let j = 0; j < nSamples; j++) {
+    const p = samples[j]!;
+    if (!(p.weight > 0)) continue;
+    const depth = p.depthCm ?? gateDepthCm ?? 8;
+    smpAperture[j] =
+      p.vPerp && depth > 0 ? (Math.abs(p.vPerp) * (APERTURE_MM / 10)) / depth : 0;
+    const gateLen = p.gateLengthCm ?? s.gateLengthCm;
+    smpTau[j] = scattererTransitTimeS(p.v, p.vPerp ?? 0, depth, p.focusCm ?? focusCm, gateLen);
+    const rawAccel = p.accelMps2 ?? 0;
+    const baseAccel = isTdi && Math.abs(rawAccel) > chirpLimit
+      ? Math.sign(rawAccel) * Math.sqrt(chirpLimit * Math.abs(rawAccel))
+      : rawAccel;
+    smpBaseAccel[j] = baseAccel;
+    const absV = Math.abs(p.v);
+    if (isTdi) {
+      tissueSpeed = Math.max(
+        tissueSpeed,
+        absV + 2 * (p.tissueSigmaMps ?? 0) + 0.18 * activeDurationS * Math.abs(baseAccel),
+      );
+    }
+    const dispRamp = Math.min(1, Math.max(0, (p.dispersion - 0.05) / 0.13));
+    smpTurbFill[j] = 0.32 + 0.68 * dispRamp * dispRamp * (3 - 2 * dispRamp);
+    const peripheralShare = absV > 0.05 ? (p.peripheralPowerFraction ?? 0) : 0;
+    smpPeripheralShare[j] = peripheralShare;
+    smpSubPower[j] = ((1 - peripheralShare) * p.weight) / MICROSCATTERERS;
+  }
   for (let ensemble = 0; ensemble < REALIZATIONS; ensemble++) {
     let ordinal = 0;
     let toneCount = 0;
-    for (let j = 0; j < samples.length; j++) {
+    for (let j = 0; j < nSamples; j++) {
       const p = samples[j]!;
       if (!(p.weight > 0)) continue;
-      const depth = p.depthCm ?? gateDepthCm ?? 8;
-      const aperture =
-        p.vPerp && depth > 0 ? (Math.abs(p.vPerp) * (APERTURE_MM / 10)) / depth : 0;
-      const gateLen = p.gateLengthCm ?? s.gateLengthCm;
-      const tau = scattererTransitTimeS(p.v, p.vPerp ?? 0, depth, p.focusCm ?? focusCm, gateLen);
-      // A rapidly accelerating line is coherent only until its Doppler
-      // shift sweeps one Blackman equivalent noise bandwidth (1.73/T).
-      // Limit the chirp to that coherent interval while keeping the
-      // quantitative long-window velocity resolution at the crest.
-      const rawAccel = p.accelMps2 ?? 0;
-      const baseAccel = isTdi && Math.abs(rawAccel) > chirpLimit
-        ? Math.sign(rawAccel) * Math.sqrt(chirpLimit * Math.abs(rawAccel))
-        : rawAccel;
+      const aperture = smpAperture[j]!;
+      const tau = smpTau[j]!;
+      const baseAccel = smpBaseAccel[j]!;
       const absV = Math.abs(p.v);
-      if (isTdi && ensemble === 0) tissueSpeed = Math.max(tissueSpeed,
-        absV + 2 * (p.tissueSigmaMps ?? 0) + 0.18 * activeDurationS * Math.abs(baseAccel));
       const signV = Math.sign(p.v);
       const hasV = absV > 0.05;
-      // Laminar plug flow (low dispersion <= 0.06) keeps erythrocytes tightly clustered near modal
-      // velocity to render a crisp hollow spectral window, smoothly expanding to full half-normal
-      // shear fill as flow turns turbulent (dispersion >= 0.18).
-      const dispRamp = Math.min(1, Math.max(0, (p.dispersion - 0.05) / 0.13));
-      const turbFill = 0.32 + 0.68 * dispRamp * dispRamp * (3 - 2 * dispRamp);
-      // The finite PW sample volume also collects a weak return from slower peripheral blood.
-      // Add one scatterer per LVOT tap and ensemble so its shift undergoes the same FFT and aliasing.
-      const peripheralShare = hasV ? (p.peripheralPowerFraction ?? 0) : 0;
-      const subPower = ((1 - peripheralShare) * p.weight) / MICROSCATTERERS;
+      const turbFill = smpTurbFill[j]!;
+      const peripheralShare = smpPeripheralShare[j]!;
+      const subPower = smpSubPower[j]!;
       const count = MICROSCATTERERS + (peripheralShare > 0 ? 1 : 0);
       for (let k = 0; k < count; k++) {
         if (ordinal++ % REALIZATIONS !== ensemble) continue;
@@ -516,39 +595,36 @@ export function accumulatePulsedSpectrum(
       im.fill(0, activePulses);
     }
     complexFft(re, im);
-    const f0Hz = frequencyMHz * 1e6;
-    const normDenom = activePulses * activeWinPower;
-    if (isTdi) {
-      for (let k = 0; k < PACKET; k++) tissuePower[k] = tissuePower[k]! + re[k]! ** 2 + im[k]! ** 2;
-      if (ensemble + 1 < REALIZATIONS) continue;
-      if (shearMps > 0) {
-        // Slow modulation of fibre dispersion across beats, independent
-        // of frame rate and of the bulk material trajectory.
-        const shear = shearMps * (1 + 0.12 * Math.sin(2 * Math.PI * timeS / 4 + packetSeed));
-        spreadTissuePower(tissuePower, re, shear * PACKET / span);
-      }
-    }
-    for (let k = 0; k < PACKET; k++) {
-      const signed = k < PACKET / 2 ? k : k - PACKET;
-      // Exact ASE frequency-to-velocity calibration: fd = (signed / N) * PRF -> v = fd * c / (2 * f0).
-      const fdHz = (signed / PACKET) * prfHz;
-      const sampledVelocity = dopplerVelocityFromShiftHz(fdHz, f0Hz, 1, SPEED_OF_SOUND_MPS);
-      const wfGain = isTdi
-        ? tissueWallPower(Math.min(Math.abs(sampledVelocity), tissueSpeed), effectiveSettings.wallFilterMps)
-        : wallFilterPower(sampledVelocity, effectiveSettings.wallFilterMps);
-      if (wfGain <= 0) continue;
-      const v = effectiveSettings.invert ? -sampledVelocity : sampledVelocity;
-      const b = ((vMax - v) / span) * PACKET - 0.5;
-      const floor = Math.floor(b),
-        frac = b - floor;
-      const raw = isTdi ? (shearMps > 0 ? re[k]! : tissuePower[k]!) : re[k]! ** 2 + im[k]! ** 2;
-      const power = raw * wfGain / normDenom;
-      // Baseline is a circular display shift only; it cannot change the wall filter's physical stop band.
-      const b0 = ((floor % PACKET) + PACKET) % PACKET,
-        b1 = (b0 + 1) % PACKET;
-      out[b0] = out[b0]! + power * (1 - frac);
-      out[b1] = out[b1]! + power * frac;
-    }
+    for (let k = 0; k < PACKET; k++) tissuePower[k] = tissuePower[k]! + re[k]! * re[k]! + im[k]! * im[k]!;
+  }
+  const f0Hz = frequencyMHz * 1e6;
+  const normDenom = activePulses * activeWinPower;
+  if (isTdi && shearMps > 0) {
+    // Slow modulation of fibre dispersion across beats, independent
+    // of frame rate and of the bulk material trajectory.
+    const shear = shearMps * (1 + 0.12 * Math.sin(2 * Math.PI * timeS / 4 + packetSeed));
+    spreadTissuePower(tissuePower, re, shear * PACKET / span);
+  }
+  const finalPower = isTdi && shearMps > 0 ? re : tissuePower;
+  for (let k = 0; k < PACKET; k++) {
+    const signed = k < PACKET / 2 ? k : k - PACKET;
+    // Exact ASE frequency-to-velocity calibration: fd = (signed / N) * PRF -> v = fd * c / (2 * f0).
+    const fdHz = (signed / PACKET) * prfHz;
+    const sampledVelocity = dopplerVelocityFromShiftHz(fdHz, f0Hz, 1, SPEED_OF_SOUND_MPS);
+    const wfGain = isTdi
+      ? tissueWallPower(Math.min(Math.abs(sampledVelocity), tissueSpeed), effectiveSettings.wallFilterMps)
+      : wallFilterPower(sampledVelocity, effectiveSettings.wallFilterMps);
+    if (wfGain <= 0) continue;
+    const v = effectiveSettings.invert ? -sampledVelocity : sampledVelocity;
+    const b = ((vMax - v) / span) * PACKET - 0.5;
+    const floor = Math.floor(b),
+      frac = b - floor;
+    const power = (finalPower[k]! * wfGain) / normDenom;
+    // Baseline is a circular display shift only; it cannot change the wall filter's physical stop band.
+    const b0 = ((floor % PACKET) + PACKET) % PACKET,
+      b1 = (b0 + 1) % PACKET;
+    out[b0] = out[b0]! + power * (1 - frac);
+    out[b1] = out[b1]! + power * frac;
   }
 }
 
