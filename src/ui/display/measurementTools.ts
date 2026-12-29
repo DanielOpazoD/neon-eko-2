@@ -1,3 +1,4 @@
+import { loadCaseById } from '@/cases';
 import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import { frameBus } from '@/app/frameBus';
 import { evaluateCapture, specFor, type CaptureExtras } from '@/app/measurementCapture';
@@ -308,6 +309,8 @@ export function handleMeasurementToolClick(
       beatIndex:
         ms.beatIndex ?? (sectorTool ? hud.beatIndex : estimateStripBeatIndex(hud, ms.geometry, ms.kind)),
       rrS: hud.rrS,
+      ...(as?.id === 'mitral-vti' && ms.modality === 'cw'
+        ? { mitralCwRhythm: loadCaseById(hud.acquisition?.caseId ?? st.caseId).rhythm.type } : {}),
       label: as ? as.label : ms.label,
       measurementId: as ? as.id : null,
       technique: evaluateCapture(
@@ -641,6 +644,8 @@ export function finalizePendingMeasurement(
       beatIndex:
         ms.beatIndex ?? (sectorTool ? hud.beatIndex : estimateStripBeatIndex(hud, ms.geometry, ms.kind)),
       rrS: hud.rrS,
+      ...(spec?.id === 'mitral-vti' && ms.modality === 'cw'
+        ? { mitralCwRhythm: loadCaseById(hud.acquisition?.caseId ?? st.caseId).rhythm.type } : {}),
       label: spec ? spec.label : ms.label,
       measurementId: spec ? spec.id : null,
       technique: evaluateCapture(

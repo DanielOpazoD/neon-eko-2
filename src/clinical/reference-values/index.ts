@@ -149,9 +149,9 @@ export const RIGHT_HEART_RULES = {
     units: 'cm',
     population: 'adults',
     referenceId: 'ase-right-heart-2025',
-    confidence: 'recalled',
+    confidence: 'verified',
     notes:
-      'TAPSE < 17 mm suggests RV systolic dysfunction (2010/2015 cutoff; re-verify in 2025 update).',
+      'TAPSE ≤ 17 mm, ASE 2025 Table 1.',
   } satisfies ClinicalRule<number>,
   facAbnormal: {
     id: 'fac-abnormal',
@@ -159,7 +159,7 @@ export const RIGHT_HEART_RULES = {
     units: '%',
     population: 'adults',
     referenceId: 'ase-right-heart-2025',
-    confidence: 'recalled',
+    confidence: 'verified',
   } satisfies ClinicalRule<number>,
   sPrimeAbnormal: {
     id: 's-prime-abnormal',
@@ -167,23 +167,23 @@ export const RIGHT_HEART_RULES = {
     units: 'cm/s',
     population: 'adults',
     referenceId: 'ase-right-heart-2025',
-    confidence: 'recalled',
+    confidence: 'verified',
   } satisfies ClinicalRule<number>,
   rapFromIvc: {
     id: 'rap-from-ivc',
     value: {
-      normal: { ivcMaxCm: 2.1, collapsePct: 50, rapMmHg: 3 },
+      normal: { ivcMaxCm: 2.1, collapsePct: 50, quietCollapsePct: 20, rapMmHg: 3 },
       intermediate: { rapMmHg: 8 },
       high: { rapMmHg: 15 },
     },
     units: 'mmHg',
     population: 'adults, spontaneous breathing',
     referenceId: 'ase-right-heart-2025',
-    confidence: 'recalled',
+    confidence: 'verified',
     notes:
-      'IVC ≤ 2.1 cm with > 50% sniff collapse → RAP 3 (0–5); IVC > 2.1 cm with < 50% collapse → 15 (10–20); otherwise 8 (5–10). Re-verify in 2025 guideline.',
+      'IVC ≤ 2.1 cm with ≥ 50% sniff collapse → RAP 3 (0–5); IVC > 2.1 cm with < 50% collapse → 15 (10–20); otherwise 8 (5–10). Quiet breathing uses 20% variation when sniff is unavailable (ASE 2025 Fig. 3).',
   } satisfies ClinicalRule<{
-    normal: { ivcMaxCm: number; collapsePct: number; rapMmHg: number };
+    normal: { ivcMaxCm: number; collapsePct: number; quietCollapsePct: number; rapMmHg: number };
     intermediate: { rapMmHg: number };
     high: { rapMmHg: number };
   }>,

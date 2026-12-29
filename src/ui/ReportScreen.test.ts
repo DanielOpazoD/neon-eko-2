@@ -31,7 +31,7 @@ describe('the reason under a corrected impression finding', () => {
   const base = {
     caseId: 'hocm-sam',
     truth,
-    impressionSelection: ['ef-normal', 'lvh', 'filling-pressure-elevated'],
+    impressionSelection: ['ef-normal', 'lvh', 'filling-pressure-indeterminate'],
   } satisfies Partial<Sim>;
 
   it('appears only after «Corregir», or in the exam only once it is finished', () => {
@@ -41,6 +41,8 @@ describe('the reason under a corrected impression finding', () => {
     // the wrong filling pressure, wrong generic LVH (HOCM is asymmetric septal hypertrophy) and the missed findings;
     // not the correct FEVI, not the blank «Sin estenosis aórtica» group
     const ids = whyIds(corrected);
+    assert.match(corrected, /class="finding bad" data-finding="filling-pressure-indeterminate"/);
+    assert.ok(!ids.includes('filling-pressure-indeterminate')); // reason appears once, under the missed item
     assert.ok(ids.includes('filling-pressure-elevated'));
     assert.ok(ids.includes('lvh'));
     assert.ok(ids.includes('lvot-obstruction'));

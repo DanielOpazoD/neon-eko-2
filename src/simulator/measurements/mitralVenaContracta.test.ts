@@ -128,6 +128,28 @@ test('pisaPlacement requires a visible MR neck, an orifice endpoint within 0.45 
   );
 });
 
+test('the PLAX PISA exception requires a proximal beam within 30 degrees and an LV endpoint', () => {
+  const neck = { x: 84, y: 80, dx: 1, dy: 0 };
+  const orifice = { x: 80, y: 80 };
+  const target = (degrees: number) => ({
+    x: 80 + 20 * Math.sin(degrees * Math.PI / 180),
+    y: 80 - 20 * Math.cos(degrees * Math.PI / 180),
+  });
+  const sample = {
+    ends: [Structure.MitralAnterior, Structure.LvCavity],
+    along: [Structure.MitralAnterior, Structure.LvCavity],
+    plaxApex: { x: 80, y: 0 },
+  } as const;
+  assert.equal(pisaPlacement(neck, orifice, target(0), 20, sample), 'ok');
+  assert.equal(pisaPlacement(neck, orifice, target(30), 20, sample), 'ok');
+  assert.equal(pisaPlacement(neck, orifice, target(30.1), 20, sample), 'side');
+  assert.equal(pisaPlacement(neck, orifice, target(180), 20, sample), 'side');
+  assert.equal(pisaPlacement(neck, orifice, target(0), 20, { ...sample, plaxApex: undefined }), 'side');
+  assert.equal(pisaPlacement(neck, orifice, target(0), 20, {
+    ...sample, ends: [Structure.MitralAnterior, Structure.LaCavity],
+  }), 'side');
+});
+
 test('mr-pisa-radius technique accepts valid LV-side PISA across MVP, HFrEF, and HOCM and rejects LA roof, LV apex, and normal heart', () => {
   const spec = getMeasurementSpec('mr-pisa-radius')!;
   const mrCases = ['mvp-primary-mr', 'hfref-severe-mr', 'hocm-sam'] as const;

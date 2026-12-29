@@ -1,4 +1,5 @@
 import type { CaseDefinition } from '@/cases/schema';
+import { LOW_FLOW_SVI_ML_M2 } from '@/clinical/guidelines/valveGrading';
 import {
   computeWmsi,
   type SegmentAssessment,
@@ -33,7 +34,8 @@ import {
 } from '@/simulator/anatomy/mitralValve';
 import { rvDimensions } from '@/simulator/anatomy/rvDimensions';
 import { lateralMapseExtraCm } from '@/simulator/anatomy/basalMotion';
-import { effectivePlaxLvpwdCm } from '@/simulator/anatomy/lvWall';
+import { effectivePlaxLvpwdCm, PLAX_EDD_Z_CM } from '@/simulator/anatomy/lvWall';
+export { PLAX_EDD_Z_CM };
 import { caseLvotObstruction, caseOutflow } from '@/simulator/cardiac-cycle/outflow';
 import { lvotNarrowing, pulmonaryVeinPeaks } from '@/simulator/doppler/flow-primitives/flowField';
 import { flowPropagationCmps } from '@/simulator/doppler/flow-primitives/jetProfiles';
@@ -97,11 +99,11 @@ export interface StructuredEchoTruth {
       vmaxMps: number;
       vtiCm: number;
       jetDirectionDeg: number;
-      /**
-       * Orifice (cm²) open at the peak MR velocity, the frame a PISA and a vena contracta are read in: the declared EROA
-       * for a jet that leaks through all of it, about half of it in functional MR (`mrOrificeAtPeakVelocityCm2`).
-       * Optional for archived reports, whose PISA and vena contracta came from `eroaCm2`.
-       */
+      secondary?: boolean;
+      lowFlow?: boolean;
+      /** Flow at beat-bin centres, in the same phase coordinates as the Color field. Absent in old studies. */
+      pisaFlowMlps?: readonly number[];
+      /** Effective orifice at peak MR velocity, for the default PISA and VC frame. */
       pisaEroaCm2?: number;
       /**
        * Expected vena contracta width (cm): the circular-equivalent width of the orifice open at peak velocity,
@@ -187,6 +189,7 @@ export interface StructuredEchoTruth {
     prolapse?: boolean;
   };
   rightHeart: {
+    preCapillaryPh?: boolean;
     tapseCm: number;
     sPrimeCmps: number;
     trVmaxMps: number | null;
@@ -217,8 +220,6 @@ export interface GroundTruthOptions {
 /** PLAX anteroseptal–inferolateral caliper direction (azimuth 120° / −60°, perpendicular to the LV long axis). */
 const PLAX_DIR_X = -0.5;
 const PLAX_DIR_Y = Math.sqrt(3) / 2;
-/** Protocol level of LVIDd (cm below the mitral annulus at end diastole, matching `measureModel.ts`). */
-export const PLAX_EDD_Z_CM = 2.0;
 
 /** For cases without a prescribed mitral area, the flow solver sizes its EOA by stroke volume
  * and velocity. The visible orifice can differ appreciably, particularly in a dilated annulus.
@@ -348,10 +349,8 @@ interface BeatMetrics {
 
 /**
  * The MR orifice open at the beat's peak regurgitant velocity (cm²): q/(100·v) of that sample, the area the flow field
- * builds the PISA shell and the jet neck from (regurgitantJets.ts). A functional jet closes to about half its orifice at
- * the pressure peak (cycleModel.ts), so the HFrEF shell at 0.40 m/s is ~0.64 cm where the declared 0.42 cm² predicts
- * ~0.90: a correct mid-systolic PISA reads ~29 % short in radius (~49 % in area). A prolapse jet leaks through all of it. A SAM jet peaks late, with
- * the obstruction: its truth is the late-systolic shell (about 0.62 cm); at mid-systole its shell is smaller (0.36).
+ * builds the PISA shell and the jet neck from (regurgitantJets.ts). This default is only for
+ * captures without a usable phase. SAM in particular peaks much later than mid ejection.
  */
 function mrOrificeAtPeakVelocityCm2(t: BeatTables, declaredCm2: number): number {
   let iPeak = -1;
@@ -705,6 +704,9 @@ export function computeGroundTruth(
               vmaxMps: m.mrVmaxMps,
               vtiCm: m.mrVtiCm,
               jetDirectionDeg: mrCfg.jetDirectionDeg,
+              secondary: mrCfg.timing === 'functional' || mrCfg.timing === 'sam',
+              lowFlow: exp.forwardSvMl / bsa < LOW_FLOW_SVI_ML_M2,
+              pisaFlowMlps: Array.from(t.mrFlowMlps),
               // the declared orifice grades the MR; the one open at peak velocity is what a single frame shows
               pisaEroaCm2: mrPisaEroa,
               expectedVenaContractaCm: venaContractaFromEroaCm(mrPisaEroa),
@@ -776,6 +778,7 @@ export function computeGroundTruth(
       prolapse: c.anatomy.mitral.prolapse > 0,
     },
     rightHeart: {
+      preCapillaryPh: c.hemodynamics.preCapillaryPh,
       tapseCm: c.physiology.tapseCm,
       sPrimeCmps: c.physiology.sPrimeTricuspidCmps,
       trVmaxMps: tr,

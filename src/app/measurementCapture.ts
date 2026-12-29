@@ -368,6 +368,7 @@ export function evaluateCapture(
             structureAtPixel(hud, extras.segment[1].x, extras.segment[1].y),
           ],
           along: s.along,
+          plaxApex: ctx.viewId === 'plax' ? { x: hud.sector.apexX, y: hud.sector.apexY } : undefined,
         },
       );
     if (spec.id === 'ar-vena-contracta')

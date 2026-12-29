@@ -68,7 +68,7 @@ test('38A · P2 stays coapted, then both velocity and density rise toward late e
   t.diagnostic(JSON.stringify({ onset, crest, volume, early, delays, stages }));
   assert.ok(onset >= r.eject(0.22) - dt / 2 && onset <= r.eject(0.32));
   assert.ok(q.every((x, i) => time(i) >= r.eject(0.22) || (x === 0 && v[i] === 0)));
-  assert.ok(early < 0.15 * volume && Math.abs(volume - 78.09444) < 0.01);
+  assert.ok(early < 0.15 * volume && Math.abs(volume - 68.7229) < 0.01);
   assert.ok(crest > r.eject(0.60) && Math.abs(Math.max(...v) - 5) < 0.3);
   // Probe the same RR phases as the moving Color throat, including the
   // first visible slit and the fully developed eccentric jet.

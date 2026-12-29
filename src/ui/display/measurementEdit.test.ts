@@ -150,6 +150,13 @@ describe('direct drag-to-edit on frozen measurements', () => {
     );
   });
 
+  it('keeps a manual mitral VTI editable when rhythm is recorded for its mean gradient', () => {
+    const trace = makeMeasurement({ kind: 'vti', measurementId: 'mitral-vti', modality: 'cw',
+      mitralCwRhythm: 'sinus', rrS: 0.8, userAssisted: false });
+    assert.equal(editableVertexCount(trace), 2);
+    assert.equal(editableVertexCount({ ...trace, userAssisted: true }), 0);
+  });
+
   it('recomputes 2D caliper distance live when dragging an endpoint', () => {
     const hud = makeHud();
     const caliper = makeMeasurement({
@@ -630,6 +637,14 @@ describe('direct drag-to-edit on frozen measurements', () => {
     assert.ok(Math.abs((editedMitral.patch.derived?.mvaCm2 ?? 0) - mvaFromPht(expectedPht)) < 1e-6);
     assert.equal(editedMitral.patch.derived?.meanGradientMmHg, undefined);
     assert.equal('meanGradientMmHg' in (editedMitral.patch.derived ?? {}), false);
+
+    // Drag back to PHT 58 ms. Keep the slope, but drop the previous valve area.
+    const shortened = recomputeEditedMeasurement(
+      { ...mitralPht, ...editedMitral.patch }, 1, { x: 120, y: 267.5 }, hud, OPTS,
+    )!;
+    assert.ok(Math.abs((shortened.patch.value ?? 0) - 58) < 1e-6);
+    assert.ok(Math.abs((shortened.patch.derived?.dtMs ?? 0) - 200) < 1e-6);
+    assert.equal('mvaCm2' in (shortened.patch.derived ?? {}), false);
 
     // AR PHT: must NOT attach mvaCm2
     const arPht = makeMeasurement({

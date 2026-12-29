@@ -128,8 +128,7 @@ export function commitAutoChamberVolume(res: AutoChamberVolumeSuccess): void {
       derived: {
         areaCm2: snap.areaCm2,
         longAxisCm: snap.longAxisCm,
-        efPct: res.efPct,
-        ...(isLv ? {} : { facPct: res.facPct }),
+        ...(isLv ? { efPct: res.efPct } : { facPct: res.facPct }),
       },
       imageQualityScore: snap.gainScore,
       userAssisted: true,

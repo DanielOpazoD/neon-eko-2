@@ -29,7 +29,7 @@ import { measureMediastinum } from './mediastinum';
 import { IAS_FOSSA_DESCENT_SHARE, IAS_FOSSA_EDGE_TO } from './laGeometry';
 import { bsaMosteller } from '@/clinical/formulas';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
-import { effectivePlaxLvpwdCm } from './lvWall';
+import { effectivePlaxLvpwdCm, PLAX_EDD_Z_CM } from './lvWall';
 import { rvDimensions } from './rvDimensions';
 
 /**
@@ -221,7 +221,7 @@ export function measureModel(
   ];
   const myo = vol(edPose, myoStructs, [-5.5, -5.5, -1.5], [5.5, 5.5, L + 1.4]);
 
-  const zEDD = 2.0;
+  const zEDD = PLAX_EDD_Z_CM;
   // internal diameters: thin chordae crossing the cavity do not interrupt a caliper
   const cavRun = [...cav, Structure.Chordae];
   const lvIDd = runAt(edPose, cavRun, [0, 0, zEDD], 0);

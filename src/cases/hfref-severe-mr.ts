@@ -104,8 +104,8 @@ export const hfrefSevereMrCase: CaseDefinitionInput = {
   ],
   impressionTruth: [
     'Ventrículo izquierdo severamente dilatado con disfunción sistólica severa (FEVI ≈ 29 %) e hipocinesia global.',
-    'Insuficiencia mitral funcional central severa: fracción regurgitante ≈ 53 % (ORE ≈ 0,42 cm², volumen regurgitante ≈ 41 mL por bajo flujo anterógrado) por dilatación anular y tracción de los velos (tenting ≈ 0,8 cm), con inversión sistólica del flujo venoso pulmonar.',
-    'ORE dinámico: menor en mesosístole (PISA ≈ 0,21 cm²).',
+    'Insuficiencia mitral funcional central severa por dilatación anular y tracción de los velos (tenting ≈ 0,8 cm), con inversión sistólica del flujo venoso pulmonar. Fracción regurgitante ≈ 67 %, ORE ≈ 0,42 cm² como máximo y volumen regurgitante ≈ 53 mL con bajo flujo anterógrado.',
+    'El orificio regurgitante disminuye en mesosístole (PISA ≈ 0,32 cm²). En la IM secundaria integrar la fracción regurgitante y los umbrales de la tabla 7 de ESC/EACTS 2021 (≥ 45 mL si hay bajo flujo, ≥ 0,30 cm² si el orificio es elíptico).',
     'Aurícula izquierda severamente dilatada; disfunción diastólica con patrón restrictivo y presiones de llenado elevadas; hipertensión pulmonar probable (IT ≈ 3,2 m/s, PSVD estimada ≈ 48 mmHg); disfunción sistólica del VD (TAPSE ≈ 1,6 cm).',
   ],
   expectedDeviations: [

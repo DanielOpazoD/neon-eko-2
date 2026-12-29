@@ -7,7 +7,7 @@ import {
 import { currentStudy, hasInvalidTechnique } from '@/education/multiBeat';
 import { measuredRightAtrialPressure } from '@/education/report';
 import { CW_MITRAL_CORE_MIN_MPS, gateOnTarget, type GateContext } from '@/education/technique';
-import { rvVolumeStudy } from '@/education/rvVolumeStudy';
+import { rvAreaStudy, rvVolumeStudy } from '@/education/rvVolumeStudy';
 import { biplaneVolume, lvAxisNote, lvSimpsonStudy, type SimpsonPlane } from '@/education/simpsonStudy';
 import { Structure } from '@/simulator/anatomy/tissue';
 import type { GateInfo, SimOutput } from '@/simulator/core/protocol';
@@ -657,7 +657,7 @@ export interface AutoEfPanelState {
     facPct: number | null;
     edAreaCm2: number | null;
     esAreaCm2: number | null;
-    /** A phase is traced but FEVD, stroke volume and FAC wait for both phases of one beat and acquisition. */
+    /** FAC needs both areas from one beat and acquisition. */
     needsPair: boolean;
     pairNote: string | undefined;
     basalCm: number | null;
@@ -778,22 +778,17 @@ export function summarizeAutoEf(
     laBi && Math.abs(laBi.a4cLongAxisCm - laBi.a2cLongAxisCm) > 0.5,
   );
 
-  // Each phase keeps its own latest trace, volume, area and frame. Only a verified pair is combined.
-  const rv = rvVolumeStudy(measurements);
-  const rvEdvM = rv.ed;
-  const rvEsvM = rv.es;
-  const rvPaired = rv.pair !== null;
+  const rv = rvAreaStudy(measurements);
   const rvBasalM = latestByMeasurementId(measurements, 'rv-basal');
-  const rvEdv = rvEdvM?.value ?? null;
-  const rvEsv = rvEsvM?.value ?? null;
-  const rvEf =
-    rvPaired && rvEdv !== null && rvEsv !== null && rvEdv > 0 ? ((rvEdv - rvEsv) / rvEdv) * 100 : null;
-  const rvEdArea = rvEdvM?.derived?.areaCm2 ?? null;
-  const rvEsArea = rvEsvM?.derived?.areaCm2 ?? null;
-  const rvFac =
-    rvPaired && rvEdArea !== null && rvEsArea !== null && rvEdArea > 0
-      ? fractionalAreaChange(rvEdArea, rvEsArea)
-      : null;
+  const rvEdArea = rv.ed?.value ?? null;
+  const rvEsArea = rv.es?.value ?? null;
+  const rvFac = rv.pair ? fractionalAreaChange(rv.pair.ed.value, rv.pair.es.value) : null;
+  // Backward-compatible summary fields for stored RV volume captures. The
+  // clinical panel displays the measured areas and FAC, never these estimates.
+  const legacy = rvVolumeStudy(measurements);
+  const rvEdv = legacy.ed && legacy.ed.id === rv.ed?.id ? legacy.ed.value : null;
+  const rvEsv = legacy.es && legacy.es.id === rv.es?.id ? legacy.es.value : null;
+  const rvSv = rv.pair && rvEdv !== null && rvEsv !== null ? rvEdv - rvEsv : null;
 
   const studyMs = currentStudy(measurements);
   const latestValidIvc = (id: 'ivc-diameter' | 'ivc-diameter-inspiration') => {
@@ -885,21 +880,21 @@ export function summarizeAutoEf(
       viewReady: laViewReady,
     },
     rv: {
-      hasResult: (rvEf !== null && rvEdv !== null && rvEsv !== null) || rvBasalM !== null,
+      hasResult: rvFac !== null || rvBasalM !== null,
       edvMl: rvEdv,
       esvMl: rvEsv,
-      svMl: rvPaired && rvEdv !== null && rvEsv !== null ? rvEdv - rvEsv : null,
-      efPct: rvEf,
-      edFrameId: rvEdvM?.frameId ?? rvBasalM?.frameId ?? null,
-      esFrameId: rvEsvM?.frameId ?? null,
-      edTimeS: rvEdvM?.timeS ?? rvBasalM?.timeS ?? null,
-      esTimeS: rvEsvM?.timeS ?? null,
+      svMl: rvSv,
+      efPct: rvSv !== null && rvEdv !== null && rvEdv > 0 ? (rvSv / rvEdv) * 100 : null,
+      edFrameId: rv.ed?.frameId ?? rvBasalM?.frameId ?? null,
+      esFrameId: rv.es?.frameId ?? null,
+      edTimeS: rv.ed?.timeS ?? rvBasalM?.timeS ?? null,
+      esTimeS: rv.es?.timeS ?? null,
       viewReady: rvViewReady,
       facPct: rvFac,
       ed: rv.ed, es: rv.es,
       edAreaCm2: rvEdArea,
       esAreaCm2: rvEsArea,
-      needsPair: rv.started && !rvPaired,
+      needsPair: rv.started && !rv.pair,
       pairNote: showViewFeedback ? rv.note : undefined,
       basalCm: rvBasalM?.value ?? null,
       basalFrameId: rvBasalM?.frameId ?? null,
@@ -972,8 +967,8 @@ export function computeQuickStudySteps(
 
   const lvotDone = hasAny(LVOT_MEASUREMENT_IDS);
 
-  // Two RV traces count as a volume study only when they are a verified TD/TS pair.
-  const rv = rvVolumeStudy(measurements);
+  // Two RV traces count for FAC only when they are a verified TD/TS pair.
+  const rv = rvAreaStudy(measurements);
   const rvDone = rv.pair !== null || hasAny(RV_SINGLE_MEASUREMENT_IDS);
   const rvStatus: QuickStudyStep['status'] = rvDone ? 'done' : rv.started ? 'partial' : 'pending';
 
@@ -1024,7 +1019,7 @@ export function computeQuickStudySteps(
       status: rvStatus,
       detail: rvStatus === 'partial' ? (rv.ed && rv.es ? 'Revisar pareja' : '1/2') : null,
       active: currentViewId === 'rv-focused',
-      tip: 'Apical enfocada en VD: Auto-FE VD, TAPSE o Vmax IT',
+      tip: 'Apical enfocada en VD: FAC del VD, TAPSE o Vmax IT',
     },
   ];
   const completedCount = steps.filter((s) => s.status === 'done').length;

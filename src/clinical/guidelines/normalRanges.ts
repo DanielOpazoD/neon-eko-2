@@ -58,6 +58,14 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
     male: { low: 34, high: 74, referenceId: CHAMBER },
     female: { low: 29, high: 61, referenceId: CHAMBER },
   },
+  'lv-esv-index': {
+    male: { low: 11, high: 31, referenceId: CHAMBER },
+    female: { low: 8, high: 24, referenceId: CHAMBER },
+  },
+  'lv-rwt': same({ high: 0.42, referenceId: CHAMBER }),
+  'sv-index': same({ low: 35, referenceId: AS }),
+  // Ancillary Doppler ratio, outside the ASE 2025 LAP algorithm.
+  'e-vp': same({ high: 2.5, highExclusive: true, referenceId: 'ase-diastolic-2016' }),
   // mean + 2 SD of the sinus of Valsalva (3.4 ± 0.3 cm in men, 3.0 ± 0.3 cm in women)
   'aortic-root': {
     male: { high: 4.0, referenceId: CHAMBER },
@@ -67,8 +75,8 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   'rv-long': same({ high: 8.3, referenceId: CHAMBER }),
   epss: same({ high: 0.7, highExclusive: true, referenceId: 'ase-tte-2019' }),
   'mva-planimetry': same({ low: 1.5, lowExclusive: true, referenceId: 'ase-rheumatic-2023' }),
-  'rv-basal': same({ high: 4.1, referenceId: CHAMBER }),
-  tapse: same({ low: 1.7, referenceId: 'ase-right-heart-2025' }),
+  'rv-basal': same({ high: 4.1, highExclusive: true, referenceId: 'ase-right-heart-2025' }),
+  tapse: same({ low: 1.7, lowExclusive: true, referenceId: 'ase-right-heart-2025' }),
   // lateral MAPSE under 1.0 cm is abnormal (Hu 2013); under 0.8 cm suggests an EF under 50 % (Matos 2012)
   mapse: same({ low: 1.0, referenceId: CHAMBER }),
   'ivc-diameter': same({ high: 2.1, referenceId: 'ase-right-heart-2025' }),
@@ -80,7 +88,7 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
     low: DIASTOLIC_RULES.lateralEPrimeAbnormal.value,
     referenceId: 'ase-diastolic-2025',
   }),
-  'tr-vmax': same({ high: 2.8, referenceId: 'ase-diastolic-2025' }),
+  'tr-vmax': same({ high: 2.8, highExclusive: true, referenceId: 'ase-right-heart-2025' }),
   // colour M-mode Vp > 50 cm/s is normal (Nagueh 2009, Garcia 1998); the 2025 algorithm does not use Vp, so it is
   // filed under the current diastolic document. The model's Vp is 6·e′ septal: 66 normal, 24 HFrEF, 30-36 in the
   // cases with a reduced e′
@@ -98,23 +106,23 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
     female: { high: 95, referenceId: CHAMBER },
   },
   'la-volume-index': same({ high: 34, referenceId: CHAMBER }),
-  // the average E/e′; when only one annulus is measured the report reads it against that site's own limit, septal > 15
-  // or lateral > 13 (ASE 2025 LAP algorithm figure). With the model's E and e′ a single site flags only where the
-  // average does: HFrEF (septal 23,7, lateral 19,0) and MS before its stenosis is measured.
-  'e-eprime': same({ high: 14, referenceId: 'ase-diastolic-2025' }),
+  // Wave 50 uses strict single-site cutoffs (>15 septal, >13 lateral) and
+  // the inclusive Figure 3 cutoff for the average (≥14).
+  'e-eprime': same({ high: 14, highExclusive: true, referenceId: 'ase-diastolic-2025' }),
   'e-eprime-septal': same({ high: 15, referenceId: 'ase-diastolic-2025' }),
   'e-eprime-lateral': same({ high: 13, referenceId: 'ase-diastolic-2025' }),
-  // the long-standing 35 mmHg; the 2025 algorithms read the TR velocity, flagged above
-  rvsp: same({ high: 35, referenceId: 'ase-right-heart-2025' }),
+  // In the absence of outflow obstruction, RVSP estimates PASP.
+  pasp: same({ high: 34, referenceId: 'ase-right-heart-2025' }),
+  rvsp: same({ high: 34, referenceId: 'ase-right-heart-2025' }),
   // RV/LV basal ratio in A4C > 1.0 (ESC/ERS 2022 PH sign): calipers on the rendered A4C at ED read PH 1.24, the other
   // nine 0.53-0.87 (MS)
   'rv-lv-basal-ratio': same({ high: 1.0, referenceId: 'ase-right-heart-2025', decimals: 1 }),
-  'rv-fac': same({ low: RIGHT_HEART_RULES.facAbnormal.value, referenceId: 'ase-right-heart-2025' }),
-  'rv-s-prime': same({ low: RIGHT_HEART_RULES.sPrimeAbnormal.value, referenceId: 'ase-right-heart-2025' }),
-  // < 105 ms is a pulmonary hypertension sign (ESC/ERS 2022, ASE 2025)
-  'rvot-acceleration-time': same({ low: 105, referenceId: 'ase-right-heart-2025' }),
+  'rv-fac': same({ low: RIGHT_HEART_RULES.facAbnormal.value, lowExclusive: true, referenceId: 'ase-right-heart-2025' }),
+  'rv-s-prime': same({ low: RIGHT_HEART_RULES.sPrimeAbnormal.value, lowExclusive: true, referenceId: 'ase-right-heart-2025' }),
+  // ≤ 105 ms is a pulmonary hypertension sign (ESC/ERS 2022, ASE 2025)
+  'rvot-acceleration-time': same({ low: 105, lowExclusive: true, referenceId: 'ase-right-heart-2025' }),
   // RA area < 19 cm² (A4C, end-systole; ASE 2025 right heart): PH reads 22.7, the other nine 15.1-18.9
-  'ra-area': same({ high: 19, referenceId: 'ase-right-heart-2025' }),
+  'ra-area': same({ high: 19, highExclusive: true, referenceId: 'ase-right-heart-2025' }),
   // Valve and LVOT values: the guideline severity cut-offs, not population normals. A perfect study flags only AS,
   // MS and HOCM. The Vmax limit is SCLEROSIS_MAX_VMAX_MPS (valveGrading.ts imports this file, so it stays a literal);
   // exclusive bounds render `< 20`, `< 5`, `< 30`, `> 1,5`, `> 0,5` so values on the cut-off flag directly.
@@ -170,7 +178,7 @@ export function rangeFlag(
   return 'normal';
 }
 
-/** The range as the report prints it: «3,8–5,2», «≤ 4,1», «< 20», «≥ 1,7», «> 1,5»; null without a range. */
+/** The range as the report prints it: «3,8–5,2», «< 4,1», «< 20», «> 1,7», «> 1,5»; null without a range. */
 export function rangeText(id: string, sex: Sex, ageYears?: number): string | null {
   const r = rangeFor(id, sex, ageYears);
   if (!r) return null;

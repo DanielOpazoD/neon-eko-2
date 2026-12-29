@@ -48,7 +48,7 @@ describe('R40 · Clinical case hfpef-concentric-lvh (HFpEF / hypertensive concen
     assert.ok(rwt > 0.5, `RWT ${rwt}`);
     assert.ok(t.lv.ivsdCm / t.lv.lvpwdCm < 1.2, 'must be symmetric concentric, not asymmetric septal');
 
-    // Grade II pseudonormal diastolic dysfunction with elevated LAP (all 3 ASE 2025 Step-2 criteria positive)
+    // Grade II pseudonormal diastolic dysfunction with elevated LAP (all 3 ASE 2025 Figure 3 core criteria positive)
     const cut = annularRelaxationLimits(t.ageYears);
     assert.ok(t.mitral.eOverA !== null && t.mitral.eOverA > 1.2 && t.mitral.eOverA < 1.9, `E/A ${t.mitral.eOverA}`);
     assert.ok(t.mitral.ePrimeSeptalCmps < cut.septal && t.mitral.ePrimeLateralCmps < cut.lateral, 'blunted e′');
@@ -80,7 +80,7 @@ describe('R40 · Clinical case hfpef-concentric-lvh (HFpEF / hypertensive concen
     assert.equal(diast.fillingPressure, 'elevated');
     assert.deepEqual(
       [...diast.pressureEvidence].sort(),
-      ['average-e-over-e-prime', 'la-volume-or-strain', 'tr-or-pasp'],
+      ['average-e-over-e-prime', 'reduced-relaxation', 'tr-or-pasp'],
     );
     assert.equal(modelPulmonaryAssessment(t).suggestive, true);
 

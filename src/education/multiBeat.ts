@@ -2,6 +2,7 @@ import { loadCaseById } from '@/cases';
 import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { isTruncatedAutoVolume, type Measurement } from '@/simulator/measurements/types';
+import { LEVEL_FACTOR } from './technique';
 
 /**
  * Multi-beat ASE averaging (particularly essential in atrial fibrillation with variable R–R).
@@ -89,6 +90,82 @@ export function currentStudy(ms: readonly Measurement[]): Measurement[] {
   return ms.slice();
 }
 
+function groupWindows(ms: Measurement[], keyOf: (m: Measurement) => string) {
+  const windows = new Map<string, Measurement[]>();
+  for (const m of ms) {
+    const key = keyOf(m);
+    const group = windows.get(key) ?? [];
+    group.push(m);
+    windows.set(key, group);
+  }
+  return windows;
+}
+
+const AORTIC_CW_IDS = ['av-vmax', 'av-vti', 'av-mean-gradient'];
+
+/** A saved non-CW attempt may lack technique feedback. A good view alone cannot validate it. */
+function invalidAorticAttempt(m: Measurement): Measurement {
+  if (hasInvalidTechnique(m)) return m;
+  const findings = m.technique?.findings.filter(f => f.code !== 'modality') ?? [];
+  return {
+    ...m,
+    technique: {
+      score: (m.technique?.score ?? 1) * LEVEL_FACTOR.invalid,
+      findings: [{ code: 'modality', level: 'invalid', message: 'Usa CW para medir el flujo transaórtico.' }, ...findings],
+    },
+  };
+}
+
+/** ASE/EACVI 2017: compare representative velocities across views, then use a
+ * single envelope window for Vmax, VTI and mean gradient. A3C and A5C share
+ * an apical skin position, so grouping by skin (as for TR) would dilute AS.
+ * Without a peak caliper, use traced envelope peaks, then VTI for legacy records. */
+function bestAorticWindow(study: Measurement[]): Measurement[] {
+  const all = study.filter(m => m.measurementId && AORTIC_CW_IDS.includes(m.measurementId) &&
+    Number.isFinite(m.value) && m.value > 0);
+  const traces = all.filter(m => m.modality === 'cw');
+  // Without a CW window, keep wrong-modality attempts visible for feedback and scoring.
+  if (!traces.length) return all.map(invalidAorticAttempt);
+  const valid = traces.filter(m => !hasInvalidTechnique(m));
+  const pool = valid.length ? valid : traces;
+  const windows = groupWindows(pool, m => m.sourceViewId ?? 'unknown');
+  for (const id of AORTIC_CW_IDS) {
+    let best: MeasurementAggregate | undefined;
+    let winner: Measurement[] | undefined;
+    for (const group of windows.values()) {
+      // A caliper in another window cannot invalidate a peak traced in this one.
+      const hasPeak = group.some(m => m.measurementId === 'av-vmax');
+      const candidates = id === 'av-vmax' && !hasPeak
+        ? group.flatMap(m => {
+            const peak = m.derived?.vmaxMps;
+            return m.measurementId === 'av-vti' && peak !== undefined && Number.isFinite(peak) && peak > 0
+              ? [{ ...m, value: peak }] : [];
+          })
+        : group.filter(m => m.measurementId === id);
+      if (!candidates.length) continue;
+      const agg = aggregateGroup(candidates, id);
+      if (!best || agg.value > best.value || (agg.value === best.value && agg.beatCount > best.beatCount)) {
+        best = agg;
+        winner = group;
+      }
+    }
+    if (winner) return winner;
+  }
+  return [];
+}
+
+/** Average the measured integrals of 4v² from the same winning VTI beats.
+ * Neither a higher gradient in another window nor a legacy VTI supplies a missing envelope. */
+export function aggregateAorticMeanGradient(ms: Measurement[]): MeasurementAggregate | null {
+  const traces = aggregateValidProtocolMeasurement(ms, 'av-vti')?.beats ?? [];
+  const gradients = traces
+    .filter(m => Number.isFinite(m.derived?.meanGradientMmHg) && m.derived!.meanGradientMmHg! >= 0)
+    .map(m => ({...m, measurementId: 'av-mean-gradient', value: m.derived!.meanGradientMmHg!, units: 'mmHg'}));
+  return gradients.length
+    ? aggregateGroup(gradients, 'av-mean-gradient')
+    : aggregateValidProtocolMeasurement(ms, 'av-mean-gradient');
+}
+
 /**
  * Resolve the representative value for a protocol measurement ID.
  * - Keeps latest capture per distinct `beatIndex` (so re-measuring the same beat replaces it).
@@ -101,22 +178,19 @@ export function aggregateProtocolMeasurement(
   ms: Measurement[],
   id: string,
 ): MeasurementAggregate | null {
-  const all = currentStudy(ms).filter((m) => m.measurementId === id && !isTruncatedAutoVolume(m));
+  const study = currentStudy(ms);
+  const selected = AORTIC_CW_IDS.includes(id) ? bestAorticWindow(study) : study;
+  const all = selected.filter((m) => m.measurementId === id && !isTruncatedAutoVolume(m));
   if (all.length === 0) return null;
   if (id === 'tr-vmax') {
-    const study = all[all.length - 1]!.acquisition;
-    const inStudy = all.filter((m) => sameAcquisitionStudy(m.acquisition, study));
+    const latestStudy = all[all.length - 1]!.acquisition;
+    const inStudy = all.filter((m) => sameAcquisitionStudy(m.acquisition, latestStudy));
     const valid = inStudy.filter((m) => !hasInvalidTechnique(m));
     const pool = valid.length > 0 ? valid : inStudy;
-    const windows = new Map<string, Measurement[]>();
-    for (const m of pool) {
+    const windows = groupWindows(pool, m => {
       const pose = m.acquisition?.probe;
-      const window =
-        m.trComparison?.window ?? (pose ? windowFromSkin(pose.u, pose.v) : historicalTrWindow(m.sourceViewId));
-      const group = windows.get(window) ?? [];
-      group.push(m);
-      windows.set(window, group);
-    }
+      return m.trComparison?.window ?? (pose ? windowFromSkin(pose.u, pose.v) : historicalTrWindow(m.sourceViewId));
+    });
     let best: MeasurementAggregate | null = null;
     for (const group of windows.values()) {
       const value = aggregateGroup(group, id);
@@ -238,7 +312,9 @@ export function aggregateValidProtocolMeasurement(
   ms: Measurement[],
   id: string,
 ): MeasurementAggregate | null {
-  const valid = currentStudy(ms).filter((m) => m.measurementId === id && !hasInvalidTechnique(m));
+  // Aortic calculations require CW even on saved captures without technique feedback.
+  const requireCw = AORTIC_CW_IDS.includes(id);
+  const valid = currentStudy(ms).filter(m => !hasInvalidTechnique(m) && (!requireCw || m.modality === 'cw'));
   return aggregateProtocolMeasurement(valid, id);
 }
 

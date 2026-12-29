@@ -45,13 +45,14 @@ import { DEFAULT_ACQUISITION, allocPolarFrame, polarSpecFor } from '@/simulator/
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 
 // Model calipers in cm on 0ab2de9, recorded independently of the new shell.
+// The two MR cases were remeasured after Wave 50 changed LV emptying timing.
 const basalDiameters: Record<string, [number, number]> = {
   'normal-excellent-window': [4.5703125, 3.166875],
-  'hfref-severe-mr': [6.184375, 5.370625],
+  'hfref-severe-mr': [6.184375, 5.369375],
   'inferior-rwma': [4.9175, 4.0775],
   'aortic-stenosis-severe': [4.6878125, 3.1665625],
   'hocm-sam': [4.321875, 2.68625],
-  'mvp-primary-mr': [5.47625, 3.609375],
+  'mvp-primary-mr': [5.4759375, 3.6196875],
   'pulmonary-hypertension-rv': [4.1496875, 2.9871875],
   'pericardial-effusion-tamponade': [4.091875, 2.9390625],
   'aortic-regurgitation-severe': [6.029375, 4.370625],

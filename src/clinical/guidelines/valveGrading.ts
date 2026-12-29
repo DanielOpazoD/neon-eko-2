@@ -42,6 +42,7 @@ export const LOW_FLOW_SVI_ML_M2 = 35;
 
 /** Highest aortic Vmax of sclerosis without stenosis (ASE/EACVI 2017); mild stenosis starts above it. */
 export const SCLEROSIS_MAX_VMAX_MPS = 2.5;
+export const MILD_AS_MIN_VMAX_MPS = 2.6;
 
 export function gradeAorticStenosis(a: AorticStenosisInput): AorticStenosisGrade {
   const R = AORTIC_STENOSIS_RULES;
@@ -94,7 +95,7 @@ export function gradeAorticStenosis(a: AorticStenosisInput): AorticStenosisGrade
   // gradient under 20 mmHg. High flow across a normal valve (e.g. severe AR, anaemia) can push Vmax above 2.5 m/s with
   // a wide AVA (> 2.0 cm²) and high dimensionless index (> 0.65): return early as high-flow non-stenotic rather than
   // grading mild stenosis or falling through to the 2.0–2.5 m/s sclerosis rationale.
-  if (a.vmaxMps > SCLEROSIS_MAX_VMAX_MPS) {
+  if (a.vmaxMps >= MILD_AS_MIN_VMAX_MPS) {
     const stenotic =
       !Number.isFinite(a.avaCm2) ||
       a.avaCm2 <= 2.0 ||
@@ -111,6 +112,12 @@ export function gradeAorticStenosis(a: AorticStenosisInput): AorticStenosisGrade
       rationale: 'Vmax aórtica > 2,5 m/s por flujo aumentado sin estenosis significativa (AVA > 2,0 cm²).',
     };
   }
+  if (a.vmaxMps > SCLEROSIS_MAX_VMAX_MPS)
+    return {
+      grade: 'none',
+      pattern: null,
+      rationale: 'Vmax aórtica limítrofe, inferior al umbral de estenosis leve de 2,6 m/s.',
+    };
   if (a.vmaxMps >= 2.0)
     return {
       grade: 'none',
@@ -122,11 +129,29 @@ export function gradeAorticStenosis(a: AorticStenosisInput): AorticStenosisGrade
 }
 
 /** The three quantitative criteria of ASE 2017: the lesion, the volume it lets back and its share of the stroke volume. */
-export interface MitralRegurgitationInput {
+interface RegurgitationQuantities {
   /** Effective regurgitant orifice area (cm²). */
   eroaCm2: number;
   regurgitantVolumeMl: number;
   regurgitantFractionPct: number;
+}
+
+export interface MitralRegurgitationInput extends RegurgitationQuantities {
+  secondary?: boolean;
+  ellipticalOrifice?: boolean;
+  lowFlow?: boolean;
+}
+
+/**
+ * Zoghbi 2017 Table 8 and ESC/EACTS 2021 Table 7. The two exceptions for
+ * secondary MR are independent. Low flow alone does not establish the shape
+ * of the orifice, and an elliptical orifice does not establish low flow.
+ */
+export function mitralSevereThresholds(m: Pick<MitralRegurgitationInput, 'secondary' | 'ellipticalOrifice' | 'lowFlow'>) {
+  return {
+    eroaCm2: m.secondary && m.ellipticalOrifice ? 0.30 : 0.40,
+    regurgitantVolumeMl: m.secondary && m.lowFlow ? 45 : 60,
+  };
 }
 
 /**
@@ -145,9 +170,10 @@ export interface MitralRegurgitationInput {
  */
 export function gradeMitralRegurgitation(m: MitralRegurgitationInput): ValveGrade {
   if (m.eroaCm2 < 0.1) return 'none';
+  const limits = mitralSevereThresholds(m);
   const severe =
-    Number(m.eroaCm2 >= 0.4) +
-    Number(m.regurgitantVolumeMl >= 60) +
+    Number(m.eroaCm2 >= limits.eroaCm2) +
+    Number(m.regurgitantVolumeMl >= limits.regurgitantVolumeMl) +
     Number(m.regurgitantFractionPct >= 50);
   if (severe >= 2) return 'severe';
   const mild =
@@ -156,7 +182,7 @@ export function gradeMitralRegurgitation(m: MitralRegurgitationInput): ValveGrad
 }
 
 /** The same three criteria for the aortic jet. */
-export type AorticRegurgitationInput = MitralRegurgitationInput;
+export type AorticRegurgitationInput = RegurgitationQuantities;
 
 /**
  * The quantitative step of ASE 2017 (Zoghbi) for chronic AR, two of three as for MR: severe with EROA ≥ 0.30 cm²,

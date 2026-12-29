@@ -1,5 +1,6 @@
 import { evaluateCapture, specFor } from '@/app/measurementCapture';
-import { circularArea, mvaFromPht, rvVolumeFromAreaMl } from '@/clinical/formulas';
+import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
+import { mitralPhtArea } from '@/education/report';
 import type { FrameAcquisition, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import { polygonAreaCm2 } from '@/simulator/measurements/autoVolume';
 import { signedVelocityMps } from '@/simulator/measurements/stripPoint';
@@ -72,7 +73,7 @@ export function isDenseAutoContour(
  */
 export function editableVertexCount(ms: Measurement): number {
   if (isDenseAutoContour(ms)) return 0;
-  if (ms.kind === 'vti' && (ms.geometry.length > 24 || ms.mitralCwRhythm)) return 0;
+  if (ms.kind === 'vti' && (ms.geometry.length > 24 || (ms.userAssisted && ms.mitralCwRhythm))) return 0;
   if (ms.kind === 'velocity' && ms.modality === 'cw' && (
     (ms.measurementId === 'tr-vmax' && ms.trComparison?.beats.length) ||
     (ms.measurementId === 'lvot-peak-velocity' && Number.isFinite(ms.derived?.peakEjectionFraction))
@@ -376,12 +377,13 @@ export function recomputeEditedMeasurement(
     const nextGeom = [a, b, dt.intercept];
     let derived: Record<string, number>;
     if (ms.measurementId === 'mitral-pht') {
-      const { meanGradientMmHg: _staleMg, ...restDerived } = ms.derived ?? {};
+      const { meanGradientMmHg: _staleMg, mvaCm2: _staleArea, ...restDerived } = ms.derived ?? {};
+      const mvaCm2 = mitralPhtArea(value);
       derived = {
         ...restDerived,
         peakMps: dt.peakMps,
         dtMs: dt.dtMs,
-        mvaCm2: mvaFromPht(value),
+        ...(mvaCm2 != null ? { mvaCm2 } : {}),
       };
     } else if (isPht) {
       derived = { ...ms.derived, peakMps: dt.peakMps, dtMs: dt.dtMs };

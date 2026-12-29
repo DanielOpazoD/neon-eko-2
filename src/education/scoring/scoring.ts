@@ -1,6 +1,7 @@
 import type { Measurement } from '@/simulator/measurements/types';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
+import { sampleTable } from '@/simulator/cardiac-cycle/cycleState';
 import type { CaseDefinition } from '@/cases/schema';
 import { aggregateProtocolMeasurement, currentStudy } from '../multiBeat';
 import { biplanePlanes, biplaneVolume } from '../simpsonStudy';
@@ -68,13 +69,10 @@ export function truthFor(id: string, t: StructuredEchoTruth): MeasurementTruth |
 }
 
 /**
- * The truth one measurement is compared with: `truthFor` its id, except the PISA radius, which depends on the aliasing
- * velocity it was imaged at (r² = Q / 2π·v_a). Its protocol truth is the radius at 0.40 m/s, so a learner who lowered
- * the scale or shifted the baseline toward the jet, the technique taught, read wrong with a right image: in the MVP case
- * 1.20 cm at v_a 0.28 read +23 % and 0.60 cm at 0.68 read −38 %. With its v_a known (recorded at capture, else its
- * acquisition's colour scale) the radius is compared at that v_a, through the same orifice as the truth at 0.40, and
- * the truth carries that v_a; without one, at 0.40. A baseline shifted away from the jet raises v_a
- * (`colorPisaAliasingVelocityMps` follows its sign and the colour invert), here as in the report's ERO.
+ * PISA depends on instantaneous flow and the aliasing velocity at capture.
+ * Sample the same bin-centred Q(t) as Color. The peak-velocity frame remains
+ * the fallback for old records without phase or flow samples (phase 0 was
+ * the default). Without a recorded scale use the protocol's 0.40 m/s.
  */
 export function truthForMeasurement(
   id: string,
@@ -84,10 +82,17 @@ export function truthForMeasurement(
   const truth = truthFor(id, t);
   const mr = t.regurgitation.mr;
   if (!truth || id !== 'mr-pisa-radius' || !mr || !(mr.vmaxMps > 0)) return truth;
-  const va =
+  const captured =
     m.derived?.aliasingVelocityMps ??
     (m.acquisition?.color ? colorPisaAliasingVelocityMps(m.acquisition.color) : undefined);
-  if (va === undefined || !Number.isFinite(va) || va <= 0) return truth;
+  const va = captured !== undefined && Number.isFinite(captured) && captured > 0 ? captured : undefined;
+  if (mr.pisaFlowMlps?.length && m.phase > 0 && m.phase < 1) {
+    const q = sampleTable(mr.pisaFlowMlps, m.phase);
+    if (!(q > 0)) return null;
+    const value = Math.sqrt(q / (2 * Math.PI * 100 * (va ?? 0.4)));
+    return { ...truth, value, aliasingVelocityMps: va };
+  }
+  if (va === undefined) return truth;
   return { ...truth, value: pisaRadiusCm(mr.pisaEroaCm2 ?? mr.eroaCm2, mr.vmaxMps, va), aliasingVelocityMps: va };
 }
 
@@ -201,7 +206,7 @@ function bestMatch(
   truth: MeasurementTruth,
   ms: Measurement[],
   freeMeasurements: boolean,
-): { measurement: Measurement; beatCount: number; sourceId: string; biplane?: boolean } | null {
+): { measurement: Measurement; beatCount: number; sourceId: string; biplane?: boolean; beats?: Measurement[] } | null {
   const agg = aggregateProtocolMeasurement(ms, id);
   if (agg) {
     const sourceId = (agg.beats.length ? agg.beats : [agg.latest]).findLast((b) => b.evidence)?.id ?? agg.latest.id;
@@ -255,6 +260,7 @@ function bestMatch(
         technique: avgTech,
       },
       beatCount: agg.beatCount,
+      beats: agg.beats,
       sourceId: worstTraced && worstTraced.technique!.score < 1 ? worstTraced.id : sourceId,
     };
   }
@@ -322,7 +328,22 @@ export function scoreMeasurements(
       continue;
     }
     const { measurement: m, beatCount, sourceId, biplane } = matched;
-    t = truthForMeasurement(req.measurementId, m, truth) ?? t; // a PISA radius, at the v_a it was imaged at
+    if (req.measurementId === 'mr-pisa-radius') {
+      // A mean of radii needs a mean of matching references, not a single
+      // radius at the latest beat's phase and velocity scale.
+      const beats = matched.beats ?? [m];
+      const radii = beats.map(b => truthForMeasurement(req.measurementId, b, truth)?.value ?? 0);
+      if (radii.includes(0)) {
+        const note = 'Sin flujo regurgitante mitral en la fase seleccionada.';
+        rows.push({
+          measurementId: req.measurementId, label: t.label, truth: 0, units: t.units,
+          measured: m.value, errorPct: null, tolerancePct: req.tolerancePct, viewScore: m.viewScore,
+          technicallyValid: false, points: 0, sourceId, note, comment: note,
+        });
+        continue;
+      }
+      t = { ...t, value: radii.reduce((sum, r) => sum + r, 0) / beats.length };
+    }
     const errorPct = (Math.abs(m.value - t.value) / t.value) * 100;
     // e′ is read to about 0.5 cm/s between observers: more than 12 % of a low e′ (4 cm/s on the HFrEF septum)
     const tolerancePct = Math.max(req.tolerancePct, req.measurementId.startsWith('e-prime-') ? 50 / t.value : 0);

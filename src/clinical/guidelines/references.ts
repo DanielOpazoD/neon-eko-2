@@ -43,6 +43,13 @@ export const GUIDELINE_REFERENCES: GuidelineReference[] = [
     verification: 'title-verified',
   },
   {
+    id: 'ase-diastolic-2016', society: 'ASE/EACVI', year: 2016,
+    title: 'Recommendations for the Evaluation of Left Ventricular Diastolic Function by Echocardiography',
+    url: 'https://asecho.org/wp-content/uploads/2016/03/2016_LVDiastolicFunction.pdf#page=8',
+    accessedAt: '2026-12-29', verification: 'verified-online', usedBy: ['e-vp'],
+    notes: 'E/Vp es un dato complementario en FEVI reducida. No forma parte del algoritmo de 2025.',
+  },
+  {
     id: 'ase-diastolic-2025',
     society: 'ASE',
     title:
@@ -53,7 +60,7 @@ export const GUIDELINE_REFERENCES: GuidelineReference[] = [
     usedBy: ['diastolic-function'],
     verification: 'verified-online',
     notes:
-      'DOI 10.1016/j.echo.2025.03.011 (Tabla 6 y Figuras 2 y 8): relajación ajustada por edad y algoritmo de presión de llenado auricular izquierda en ritmo sinusal (con relación S/D venosa pulmonar como criterio suplementario en empates) y en fibrilación auricular.',
+      'DOI 10.1016/j.echo.2025.03.011 (Tabla 6 y Figuras 2, 3 y 8): relajación ajustada por edad y algoritmo de presión de llenado auricular izquierda en ritmo sinusal (con relación S/D venosa pulmonar como criterio suplementario en casos discordantes) y en fibrilación auricular.',
   },
   {
     id: 'ase-right-heart-2025',
@@ -65,7 +72,7 @@ export const GUIDELINE_REFERENCES: GuidelineReference[] = [
     accessedAt: '2026-10-04',
     usedBy: ['right-heart', 'rap-estimation', 'impression'],
     notes:
-      'DOI 10.1016/j.echo.2025.01.006 (Tabla 2 y cribado de hipertensión pulmonar): los hallazgos ecocardiográficos sugieren probabilidad de hipertensión pulmonar y no sustituyen el diagnóstico invasivo.',
+      'DOI 10.1016/j.echo.2025.01.006 (Tabla 1, Figura 3 y cribado de hipertensión pulmonar): los hallazgos ecocardiográficos sugieren probabilidad de hipertensión pulmonar y no sustituyen el diagnóstico invasivo.',
     verification: 'verified-online',
   },
   {

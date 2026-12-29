@@ -266,7 +266,7 @@ describe('live measurement rubber-band preview & step prompts', () => {
     assert.match(headCross?.label ?? '', /barra de barrido/i);
   });
 
-  it('computes live Simpson LV and RV contour volume readouts once 5 vertices exist', () => {
+  it('computes live Simpson LV volume and RV area readouts once 5 vertices exist', () => {
     const pts = [
       { x: 200, y: 260 },
       { x: 195, y: 190 },
@@ -277,8 +277,11 @@ describe('live measurement rubber-band preview & step prompts', () => {
     assert.equal(lv?.shape, 'contour');
     assert.match(lv?.label ?? '', /\d+ mL$/);
 
-    const rv = computeLivePreview('simpson', 'rv-edv', pts, { x: 280, y: 260 }, MOCK_2D_HUD, '2d');
-    assert.match(rv?.label ?? '', /\d+ mL · \d+\.\d cm²$/);
+    for (const id of ['rv-edv', 'rv-esv']) {
+      const rv = computeLivePreview('simpson', id, pts, { x: 280, y: 260 }, MOCK_2D_HUD, '2d');
+      assert.equal(rv?.shape, 'contour');
+      assert.equal(rv?.label, '16.0 cm²');
+    }
   });
 
   it('produces actionable step prompts for modality mismatch, unfrozen image, and multi-point traces', () => {

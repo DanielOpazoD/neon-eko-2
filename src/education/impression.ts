@@ -13,6 +13,8 @@ import {
   gradeAorticStenosis,
   gradeMitralRegurgitation,
   LOW_FLOW_SVI_ML_M2,
+  MILD_AS_MIN_VMAX_MPS,
+  mitralSevereThresholds,
 } from '@/clinical/guidelines/valveGrading';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 
@@ -65,8 +67,8 @@ export const FINDINGS: Finding[] = [
     exclusive: 'ef',
   },
   { id: 'lv-dilated', label: 'Ventrículo izquierdo dilatado', domain: 'lv' },
-  { id: 'lvh', label: 'Hipertrofia ventricular izquierda', domain: 'lv' },
-  { id: 'asymmetric-septal-hypertrophy', label: 'Hipertrofia septal asimétrica', domain: 'lv' },
+  { id: 'lvh', exclusive: 'lv-hypertrophy', label: 'Hipertrofia ventricular izquierda', domain: 'lv' },
+  { id: 'asymmetric-septal-hypertrophy', exclusive: 'lv-hypertrophy', label: 'Hipertrofia septal asimétrica', domain: 'lv' },
   { id: 'rwma', label: 'Alteración segmentaria de la motilidad', domain: 'lv' },
   { id: 'lvot-obstruction', label: 'Obstrucción dinámica del TSVI', domain: 'valves' },
   {
@@ -106,7 +108,7 @@ export const FINDINGS: Finding[] = [
   { id: 'rv-dilated', label: 'Ventrículo derecho dilatado', domain: 'right' },
   {
     id: 'rv-dysfunction',
-    label: 'Disfunción sistólica del VD (TAPSE < 1,7 cm)',
+    label: 'Disfunción sistólica del VD (TAPSE ≤ 1,7 cm)',
     reportLabel: 'Disfunción sistólica del VD',
     domain: 'right',
   },
@@ -194,8 +196,8 @@ export function expectedFindings(t: StructuredEchoTruth): string[] {
   if (t.mitral.prolapse) out.add('mvp');
   if (t.regurgitation.ar) out.add(`ar-${gradeAorticRegurgitation(t.regurgitation.ar)}`);
   if (t.mitral.effectiveAreaCm2 <= 1.5 && t.mitral.decelerationTimeMs >= 350) out.add('ms-present');
-  if (t.rv.basalDiameterCm > 4.1) out.add('rv-dilated');
-  if (t.rightHeart.tapseCm < 1.7) out.add('rv-dysfunction');
+  if (t.rv.basalDiameterCm >= 4.1) out.add('rv-dilated');
+  if (t.rightHeart.tapseCm <= 1.7) out.add('rv-dysfunction');
   if (modelPulmonaryAssessment(t).suggestive) out.add('ph-probable');
   if ((t.regurgitation.tr?.eroaCm2 ?? 0) >= 0.2) out.add('tr-significant');
   if (t.la.volumeIndexMlM2 > 34) out.add('la-dilated');
@@ -226,6 +228,8 @@ export function scoreImpression(
 ): ImpressionScore {
   const sel = new Set(selected);
   const exp = new Set(expected);
+  // Older selections could include both the generic finding and its specific subtype.
+  if (exp.has('asymmetric-septal-hypertrophy') && sel.has('asymmetric-septal-hypertrophy')) sel.delete('lvh');
   const correct = [...sel].filter((id) => exp.has(id));
   const wrong = [...sel].filter((id) => !exp.has(id));
   const missed = [...exp].filter((id) => !sel.has(id));
@@ -268,10 +272,11 @@ function regurgitationBasis(
   grade: 'none' | 'mild' | 'moderate' | 'severe',
   severeEroa: number,
   mildEroa: number,
+  severeVolume = 60,
 ): string {
   if (grade === 'none') return `ORE ${num(m.eroaCm2, 2, ['<', 0.1])} cm² (< 0,10: trivial)`;
-  const vals = `ORE ${num(m.eroaCm2, 2, ['≥', severeEroa], ['<', mildEroa])} cm² · VR ${num(m.regurgitantVolumeMl, 0, ['≥', 60], ['<', 30])} mL · FR ${num(m.regurgitantFractionPct, 0, ['≥', 50], ['<', 30])} %`;
-  const nS = Number(m.eroaCm2 >= severeEroa) + Number(m.regurgitantVolumeMl >= 60) + Number(m.regurgitantFractionPct >= 50);
+  const vals = `ORE ${num(m.eroaCm2, 2, ['≥', severeEroa], ['<', mildEroa])} cm² · VR ${num(m.regurgitantVolumeMl, 0, ['≥', severeVolume], ['<', 30])} mL · FR ${num(m.regurgitantFractionPct, 0, ['≥', 50], ['<', 30])} %`;
+  const nS = Number(m.eroaCm2 >= severeEroa) + Number(m.regurgitantVolumeMl >= severeVolume) + Number(m.regurgitantFractionPct >= 50);
   const nM = Number(m.eroaCm2 < mildEroa) + Number(m.regurgitantVolumeMl < 30) + Number(m.regurgitantFractionPct < 30);
   const why =
     grade === 'severe' ? `${nS} de 3 severos` : grade === 'mild' ? `${nM} de 3 leves` : `${nS} de 3 severos · ${nM} de 3 leves`;
@@ -324,7 +329,7 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
     const a = t.aorticValve;
     const R = AORTIC_STENOSIS_RULES;
     const g = gradeAorticStenosis(aorticStenosisInput(t));
-    const vals = `Vmax ${num(a.vmaxMps, 2, ['≥', R.severeVmax.value], ['≥', R.moderateVmax.value.lo], ['>', 2.5])} m/s · GM ${num(a.meanGradientMmHg, 0, ['≥', R.severeMeanGradient.value], ['≥', R.moderateMeanGradient.value.lo])} mmHg · AVA ${num(a.continuityAvaCm2, 2, ['≤', R.severeAva.value], ['≤', R.moderateAva.value.hi], ['>', 2])} cm²`;
+    const vals = `Vmax ${num(a.vmaxMps, 2, ['≥', R.severeVmax.value], ['≥', R.moderateVmax.value.lo], ['≥', MILD_AS_MIN_VMAX_MPS])} m/s · GM ${num(a.meanGradientMmHg, 0, ['≥', R.severeMeanGradient.value], ['≥', R.moderateMeanGradient.value.lo])} mmHg · AVA ${num(a.continuityAvaCm2, 2, ['≤', R.severeAva.value], ['≤', R.moderateAva.value.hi], ['>', 2])} cm²`;
     if (g.pattern === 'high-gradient') return `${vals} (severa: ≥ 4 m/s o ≥ 40 mmHg)`;
     if (g.pattern) {
       const svi = t.lvot.strokeVolumeMl / t.bsaM2;
@@ -333,12 +338,14 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
     }
     if (g.grade === 'moderate') return `${vals} (moderada: 3–3,9 m/s o 20–39 mmHg)`;
     if (g.grade === 'mild') return `${vals} (leve: 2,6–2,9 m/s)`;
-    if (a.vmaxMps > 2.5) return `${vals} (alto flujo sin estenosis: AVA > 2,0 cm²)`;
-    return `${vals} (estenosis: Vmax > 2,5)`;
+    if (a.vmaxMps >= MILD_AS_MIN_VMAX_MPS) return `${vals} (alto flujo sin estenosis: AVA > 2,0 cm²)`;
+    return `${vals} (estenosis: Vmax ≥ 2,6)`;
   }
   if (id.startsWith('mr-')) {
     const m = t.regurgitation.mr;
-    return m ? regurgitationBasis(m, gradeMitralRegurgitation(m), 0.4, 0.2) : 'Sin chorro de IM';
+    if (!m) return 'Sin chorro de IM';
+    const severe = mitralSevereThresholds(m);
+    return regurgitationBasis(m, gradeMitralRegurgitation(m), severe.eroaCm2, 0.2, severe.regurgitantVolumeMl);
   }
   if (id.startsWith('ar-')) {
     const m = t.regurgitation.ar;
@@ -351,9 +358,9 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
     return `${area}${dt}${then(small && t.mitral.decelerationTimeMs >= 350, 'severa', 'no severa')}`;
   }
   if (id === 'rv-dilated')
-    return `Diámetro basal VD ${num(t.rv.basalDiameterCm, 1, ['>', 4.1])} cm (> 4,1)${then(t.rv.basalDiameterCm > 4.1, 'dilatado', 'normal')}`;
+    return `Diámetro basal VD ${num(t.rv.basalDiameterCm, 1, ['≥', 4.1])} cm (≥ 4,1)${then(t.rv.basalDiameterCm >= 4.1, 'dilatado', 'normal')}`;
   if (id === 'rv-dysfunction')
-    return `TAPSE ${num(t.rightHeart.tapseCm, 1, ['<', 1.7])} cm (< 1,7)${then(t.rightHeart.tapseCm < 1.7, 'disfunción', 'normal')}`;
+    return `TAPSE ${num(t.rightHeart.tapseCm, 1, ['≤', 1.7])} cm (≤ 1,7)${then(t.rightHeart.tapseCm <= 1.7, 'disfunción', 'normal')}`;
   if (id === 'ph-probable') {
     const p = modelPulmonaryAssessment(t);
     const tr = t.rightHeart.trVmaxMps;
@@ -374,7 +381,7 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
   if (id !== 'diastolic-dysfunction' && !id.startsWith('filling-pressure-')) return null;
 
   const d = modelDiastolicAssessment(t);
-  if (t.mitral.effectiveAreaCm2 <= 1.5 && t.mitral.decelerationTimeMs >= 350) return 'No aplica: estenosis mitral';
+  if (d.exclusion) return `No aplica: ${d.exclusion}`;
   const ePeakMps = t.mitral.ePeakEndExpiratoryMps ?? t.mitral.ePeakMps;
   if (id === 'diastolic-dysfunction') {
     // ASE 2025 Figure 2: myocardial disease is dysfunction; otherwise 1 marker with reduced e′, 2 with a normal one
@@ -397,38 +404,22 @@ export function findingBasis(id: string, t: StructuredEchoTruth): string | null 
   const verdict = VERDICT[d.fillingPressure];
   if (t.rhythm === 'atrial-fibrillation')
     return `${d.pressureEvidence.map((x) => AF_CRITERION[x] ?? x).join(' · ') || 'Ningún criterio FA'} → ${verdict}`;
-  const ea = t.mitral.eOverA;
-  const e = ePeakMps * 100;
-  if (ea !== null && ea <= 0.8 && e <= 50)
-    return `E/A ${num(ea, 2, ['≤', 0.8])} con E ${num(e, 0, ['≤', 50])} cm/s → ${verdict}`;
-  if (d.pressureEvidence.includes('mitral-e-over-a'))
-    return `E/A ${num(ea!, 1, ['≥', 2])} con e′ reducida → ${verdict}`;
   const ee = (100 * ePeakMps) / ((t.mitral.ePrimeSeptalCmps + t.mitral.ePrimeLateralCmps) / 2);
   const tr = t.rightHeart.trVmaxMps;
   const pasp = t.rightHeart.rvspMmHg;
-  const trPart =
-    tr !== null && (tr > 2.8 || !(pasp !== null && pasp > 35))
-      ? `IT ${num(tr, 2, ['>', 2.8])} m/s`
-      : pasp !== null
-        ? `PSVD ${num(pasp, 0, ['>', 35])} mmHg`
-        : 'IT no disponible';
-  const laOk = modelLaSizeReliable(t);
+  const core = ['reduced-relaxation', 'average-e-over-e-prime', 'tr-or-pasp'];
+  const positive = d.pressureEvidence.filter(x => core.includes(x)).length;
   const parts = [
-    `E/e′ ${num(ee, 1, ['>', 14])}`,
-    trPart,
-    laOk ? `IVAI ${num(t.la.volumeIndexMlM2, 0, ['>', 34])}` : 'IVAI no válida (IM)',
+    d.reducedRelaxation ? 'e′ reducida' : 'e′ normal',
+    `E/e′ ${num(ee, 1, ['≥', 14])}`,
+    pasp !== null ? `PSAP ${num(pasp, 0, ['≥', 35])}` :
+      tr !== null ? `IT ${num(tr, 2, ['≥', 2.8])}` : 'IT ausente',
   ];
-  const available = 1 + Number(tr !== null || pasp !== null) + Number(laOk);
-  const positive = d.pressureEvidence.filter((x) =>
-    ['average-e-over-e-prime', 'tr-or-pasp', 'la-volume-or-strain'].includes(x),
-  ).length;
-  const tie =
-    available >= 2 && 2 * positive === available && d.fillingPressure !== 'indeterminate'
-      ? d.fillingPressure === 'elevated'
-        ? ' · S/D venoso < 1'
-        : ' · S/D venoso ≥ 1'
-      : '';
-  return `${parts.join(' · ')}: ${positive} de ${available} positivos${tie} → ${verdict}`;
+  if (!d.dysfunctionPresent) return `${parts.join(' · ')} · sin disfunción → ${verdict}`;
+  if (d.pressureEvidence.includes('la-volume')) parts.push(`IVAI ${num(t.la.volumeIndexMlM2, 0, ['>', 34])}`);
+  else if (d.pressureEvidence.includes('pulmonary-vein-sd')) parts.push('S/D ≤ 0,67');
+  else if (d.pressureEvidence.includes('ivrt')) parts.push('TRIV ≤ 70');
+  return `${parts.join(' · ')}: ${positive} de ${pasp !== null || tr !== null ? 3 : 2} positivos → ${verdict}`;
 }
 
 /**
@@ -443,6 +434,8 @@ export function correctionBasis(
 ): string | null {
   const f = getFinding(id);
   if (!f) return null;
+  if (id === 'lvh' && expected.includes('asymmetric-septal-hypertrophy'))
+    return selected.includes('lvh') && !selected.includes('asymmetric-septal-hypertrophy') ? findingBasis(id, t) : null;
   const checked = selected.includes(id);
   const isExpected = expected.includes(id);
   if (checked === isExpected) return null;

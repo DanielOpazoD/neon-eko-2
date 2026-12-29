@@ -244,7 +244,8 @@ function makeSimpsonPair(view: 'a4c' | 'a2c', edvMl: number, esvMl: number, fram
       frameId: frameBase + 10,
       phase: 0.4,
       timeS: 1.35,
-      geometry: contour,
+      // Fixed long axis. Disc volumes scale with the square of the diameter.
+      geometry: contour.map(({ x, y }) => ({ x: 190 + (x - 190) * Math.sqrt(esvMl / edvMl), y })),
       captureSector: { ...SECTOR, pxPerCm: 20 },
       acquisition: acq,
       derived: { longAxisCm: 7.0 },
@@ -823,15 +824,21 @@ describe('R31.4 — Pure modality-coherent «En [Vista]» row & Simpson FEVI ded
     }
 
     // When upgraded to biplane (A4C + A2C), header shows biplane EF and per-plane tiles show distinct plane EFs
+    const a2cPair = makeSimpsonPair('a2c', 230, 165, 30);
     const biplaneHtml = renderHub({
-      measurements: [...a4cPair, ...makeSimpsonPair('a2c', 230, 165, 30)],
+      measurements: [...a4cPair, ...a2cPair],
       modality: '2d',
       currentViewId: 'a2c',
     });
     assert.match(biplaneHtml, /FEVI biplana/);
+    assert.match(biplaneHtml, /FEVI biplana 26%/);
     assert.match(biplaneHtml, /data-auto-action="lv-a4c"[^>]*><span class="auto-tile-name">Simpson · A4C<\/span><span class="auto-tile-val">24%<\/span>/);
     assert.match(biplaneHtml, /data-auto-action="lv-a2c"[^>]*><span class="auto-tile-name">Simpson · A2C<\/span><span class="auto-tile-val">28%<\/span>/);
     assert.doesNotMatch(biplaneHtml, /Completar Simpson con/);
+
+    // Stale scalars cannot authorize a biplane EF when both ES contours duplicate ED.
+    const noncontracting = [a4cPair, a2cPair].flatMap(([ed, es]) => [ed!, { ...es!, geometry: ed!.geometry }]);
+    assert.doesNotMatch(renderHub({ measurements: noncontracting, currentViewId: 'a2c' }), /FEVI biplana/);
   });
 });
 

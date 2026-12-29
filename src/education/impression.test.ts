@@ -125,7 +125,7 @@ describe('the basis of a corrected finding', () => {
           assert.equal(`ef-${efCategory(num(line, /FEVI ([\d,]+)/), t.sex)}`, groupExpected, where);
         else if (f.exclusive === 'as') {
           const grade = groupExpected!.slice(3);
-          if (grade === 'none') assert.ok(num(line, /Vmax ([\d,]+)/) <= 2.5 && /Vmax > 2,5/.test(line), where);
+          if (grade === 'none') assert.ok(num(line, /Vmax ([\d,]+)/) <= 2.5 && /Vmax ≥ 2,6/.test(line), where);
           else assert.match(line, new RegExp(GRADE[grade]!), where);
         } else if (f.exclusive === 'mr' || f.exclusive === 'ar') {
           const grade = groupExpected?.slice(3);
@@ -133,7 +133,11 @@ describe('the basis of a corrected finding', () => {
           else assert.match(line, /^Sin chorro|trivial/, where);
         } else if (f.id === 'diastolic-dysfunction' || f.exclusive === 'filling-pressure') {
           if (t.mitral.effectiveAreaCm2 <= 1.5) assert.equal(line, 'No aplica: estenosis mitral', where);
-          else if (f.id === 'diastolic-dysfunction')
+          else if (id === 'mvp-primary-mr' || id === 'pulmonary-hypertension-rv') {
+            assert.equal(line, id === 'mvp-primary-mr' ? 'No aplica: IM primaria severa' : 'No aplica: hipertensión pulmonar precapilar');
+            assert.equal(expected, false, where);
+            assert.equal(modelDiastolicAssessment(t).fillingPressure, 'not-assessed');
+          } else if (f.id === 'diastolic-dysfunction')
             assert.ok(line.endsWith(expected ? '→ disfunción' : '→ normal'), where);
           else {
             const fp = modelDiastolicAssessment(t).fillingPressure as keyof typeof VERDICT;
@@ -168,15 +172,15 @@ describe('the basis of a corrected finding', () => {
 
   it('names the deciding criteria of the filling pressure and LV hypertrophy by IMVI', () => {
     const line = (c: string, f: string) => findingBasis(f, cases.find((x) => x.id === c)!.t)!;
-    assert.match(line('mvp-primary-mr', 'filling-pressure-elevated'), /IVAI no válida \(IM\): 1 de 2 positivos → indeterminada/);
-    assert.match(line('hfref-severe-mr', 'filling-pressure-elevated'), /^E\/A 2,4 con e′ reducida → elevada$/);
+    assert.match(line('mvp-primary-mr', 'filling-pressure-elevated'), /^No aplica: IM primaria severa$/);
+    assert.match(line('hfref-severe-mr', 'filling-pressure-elevated'), /^e′ reducida · E\/e′ 21,1 · PSAP 48: 3 de 3 positivos → elevada$/);
     assert.match(line('aortic-stenosis-severe', 'filling-pressure-elevated'), /2 de 3 positivos → elevada$/);
-    assert.match(line('hocm-sam', 'filling-pressure-elevated'), /1 de 3 positivos → normal$/);
+    assert.match(line('hocm-sam', 'filling-pressure-elevated'), /IVAI 37: 1 de 3 positivos → elevada$/);
     assert.doesNotMatch(line('aortic-regurgitation-severe', 'diastolic-dysfunction'), /engrosad|hipertrofia/);
-    // a wrong «Disfunción diastólica» in MVP: the count against the rule, and the LA volume excluded by the MR
+    // a wrong «Disfunción diastólica» in MVP: the algorithm explicitly excludes severe primary MR
     assert.equal(
       line('mvp-primary-mr', 'diastolic-dysfunction'),
-      'e′ normal 9,0/12,0 cm/s · 1 de 2 marcadores (E/A 2,2) · IVAI no válida (IM) → normal',
+      'No aplica: IM primaria severa',
     );
     assert.equal(line('hfref-severe-mr', 'diastolic-dysfunction'), 'e′ reducida 4,0/5,0 cm/s · FEVI < 50 % → disfunción');
     assert.match(line('hfref-severe-mr', 'rwma'), /global/);
@@ -223,8 +227,9 @@ describe('the basis of a corrected finding', () => {
     const why = (id: string, s = sel) => correctionBasis(id, s, exp, t);
     assert.equal(why('ef-normal'), null); // correct
     assert.match(why('lvh')!, /→ hipertrofia septal asimétrica$/); // wrong: HOCM is asymmetric septal hypertrophy
-    assert.match(why('filling-pressure-elevated')!, /→ normal$/); // wrong, nothing missed in its group
-    assert.match(why('as-none')!, /Vmax > 2,5/); // missed, its group ticked
+    assert.equal(why('filling-pressure-elevated'), null); // confirmed by supplementary evidence
+    assert.match(why('filling-pressure-elevated', [])!, /IVAI 37: 1 de 3 positivos → elevada$/);
+    assert.match(why('as-none')!, /Vmax ≥ 2,6/); // missed, its group ticked
     assert.equal(why('as-moderate'), null); // wrong, its group's missed item carries the reason
     assert.equal(why('mr-mild'), why('mr-mild', [])); // missed, not a «Sin …» item
     assert.ok(why('mr-mild'));
@@ -249,7 +254,7 @@ describe('the basis of a corrected finding', () => {
     assert.ok(!exp.includes('as-mild'));
     const basis = findingBasis('as-none', highFlow)!;
     assert.match(basis, /alto flujo sin estenosis: AVA > 2,0 cm²/);
-    assert.doesNotMatch(basis, /\(estenosis: Vmax > 2,5\)/);
+    assert.doesNotMatch(basis, /\(estenosis: Vmax ≥ 2,6\)/);
   });
 });
 

@@ -117,8 +117,8 @@ describe('report numbers in clinical Spanish (spec 55)', () => {
     assert.deepEqual(ivc(2.14), ['2,14 cm', '≤ 2,1', 'alto']);
     assert.deepEqual(ivc(2.16), ['2,2 cm', '≤ 2,1', 'alto']);
     assert.deepEqual(ivc(2.1), ['2,1 cm', '≤ 2,1', null]);
-    // the bare formatter rounds blindly: TAPSE 1.66 cm prints as 1,7, a number that is not low
-    assert.equal(reportFlag('tapse', 'male', formatReportValue(1.66, 'cm', 'tapse').shown), null);
+    // the bare formatter rounds blindly: TAPSE 1.66 cm prints as 1,7, which is also low
+    assert.equal(reportFlag('tapse', 'male', formatReportValue(1.66, 'cm', 'tapse').shown), 'bajo');
     assert.equal(reportFlag('tapse', 'male', formatReportValue(1.64, 'cm', 'tapse').shown), 'bajo');
     assert.equal(reportFlag('lv-edd', 'male', 5.0), null);
   });
@@ -147,7 +147,7 @@ describe('report numbers in clinical Spanish (spec 55)', () => {
     assert.deepEqual(f('tapse', 1.66), ['1,66 cm', 'bajo']);
     // two more decimals that still do not part it from the limit add nothing: the base precision
     assert.deepEqual(f('e-prime-septal', 5.996, 74), ['6 cm/s', null]);
-    assert.deepEqual(f('tapse', 1.6999), ['1,7 cm', null]);
+    assert.deepEqual(f('tapse', 1.6999), ['1,7 cm', 'bajo']);
     // a value that does not straddle its limit keeps the precision of spec 55
     assert.deepEqual(f('e-prime-septal', 10.68, 74), ['11 cm/s', null]);
     assert.deepEqual(f('e-prime-septal', 4.4, 74), ['4 cm/s', 'bajo']);
@@ -281,10 +281,10 @@ describe('derived values against their cut-offs', () => {
     const hfref = flags('hfref-severe-mr');
     assert.deepEqual(hfref['ef-simpson'], ['29 %', '≥ 52', 'bajo']);
     assert.deepEqual(hfref['la-volume-index'], ['49 mL/m²', '≤ 34', 'alto']);
-    assert.deepEqual(hfref['e-eprime'], ['21,1', '≤ 14', 'alto']);
-    assert.deepEqual(hfref['rvsp'], ['48 mmHg', '≤ 35', 'alto']);
-    assert.deepEqual(hfref['rv-s-prime'], ['9 cm/s', '≥ 9,5', 'bajo']);
-    assert.deepEqual(hfref['rvot-acceleration-time'], ['100 ms', '≥ 105', 'bajo']);
+    assert.deepEqual(hfref['e-eprime'], ['21,1', '< 14', 'alto']);
+    assert.deepEqual(hfref['rvsp'], ['48 mmHg', '≤ 34', 'alto']);
+    assert.deepEqual(hfref['rv-s-prime'], ['9 cm/s', '> 9,5', 'bajo']);
+    assert.deepEqual(hfref['rvot-acceleration-time'], ['100 ms', '> 105', 'bajo']);
     assert.ok(!('lv-mass-index' in hfref));
     const normal = perfectStudy('normal-excellent-window').lines;
     assert.deepEqual(normal.filter((l) => l.source === 'derived' && l.flag).map((l) => l.id), []);
@@ -340,7 +340,7 @@ describe('derived values against their cut-offs', () => {
 
   it('flags an RA area above 19 cm² (ASE 2025)', () => {
     const ra = (v: number) => reportSections([meas('ra-area', v)], [], male, false)[0]!.lines[0]!;
-    assert.deepEqual([ra(22.7).range, ra(22.7).flag], ['≤ 19', 'alto']);
+    assert.deepEqual([ra(22.7).range, ra(22.7).flag], ['< 19', 'alto']);
     assert.equal(ra(18.9).flag, null);
   });
 
@@ -433,8 +433,9 @@ describe('stroke volume index and cardiac output from the LVOT flow', () => {
     assert.deepEqual(rows(flow(0.882), null).map((d) => [d.id, d.inputs]), [['cardiac-output', 'VS 78 mL × FC 68 lpm']]);
   });
 
-  it('reads none without a recorded RR or across an obstruction, and notes the aortic regurgitant volume on SV, SVi and CO', () => {
-    assert.deepEqual(rows(flow(undefined)), []);
+  it('withholds CO without a recorded RR and both indices across an obstruction, and notes the aortic regurgitant volume on SV, SVi and CO', () => {
+    assert.deepEqual(rows(flow(undefined), null), []);
+    assert.deepEqual(rows(flow(undefined)).map(d => [d.id, d.value]), [['sv-index', '41 mL/m²']]);
     assert.deepEqual(rows(flow(0.882, meas('lvot-peak-velocity', 4.5, { modality: 'cw' }))), []);
     const arAll = deriveCalculations(flow(0.882, meas('ar-pht', 185, { modality: 'cw' })), 1.92);
     for (const id of ['sv-doppler', 'sv-index', 'cardiac-output']) {
@@ -462,7 +463,7 @@ describe('colour M-mode Vp and E/Vp', () => {
     const vp = (v: number) => meas('cmm-vp', v, { modality: 'cmm' });
     const evp = (ms: Measurement[]) => deriveCalculations(ms).find((d) => d.id === 'e-vp');
     assert.equal(evp([e, vp(24)])?.value, '4.0');
-    assert.equal(evp([e, vp(24)])?.num, undefined);
+    assert.equal(evp([e, vp(24)])?.num, 95 / 24);
     assert.equal(evp([e]), undefined);
     assert.equal(evp([vp(24)]), undefined);
     // not across a stenotic mitral valve, as E/e′
@@ -471,7 +472,7 @@ describe('colour M-mode Vp and E/Vp', () => {
     assert.deepEqual([vpLine(40).range, vpLine(40).flag], ['≥ 50', 'bajo']);
     assert.equal(vpLine(60).flag, null);
     const { derived } = buildEducationalReport([e, vp(24)], null, false);
-    assert.equal(reportSections([e, vp(24)], derived, male, false)[0]!.lines.find((l) => l.id === 'e-vp')?.flag, null);
+    assert.equal(reportSections([e, vp(24)], derived, male, false)[0]!.lines.find((l) => l.id === 'e-vp')?.flag, 'alto');
   });
 });
 
@@ -1133,7 +1134,7 @@ describe('conclusion supporting-value anti-contradiction guards', () => {
   });
 
   it('enforces ASE/EACVI 2017 severity bands and hierarchy for AS, MR and AR conclusions, including av-mean-gradient', () => {
-    // Aortic stenosis: mild (1.5 < AVA <= 2.0, else 2.5 < Vmax < 3.0),
+    // Aortic stenosis: mild (1.5 < AVA <= 2.0, else 2.6 <= Vmax < 3.0),
     // moderate (1.0 < AVA <= 1.5, else 20 <= GM < 40, else 3.0 <= Vmax < 4.0),
     // severe (0 < AVA <= 1.0, else GM >= 40, else Vmax >= 4.0)
     const ava = (v: number) => derivedRow('ava-continuity', 'AVA por continuidad', `${v.toFixed(2)} cm²`, v);
@@ -1160,6 +1161,8 @@ describe('conclusion supporting-value anti-contradiction guards', () => {
     assert.equal(conclusionLine('as-mild', [ava(2.0)], [], male), 'Estenosis aórtica leve (AVA 2,00 cm²)');
     assert.equal(conclusionLine('as-mild', [ava(1.5)], [], male), 'Estenosis aórtica leve');
     assert.equal(conclusionLine('as-mild', [], [vmax(2.7)], male), 'Estenosis aórtica leve (Vmáx 2,70 m/s)');
+    assert.equal(conclusionLine('as-mild', [], [vmax(2.6)], male), 'Estenosis aórtica leve (Vmáx 2,60 m/s)');
+    assert.equal(conclusionLine('as-mild', [], [vmax(2.59)], male), 'Estenosis aórtica leve');
     assert.equal(conclusionLine('as-mild', [], [vmax(2.5)], male), 'Estenosis aórtica leve');
     assert.equal(conclusionLine('as-mild', [], [vmax(3.0)], male), 'Estenosis aórtica leve');
     assert.equal(conclusionLine('as-moderate', [ava(1.5)], [], male), 'Estenosis aórtica moderada (AVA 1,50 cm²)');
@@ -1175,14 +1178,14 @@ describe('conclusion supporting-value anti-contradiction guards', () => {
     const ore = (v: number) => derivedRow('mr-eroa-pisa', 'ORE de la IM (PISA)', `${v.toFixed(2)} cm²`, v);
     const mrVc = (v: number) => meas('mr-vena-contracta', v, { modality: 'color' });
 
-    // Synthetic moderate-MR discordant pattern: RF 38% (moderate) + PISA EROA 0.13 (mild) + VC 0.40 -> RF governs, never falls through to ORE on mr-mild
+    // Synthetic moderate-MR discordant pattern: RF 38% (moderate) + PISA EROA 0.13 (mild) + VC 0.40 -> RF supports moderate, ORE supports mild
     assert.equal(conclusionLine('mr-moderate', [rf(38), ore(0.13)], [mrVc(0.4)], male), 'Insuficiencia mitral moderada (FR 38 %)');
-    assert.equal(conclusionLine('mr-mild', [rf(38), ore(0.13)], [mrVc(0.4)], male), 'Insuficiencia mitral leve');
+    assert.equal(conclusionLine('mr-mild', [rf(38), ore(0.13)], [mrVc(0.4)], male), 'Insuficiencia mitral leve (ORE 0,13 cm²)');
     assert.equal(conclusionLine('mr-severe', [rf(38), ore(0.13)], [mrVc(0.4)], male), 'Insuficiencia mitral severa');
 
-    // HOCM pattern: no RF, PISA EROA 0.15 (mild) + VC 0.43 (moderate) -> ORE governs, never falls through to VC on mr-moderate
+    // HOCM pattern: no RF, PISA EROA 0.15 (mild) + VC 0.43 (moderate) -> ORE supports mild, VC supports moderate
     assert.equal(conclusionLine('mr-mild', [ore(0.15)], [mrVc(0.43)], male), 'Insuficiencia mitral leve (ORE 0,15 cm²)');
-    assert.equal(conclusionLine('mr-moderate', [ore(0.15)], [mrVc(0.43)], male), 'Insuficiencia mitral moderada');
+    assert.equal(conclusionLine('mr-moderate', [ore(0.15)], [mrVc(0.43)], male), 'Insuficiencia mitral moderada (VC 0,43 cm)');
     assert.equal(conclusionLine('mr-severe', [ore(0.15)], [mrVc(0.43)], male), 'Insuficiencia mitral severa');
 
     // Severe MR never attaches to mild or moderate
@@ -1202,9 +1205,9 @@ describe('conclusion supporting-value anti-contradiction guards', () => {
     const arVc = (v: number) => meas('ar-vena-contracta', v, { modality: 'color' });
     const arPht = (v: number) => meas('ar-pht', v, { modality: 'cw' });
 
-    // VC present governs over PHT: VC 0.77 (severe) + PHT 350 (moderate) never falls through to PHT on ar-moderate
+    // VC 0.77 supports severe, PHT 350 supports moderate
     assert.equal(conclusionLine('ar-severe', [], [arVc(0.77), arPht(350)], male), 'Insuficiencia aórtica severa (VC 0,77 cm)');
-    assert.equal(conclusionLine('ar-moderate', [], [arVc(0.77), arPht(350)], male), 'Insuficiencia aórtica moderada');
+    assert.equal(conclusionLine('ar-moderate', [], [arVc(0.77), arPht(350)], male), 'Insuficiencia aórtica moderada (PHT 350 ms)');
     assert.equal(conclusionLine('ar-mild', [], [arVc(0.77), arPht(350)], male), 'Insuficiencia aórtica leve');
 
     // AR VC boundaries: (0, 0.30) mild, [0.30, 0.60] moderate, > 0.60 severe

@@ -1,6 +1,6 @@
 import { restrictedMitralInflow } from '@/clinical/guidelines/diastolicAssessment';
-import { rangeFlag, rangeText, type Sex } from '@/clinical/guidelines/normalRanges';
-import { efCategory } from '@/clinical/guidelines/valveGrading';
+import { NORMAL_RANGES, rangeFlag, rangeText, type Sex } from '@/clinical/guidelines/normalRanges';
+import { efCategory, LOW_FLOW_SVI_ML_M2, MILD_AS_MIN_VMAX_MPS, mitralSevereThresholds } from '@/clinical/guidelines/valveGrading';
 import { REPORT_PRECISION } from '@/clinical/reference-values';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import {
@@ -12,6 +12,8 @@ import type { Measurement, MeasurementKind } from '@/simulator/measurements/type
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { getFinding } from './impression';
 import { aggregateProtocolMeasurement, aggregateValidProtocolMeasurement, currentStudy } from './multiBeat';
+import { diastolicExclusions } from './modelInterpretation';
+import { clinicalMeasurements } from './rvVolumeStudy';
 import type { DerivedRow } from './report';
 
 /**
@@ -81,9 +83,11 @@ export function formatFlaggedReportValue(
   const own = reportFlag(id, sex, value, ageYears);
   const base = reportDecimals(units, kind, id);
   let fixed = value.toFixed(base);
-  for (let extra = 1; extra <= 2 && reportFlag(id, sex, Number(fixed), ageYears) !== own; extra++)
+  const hides = (rounded: number) => reportFlag(id, sex, rounded, ageYears) !== own ||
+    (id === 'tapse' && rounded === NORMAL_RANGES.tapse![sex].low && rounded !== value);
+  for (let extra = 1; extra <= 2 && hides(Number(fixed)); extra++)
     fixed = value.toFixed(base + extra);
-  if (reportFlag(id, sex, Number(fixed), ageYears) !== own) fixed = value.toFixed(base);
+  if (hides(Number(fixed))) fixed = value.toFixed(base);
   const shown = Number(fixed);
   return {
     text: esDecimal(fixed) + (units ? ' ' + units : ''),
@@ -121,9 +125,13 @@ export function formatFlaggedDerivedValue(
   const base = m[2]?.length ?? 0;
   const suffix = esDecimal(m[3]!);
   let fixed = exact.toFixed(base);
-  for (let extra = 1; extra <= 2 && reportFlag(rangeId, sex, Number(fixed), ageYears) !== own; extra++)
+  // Preserve the exact side of both the RV reference and the LAP decision limits.
+  const hides = (rounded: number) => reportFlag(rangeId, sex, rounded, ageYears) !== own ||
+    (rounded !== exact && ((rangeId === 'rvsp' && rounded === 35) ||
+      (rangeId === 'rv-fac' && rounded === NORMAL_RANGES['rv-fac']![sex].low)));
+  for (let extra = 1; extra <= 2 && hides(Number(fixed)); extra++)
     fixed = exact.toFixed(base + extra);
-  if (reportFlag(rangeId, sex, Number(fixed), ageYears) !== own) fixed = exact.toFixed(base);
+  if (hides(Number(fixed))) fixed = exact.toFixed(base);
   const shown = Number(fixed);
   return {
     text: esDecimal(fixed) + suffix,
@@ -177,15 +185,15 @@ function sectionOfSpec(spec: MeasurementSpec): ReportSectionId {
 
 const DERIVED_SECTION: Record<string, ReportSectionId> = {
   'lv-edv-biplane': 'lv', 'lv-esv-biplane': 'lv', 'ef-biplane': 'lv', 'sv-biplane': 'lv',
-  'ef-simpson': 'lv', 'sv-simpson': 'lv', 'lv-edv-index': 'lv', 'lv-fs': 'lv', 'lv-rwt': 'lv', 'lv-mass': 'lv', 'lv-mass-index': 'lv',
+  'ef-simpson': 'lv', 'sv-simpson': 'lv', 'lv-edv-index': 'lv', 'lv-esv-index': 'lv', 'lv-geometry': 'lv', 'simpson-quality': 'lv', 'lv-fs': 'lv', 'lv-rwt': 'lv', 'lv-mass': 'lv', 'lv-mass-index': 'lv',
   'la-volume-biplane': 'la', 'la-volume-index': 'la',
   'lvot-area': 'aorta', 'sv-doppler': 'aorta', 'sv-index': 'aorta', 'cardiac-output': 'aorta', 'ava-continuity': 'aorta', 'velocity-ratio': 'aorta',
   'lvot-dynamic-gradient': 'aorta', 'av-peak-gradient': 'aorta', 'av-mean-gradient': 'aorta',
   'mr-peak-gradient': 'mitral', 'mr-eroa-pisa': 'mitral', 'mr-rvol-pisa': 'mitral', 'mr-rvol-volumetric': 'mitral',
   'mr-rf': 'mitral', 'mitral-mean-gradient': 'mitral',
   'mva-pht': 'mitral', 'pv-sd-ratio': 'mitral', 'e-a': 'mitral', 'mitral-e-variation': 'mitral', 'e-eprime': 'mitral',
-  'e-vp': 'mitral',
-  'ef-rv': 'right', 'sv-rv': 'right', 'rv-fac': 'right', 'rv-lv-basal-ratio': 'right', 'tricuspid-e-variation': 'right',
+  'e-vp': 'mitral', 'diastolic-assessment': 'mitral',
+  'rv-eda': 'right', 'rv-esa': 'right', 'rv-fac': 'right', 'rv-lv-basal-ratio': 'right', 'tricuspid-e-variation': 'right',
   'rap-ivc': 'pressures', rvsp: 'pressures',
 };
 
@@ -254,13 +262,17 @@ export function reportSections(
     const i = MEASUREMENT_SPECS.findIndex((s) => s.id === id);
     return i < 0 ? MEASUREMENT_SPECS.length : i;
   };
-  const studyMs = currentStudy(measurements);
+  const studyMs = clinicalMeasurements(currentStudy(measurements));
   const protocolIds = [...new Set(studyMs.flatMap((m) => (m.measurementId ? [m.measurementId] : [])))]
     .sort((a, b) => protocolOrder(a) - protocolOrder(b));
   for (const id of protocolIds) {
     const spec = getMeasurementSpec(id);
     // the current study's beat average; a parameter with no usable beat still shows its latest value
     const agg = aggregateProtocolMeasurement(studyMs, id);
+    // A stored gradient is represented by the clinical gradient row. Never
+    // fall back to a raw capture from a different CW window.
+    if (id === 'av-mean-gradient' && derivedIds.has(id)) continue;
+    if (!agg && (id === 'av-vti' || id === 'av-vmax' || id === 'av-mean-gradient')) continue;
     const latest = agg?.latest ?? studyMs.findLast((m) => m.measurementId === id)!;
     const shown = formatFlaggedReportValue(agg?.value ?? latest.value, latest.units, id, latest.kind, sex, age);
     const line: ReportLine = {
@@ -289,7 +301,9 @@ export function reportSections(
     });
   }
   for (const d of derived) {
-    if (d.id.startsWith('avg-') || replaced.has(d.id)) continue;
+    if (d.id.startsWith('avg-') || replaced.has(d.id) || d.id === 'ef-rv' || d.id === 'sv-rv') continue;
+    if ((d.id === 'rv-eda' || d.id === 'rv-esa') && protocolIds.includes(d.id)) continue;
+    if (hideTruth && (d.id === 'diastolic-assessment' || d.id === 'lv-geometry')) continue;
     // a biplane value takes the normal range of the one it replaces (the ASE ranges are biplane) and its trace; a
     // septal or lateral E/e′ (no `num`) takes its own site's limit, 15 or 13, not the average's 14
     const replacedId = REPLACES[d.id];
@@ -363,7 +377,9 @@ export function reportHeadline(derived: readonly DerivedRow[]): string {
     .join(' · ');
 }
 
-export type ConclusionTruth = Pick<StructuredEchoTruth, 'sex' | 'ageYears'> & { rhythm?: string };
+export type ConclusionTruth = Pick<StructuredEchoTruth, 'sex' | 'ageYears'> & {
+  rhythm?: string;
+} & Partial<Pick<StructuredEchoTruth, 'lv' | 'mitral' | 'regurgitation' | 'rightHeart'>>;
 
 /** The learner's own value behind a conclusion, when the study has it and it agrees with the finding. */
 function supportingValue(
@@ -442,16 +458,18 @@ function supportingValue(
   // not quoted; LAVI is excluded in AF and in moderate/severe MR (not mild MR such as HOCM)
   if (id === 'filling-pressure-elevated') {
     const ee = by('e-eprime');
+    const lap = by('diastolic-assessment')?.fillingPressure;
+    const { lv, mitral, regurgitation, rightHeart } = truth ?? {};
+    if (mitral && regurgitation && rightHeart &&
+        Object.values(diastolicExclusions({ lv, mitral, regurgitation, rightHeart })).some(Boolean)) return null;
+    if ((lap && lap !== 'elevated') ||
+        restrictedMitralInflow(validMeasure('mva-planimetry')?.value, derivedExact(by('mva-pht')),
+          derivedExact(by('mitral-mean-gradient')))) return null;
     if (truth?.rhythm === 'atrial-fibrillation') {
       // ASE 2025 Figure 8 (AF LAP): septal E/e′ > 11, E ≥ 1.0 m/s, TR > 2.8 m/s, DT ≤ 160 ms (LAVI excluded).
-      const mva = derivedExact(by('mva-pht'));
-      const mitralMg = derivedExact(by('mitral-mean-gradient'));
-      const msPresent = restrictedMitralInflow(validMeasure('mva-planimetry')?.value, mva, mitralMg);
       const eVal = validMeasure('mitral-e')?.value;
       const esVal = validMeasure('e-prime-septal')?.value;
-      const septalEeRaw = msPresent
-        ? NaN
-        : eVal !== undefined && esVal !== undefined && esVal > 0
+      const septalEeRaw = eVal !== undefined && esVal !== undefined && esVal > 0
           ? (eVal * 100) / esVal
           : ee && ee.label.endsWith('septal')
             ? derivedExact(ee)
@@ -467,9 +485,9 @@ function supportingValue(
       };
       return (
         named('E/e′ septal', formatAbove(septalEeRaw, 11)) ??
-        (!msPresent ? named('E', measureIf('mitral-e', (v) => v >= 1.0)) : null) ??
-        named('IT', abnormal('tr-vmax', 'alto')) ??
-        (!msPresent ? named('TD', measureIf('mitral-dt', (v) => v > 0 && v <= 160)) : null)
+        named('E', measureIf('mitral-e', (v) => v >= 1.0)) ??
+        named('IT', measureIf('tr-vmax', v => v > 2.8)) ??
+        named('TD', measureIf('mitral-dt', (v) => v > 0 && v <= 160))
       );
     }
     const eeRange =
@@ -494,7 +512,7 @@ function supportingValue(
   if (id === 'as-mild')
     return (
       named('AVA', derivedIf(by('ava-continuity'), (v) => v > 1.5 && v <= 2.0, 'ava-continuity')) ??
-      named('Vmáx', measureIf('av-vmax', (v) => v > 2.5 && v < 3.0))
+      named('Vmáx', measureIf('av-vmax', (v) => v >= MILD_AS_MIN_VMAX_MPS && v < 3.0))
     );
   if (id === 'as-moderate')
     return (
@@ -509,45 +527,30 @@ function supportingValue(
       named('Vmáx', measureIf('av-vmax', (v) => v >= 4.0))
     );
   if (id === 'mr-mild' || id === 'mr-moderate' || id === 'mr-severe') {
-    const mrRf = by('mr-rf');
-    if (mrRf && Number.isFinite(derivedExact(mrRf)))
-      return named(
-        'FR',
-        derivedIf(mrRf, (v) =>
-          id === 'mr-mild' ? v >= 10 && v < 30 : id === 'mr-moderate' ? v >= 30 && v < 50 : v >= 50,
-        ),
-      );
-    const mrEroa = by('mr-eroa-pisa');
-    if (mrEroa && Number.isFinite(derivedExact(mrEroa)))
-      return named(
-        'ORE',
-        derivedIf(mrEroa, (v) =>
-          id === 'mr-mild' ? v >= 0.1 && v < 0.2 : id === 'mr-moderate' ? v >= 0.2 && v < 0.4 : v >= 0.4,
-        ),
-      );
-    return named(
-      'VC',
-      measureIf('mr-vena-contracta', (v) =>
-        id === 'mr-mild' ? v > 0 && v < 0.3 : id === 'mr-moderate' ? v >= 0.3 && v < 0.7 : v >= 0.7,
-      ),
+    // Each candidate must support the selected band. A discordant measurement
+    // cannot supply the parenthesis, but another independent one can.
+    const band = (v: number, min: number, moderate: number, severe: number) =>
+      id === 'mr-mild' ? v >= min && v < moderate : id === 'mr-moderate' ? v >= moderate && v < severe : v >= severe;
+    // Clinical mechanism is unavailable in a blind exam. Use the learner's own flow index.
+    const limits = mitralSevereThresholds({
+      secondary: truth?.regurgitation?.mr?.secondary,
+      lowFlow: derivedExact(by('sv-index')) < LOW_FLOW_SVI_ML_M2,
+    });
+    const volume = (v: number) => v > 0 && band(v, 0, 30, limits.regurgitantVolumeMl);
+    return (
+      named('FR', derivedIf(by('mr-rf'), v => band(v, 10, 30, 50))) ??
+      named('ORE', derivedIf(by('mr-eroa-pisa'), v => band(v, 0.1, 0.2, limits.eroaCm2))) ??
+      named('VR', derivedIf(by('mr-rvol-volumetric'), volume)) ??
+      named('VR', derivedIf(by('mr-rvol-pisa'), volume)) ??
+      named('VC', measureIf('mr-vena-contracta', v => v > 0 && band(v, 0, 0.3, 0.7)))
     );
   }
-  // the colour sign ASE 2017 reads first, then the load-dependent PHT; the grade itself rests on the model's orifice,
-  // volume and fraction, never on a VC, which is that orifice again (valveGrading.ts)
   if (id === 'ar-mild' || id === 'ar-moderate' || id === 'ar-severe') {
-    const arVc = validMeasure('ar-vena-contracta');
-    if (arVc && Number.isFinite(arVc.value))
-      return named(
-        'VC',
-        measureIf('ar-vena-contracta', (v) =>
-          id === 'ar-mild' ? v > 0 && v < 0.3 : id === 'ar-moderate' ? v >= 0.3 && v <= 0.6 : v > 0.6,
-        ),
-      );
-    return named(
-      'PHT',
-      measureIf('ar-pht', (v) =>
-        id === 'ar-mild' ? v > 500 : id === 'ar-moderate' ? v >= 200 && v <= 500 : v > 0 && v < 200,
-      ),
+    return (
+      named('VC', measureIf('ar-vena-contracta', v =>
+        id === 'ar-mild' ? v > 0 && v < 0.3 : id === 'ar-moderate' ? v >= 0.3 && v <= 0.6 : v > 0.6)) ??
+      named('PHT', measureIf('ar-pht', v =>
+        id === 'ar-mild' ? v > 500 : id === 'ar-moderate' ? v >= 200 && v <= 500 : v > 0 && v < 200))
     );
   }
   if (id === 'ms-present')

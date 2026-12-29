@@ -1,7 +1,7 @@
 import type { CaseDefinitionInput } from './schema';
 import { normalExcellentCase } from './normal-excellent';
 
-/** Case 8 — Primary MR from posterior leaflet prolapse: eccentric anteromedially directed jet, ERO ≈ 0.45 cm², volume-loaded dilated LV with preserved EF, dilated LA. */
+/** Case 8 — Posterior leaflet prolapse with eccentric, mid-to-late systolic MR and preserved EF. */
 export const mvpPrimaryMrCase: CaseDefinitionInput = {
   ...normalExcellentCase,
   id: 'mvp-primary-mr',
@@ -61,7 +61,8 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
     avEffectiveAreaCm2: 3.0,
     trPresent: true,
     lvotPeakGradientMmHg: 0,
-    regurgitation: { mr: { eroaCm2: 0.45, jetDirectionDeg: -35, timing: 'late-systolic' } },
+    // Late maximum. At mid ejection the scallop has exposed only ~0.45 cm².
+    regurgitation: { mr: { eroaCm2: 0.74, jetDirectionDeg: -35, timing: 'late-systolic' } },
   },
   flowPrimitives: [
     ...normalExcellentCase.flowPrimitives,
@@ -97,9 +98,10 @@ export const mvpPrimaryMrCase: CaseDefinitionInput = {
     },
   ],
   impressionTruth: [
-    'Prolapso de la valva posterior mitral con IM primaria excéntrica (anteromedial) severa de predominio telesistólico, ORE ≈ 0,45 cm² al pico de velocidad, volumen regurgitante ≈ 78 mL y fracción regurgitante ≈ 65 % (umbrales 0,40 cm², 60 mL y 50 %), con inversión sistólica del flujo venoso pulmonar.',
+    'Prolapso posterior con IM primaria severa excéntrica anteromedial, de predominio telesistólico. ORE máxima de 0,74 cm² y de 0,60 cm² al pico de velocidad, volumen regurgitante ≈ 69 mL y fracción regurgitante ≈ 57 %, con inversión sistólica del flujo venoso pulmonar.',
+    'La IM no es holosistólica. Contrastar el PISA de un solo cuadro con el volumen integrado.',
     'Ventrículo izquierdo dilatado con hipertrofia excéntrica por sobrecarga crónica de volumen (IMVI ≈ 102 g/m²), aún sin disfunción (FEVI ≈ 67 %, DTSVI ≈ 3,6 cm; umbrales ≤ 60 % y ≥ 4,0 cm); aurícula izquierda severamente dilatada.',
-    'Presión sistólica pulmonar levemente elevada; presión de llenado indeterminada (con IM severa el tamaño de la AI no la refleja).',
+    'Presión sistólica pulmonar levemente elevada. Con IM primaria severa y FEVI conservada no se aplica el algoritmo general de presión de llenado.',
   ],
   expectedDeviations: [
     'lv-edv',

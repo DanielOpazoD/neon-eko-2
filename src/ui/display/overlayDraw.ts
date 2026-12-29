@@ -1,4 +1,4 @@
-import { formatAtrialSize } from '../format';
+import { formatAtrialSize, measurementValueText } from '../format';
 import { phaseFlowAngleDeg, specFor } from '@/app/measurementCapture';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { markerLabel, structureLabel, type ReviewMarker } from '@/app/review';
@@ -1696,8 +1696,6 @@ export function drawOverlay(
         ms.derived.meanGradientMmHg >= 1
           ? ` · ΔPm ${Math.round(ms.derived.meanGradientMmHg)} mmHg`
           : '';
-      const decimals =
-        ms.kind === 'time' || ms.kind === 'volume' ? 0 : ms.kind === 'area' || ms.kind === 'vti' || ms.units === 'cm/s' ? 1 : 2;
       ctx.save();
       if (dimmed) ctx.globalAlpha = 0.48;
       const chipLayout = drawValueChip(
@@ -1706,7 +1704,7 @@ export function drawOverlay(
           ? 'AI · ' + formatAtrialSize(ms.derived.areaCm2, ms.value)
           : ms.measurementId === 'mitral-vti' && ms.derived?.meanGradientMmHg !== undefined
             ? `ΔPm mitral ${ms.derived.meanGradientMmHg.toFixed(1)} mmHg`
-            : `${chipLabel(ms)} ${ms.value.toFixed(decimals)} ${ms.units}${vmaxText}${gradText}${velocityGradientChipText(ms)}`,
+            : `${chipLabel(ms)} ${measurementValueText(ms)}${vmaxText}${gradText}${velocityGradientChipText(ms)}`,
         anchor.x,
         anchor.y,
         '#ffc857',

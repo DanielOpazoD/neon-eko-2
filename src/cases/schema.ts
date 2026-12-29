@@ -140,6 +140,7 @@ export const HemodynamicsSchema = z.object({
   systolicBpMmHg: z.number().min(60).max(240),
   diastolicBpMmHg: z.number().min(30).max(140),
   rapMmHg: z.number().min(0).max(25),
+  preCapillaryPh: z.boolean().optional(),
   paspMmHg: z.number().min(10).max(120),
   avEffectiveAreaCm2: z.number().min(0.3).max(5),
   /** Time from aortic opening to peak forward flow as a fraction of ejection duration, when specified for the case. */
@@ -156,8 +157,8 @@ export const HemodynamicsSchema = z.object({
           jetDirectionDeg: z.number().min(-60).max(60),
           /**
            * Time course of the orifice (decision 297): 'holosystolic' (default) the whole ERO from closure to opening;
-           * 'functional' widest early and late, half of it at mid-systole; 'sam' open only while the leaflet obstructs the outflow.
-           * For 'late-systolic' prolapse, eroaCm2 is the area at peak pressure, with further recruitment late in ejection.
+           * 'functional' widest early and late, 'sam' open only while the leaflet obstructs the outflow.
+           * eroaCm2 caps the instantaneous area, including late recruitment in 'late-systolic' prolapse.
            */
           timing: z.enum(['holosystolic', 'functional', 'sam', 'late-systolic']).optional(),
         })

@@ -114,9 +114,10 @@ describe('Educational grading & ASE clinical rules', () => {
       ...fakeSimpsonMeasurement('mr-pisa-radius', 'a4c', 1, 2), kind: 'linear', modality: 'color',
       units: 'cm', value, derived,
     });
-    // lowered scale (Va 0.28 after a baseline shift) and the default scale (Va 0.68): the right shells for each
-    const low = shell(1.16, { aliasingVelocityMps: 0.28 });
-    const high = shell(0.75, { aliasingVelocityMps: 0.68 });
+    // The same mid-ejection frame with a lowered scale and the default one.
+    const phase = 0.312;
+    const low = { ...shell(1.16, { aliasingVelocityMps: 0.28 }), phase };
+    const high = { ...shell(0.75, { aliasingVelocityMps: 0.68 }), phase };
     for (const [m, va] of [[low, 0.28], [high, 0.68]] as const) {
       const truth = truthForMeasurement('mr-pisa-radius', m, t)!;
       assert.equal(truth.aliasingVelocityMps, va);
@@ -125,7 +126,7 @@ describe('Educational grading & ASE clinical rules', () => {
     }
     // the colour scale of its acquisition stands for a v_a not recorded: 0.68 − 0.40 m/s shifted
     const color = { scaleMps: 0.68, baselineShiftMps: 0.4 };
-    const fromScale = { ...shell(1.16), acquisition: { color } as Measurement['acquisition'] };
+    const fromScale = { ...shell(1.16), phase, acquisition: { color } as Measurement['acquisition'] };
     const scaled = truthForMeasurement('mr-pisa-radius', fromScale, t)!;
     assert.ok(Math.abs(scaled.aliasingVelocityMps! - 0.28) < 1e-9, `${scaled.aliasingVelocityMps}`);
     assert.ok(Math.abs(scaled.value - truthForMeasurement('mr-pisa-radius', low, t)!.value) < 1e-9);
@@ -140,6 +141,16 @@ describe('Educational grading & ASE clinical rules', () => {
     const caseDef = { ...loadCaseById('mvp-primary-mr'), requiredMeasurements: [{ measurementId: 'mr-pisa-radius', tolerancePct: 20 }] };
     const scored = scoreMeasurements(caseDef, t, [low]).rows[0]!;
     assert.ok(scored.errorPct! <= 3, `${scored.errorPct}`);
+    const late = { ...shell(1.20, { aliasingVelocityMps: 0.40 }), phase: 0.41, beatIndex: 2 };
+    for (const ordered of [[low, late], [late, low]]) {
+      const row = scoreMeasurements(caseDef, t, ordered).rows[0]!;
+      assert.ok(row.errorPct! < 1);
+      assert.equal(row.points, 100);
+    }
+    const noFlow = scoreMeasurements(caseDef, t, [{ ...late, phase: 0.80 }]).rows[0]!;
+    assert.equal(noFlow.points, 0);
+    assert.equal(noFlow.technicallyValid, false);
+    assert.equal(noFlow.errorPct, null);
   });
 
   it('derives the dynamic LVOT gradient from the last verified CW caliper and keeps other sources out', () => {
@@ -241,6 +252,7 @@ describe('Educational grading & ASE clinical rules', () => {
     assert.equal(psvd([...curves, exp]), undefined);
     assert.equal(psvd([...curves, insp]), undefined);
     assert.equal(psvd([...curves, exp, insp])?.value, '72 mmHg');
+    assert.match(psvd([...curves, exp, insp])!.inputs, /maniobra sin registrar, se asume sniff/);
     const wrong = {
       ...para,
       trComparison: undefined,
@@ -288,8 +300,8 @@ describe('Educational grading & ASE clinical rules', () => {
     assert.equal(rightAtrialPressure(2.4, 2.0).rapMmHg, 15);
     // Discordant (> 2.1 cm but > 50% collapse) => intermediate 8 mmHg
     assert.equal(rightAtrialPressure(2.4, 1.0).rapMmHg, 8);
-    // Exact 50% collapse boundary => intermediate 8 mmHg
-    assert.equal(rightAtrialPressure(1.8, 0.9).rapMmHg, 8);
+    // Exact 50% sniff collapse meets the normal threshold
+    assert.equal(rightAtrialPressure(1.8, 0.9).rapMmHg, 3);
     // Missing inspiratory or expiratory IVC => intermediate 8 mmHg
     assert.equal(rightAtrialPressure(1.9, null).rapMmHg, 8);
     assert.equal(rightAtrialPressure(null, null).rapMmHg, 8);
@@ -528,7 +540,7 @@ describe('Educational grading & ASE clinical rules', () => {
     const pvSd = derived.find((d) => d.id === 'pv-sd-ratio');
     assert.ok(pvSd && pvSd.value === '1.50', `Expected 1.50 PV S/D ratio, got ${pvSd?.value}`);
 
-    // Derived RV EF, SV, and FAC from rv-edv + rv-esv with areaCm2
+    // Measured RV areas and FAC from rv-edv + rv-esv with areaCm2
     const rvDerived = deriveCalculations([
       {
         ...baseMeas,
@@ -553,8 +565,9 @@ describe('Educational grading & ASE clinical rules', () => {
         derived: { areaCm2: 9.0 },
       },
     ]);
-    assert.equal(rvDerived.find((d) => d.id === 'ef-rv')?.value, '60 %');
-    assert.equal(rvDerived.find((d) => d.id === 'sv-rv')?.value, '72 mL');
+    assert.equal(rvDerived.find((d) => d.id === 'rv-eda')?.value, '18.0 cm²');
+    assert.equal(rvDerived.find((d) => d.id === 'rv-esa')?.value, '9.0 cm²');
+    assert.ok(!rvDerived.some(d => d.id === 'ef-rv' || d.id === 'sv-rv'));
     assert.equal(rvDerived.find((d) => d.id === 'rv-fac')?.value, '50 %');
 
     // Truth resolution for new protocol specs

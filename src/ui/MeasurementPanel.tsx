@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/shallow';
 import { loadCaseById } from '@/cases';
 import { MEASUREMENT_SPECS, type MeasurementSpec } from '@/simulator/measurements/protocol';
 import { modalityLabel } from '@/simulator/renderer/modality';
+import { measurementValueText } from './format';
 import { phaseTag } from './console/measureContext';
 import { cancelGuidedAutoMeasure } from './display/autoMeasureOrchestrator';
 
@@ -73,9 +74,9 @@ export function MeasurementPanel({ section = 'all' }: { section?: 'all' | 'requi
     const modMatch = spec.modalities.includes(s.modality);
     const primaryMod = modalityLabel(spec.modalities[0] ?? '2d');
     const phase = hints && phaseTag(spec.phase);
-    const valueText = m
-      ? `${m.value.toFixed(spec.kind === 'time' || spec.kind === 'volume' ? 0 : spec.kind === 'vti' || spec.units === 'cm/s' ? 1 : 2)} ${spec.units}`
-      : '—';
+    const valueText = !m ? '—' : spec.kind === 'area' && spec.id !== 'rv-eda' && spec.id !== 'rv-esa'
+      ? `${m.value.toFixed(2)} ${spec.units}`
+      : measurementValueText(m);
     return (
       <div
         key={spec.id}

@@ -26,7 +26,7 @@ import {
 } from '@/simulator/anatomy/heartModel';
 import { measureFlowPeaks, type FlowPeaks } from '@/simulator/cardiac-cycle/flowPeaks';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
-import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
+import { PROLAPSE_SLIT_FRACTION, sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import type { CaseDefinition } from '@/cases/schema';
 import { normalize, smoothstep } from '@/core/vec3';
 import { lvotRadiusAt } from '@/simulator/anatomy/aorticValve';
@@ -208,17 +208,13 @@ export function buildFlowParams(
     tables.mvEffectiveAreaCm2,
     inflowWaveCmps,
   );
-  // In prolapse the case specifies the PISA area at peak pressure. The
-  // late opening can exceed it. Keep that maximum for jet sampling.
-  // CW occupancy is resolved locally against the receive footprint.
+  // All timing patterns recruit at most the declared area. The instantaneous
+  // neck and the proximal shell still use the beat's actual flow and speed.
   const mr = c.hemodynamics.regurgitation.mr;
-  let mrEroCm2 = mr?.eroaCm2 ?? 0;
-  if (mr?.timing === 'late-systolic') {
-    for (let i = 0; i < tables.n; i++) {
-      const v = tables.mrVelocityMps[i]!;
-      if (v > 0.1) mrEroCm2 = Math.max(mrEroCm2, tables.mrFlowMlps[i]! / (100 * v));
-    }
-  }
+  const mrEroCm2 = mr?.eroaCm2 ?? 0;
+  // Approximate P2 by one third of the posterior annular semicircle.
+  // Only the initial slit remains constrained over that leaflet arc.
+  const p2ArcCm = Math.PI * A.mvR / 3;
   // In a patent, mobile root the emerging streamline turns slightly ahead
   // of the collar. Keep the annular centre and azimuth fixed. The correction
   // is <0.4°. A stenotic neck, regurgitant opening or SAM conduit fixes
@@ -252,7 +248,7 @@ export function buildFlowParams(
     rvotA: A.rvotA,
     rvotB: A.rvotB,
     mrEroCm2,
-    mrProlapseGapCm: mr?.timing === 'late-systolic' ? mr.eroaCm2 / A.mvR : undefined,
+    mrProlapseGapCm: mr?.timing === 'late-systolic' ? PROLAPSE_SLIT_FRACTION * mrEroCm2 / p2ArcCm : undefined,
     mrJetDirRad: ((c.hemodynamics.regurgitation.mr?.jetDirectionDeg ?? 0) * Math.PI) / 180,
     arEroCm2,
     arMomentumRadiusCm: jetMomentumRadius(AR_NECK_SCALE * Math.sqrt(arEroCm2 / Math.PI)),

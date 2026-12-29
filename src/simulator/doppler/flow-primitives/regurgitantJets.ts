@@ -622,6 +622,12 @@ function sampleInlet(
   out.present = 1;
 }
 
+// At the throat of a collimated jet a fixed 1.1 mm shear layer on each
+// flank would contribute most of a small SAM vena contracta on Color.
+// Transition from 0.3 mm to the free shear layer over the first 8 mm.
+const MR_COLLIMATED_SHEAR = { orifice: 0.03, growth: FAST_JET_SHEAR.growth };
+const MR_SHEAR_OFFSET_CM = (FAST_JET_SHEAR.orifice - MR_COLLIMATED_SHEAR.orifice) / FAST_JET_SHEAR.growth;
+
 /** Regurgitant jets (MR in systole into the LA, AR in diastole into the LV) with proximal flow convergence (PISA). */
 export function sampleRegurgitantJets(
   p: FlowFieldParams,
@@ -695,7 +701,11 @@ export function sampleRegurgitantJets(
         const baseSlope = ecc < 0.25 ? 0.33 - 0.05 * (ecc / 0.25) : 0.28;
         const spreadSlope = baseSlope * (1 - 0.055 * Math.min(4, expandAlong));
         const coandaBroaden = 1 + 0.26 * ecc * (wall ? 0 : 1) * smoothstep(1.2, 3.5, alongPos);
-        const baseRHalf = neckScale * (rVc + expandAlong * spreadSlope) * coandaBroaden;
+        const throat = fadeOut(alongPos, 0.35, 0.8);
+        // On a leaflet-guided turn the moving P2 edge clips the stream on
+        // one side. Resolve its broader free flank before it fans out.
+        const turnWidth = p.mrProlapseGapCm ? 0.52 * throat * ecc ** 3 * rVc : 0;
+        const baseRHalf = (neckScale * (rVc + expandAlong * spreadSlope) + turnWidth) * coandaBroaden;
         // Shear-layer eddy modulation strictly gated past along > 0.45 cm so VC neck stays 100% invariant.
         const shearRamp = smoothstep(0.45, 1.4, alongPos);
         const distalPinch = 1 - 0.16 * smoothstep(3.6, 5.6, alongPos);
@@ -706,9 +716,11 @@ export function sampleRegurgitantJets(
           rHalf *= 1 + 0.17 * shearRamp * jetRadiusEddy(alongPos, phase, phi);
         }
         const insideNeckSeam = dz <= 0 || rho < rVc * 1.15;
-        if (insideNeckSeam && rho < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
+        const shearLayerProfile = p.mrProlapseGapCm ? FAST_JET_SHEAR : MR_COLLIMATED_SHEAR;
+        const shearDistance = expandAlong + (p.mrProlapseGapCm ? 0 : (1 - throat) * MR_SHEAR_OFFSET_CM);
+        if (insideNeckSeam && rho < jetReach(rHalf, shearDistance, shearLayerProfile)) {
           const rhoNorm = rho / Math.max(0.08, rHalf);
-          const prof = jetProfile(rho, rHalf, expandAlong, FAST_JET_SHEAR);
+          const prof = jetProfile(rho, rHalf, shearDistance, shearLayerProfile);
           const wallFade = wall ? fadeOut(alongPos, hitAlong - 0.25, hitAlong + 0.45) : 1;
           const centreDecay = freeJetCentreline(alongPos, 2 * rVc) * wallFade;
           const centreSpeed = vj * centreDecay * fadeOut(alongPos, decayStart, 5.6);

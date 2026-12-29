@@ -1,13 +1,15 @@
-import { restrictedMitralInflow } from '@/clinical/guidelines/diastolicAssessment';
+import { mitralAnnularRatio, restrictedMitralInflow } from '@/clinical/guidelines/diastolicAssessment';
 import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurvey';
 import { formatAtrialSize } from '../format';
 import { examClosed, modePolicy, showsCaseIdentity } from '@/app/modePolicy';
 import { keepFocusOffTab } from '@/app/shortcuts';
 import { formatCaptureCaption } from '@/app/studyCapture';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
-import { mvaFromPht, rvspFromTr, simplifiedBernoulli, strokeVolume } from '@/clinical/formulas';
+import { rvspFromTr, simplifiedBernoulli, strokeVolume } from '@/clinical/formulas';
 import {
   measuredAorticMeanGradient,
+  mitralPhtArea,
+  reportContext,
   measuredMitralGradient,
   measuredDynamicLvot,
   aggregateProtocolMeasurement,
@@ -17,6 +19,7 @@ import {
   measuredRightAtrialPressure,
 } from '@/education/report';
 import type { DerivedRow } from '@/education/report';
+import { clinicalMeasurements, rvAreaMeasurement } from '@/education/rvVolumeStudy';
 import { reportSections } from '@/education/reportSections';
 import { mModeTechniqueWarning } from '@/education/technique';
 import type { FrameAcquisition } from '@/simulator/core/protocol';
@@ -160,7 +163,7 @@ function secondaryMeta(m: SimStore['measurements'][number]): string {
     const mg = m.derived.meanGradientMmHg;
     parts.push(`ΔPm ${mg < 10 ? mg.toFixed(1) : mg.toFixed(0)} mmHg`);
   }
-  if (m.derived?.areaCm2 !== undefined && m.derived.areaCm2 > 0) {
+  if (!rvAreaMeasurement(m) && m.derived?.areaCm2 !== undefined && m.derived.areaCm2 > 0) {
     parts.push(`Área ${m.derived.areaCm2.toFixed(1)} cm²`);
   }
   return parts.join(' · ');
@@ -369,7 +372,7 @@ function MeasureWorkspace() {
 
   const listDerivedText = useMemo(() => {
     if (!s.measurements.length) return '';
-    const derived = deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showIdentity);
+    const derived = deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showIdentity, reportContext(s.truth, !showIdentity));
     const presentation = derivedPresentationMap(derived, s.truth, !showIdentity);
     return derivedCopyText(derived, presentation);
   }, [s.measurements, s.truth, showIdentity]);
@@ -797,12 +800,13 @@ export function OneClickAutoHub({
     agg.flowVti && agg.lvotDiam && agg.lvotDiam.value > 0
       ? strokeVolume(agg.lvotDiam.value, agg.flowVti.value)
       : null;
+  const obstructed = agg.lvotPeak && simplifiedBernoulli(agg.lvotPeak.value) >= 30;
   const continuityAvaCm2 =
-    dopplerSvMl !== null && agg.avVti && agg.avVti.value > 0
+    !obstructed && dopplerSvMl !== null && agg.avVti && agg.avVti.value > 0
       ? dopplerSvMl / agg.avVti.value
       : null;
   const velocityRatio =
-    agg.flowVti && agg.avVti && agg.avVti.value > 0
+    !obstructed && agg.flowVti && agg.avVti && agg.avVti.value > 0
       ? agg.flowVti.value / agg.avVti.value
       : null;
   const reviewLvotPlacement = Boolean(showViewFeedback && agg.lvotVti && !agg.flowVti);
@@ -816,21 +820,16 @@ export function OneClickAutoHub({
       : null;
   const mitralStenosis = restrictedMitralInflow(
     agg.mitralArea?.value,
-    agg.mitralPht && agg.mitralPht.value > 0 ? mvaFromPht(agg.mitralPht.value) : undefined,
+    mitralPhtArea(agg.mitralPht?.value),
     agg.mitralGradient?.value,
   );
-  const ePrimeAvgCmps =
-    agg.epSept && agg.epLat
-      ? 0.5 * (agg.epSept.value + agg.epLat.value)
-      : (agg.epSept?.value ?? agg.epLat?.value ?? null);
-  const eOverEPrime =
-    !mitralStenosis && agg.mitralE && ePrimeAvgCmps && ePrimeAvgCmps > 0
-      ? (agg.mitralE.value * 100) / ePrimeAvgCmps
-      : null;
+  const eOverEPrime = mitralAnnularRatio(
+    agg.mitralE?.value, agg.epSept?.value, agg.epLat?.value, mitralStenosis,
+  );
 
   const measuredPad = measuredRightAtrialPressure(measurements, agg.trVmax?.latest.acquisition);
   const psvdMmHg = agg.trVmax && measuredPad ? rvspFromTr(agg.trVmax.value, measuredPad.rapMmHg) : null;
-  const trStudy = agg.trVmax?.latest.trComparison;
+  const trStudy = showViewFeedback ? agg.trVmax?.latest.trComparison : undefined;
 
   const activeModality = hudAcquisition?.modality ?? modality;
   const inCine = (m: Measurement | null | undefined) => {
@@ -1337,7 +1336,7 @@ export function OneClickAutoHub({
           </div>}
           {measureAtSample && matching.has('lvot-vti') && <button type="button" className="ghost" id="measure-at-sample"
             ref={focusMeasureAtSampleOnMount} disabled={closed || !!runningActionId} onClick={() => onRun('lvot-vti', 'current-pw')}>Medir en esta muestra</button>}
-          {agg.lvotPeak?.lvotSurvey && (
+          {showViewFeedback && agg.lvotPeak?.lvotSurvey && (
             <div className="auto-group-foot">
               <p className="small">
                 {agg.lvotPeak.lvotSurvey.view.toUpperCase()} · Vmáx TSVI {agg.lvotPeak.value.toFixed(2)}{' '}
@@ -1380,7 +1379,7 @@ export function OneClickAutoHub({
         <summary className="auto-group-head">
           <span className="auto-group-title">Mitral y Diástole</span>
           {eOverEPrime !== null ? (
-            <span className="auto-group-kpi">E/e′ {eOverEPrime.toFixed(1)}</span>
+            <span className="auto-group-kpi">{eOverEPrime.label} {eOverEPrime.value.toFixed(1)}</span>
           ) : eaRatio !== null ? (
             <span className="auto-group-kpi">E/A {eaRatio.toFixed(2)}</span>
           ) : null}
@@ -1397,7 +1396,7 @@ export function OneClickAutoHub({
             <div className="auto-group-foot">
               <div className="auto-ef-metrics">
                 {eaRatio !== null && <span>E/A {eaRatio.toFixed(2)}</span>}
-                {eOverEPrime !== null && <span>E/e′ prom {eOverEPrime.toFixed(1)}</span>}
+                {eOverEPrime !== null && <span>{eOverEPrime.label} {eOverEPrime.value.toFixed(1)}</span>}
               </div>
             </div>
           )}
@@ -1417,8 +1416,8 @@ export function OneClickAutoHub({
             <span className="auto-group-kpi">PSVD {psvdMmHg.toFixed(0)} mmHg</span>
           ) : summary.ivc.rapMmHg !== null ? (
             <span className="auto-group-kpi">PAD {summary.ivc.rapMmHg} mmHg</span>
-          ) : summary.rv.efPct !== null ? (
-            <span className="auto-group-kpi">FEVD {summary.rv.efPct.toFixed(0)}%</span>
+          ) : summary.rv.facPct !== null ? (
+            <span className="auto-group-kpi">FAC {summary.rv.facPct.toFixed(0)}%</span>
           ) : null}
         </summary>
         <div className="auto-group-body">
@@ -1467,11 +1466,11 @@ export function OneClickAutoHub({
           {(summary.rv.hasResult || summary.rv.needsPair || summary.ivc.hasResult || agg.trVmax) && (
             <div className="auto-group-foot">
               <div className="auto-ef-metrics">
-                {summary.rv.needsPair && summary.rv.edvMl !== null && (
-                  <span>VTD VD {summary.rv.edvMl.toFixed(0)} mL</span>
+                {summary.rv.needsPair && summary.rv.edAreaCm2 !== null && (
+                  <span>ATD VD {summary.rv.edAreaCm2.toFixed(1)} cm²</span>
                 )}
-                {summary.rv.needsPair && summary.rv.esvMl !== null && (
-                  <span>VTS VD {summary.rv.esvMl.toFixed(0)} mL</span>
+                {summary.rv.needsPair && summary.rv.esAreaCm2 !== null && (
+                  <span>ATS VD {summary.rv.esAreaCm2.toFixed(1)} cm²</span>
                 )}
                 {summary.rv.basalCm !== null && <span>Basal {summary.rv.basalCm.toFixed(1)} cm</span>}
                 {summary.ivc.expCm !== null && (
@@ -1543,7 +1542,7 @@ function ExamAutoRow({
           { id: 'plax-all', label: 'Auto PLAX' },
           { id: 'lv-a4c', label: 'Auto FE VI' },
           { id: 'la-a4c', label: 'Auto área y volumen AI' },
-          { id: 'rv-2d', label: 'Auto FE VD' },
+          { id: 'rv-2d', label: 'Auto áreas y FAC VD' },
           { id: 'ra-area', label: 'Auto área AD' },
           { id: 'ivc-full', label: 'Auto VCI' },
         ]
@@ -1734,8 +1733,8 @@ export function CapturasWorksheet({
 }) {
   const [lightboxId, setLightboxId] = useState<string | null>(null);
   const derived = useMemo(
-    () => deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showView),
-    [s.measurements, s.truth?.bsaM2, showView],
+    () => deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showView, reportContext(s.truth, !showIdentity)),
+    [s.measurements, s.truth, showView, showIdentity],
   );
   const derivedPresentation = useMemo(
     () => derivedPresentationMap(derived, s.truth, !showView),
@@ -1904,7 +1903,7 @@ export function MeasureList({
   }, [s.measurements.length]);
 
   const copy = async () => {
-    const body = s.measurements.map((m) => `${m.label}: ${line(m)}`).join('\n');
+    const body = clinicalMeasurements(s.measurements).map((m) => `${m.label}: ${line(m)}`).join('\n');
     const text = derivedText ? `${body}\n\nCálculos derivados:\n${derivedText}` : body;
     // the browser says whether it took the text: over plain http there is no clipboard at all (decision 201)
     try {
@@ -1968,10 +1967,11 @@ export function MeasureList({
           </button>
         )}
       </div>
-      {s.measurements.map((m) => {
+      {s.measurements.map((source) => {
+        const m = rvAreaMeasurement(source) ?? source;
         const sub = secondaryMeta(m);
         const badge = techniqueBadge(m, showView);
-        const tracked = hasEvidenceProtocol(m);
+        const tracked = hasEvidenceProtocol(source);
         const quality = tracked && showView && techniqueQuality(m);
         const currentModality = hudAcquisition?.modality ?? s.modality;
         const measuredModality = m.acquisition?.modality ?? m.modality;
