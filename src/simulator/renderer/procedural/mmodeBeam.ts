@@ -132,6 +132,7 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
   const rootPath = calcified ? bundle(rootGrid.taps.length, 0.18) : undefined;
   const mineralNp = fused || calcified ? mineralAttenNp(dr, ctx.fAtten) : 0;
   const drag = smoothstep(0.1, 0.9, mv.samBlend);
+  const flutter = smoothstep(0.15, 0.35, heart.aorticClosureOpening) * smoothstep(0.15, 0.4, mv.open);
   const av = c.A.avCenter;
   // An axial block is at most the classifier's sheet margin long. Scout
   // across the aperture before resolving all its 0.2 mm depth samples.
@@ -233,6 +234,16 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
       if (mitral) {
         leftSheet = true;
         receive = tap.mitral;
+        if (flutter && hit.structure === Structure.MitralAnterior) {
+          // A vibrating leaflet has a short lateral coherence length.
+          // Concentrate its echo on the resolved face of the pencil.
+          receive *= 1 + flutter * (3.5 * tap.receive - 0.85);
+        }
+        if (drag && hit.structure === Structure.MitralAnterior) {
+          // The curved leading edge during SAM exposes a broader fan
+          // of fibres. A grazing pencil may only meet it off axis.
+          receive *= 1 + 0.55 * drag * (1 - tap.receive);
+        }
         if (drag && hit.structure === Structure.MitralPosterior) {
           // The separated posterior scallop is seen nearly end-on under
           // SAM. Reject tangential sidelobes, keeping its resolved faces.
@@ -246,22 +257,23 @@ export function mmodeBeam(ctx: LineContext, theta: number, order: 5 | 9) {
         }
       } else if (aortic) {
         leftSheet = true;
+        // The central tap uses the primary classifier, so its root
+        // coordinates are not yet in the side-sample scratch space.
+        if (hit === s) {
+          c.x = x; c.y = y; c.z = z;
+          rootCoordinates(c);
+        }
+        const radius = c.rootRr / Math.max(1e-6, c.rootCuspR);
         if (plaque) {
-          // Resolve the stroma and mineral interfaces through the receive
-          // aperture. Keep the full transmit aperture for shadowing.
-          receive = 0.55 + 2.7 * tap.receive;
+          // Emphasize the resolved mineral lip facing the open lumen
+          // while rejecting sidelobes. Keep the transmit shadow intact.
+          const lip = 1 - smoothstep(0.4, 0.65, radius);
+          receive = 0.55 + 2.7 * tap.receive + (1 - closed) * (2.4 * lip * tap.receive - 0.08);
           rough = 0.24;
         } else {
-          // The central tap uses the primary classifier, so its root
-          // coordinates are not yet in the side-sample scratch space.
-          if (hit === s) {
-            c.x = x; c.y = y; c.z = z;
-            rootCoordinates(c);
-          }
           // Fibre directions disperse at the crown and where three free
           // edges meet. In between, the closed sinus is a smooth pocket
           // with almost no return when seen tangentially.
-          const radius = c.rootRr / Math.max(1e-6, c.rootCuspR);
           const rim = Math.max(0, Math.min(1, (radius - 0.84) / 0.08));
           const centre = Math.max(0, Math.min(1, (0.19 - radius) / 0.10));
           rough = 0.90 * rim + 0.30 * centre;

@@ -174,7 +174,8 @@ float lvRadialOffsetFactor(float az, float z) {
 // src/simulator/anatomy/lvShape.ts: lvCavitySdf
 float lvCavitySdf(float xs, float y, float z, out vec3 n) {
   // decision 226
-  float w = lvNeckWeight((z - ZANN) / max(LENGTH_NOW, 1e-3));
+  float level = (z - ZANN) / max(LENGTH_NOW, 1e-3);
+  float w = lvNeckWeight(level);
   float sx = 1.0 + LV_NECK_K * w;
   float xr = xs - LV_NECK_X * w;
   float xn = xr * sx;
@@ -192,10 +193,12 @@ float lvCavitySdf(float xs, float y, float z, out vec3 n) {
   float t = fk - float(k);
   float R = P(LV_PROF_R_BASE + k) + (P(LV_PROF_R_BASE + k + 1) - P(LV_PROF_R_BASE + k)) * t;
   float S = P(LV_PROF_S_BASE + k) + (P(LV_PROF_S_BASE + k + 1) - P(LV_PROF_S_BASE + k)) * t;
-  float f = 1.0 / sqrt(1.0 + S * S);
   float sinP = rad > 1e-9 ? rho / rad : 0.0;
   float cosP = rad > 1e-9 ? dz / rad : 1.0;
-  float nr = sinP - S * cosP, nz = cosP + S * sinP;
+  float slope = FINE_ANATOMY > 0.5 && level > 0.82 && rad > R
+    ? S * (1.0 - smoothstep(0.0, 0.2, LV_LEN - LV_APEX_Z) * smoothstep(0.82, 1.0, level) * cosP * cosP * (1.0 - R / rad)) : S;
+  float f = 1.0 / sqrt(1.0 + slope * slope);
+  float nr = sinP - slope * cosP, nz = cosP + slope * sinP;
   float ir = rho > 1e-9 ? 1.0 / rho : 0.0;
   n = vec3(nr * xn * ir * sx, nr * ys * ir / LV_RATIO, nz);
   float q = rho2 > 1e-12 ? sqrt((xr * xr + LV_RATIO * LV_RATIO * ys * ys) / rho2) : 1.0;
@@ -346,6 +349,10 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
   }
   float azP = rvAzProfile(RV_AZA, RV_AZP, u);
   float t = RV_T * azP * rvAxialTaper(tvPlane, RV_APEX_FRAC * L, z) * (1.0 - rcU * sRad * RV_RADIAL_SCALE);
+  if (FINE_ANATOMY > 0.5) {
+    float widening = 0.5 * (1.0 - LENGTH_NOW / (L - ZANN)) * rCav;
+    t -= t * widening / max(1.0, rIn + t);
+  }
   if (LA_FREE_WALL_CURVE >= 0.5 && sRad > 0.0) {
     float zBas = clamp((TV_CZ + 1.25 - z) / 1.4, 0.0, 1.0);
     float uAnt = clamp(u / 0.28, 0.0, 1.0);
@@ -824,8 +831,17 @@ float lvWallFields(vec3 p, float az, vec3 root, out float levelFrac, out vec3 n0
   // mitral inflow: cavity and wall are the smooth union of the profile with the narrowing annular outline
   bool inRootTube = root.x > -1.6 && root.y < root.z + 0.2;
   zHinge = mvHingeZ(p.xy);
-  dInflow = inRootTube ? 1e3 : mvOutlineSdf(p.xy) + 0.04 + mvInflowTaper(z - zHinge);
+  float inflowZ = z + levelFrac * (LV_LEN - LV_APEX_Z);
+  dInflow = inRootTube ? 1e3 : mvOutlineSdf(p.xy) + 0.04 + mvInflowTaper(inflowZ - zHinge);
   profileDist = dProf - regional;
+  if (FINE_ANATOMY > 0.5 && levelFrac < 0.42) {
+    float v = (sqrt(3.0) * y - x) / (2.0 * max(0.1, length(p.xy)));
+    float gain = 0.5 * ((1.0 + v) * LV_BASAL_SEPTAL + (1.0 - v) * LV_BASAL_LATERAL);
+    float basal = gain * (2.0 * v * v - 1.0) * smoothstep(0.08, 0.18, levelFrac) * (1.0 - smoothstep(0.28, 0.42, levelFrac));
+    float shell = profileDist + (1.0 - motion) * basal;
+    profileDist += basal;
+    return smin(shell, dInflow, 0.3);
+  }
   return smin(profileDist, dInflow, 0.3);
 }
 vec3 lvEpicardialNormal(vec3 p, vec3 fallback) {
@@ -862,7 +878,7 @@ float rvWallFields(vec3 p, float az, out vec3 rvc, out float tvOffRv, out float 
   dRvot = LA_FREE_WALL_CURVE < 0.5 ? min(dRvotA, dRvotB) : smin(dRvotA, dRvotB, 0.06);
   return smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
 }
-float rvEndocardium(vec3 p, float az, vec3 rvc, float d) {
+float rvEndocardium(vec3 p, float az, vec3 rvc, float d, float dRvU) {
   float mz = rvWallMaterialZ(p.z);
   float width = rvc.z - rvc.y;
   if (mz <= 0.24 * LV_LEN || width <= 0.0 || FINE_ANATOMY < 0.5) return d;
@@ -874,7 +890,14 @@ float rvEndocardium(vec3 p, float az, vec3 rvc, float d) {
   float foot = p.x < 0.0 ? max(0.0, 1.0 - u * u - v * v) : 0.0;
   float inset = rvTrabecularInset(mz, LV_LEN, az, width, e) * (1.0 - 0.48 * foot * foot);
   float septal = rvSeptomarginalInset(mz / LV_LEN, az, width);
-  return d + max(0.0, max(inset - (rvc.x - (r - rvc.z)), septal - (rvc.x - (rvc.y - r))));
+  float free = r - rvc.z + inset - dRvU;
+  if (free > 0.0) {
+    float k = rvc.z / max(0.1, r);
+    float inlet = tvInflowSdf(vec3(p.xy * k, p.z));
+    free += smin(0.0, max(0.0, inlet), 0.3);
+    free *= smoothstep(0.0, 0.075, mz - 0.36 * LV_LEN);
+  }
+  return d + max(0.0, max(min(width, free), septal - (rvc.x - (rvc.y - r))));
 }
 vec3 rvSurfaceNormal(vec3 p, float side, vec3 fallback) {
   vec3 g = vec3(0.0);
@@ -890,7 +913,7 @@ vec3 rvSurfaceNormal(vec3 p, float side, vec3 fallback) {
     float off, inflow, outflow;
     float az = fastAtan2(q.y, q.x);
     float d = rvWallFields(q, az, rvc, off, inflow, outflow, rvotB);
-    float field = side > 0.0 ? d : -rvEndocardium(q, az, rvc, d);
+    float field = side > 0.0 ? d : -rvEndocardium(q, az, rvc, d, inflow);
     g += v * (ridge ? -smin(-field, rvFreeWallNow(RV_FW, CONTRACTION) - d, 0.04) : field);
   }
   return surfaceUnit(g, fallback);

@@ -1,8 +1,9 @@
 import { setSurfaceNormal } from './surfaceGradient';
 import { fastAtan2 } from '@/core/noise';
+import { smoothstep } from '@/core/vec3';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdRoundCone, smin } from '../sdf';
-import { skirtOffsetAt } from '../valveSkirt';
+import { skirtOffsetAt, tvInflowSdf } from '../valveSkirt';
 import {
   rvCrescent, rvInflowSdf, rvMaterialFrame, rvRadialState, rvReferenceTrabecularDepth,
   rvSeptomarginalInset, rvTrabecularInset,
@@ -137,7 +138,19 @@ function rvEndocardium(c: ClassifyCtx): number {
   const foot = x < 0 ? Math.max(0, 1 - u * u - v * v) : 0;
   const inset = rvTrabecularInset(mz, m.lv.lengthCm, az, width, e) * (1 - 0.48 * foot * foot);
   const septal = rvSeptomarginalInset(mz / m.lv.lengthCm, az, width);
-  return d + Math.max(0, inset - (c.rvBody - (r - rvSdf[2]!)), septal - (c.rvBody - (rvSdf[1]! - r)));
+  // The tricuspid inlet can approach the free wall from the outside.
+  // Carry its blend at the ridge's foot along the whole radial line.
+  // Sampling it at each depth can split a ridge off the compact wall.
+  let free = r - rvSdf[2]! + inset - c.rvInflow;
+  if (free > 0) {
+    const k = rvSdf[2]! / Math.max(0.1, r);
+    const inlet = tvInflowSdf(x * k, y * k, c.z, hp.valves.tv, hp.tvZ);
+    free += smin(0, Math.max(0, inlet), 0.3);
+    // Fade in at the start of the trabecular chart over the maximum
+    // displacement of the smooth union (0.3 / 4 cm).
+    free *= smoothstep(0, 0.075, mz - 0.36 * m.lv.lengthCm);
+  }
+  return d + Math.max(0, Math.min(width, free), septal - (c.rvBody - (rvSdf[1]! - r)));
 }
 
 function rvSurface(q: ClassifyCtx, face: number): number {
@@ -247,7 +260,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
           // Bow toward the apex between the two moving attachments.
           // The free span narrows before flaring into the papillary base.
           const arch = 4 * u * (1 - u);
-          const z0 = hp.zAnn + hp.lengthNow * (0.64 + 0.07 * u + 0.022 * arch);
+          const z0 = hp.zAnn + (L - hp.zAnn) * (0.64 + 0.07 * u + 0.022 * arch);
           // As the tricuspid annulus dilates the bundle fans anteriorly.
           // Preserve its posterior edge and thin the expanded sheet.
           const spread = Math.max(0, A.tvR - 1.7) * (1.2 + 0.4 * u);

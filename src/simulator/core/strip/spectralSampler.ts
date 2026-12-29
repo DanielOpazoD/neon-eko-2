@@ -39,6 +39,7 @@ import {
 } from '@/simulator/doppler/spectral/spectrum';
 import type { SpectralFrameTiming } from '@/simulator/doppler/dopplerPerf';
 import { cwMitralJetOccupancy } from '@/simulator/doppler/spectral/mitralJetOccupancy';
+import { inMitralPocket, mitralRegurgitantOrigin } from '@/simulator/doppler/flow-primitives/regurgitantJets';
 import { valveClickSignal, valveClickWeight } from '@/simulator/doppler/spectral/valveClicks';
 import type { BeamFrame } from '@/simulator/probe/pose';
 import {
@@ -245,6 +246,14 @@ export function sampleSpectralColumn(
     ? sampleTable(ctx.tables.trVelocityMps, phase) / ctx.flow.trVmaxMps : 0;
   const trActive = trFraction > 0.02;
   const trCoreRadiusSq = ctx.flow.trEroCm2 ? ctx.flow.trEroCm2 / Math.PI : 0.16 ** 2;
+  // The proximal TR neck follows -z. Use its common angle for the
+  // aperture, not the directions of individual entrained scatterers.
+  const trSinSq = Math.max(0, 1 - dhz * dhz);
+  const crossing = trActive && ctx.flow.trEroCm2 ? smoothstep(0.045, 0.09, trSinSq) : 0;
+  const functionalArea = isCw && ctx.flow.enabled['mr-jet'] !== false &&
+      ctx.caseDef.hemodynamics.regurgitation.mr?.timing === 'functional'
+    ? hp.state.mrEffectiveAreaCm2 ?? 0 : 0;
+  const mrOrigin = functionalArea > 0 ? mitralRegurgitantOrigin(ctx.flow, hp) : undefined;
   const classifyScene = sceneClassifier(scene);
   const lx = beam.lateral.x * ct - beam.forward.x * sn,
     ly = beam.lateral.y * ct - beam.forward.y * sn,
@@ -482,7 +491,16 @@ export function sampleSpectralColumn(
     // of the receive aperture. The slower shoulders are more apparent
     // with oblique insonation. The central jet retains its peak velocity.
     const obliquity = tr ? 1 - Math.min(1, axialSample ** 2 / Math.max(1e-8, speedSq)) : 0;
-    if (tr) factor *= 1 - (0.14 + 0.4 * obliquity) * (1 - smoothstep(0.40, 0.99, trFraction));
+    if (tr) factor *= 1 - (0.14 + 0.4 * obliquity + 0.32 * crossing) *
+      (1 - smoothstep(0.40, 0.99, trFraction)) - 0.012 * crossing;
+    // In functional MR the contracting slit is unresolved across the
+    // narrow dimension. Average its core with the slower margins of
+    // the same split-aperture cell, including the coaptation pocket.
+    if (mrOrigin && flowSample.vz < 0 && (st === Structure.LaCavity ||
+        (st === Structure.LvCavity && inMitralPocket(hp, hx - hp.swingX - mrOrigin.x, hy - mrOrigin.y, hz - mrOrigin.z)))) {
+      const footprint = Math.PI * Math.sqrt(cwOverlapWidthSq(r, focusCm)) * sliceHalfWidthCm(r);
+      factor *= 1 - 0.20 * smoothstep(0.7, 1.8, -flowSample.vz) * footprint / (functionalArea + footprint);
+    }
     // During opening the outer mitral convergence field extends into
     // the subaortic gate before the return vortex is established. Across
     // the anterior leaflet only slow washout is present. Keep the filling
@@ -509,7 +527,13 @@ export function sampleSpectralColumn(
       // reduced power per unit width in the split receive aperture.
       const footprintRatio = cwOverlapWidthSq(focusCm, focusCm) / cwOverlapWidthSq(r, focusCm);
       cwPowerFactor *= Math.sqrt(footprintRatio);
-      if (tr) cwPowerFactor /= 1 + 4 * obliquity;
+      if (tr) {
+        cwPowerFactor /= 1 + 4 * obliquity;
+        // An oblique core crosses the receive lobe within one look.
+        // Its fastest echoes lose coherence before the slower margins.
+        const driftSq = normSq * trSinSq * 0.4 ** 2; // cm² over 4 ms
+        cwPowerFactor *= Math.exp(-crossing * 1.8 * driftSq / trCoreRadiusSq);
+      }
       // The remaining SAM throat area limits the volume backscattering
       // at high speed. Preserve the broad, slow upstream outflow.
       if (samLoss > 0 && axial > 0 && (st === Structure.Lvot || st === Structure.AorticRoot))

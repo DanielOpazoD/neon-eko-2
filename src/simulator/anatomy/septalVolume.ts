@@ -58,6 +58,7 @@ export function radiusPreservingSeptalVolume(
   annulusRadius: number,
   neckX: number,
   shiftCm: number,
+  previousOffsetCm?: number,
 ): number {
   if (shiftCm <= 0) return radius;
   // The classifier shift is independent of the trial radius. Use the
@@ -69,6 +70,23 @@ export function radiusPreservingSeptalVolume(
     }
   }
   const target = shiftedProfileVolume(sh, radius, length, annulusRadius, neckX, 0);
+  // The cap iteration changes length by millimetres, so its septal
+  // correction is close to the preceding one. Predict the same 12-bit
+  // interval from dV/dr ≈ 2V/r. Accept only a verified bracket, otherwise
+  // fall through to the original bisection (also used for registration).
+  if (previousOffsetCm !== undefined) {
+    const step = shiftCm / 4096;
+    let low = 0, high = 4096, guess = previousOffsetCm / step;
+    for (let i = 0; i < 5; i++) {
+      const bin = Math.max(low + 1, Math.min(high - 1, Math.round(guess)));
+      const r = radius + bin * step;
+      const error = shiftedProfileVolume(sh, r, length, annulusRadius, neckX, shiftCm, offsets) - target;
+      if (error < 0) low = bin;
+      else high = bin;
+      if (high - low === 1) return radius + (low + 0.5) * step;
+      guess = bin - error * radius / (2 * target * step);
+    }
+  }
   let lo = radius,
     hi = radius + shiftCm;
   for (let i = 0; i < 12; i++) {

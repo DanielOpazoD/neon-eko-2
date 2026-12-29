@@ -270,6 +270,13 @@ export function rvRadii(
     azP *
     rvAxialTaper(tvPlane, A.rvApexFrac * L, z) *
     (1 - rcU * sRad * A.rvRadialScale);
+  // As the shortened LV widens, the crescent sits at a larger radius.
+  // Conserve its sector area (t · (rIn + t/2)) to first order instead
+  // of adding blood to the RV as the left wall thickens.
+  if (prof.capInwardCm) {
+    const widening = 0.5 * (1 - lengthNow / (L - zAnn)) * rCav;
+    t -= t * widening / Math.max(1, rIn + t);
+  }
   if (!m.atrialVolumeReference && sRad > 0) {
     // Above the descending LV base (z < tvCz + 1.25), rIn tracks the narrowing LV epicardium
     // (~0.48 cm systolic pullback) even though the basal anterior RV/RVOT wraps the fixed aortic

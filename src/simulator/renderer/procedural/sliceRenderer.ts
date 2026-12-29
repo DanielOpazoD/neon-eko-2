@@ -1955,6 +1955,13 @@ export class ProceduralSliceRenderer implements RendererBackend {
               if (mv) {
                 const open = smoothstep(0.15, 0.55, ctx.scene.heartPose.valves.mitral.open);
                 diffusePower *= 1 - open * softMitral * (1 - fill * projected);
+              } else if (q.structure === Structure.AorticValve && !q.extraReflect) {
+                // A tensioned, open cusp loses part of the coherent return
+                // across the unoccupied fraction of the resolution cell.
+                const open = smoothstep(0.15, 0.85, ctx.scene.heartPose.state.avOpen);
+                const pressure = 1 - 0.25 * open * (1 - fill * projected);
+                diffusePower *= pressure * pressure;
+                gain *= pressure;
               }
               sigma *= Math.sqrt(diffusePower * fill * projected);
               specular *= gain * fill * membraneFaceGain(h * nb, rxK);

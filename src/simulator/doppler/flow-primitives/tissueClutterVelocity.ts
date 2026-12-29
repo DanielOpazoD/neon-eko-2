@@ -82,7 +82,7 @@ export function rvIsoTransientCmps(heart: HeartModel, tables: BeatTables, phase:
   return isovolumicMotion(phase * tables.rrS, tables.timings, heart.physiology.sPrimeTricuspidCmps, true).rate;
 }
 
-interface ShellRates { stretch: number; radius: number; radial: number; thickening: number; shiftA: number; shiftB: number; invDt: number }
+interface ShellRates { apex: number; apexRate: number; stretch: number; radius: number; radial: number; thickening: number; shiftA: number; shiftB: number; invDt: number }
 
 /** The shell solver uses bisection. Differentiate on a finite temporal
  * stencil to avoid amplifying its last bit, then reuse it for all cells. */
@@ -99,7 +99,9 @@ function shellRates(heart: HeartModel, tables: BeatTables, phase: number): Shell
   const a = tables.chained ? Math.max(0.5 / tables.n, phase - h) : phase - h;
   const b = tables.chained ? Math.min(1 - 0.5 / tables.n, phase + h) : phase + h;
   const l = shell(a), r = shell(b, l.prof), inv = 1 / ((b - a) * tables.rrS);
-  return { stretch: (r.thickK + l.thickK) / 2, radius: (r.rMax + l.rMax) / 2, radial: (r.rMax - l.rMax) * inv,
+  const za = l.zAnn + l.lengthNow, zb = r.zAnn + r.lengthNow;
+  return { apex: (za + zb) / 2, apexRate: (zb - za) * inv,
+    stretch: (r.thickK + l.thickK) / 2, radius: (r.rMax + l.rMax) / 2, radial: (r.rMax - l.rMax) * inv,
     thickening: (r.thickK - l.thickK) * inv, shiftA: l.septalShiftCm, shiftB: r.septalShiftCm, invDt: inv };
 }
 
@@ -175,7 +177,12 @@ function tissueVelocityInto(m: TissueMotion, x: number, y: number, z: number, st
     }
   }
 
-  const level = longitudinalLevel(z, m.annulus, heart.lv.lengthCm);
+  // Annular muscle translates rigidly. Beyond the cuff, differentiate
+  // both endpoints of the same longitudinal map used for B-mode.
+  const shell = z > m.annulus + 0.5 * BASAL_ANNULAR_CUFF_CM && !rightAtrium && structure !== Structure.LaWall
+    ? m.shell ??= shellRates(heart, m.tables, m.phase) : undefined;
+  const apex = shell?.apex ?? heart.lv.lengthCm;
+  const level = longitudinalLevel(z, m.annulus, apex);
   const lat = mvLateralness(x, y, a.mvCenter.x, a.mvCenter.y);
   const az = fastAtan2(y, x);
   const tether = tetherShare(heart, az, level, lat, m.b.septal, m.b.lateral);
@@ -192,32 +199,39 @@ function tissueVelocityInto(m: TissueMotion, x: number, y: number, z: number, st
     out.vz = (free * ring + (1 - free) * v * (1 - level)) / 100;
     return;
   }
-  const f = Math.max(0, Math.min(1, (z - m.annulus) / Math.max(1, heart.lv.lengthCm - m.annulus)));
+  const f = Math.max(0, Math.min(1, (z - m.annulus) / Math.max(1, apex - m.annulus)));
   // Differentiate the inverse material label at the same local excursion.
   // A tethered cuff translates with its wall all the way to its apical edge.
   const excursion = (m.b.lv + m.b.delta * lat) * tether;
-  const materialLevel = longitudinalLevel(z, excursion, heart.lv.lengthCm, LV_CUFF_CM);
-  out.vz = v * (1 - materialLevel) / 100;
+  const inward = heart.lv.lengthCm - apex;
+  const span = Math.max(0.1, 0.6 - inward);
+  const u = Math.min(1, Math.max(0, 1 + (z - apex) / span));
+  const materialLevel = longitudinalLevel(z + inward * u * u, excursion, heart.lv.lengthCm, LV_CUFF_CM);
+  const poleRate = shell ? shell.apexRate + Math.max(0, z - apex) * shell.thickening / shell.stretch : 0;
+  // Invert the axial derivative of the cap's quadratic displacement.
+  const gradient = 2 * inward * u / span;
+  const poleShare = u * u + gradient * (span > 0.1 ? u : 1);
+  out.vz = (v * (1 - materialLevel) + poleRate * poleShare) / (100 * (1 + gradient));
   // The insertion translates axially. Blend in the shell's radial motion
   // over the outer half of the cuff as a fixed gate samples deeper muscle.
   const radialShare = smoothstep(0.5 * BASAL_ANNULAR_CUFF_CM, BASAL_ANNULAR_CUFF_CM, z - excursion);
   const wall = smoothstep(0, 0.18, f) * radialShare;
   const rho = Math.hypot(x, y);
   if (wall > 0 && rho > 0.2 && rho < heart.lv.rMax * 2.5 && f < 1) {
-    const shell = m.shell ??= shellRates(heart, m.tables, m.phase);
+    const radialShell = shell ?? (m.shell ??= shellRates(heart, m.tables, m.phase));
     const motion = heart.regionalMeanFrac > 0 ? lvRegionalMotion(heart.segAmp, az, f) : 1;
     const profile = lvProfileG(heart.lv.shape, f) * ellipseFactor(heart.lv.shape.ratio, az);
-    const endo = (heart.lv.rMax + motion * (shell.radius - heart.lv.rMax)) * profile;
+    const endo = (heart.lv.rMax + motion * (radialShell.radius - heart.lv.rMax)) * profile;
     // A layer at constant transmural fraction moves at dR/dt + d(thickness)/dt.
     // Recover its ED depth from the instantaneous wall stretch.
     const depth = Math.min(wallThicknessAt(heart, 1, az, f, motion),
-      Math.max(0, rho - endo) / wallStretch(shell.stretch, motion));
-    const radial = wall * motion * (shell.radial * profile + shell.thickening * depth);
-    const twist = (1 - shell.radius / heart.lv.rMax) * motion / LV_TWIST_REF_RADIAL_STRAIN;
+      Math.max(0, rho - endo) / wallStretch(radialShell.stretch, motion));
+    const radial = wall * motion * (radialShell.radial * profile + radialShell.thickening * depth);
+    const twist = (1 - radialShell.radius / heart.lv.rMax) * motion / LV_TWIST_REF_RADIAL_STRAIN;
     const omega = twist <= 0 || twist >= 1.5 ? 0 :
-      -wall * motion * shell.radial * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * f)
+      -wall * motion * radialShell.radial * (LV_TWIST_BASE_RAD + (LV_TWIST_APEX_RAD - LV_TWIST_BASE_RAD) * f)
       / (heart.lv.rMax * LV_TWIST_REF_RADIAL_STRAIN);
-    const shift = (septalShiftAt(shell.shiftB, az, f) - septalShiftAt(shell.shiftA, az, f)) * shell.invDt;
+    const shift = (septalShiftAt(radialShell.shiftB, az, f) - septalShiftAt(radialShell.shiftA, az, f)) * radialShell.invDt;
     out.vx += (x / rho * radial - y * omega + wall * shift) / 100;
     out.vy = (y / rho * radial + x * omega) / 100;
   }

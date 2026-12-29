@@ -417,7 +417,9 @@ export function arLeafletFlutter(
   const turn = 2 * Math.PI * phase;
   const angle = k * turn + 0.62 * Math.sin(3 * turn + k) + 0.16 * Math.sin(7 * turn);
   const wave = (0.90 + 0.10 * Math.sin(5 * turn)) * Math.sin(angle);
-  return (0.44 - 0.14 * mvOpen) * arImpingement * openEnv * wave;
+  // A partly unloaded leaflet still oscillates in diastasis. Keep even
+  // its largest deflection inside the 1.5 impingement stop.
+  return (0.50 - 0.06 * mvOpen) * arImpingement * openEnv * wave;
 }
 
 export function buildMitralValve(

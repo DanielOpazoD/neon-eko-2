@@ -229,7 +229,8 @@ export function buildViewTargets(): ViewTarget[] {
       // the lateral edge of the plane reaches farther toward the LV apex.
       planeRight: R(v3(0.866, 0.5, 0.31)),
       planeDown: R(v3(0.5, -0.866, 0)),
-      target: v3(0, 0, 7.82),
+      // Keep the moving endocardial cap in section on either side of the nominal tilt.
+      target: v3(0, 0, 7.75),
       // a fixed height left the dilated HFrEF ventricle cut 1.2 cm above its apical cavity landmark
       scalesWithLvLength: true,
       skin: { u: 2.2, v: -2.5 },
