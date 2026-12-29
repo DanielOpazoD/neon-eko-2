@@ -684,6 +684,16 @@ export class SimulatorCore {
     if (out && fresh?.columns.length) {
       const audio = dopplerAudioInput(out);
       out.spectrumClick = stripClickStrike(fresh, audio.vMin, audio.vMax, audio.f0Hz, audio.opts);
+      if (fresh.audioColumnCount > 0) {
+        out.spectrumAudioBatch = {
+          columns: fresh.audioColumns,
+          columnCount: fresh.audioColumnCount,
+          columnClickWeights: fresh.audioColumnClickWeights,
+          columnDtS: fresh.columnDtS,
+          burstDurationS: fresh.columns.length * fresh.columnDtS,
+          clicks: fresh.audioClicks,
+        };
+      }
     }
     if (out && isDopplerModality(inp.modality)) {
       const totalMs = performance.now() - tStepStart;

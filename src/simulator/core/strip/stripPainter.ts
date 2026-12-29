@@ -1,3 +1,5 @@
+import { smoothstep } from '@/core/vec3';
+import { Tissue } from '@/simulator/anatomy/tissue';
 import {
   COLOR_THRESHOLD,
   colorMap,
@@ -20,11 +22,13 @@ import {
   COLOR_DARK_LUM_LO,
   COLOR_EDGE_W_HI,
   COLOR_EDGE_W_LO,
+  COLOR_PALETTE_DEFAULT,
   COLOR_TISSUE_PRIO_HI,
   COLOR_TISSUE_PRIO_LO,
   COLOR_VEL_ALPHA_BASE,
   COLOR_VEL_ALPHA_HI,
   COLOR_VEL_ALPHA_LO,
+  COLOR_WRAP_EPS_RAD,
 } from '@/simulator/renderer/postprocess/colorMap';
 import {
   tintGrayByte,
@@ -38,6 +42,8 @@ let stripPreTintGray = new Float32Array(0);
  * Paint one column of the displayed M-mode (and optional Colour M-mode) strip RGBA buffer. A frozen strip passes `grey`,
  * a `frozenGreyRemap` LUT over the line's samples (by byte, or by sample × 256 + byte): each stored byte is re-displayed
  * at the console's grey settings now before the row taps, and the stored strip stays as acquired.
+ * Optional `tissue` supplies per-sample `Tissue` IDs matching `cmm` (`F * cols`, indexed `s * cols + col`, or a single
+ * column of length `F`) so CMM matches 2D Vivid Color tissue-mask bleed suppression over myocardium and valve walls.
  */
 export function paintMmodeStripColumn(
   col: number,
@@ -52,6 +58,7 @@ export function paintMmodeStripColumn(
   cmmVar?: Float32Array | null,
   cmmPow?: Float32Array | null,
   grey?: Uint8Array | null,
+  tissue?: Uint8Array | null,
 ): void {
   if (map.samples !== samples) return;
   const byByte = grey?.length === 256;
@@ -90,6 +97,11 @@ export function paintMmodeStripColumn(
     const invPiScale = scale / Math.PI;
     // a frozen strip inverted live: the stored velocities carry the acquired sign
     const sgn = color.flipSign ? -1 : 1;
+    const isVividVelVar =
+      color.showVariance && (color.palette ?? COLOR_PALETTE_DEFAULT) === 'vivid';
+    const hasTissue = Boolean(tissue && (tissue.length === cmm.length || tissue.length === F));
+    const tissueStride = hasTissue && tissue!.length === cmm.length ? cols : 1;
+    const tissueColOff = hasTissue && tissue!.length === cmm.length ? col : 0;
     const rgb: [number, number, number] = [0, 0, 0];
     const powAlphaAt = (idx: number): number => {
       if (!cmmPow) return 1;
@@ -139,8 +151,13 @@ export function paintMmodeStripColumn(
       }
       if (wSum <= COLOR_EDGE_W_LO) continue;
 
-      // cmm values are already inverted (as acquired) and aliased into [baseline - scale, baseline + scale]
-      const v = baseline + invPiScale * Math.atan2(im, re);
+      // Match 2D overlayColorField & aliasVelocity's half-open [baseline - scale, baseline + scale)
+      // interval when two wrapped gates interpolate to ±π, independent of floating-point sign noise.
+      const wrap =
+        re < 0 &&
+        -re < (1 - COLOR_WRAP_EPS_RAD) * wSum &&
+        Math.abs(im) <= -re * COLOR_WRAP_EPS_RAD;
+      const v = wrap ? baseline - scale : baseline + invPiScale * Math.atan2(im, re);
       const vari = varAcc / wSum;
       const powAlpha = powAcc / wSum;
       const breakthrough = btAcc / wSum;
@@ -163,8 +180,8 @@ export function paintMmodeStripColumn(
         1,
         Math.max(0, (lum - COLOR_TISSUE_PRIO_LO) / (COLOR_TISSUE_PRIO_HI - COLOR_TISSUE_PRIO_LO)),
       );
-      const tissuePrio = 1 - tpU * tpU * (3 - 2 * tpU);
-      const effTwp = tissuePrio + (1 - tissuePrio) * breakthrough;
+      let bloodFraction = 1;
+      let tissuePrio = 1 - tpU * tpU * (3 - 2 * tpU);
       const velU = Math.min(
         1,
         Math.max(
@@ -172,17 +189,49 @@ export function paintMmodeStripColumn(
           (Math.abs(v) / scale - COLOR_VEL_ALPHA_LO) / (COLOR_VEL_ALPHA_HI - COLOR_VEL_ALPHA_LO),
         ),
       );
-      const velAlphaRaw = COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
+      const velAlphaRaw =
+        COLOR_VEL_ALPHA_BASE + (1 - COLOR_VEL_ALPHA_BASE) * velU * velU * (3 - 2 * velU);
       const turbU = Math.min(1, Math.max(0, (vari - 0.18) / 0.27));
       const turbKeep = turbU * turbU * (3 - 2 * turbU);
-      const velAlpha = velAlphaRaw + (1 - velAlphaRaw) * turbKeep;
+      const occupied = hasTissue ? wSum * powAlpha : 1;
+      const velAlpha = velAlphaRaw + (1 - velAlphaRaw) * turbKeep * occupied;
+      let nearIsBlood = false;
+      if (hasTissue) {
+        const sNear = f1 < 0.5 ? s0 : s1;
+        const iNear = sNear * cols + col;
+        const tNear = tissue![sNear * tissueStride + tissueColOff]!;
+        if (tNear === Tissue.Blood) {
+          nearIsBlood = true;
+          const t0 = tissue![s0 * tissueStride + tissueColOff]!;
+          const t1 = tissue![s1 * tissueStride + tissueColOff]!;
+          bloodFraction = (t0 === Tissue.Blood ? f0 : 0) + (t1 === Tissue.Blood ? f1 : 0);
+          const support = Math.min(1, bloodFraction * 1.5) * powAlpha * velAlpha;
+          tissuePrio += (1 - tissuePrio) * support;
+        } else {
+          // Only an independently detected clutter/overgain flash at this gate can break through non-blood walls.
+          if (!cmmPow || !(cmmPow[iNear]! > 1) || !Number.isFinite(cmm[iNear])) continue;
+          tissuePrio = 0;
+        }
+      }
+      const effTwp = tissuePrio + (1 - tissuePrio) * breakthrough;
       const darkU = Math.min(
         1,
         Math.max(0, (lum - COLOR_DARK_LUM_LO) / (COLOR_DARK_LUM_HI - COLOR_DARK_LUM_LO)),
       );
       const darkT = 1 - darkU * darkU * (3 - 2 * darkU);
-      const effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
-      const blend = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;
+      // Mirror 2D Vivid Vel-Var broadband chroma boost at turbulent/wrapped mosaic returns.
+      let effBlend = COLOR_BLEND + COLOR_DARK_CHROMA_BOOST * darkT;
+      if (isVividVelVar) {
+        effBlend += (1 - effBlend) * 0.5 * turbKeep * occupied;
+      }
+      let blend = effBlend * edgeAlpha * powAlpha * velAlpha * effTwp;
+      if (nearIsBlood) {
+        // Mirror 2D overlayColorField: preserve chroma over blood-side specular PSF halo and soften blood/wall cutoffs.
+        const halo = smoothstep(COLOR_TISSUE_PRIO_HI, 185, lum);
+        blend += (1 - blend) * 0.9 * halo * smoothstep(0.06, 0.56, blend);
+        const bloodArea = bloodFraction * bloodFraction;
+        blend *= wSum * (0.2 + 0.8 * bloodArea * bloodArea);
+      }
       const inv = 1 - blend;
       img[o] = Math.round(rgb[0] * blend + r0 * inv);
       img[o + 1] = Math.round(rgb[1] * blend + g0 * inv);
@@ -385,6 +434,45 @@ export function renderSpectralStripRgba(
 }
 
 /**
+ * Smoothly feather dark contrast behind the right-edge strip velocity/depth tick column so PW, CW,
+ * TDI, M-mode, and CMM rulers remain legible over bright pericardium or bright color bands without
+ * cutting a hard vertical seam. Operates on the composite RGBA buffer only (never the ring buffer),
+ * leaving calipers, sweep time, and cursor coordinates untouched.
+ * Pass `y0` when shading a strip subregion inside a full-frame RGBA buffer, or omit (`y0 = 0`) for
+ * a standalone strip RGBA buffer or subarray.
+ */
+export function shadeStripScale(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  scaleWidthPx: number,
+  maxDarken = 0.72,
+  y0 = 0,
+): void {
+  if (width <= 0 || height <= 0 || scaleWidthPx <= 0) return;
+  const darken = Math.max(0, Math.min(1, maxDarken));
+  if (darken <= 0) return;
+  const bandWidth = Math.min(Math.floor(scaleWidthPx), Math.floor(width / 5));
+  if (bandWidth <= 0) return;
+  const startY = Math.max(0, Math.floor(y0));
+  const maxRows = Math.floor(rgba.length / (width * 4)) - startY;
+  const rows = Math.max(0, Math.min(height, maxRows));
+  if (rows <= 0) return;
+  const xStart = width - bandWidth;
+  for (let i = 0; i < bandWidth; i++) {
+    const t = Math.min(1, (2 * i) / bandWidth);
+    const gain = 1 - darken * t * t * (3 - 2 * t);
+    const x = xStart + i;
+    for (let y = 0; y < rows; y++) {
+      const o = ((startY + y) * width + x) * 4;
+      rgba[o] = rgba[o]! * gain;
+      rgba[o + 1] = rgba[o + 1]! * gain;
+      rgba[o + 2] = rgba[o + 2]! * gain;
+    }
+  }
+}
+
+/**
  * Reserve contrast for the velocity ruler over dense CW spectra. Feather
  * into the existing 72 px ruler column, leaving the trace faintly visible
  * under the scale. Do this on the composite only, never in the ring buffer:
@@ -396,17 +484,7 @@ export function shadeCwScale(
   y0: number,
   h: number,
 ): void {
-  const width = Math.min(72, Math.floor(W / 5));
-  for (let i = 0; i < width; i++) {
-    const t = Math.min(1, (2 * i) / width);
-    const gain = 1 - 0.92 * t * t * (3 - 2 * t);
-    for (let y = 0; y < h; y++) {
-      const o = ((y0 + y) * W + W - width + i) * 4;
-      rgba[o] = rgba[o]! * gain;
-      rgba[o + 1] = rgba[o + 1]! * gain;
-      rgba[o + 2] = rgba[o + 2]! * gain;
-    }
-  }
+  shadeStripScale(rgba, W, h, 72, 0.92, y0);
 }
 
 /** Draw the vertical green sweep-head bar and clinical dark wipe gap ahead of it over the active strip region. */

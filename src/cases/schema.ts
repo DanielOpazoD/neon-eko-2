@@ -167,9 +167,17 @@ export const HemodynamicsSchema = z.object({
         .object({
           eroaCm2: z.number().min(0).max(1.0),
           phtMs: z.number().min(100).max(1000).default(450),
+          /** Optional AR jet eccentricity angle (deg): negative = posterior toward AML, positive = anterior toward IVS. */
+          jetDirectionDeg: z.number().min(-60).max(60).optional(),
         })
         .optional(),
-      tr: z.object({ eroaCm2: z.number().min(0).max(1.5) }).optional(),
+      tr: z
+        .object({
+          eroaCm2: z.number().min(0).max(1.5),
+          /** Optional TR jet eccentricity angle (deg): positive = medial toward IAS, negative = lateral toward RA free wall. */
+          jetDirectionDeg: z.number().min(-60).max(60).optional(),
+        })
+        .optional(),
     })
     .default({}),
 });

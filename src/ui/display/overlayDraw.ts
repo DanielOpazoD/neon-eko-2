@@ -1082,6 +1082,25 @@ export function drawOverlay(
         topValue: stripTopVal,
         bottomValue: stripBotVal,
       });
+      // Crisp HiDPI sub-pixel-aligned vector zero baseline spanning the full strip width so it stays
+      // razor-sharp across fractional baseline shifts and remains unbroken over right-ruler feathering.
+      if (stripTopVal >= -1e-6 && stripBotVal <= 1e-6) {
+        const { y: baseLineY, lineWidth: baseLineW } = alignSpectralBaselineY(
+          zeroY,
+          strip.y,
+          strip.height,
+          dpr,
+        );
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(114, 208, 126, 0.68)';
+        ctx.lineWidth = baseLineW;
+        ctx.beginPath();
+        ctx.moveTo(strip.x, baseLineY);
+        ctx.lineTo(strip.x + strip.width, baseLineY);
+        ctx.stroke();
+        ctx.restore();
+      }
       if (cols200ms > 4) {
         const tickMinX = zeroY - 5 <= badgeY + badgeH ? badgeX + badgeW + 2 : strip.x;
         const tickMaxX = hairlineRight - 2;
@@ -2229,6 +2248,157 @@ export function farthestContourVertex(pts: readonly { x: number; y: number }[]):
   return pts[bestIdx]!;
 }
 
+/**
+ * Align the spectral zero-velocity baseline to an exact HiDPI device-pixel center so the vector
+ * hairline stays razor-sharp at 1×/2×/3× DPR without coarse 1 CSS px snapping on fractional shifts.
+ */
+export function alignSpectralBaselineY(
+  zeroY: number,
+  stripY: number,
+  stripH: number,
+  dpr: number,
+): { y: number; lineWidth: number } {
+  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  const devicePx = safeDpr >= 2.5 ? 2 : 1;
+  const lineWidth = devicePx / safeDpr;
+  const rawY =
+    devicePx % 2 === 1
+      ? (Math.floor(zeroY * safeDpr) + 0.5) / safeDpr
+      : Math.round(zeroY * safeDpr) / safeDpr;
+  const halfW = lineWidth * 0.5;
+  const minY = stripY + halfW;
+  const maxY = Math.max(minY, stripY + stripH - halfW);
+  return { y: Math.max(minY, Math.min(maxY, rawY)), lineWidth };
+}
+
+export interface CubicSplineSegment {
+  cp1: { x: number; y: number };
+  cp2: { x: number; y: number };
+  end: { x: number; y: number };
+}
+
+/**
+ * Compute C¹ Fritsch–Carlson monotone cubic Hermite (PCHIP) Bézier segments for an x-monotonic
+ * spectral VTI envelope segment. Zero-slope clamping at local extrema and the Fritsch–Carlson circle
+ * bound guarantee every Bézier control point (and therefore the entire cubic curve) stays strictly
+ * inside `[min(y_i, y_{i+1}), max(y_i, y_{i+1})]` without overshooting envelope peaks or crossing
+ * `baselineY`. Returns `null` if fewer than 3 points or not strictly monotonic in `x`.
+ */
+export function computeMonotoneVtiSpline(
+  pts: readonly { x: number; y: number }[],
+  baselineY?: number,
+): CubicSplineSegment[] | null {
+  const n = pts.length;
+  if (n < 3) return null;
+  for (let i = 0; i < n; i++) {
+    const p = pts[i]!;
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+  }
+  const firstDx = pts[1]!.x - pts[0]!.x;
+  if (!(Math.abs(firstDx) > 1e-6)) return null;
+  const dir = firstDx > 0 ? 1 : -1;
+
+  const h = new Float64Array(n - 1);
+  const d = new Float64Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const dx = pts[i + 1]!.x - pts[i]!.x;
+    if (!(dx * dir > 1e-6)) return null;
+    h[i] = dx;
+    d[i] = (pts[i + 1]!.y - pts[i]!.y) / dx;
+  }
+
+  const m = new Float64Array(n);
+  // Interior knots: weighted harmonic mean (Brodlie / PCHIP), clamped to 0 at local extrema/plateaus
+  for (let i = 1; i < n - 1; i++) {
+    const dPrev = d[i - 1]!;
+    const dCurr = d[i]!;
+    if (dPrev * dCurr <= 0) {
+      m[i] = 0;
+    } else {
+      const hPrev = Math.abs(h[i - 1]!);
+      const hCurr = Math.abs(h[i]!);
+      const w1 = 2 * hCurr + hPrev;
+      const w2 = hCurr + 2 * hPrev;
+      m[i] = (w1 + w2) / (w1 / dPrev + w2 / dCurr);
+    }
+  }
+  // One-sided shape-preserving endpoint tangents
+  const h0 = Math.abs(h[0]!);
+  const h1 = Math.abs(h[1]!);
+  let m0 = ((2 * h0 + h1) * d[0]! - h0 * d[1]!) / (h0 + h1);
+  if (m0 * d[0]! <= 0) m0 = 0;
+  else if (Math.abs(m0) > 3 * Math.abs(d[0]!)) m0 = 3 * d[0]!;
+  m[0] = m0;
+
+  const hLast = Math.abs(h[n - 2]!);
+  const hPrevLast = Math.abs(h[n - 3]!);
+  let mLast = ((2 * hLast + hPrevLast) * d[n - 2]! - hLast * d[n - 3]!) / (hLast + hPrevLast);
+  if (mLast * d[n - 2]! <= 0) mLast = 0;
+  else if (Math.abs(mLast) > 3 * Math.abs(d[n - 2]!)) mLast = 3 * d[n - 2]!;
+  m[n - 1] = mLast;
+
+  // Fritsch–Carlson circle condition guarantees strict monotonicity on every sub-interval
+  for (let i = 0; i < n - 1; i++) {
+    const di = d[i]!;
+    if (di === 0) {
+      m[i] = 0;
+      m[i + 1] = 0;
+    } else {
+      const alpha = m[i]! / di;
+      const beta = m[i + 1]! / di;
+      const r2 = alpha * alpha + beta * beta;
+      if (r2 > 9) {
+        const tau = 3 / Math.sqrt(r2);
+        m[i] = tau * alpha * di;
+        m[i + 1] = tau * beta * di;
+      }
+    }
+  }
+
+  const out: CubicSplineSegment[] = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = pts[i]!;
+    const p1 = pts[i + 1]!;
+    const hi = h[i]!;
+    const yLo = Math.min(p0.y, p1.y);
+    const yHi = Math.max(p0.y, p1.y);
+    let cp1y = Math.max(yLo, Math.min(yHi, p0.y + (m[i]! * hi) / 3));
+    let cp2y = Math.max(yLo, Math.min(yHi, p1.y - (m[i + 1]! * hi) / 3));
+    if (baselineY !== undefined && Number.isFinite(baselineY)) {
+      if (p0.y <= baselineY && p1.y <= baselineY) {
+        cp1y = Math.min(baselineY, cp1y);
+        cp2y = Math.min(baselineY, cp2y);
+      } else if (p0.y >= baselineY && p1.y >= baselineY) {
+        cp1y = Math.max(baselineY, cp1y);
+        cp2y = Math.max(baselineY, cp2y);
+      }
+    }
+    out[i] = {
+      cp1: { x: p0.x + hi / 3, y: cp1y },
+      cp2: { x: p1.x - hi / 3, y: cp2y },
+      end: p1,
+    };
+  }
+  return out;
+}
+
+function traceVtiSegmentCurve(
+  ctx: CanvasRenderingContext2D,
+  seg: readonly { x: number; y: number }[],
+  smooth: boolean,
+  baselineY?: number,
+): void {
+  if (seg.length < 2) return;
+  const spline = smooth ? computeMonotoneVtiSpline(seg, baselineY) : null;
+  if (spline && typeof ctx.bezierCurveTo === 'function') {
+    for (const s of spline) {
+      ctx.bezierCurveTo(s.cp1.x, s.cp1.y, s.cp2.x, s.cp2.y, s.end.x, s.end.y);
+    }
+    return;
+  }
+  for (let i = 1; i < seg.length; i++) ctx.lineTo(seg[i]!.x, seg[i]!.y);
+}
+
 function drawGeometry(
   ctx: CanvasRenderingContext2D,
   pts: { x: number; y: number }[],
@@ -2255,6 +2425,7 @@ function drawGeometry(
     // Auto-traced endocardial contours highlight only the 3 anatomical landmarks (2 annular hinges + true roof/apex).
     caliperPts = [pts[0]!, farthestContourVertex(pts), pts[pts.length - 1]!];
   }
+  const smoothVti = kind === 'vti' && drawPts.length >= 4;
   const isVerticalExcursion = verticalExcursion && drawPts.length === 2;
   const isTimeBracket = !isVerticalExcursion && timeBracket && drawPts.length === 2;
   // Clinical AT time-interval caliper: expand [onset, peak] to a 3-point L-bracket BEFORE wrap
@@ -2265,15 +2436,16 @@ function drawGeometry(
   const segments = strip
     ? splitWrappedStripSegments(polyPts, strip, chronological || isTimeBracket)
     : [polyPts];
-  // Dense auto-traced spectral envelopes draw a sleek clinical curve + translucent area fill to the
-  // zero baseline, placing caliper crosses only at the active flow boundaries instead of every column.
+  // Dense auto-traced spectral envelopes draw a sleek C¹ monotone cubic spline + translucent area
+  // fill to the zero baseline, placing caliper crosses only at the active flow boundaries.
   if (kind === 'vti' && drawPts.length >= 2 && baselineY !== undefined) {
     ctx.fillStyle = color === '#ffc857' ? 'rgba(255, 200, 87, 0.14)' : 'rgba(92, 200, 255, 0.14)';
     for (const seg of segments) {
       if (seg.length < 2) continue;
       ctx.beginPath();
       ctx.moveTo(seg[0]!.x, baselineY);
-      for (const p of seg) ctx.lineTo(p.x, p.y);
+      ctx.lineTo(seg[0]!.x, seg[0]!.y);
+      traceVtiSegmentCurve(ctx, seg, smoothVti, baselineY);
       ctx.lineTo(seg[seg.length - 1]!.x, baselineY);
       ctx.closePath();
       ctx.fill();
@@ -2374,7 +2546,7 @@ function drawGeometry(
     for (const seg of segments) {
       if (seg.length < 2) continue;
       ctx.moveTo(seg[0]!.x, seg[0]!.y);
-      for (let i = 1; i < seg.length; i++) ctx.lineTo(seg[i]!.x, seg[i]!.y);
+      traceVtiSegmentCurve(ctx, seg, smoothVti, baselineY);
     }
     if (isContour && !denseVolume) ctx.closePath();
     ctx.stroke();

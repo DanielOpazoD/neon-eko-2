@@ -323,6 +323,11 @@ export interface SimOutput {
    * mistakes broadband turbulent jets for valve clicks. Absent outside a live spectral strip.
    */
   spectrumClickWeight?: number;
+  /**
+   * Sub-frame spectral columns (up to 4 evenly spaced 256-bin envelope columns) and threshold-crossing directional
+   * valve clicks written since the previous frame, transferred zero-copy to the Doppler AudioWorklet.
+   */
+  spectrumAudioBatch?: SpectrumAudioBatch;
   spectralRange: { vMin: number; vMax: number };
   frozen: boolean;
   cineLength: number;
@@ -352,6 +357,32 @@ export interface SimOutput {
     lateral: [number, number, number];
     normal: [number, number, number];
   };
+}
+
+/** One threshold-crossing valve click within a frame's spectral burst, with sub-frame timing offset. */
+export interface SpectrumAudioClick {
+  /** Seconds from the start of this frame's column burst. */
+  offsetS: number;
+  /** Unscaled physical valve-click weight (`valveClickSignal().weight`). */
+  weight: number;
+  /** Signed physical direction (-1..+1, +1 = toward probe, -1 = away). */
+  direction: number;
+}
+
+/** Sub-frame spectral batch transferred zero-copy for real-time OLA-IFFT Doppler AudioWorklet synthesis. */
+export interface SpectrumAudioBatch {
+  /** Up to 4 evenly spaced 256-bin envelope columns (`columnCount * SPECTRAL_BINS` floats). */
+  columns: Float32Array;
+  /** Number of columns packed in `columns` (1..4). */
+  columnCount: number;
+  /** Unscaled physical valve-click weight per packed column (length `columnCount`). */
+  columnClickWeights: Float32Array;
+  /** Duration (s) per source strip column (`1 / columnsPerSecond`). */
+  columnDtS: number;
+  /** Total duration (s) spanned by all new columns written since the previous frame. */
+  burstDurationS: number;
+  /** Threshold-crossing directional valve clicks in the burst with sub-frame offsets. */
+  clicks: SpectrumAudioClick[];
 }
 
 /** Cardiac phase landmarks (fractions of RR) sent with the ready message. */
@@ -554,6 +585,14 @@ export function frameTransferList(out: SimOutput): Transferable[] {
   }
   if (out.segment.byteLength > 0) list.push(out.segment.buffer);
   if (out.ecg.byteLength > 0) list.push(out.ecg.buffer);
+  if (out.spectrumAudioBatch) {
+    if (out.spectrumAudioBatch.columns.byteLength > 0) {
+      list.push(out.spectrumAudioBatch.columns.buffer);
+    }
+    if (out.spectrumAudioBatch.columnClickWeights.byteLength > 0) {
+      list.push(out.spectrumAudioBatch.columnClickWeights.buffer);
+    }
+  }
   if (out.bitmap) list.push(out.bitmap);
   return list;
 }
