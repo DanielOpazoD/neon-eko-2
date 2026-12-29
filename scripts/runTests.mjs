@@ -169,6 +169,17 @@ const PR_FLAGSHIP_TESTS = [
 const SLOW_SET = new Set(EXHAUSTIVE_SLOW_TESTS);
 const PR_SET = new Set(PR_FLAGSHIP_TESTS);
 
+/**
+ * Tests asserting strict wall-clock frame/strip latency budgets (e.g. p95 < 15 ms).
+ * Dispatched serially after the parallel LPT pool drains so sibling workers never
+ * inflate performance.now() measurements on shared CI runners or multi-core hosts.
+ */
+const LATENCY_ISOLATED_TESTS = new Set([
+  'src/simulator/doppler/spectral/r130Wave35SpectralClinicalRealism.test.ts',
+  'src/simulator/core/r122Wave27MmodeTapseIvc.test.ts',
+  'src/simulator/core/r128Wave33ValvesChordaeMmode.test.ts',
+]);
+
 /** @returns {Record<string, number>} */
 function loadWeights() {
   const weightsPath = path.join(SCRIPT_DIR, 'testWeights.json');
@@ -398,33 +409,44 @@ function runFile(file) {
   });
 }
 
-const queue = [...picked.files];
+const parallelQueue = picked.files.filter((f) => !LATENCY_ISOLATED_TESTS.has(f));
+const serialLatencyFiles = picked.files.filter((f) => LATENCY_ISOLATED_TESTS.has(f));
 /** @type {Array<{ file: string; exitCode: number; signal: string | null; elapsedMs: number; stdout: string; stderr: string; counts: ReturnType<typeof parseTapSummary> }>} */
 const results = [];
 let completed = 0;
 
-async function worker() {
-  while (queue.length > 0) {
-    const file = queue.shift();
-    if (!file) break;
-    const res = await runFile(file);
-    results.push(res);
-    completed++;
-    const secs = (res.elapsedMs / 1000).toFixed(1);
-    if (res.exitCode !== 0) {
-      console.error(`\n✖ FAIL [${completed}/${picked.files.length}] ${file} (${secs}s, exit=${res.exitCode})`);
-      if (res.stdout.trim()) console.error(res.stdout.trimEnd());
-      if (res.stderr.trim()) console.error(res.stderr.trimEnd());
-    } else if (hasCustomReporter && res.stdout) {
-      process.stdout.write(res.stdout);
-    } else if (verbose) {
-      console.log(`✔ PASS [${completed}/${picked.files.length}] ${file} (${secs}s, ${res.counts.pass} tests)`);
-    }
+/** @param {string} file */
+async function executeAndRecord(file) {
+  const res = await runFile(file);
+  results.push(res);
+  completed++;
+  const secs = (res.elapsedMs / 1000).toFixed(1);
+  if (res.exitCode !== 0) {
+    console.error(`\n✖ FAIL [${completed}/${picked.files.length}] ${file} (${secs}s, exit=${res.exitCode})`);
+    if (res.stdout.trim()) console.error(res.stdout.trimEnd());
+    if (res.stderr.trim()) console.error(res.stderr.trimEnd());
+  } else if (hasCustomReporter && res.stdout) {
+    process.stdout.write(res.stdout);
+  } else if (verbose) {
+    console.log(`✔ PASS [${completed}/${picked.files.length}] ${file} (${secs}s, ${res.counts.pass} tests)`);
   }
 }
 
-const workerCount = Math.min(concurrency, picked.files.length);
-await Promise.all(Array.from({ length: workerCount }, () => worker()));
+async function worker() {
+  while (parallelQueue.length > 0) {
+    const file = parallelQueue.shift();
+    if (!file) break;
+    await executeAndRecord(file);
+  }
+}
+
+const workerCount = Math.min(concurrency, parallelQueue.length);
+if (workerCount > 0) {
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+}
+for (const file of serialLatencyFiles) {
+  await executeAndRecord(file);
+}
 
 const totals = { tests: 0, suites: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0 };
 const failedFiles = [];
