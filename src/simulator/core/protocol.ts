@@ -216,6 +216,8 @@ export interface StripInfo {
 export interface GateInfo {
   thetaRad: number;
   depthCm: number;
+  /** Current annular TDI range along this cursor. depthCm remains its end-diastolic reference. */
+  trackedDepthCm?: number;
   /** structure/tissue ids at the PW/TDI sample volume on the displayed frame */
   structure: number;
   tissue: number;
@@ -237,6 +239,8 @@ export interface GateInfo {
    * heart model's long axis. Absent on other modalities and in saves from earlier versions.
    */
   lvAxisObliquityDeg?: number;
+  /** M-mode cursor versus the 3D excursion of the lateral tricuspid hinge. */
+  annularMotionAngleDeg?: number;
 }
 
 export interface SimOutput {
@@ -416,6 +420,7 @@ export type SimResponse =
       minDepthCm?: number;
       cursorThetaRad?: number;
       gateDepthCm?: number;
+      gateLengthCm?: number;
       trCw?: { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
       mitralCw?: { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
       rvTdi?: { cursorThetaRad: number; gateDepthCm: number };

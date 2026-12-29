@@ -132,10 +132,11 @@ export function reviewLayout(m: Measurement, e: NonNullable<Measurement['evidenc
   const velocityAxis = e.strip?.kind === 'spectral'
     ? (mps: number) => desc?.velocityUnits === 'cm/s' ? (100 * mps).toFixed(0) + ' cm/s' : mps.toFixed(2) + ' m/s'
     : null;
-  const details = gate && a ? `Muestra ${modalityLabel(mod)} a ${a.gateDepthCm.toFixed(1)} cm · Volumen de muestra ${(10 * a.spectral.gateLengthCm).toFixed(0)} mm` :
+  const gateDepth = e.trackedDepthCm ?? a?.gateDepthCm;
+  const details = gate && a && gateDepth != null ? `Muestra ${modalityLabel(mod)} a ${gateDepth.toFixed(1)} cm · Volumen de muestra ${Number((10 * a.spectral.gateLengthCm).toFixed(1))} mm` :
     onStrip && mod === 'cw' ? 'CW' :
     `${onStrip && (mod === 'm-mode' || mod === 'cmm') ? desc?.name : mod === 'color' ? 'Color' : '2D'} · Profundidad ${e.sector.depthCm} cm`;
-  return { name: names[m.measurementId ?? ''] ?? m.label, value, rv, gate, velocityAxis, details,
+  return { name: names[m.measurementId ?? ''] ?? m.label, value, rv, gate, gateDepth, velocityAxis, details,
     closedTrace: m.kind === 'area' || m.kind === 'volume' };
 }
 
@@ -193,13 +194,13 @@ export function MeasurementReview({
           .join(' ')
       : null;
   const a = m.acquisition;
-  const { name, value, rv, closedTrace, velocityAxis, details, gate: showGate } = reviewLayout(m, e);
+  const { name, value, rv, closedTrace, velocityAxis, details, gate: showGate, gateDepth } = reviewLayout(m, e);
   const phase = phases[m.measurementId ?? ''];
   const heading = [name, feedback && m.sourceViewId && viewLabel(m.sourceViewId), phase].filter(Boolean).join(' · ');
   const quality = feedback && techniqueQuality(m);
-  const gate = showGate && a && polarToPixel(sector, a.gateDepthCm, a.cursorThetaRad);
-  const gateEnds = showGate && a ? [-0.5, 0.5].map(end =>
-    polarToPixel(sector, a.gateDepthCm + end * a.spectral.gateLengthCm, a.cursorThetaRad)) : [];
+  const gate = showGate && a && gateDepth != null && polarToPixel(sector, gateDepth, a.cursorThetaRad);
+  const gateEnds = showGate && a && gateDepth != null ? [-0.5, 0.5].map(end =>
+    polarToPixel(sector, gateDepth + end * a.spectral.gateLengthCm, a.cursorThetaRad)) : [];
   const baseline = strip && strip.y + strip.height * strip.topValue / (strip.topValue - strip.bottomValue);
   const phaseBtnLabel = (row: Measurement, tag: 'TD' | 'TS') =>
     rv && row.derived?.areaCm2 !== undefined

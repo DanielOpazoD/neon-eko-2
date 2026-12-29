@@ -60,7 +60,13 @@ export class SpectralPacketStream {
     const elapsed = timeS - this.lastPwS;
     const shear = peak > 0.1 && Number.isFinite(peak) && Number.isFinite(timeS);
     this.lastPwS = shear ? timeS : -Infinity;
-    if (!shear) return { measured: this.measure(mean, 'pw', s, frequencyMHz, timeS, seed, 2) };
+    if (!shear) {
+      const measured = this.measure(mean, 'pw', s, frequencyMHz, timeS, seed, 2);
+      // Short sample volumes contain fewer scatterers. Compound the
+      // neighbouring velocity cells for display like the shear path below.
+      if (s.gateLengthCm < 0.3) this.compoundPw(measured);
+      return { measured };
+    }
     const overlap = elapsed > 0 && elapsed < 0.012 ? Math.exp(-elapsed / 0.005) : 0;
     const dv = 2 * s.scaleMps / N;
     let total = 0, received = 0;
@@ -80,13 +86,17 @@ export class SpectralPacketStream {
       this.pwOverlap[b] = overlap * this.pwOverlap[b]! + (1 - overlap) * norm * density;
     }
     const measured = this.measure(this.pwOverlap, 'pw', s, frequencyMHz, timeS, seed, 2);
+    this.compoundPw(measured);
+    return { density: this.pwOverlap, measured };
+  }
+
+  private compoundPw(measured: Float32Array) {
     // Compound neighbouring velocity cells after detection. A local
     // cancellation in both short looks should not punch a hole through
     // the whole resolution element. Preserve power across the PW wrap.
     this.re.set(measured);
     for (let b = 0; b < N; b++) measured[b] = 0.76 * this.re[b]! +
       0.12 * (this.re[(b - 1) & (N - 1)]! + this.re[(b + 1) & (N - 1)]!);
-    return { density: this.pwOverlap, measured };
   }
 
   /** Fresh and phase-cached rays both measure the current pair of overlapping looks. */

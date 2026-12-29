@@ -86,7 +86,7 @@ test('reviewLayout names, values and axes every kept image by its modality', () 
   assert.equal(plax.gate, false);
   assert.equal(plax.details, '2D · Profundidad 18 cm');
 
-  const spectral = { ...MOCK_EVIDENCE, strip: { kind: 'spectral', topValue: 0.2, bottomValue: -0.2 } } as never;
+  const spectral = { ...MOCK_EVIDENCE, strip: { kind: 'spectral', topValue: 0.2, bottomValue: -0.2 } } as NonNullable<Measurement['evidence']>;
   const ePrime = { ...lvEdd, measurementId: 'e-prime-septal', label: 'e′ septal', kind: 'velocity', value: 8.46,
     units: 'cm/s', modality: 'tdi',
     acquisition: { modality: 'tdi', gateDepthCm: 12.3, spectral: { gateLengthCm: 0.5 } } } as Measurement;
@@ -95,6 +95,12 @@ test('reviewLayout names, values and axes every kept image by its modality', () 
   assert.equal(tdi.gate, true);
   assert.equal(tdi.velocityAxis?.(0.2), '20 cm/s');
   assert.equal(tdi.details, 'Muestra TDI a 12.3 cm · Volumen de muestra 5 mm');
+  const tracked = reviewLayout(ePrime, { ...spectral, trackedDepthCm: 11.1 });
+  assert.equal(tracked.gateDepth, 11.1);
+  assert.match(tracked.details, /11\.1 cm/);
+  const mitral = reviewLayout({ ...ePrime, measurementId: 'mitral-e', modality: 'pw',
+    acquisition: { modality: 'pw', gateDepthCm: 9.7, spectral: { gateLengthCm: 0.25 } } } as Measurement, spectral);
+  assert.match(mitral.details, /2\.5 mm/);
 
   const cw = reviewLayout({ ...ePrime, measurementId: 'tr-vmax', units: 'm/s', value: 2.81,
     acquisition: { modality: 'cw' } } as Measurement, spectral);

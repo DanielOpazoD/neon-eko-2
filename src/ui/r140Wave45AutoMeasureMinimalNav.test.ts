@@ -245,9 +245,9 @@ test('r140 · incomplete or opposite-side TDI still requires a new aim', async (
 });
 
 test('r140 · real A4C CW strips record MR VTI and an editable peak from the same received envelope', async () => {
-  // Reference ranges on the received CW spectrum. The functional jet is longer, the eccentric late jet faster.
+  // The functional jet has a longer VTI. Partial aperture filling attenuates its power while preserving peak velocity.
   for (const [caseId, expectedVti, expectedPeak] of [
-    ['hfref-severe-mr', 135, 4.23], ['mvp-primary-mr', 109, 4.80],
+    ['hfref-severe-mr', 153.3, 4.80], ['mvp-primary-mr', 109, 4.80],
   ] as const) {
     const core = new SimulatorCore(loadCaseById(caseId), baseInput());
     try {
@@ -329,8 +329,8 @@ for (const [scenario, invert] of [
       const trace = aggregateValidProtocolMeasurement(measurements, 'mr-vti')?.latest;
       const peak = aggregateValidProtocolMeasurement(measurements, 'mr-vmax')?.latest;
       assert.ok(trace && peak && measurements.length === 2);
-      assert.ok(Math.abs(trace.value - 135) < 6, String(trace.value));
-      assert.ok(Math.abs(peak.value - 4.23) < 0.12, String(peak.value));
+      assert.ok(Math.abs(trace.value - 153.3) < 6, String(trace.value));
+      assert.ok(Math.abs(peak.value - 4.80) < 0.12, String(peak.value));
       assert.equal(peak.beatIndex, trace.beatIndex);
       assert.equal(peak.value, trace.derived?.vmaxMps);
       const spectral = trace.acquisition!.spectral;

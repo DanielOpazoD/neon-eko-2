@@ -9,6 +9,7 @@ import {
   focusRvotPw,
   focusRvTdiCursor,
 } from '@/simulator/measurements/aorticCwAcquisition';
+import { rvotLocator } from '@/simulator/measurements/rvotPwAcquisition';
 import { aimLvotSurvey } from '@/simulator/measurements/lvotSurvey';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import type { ProbeControl } from '@/simulator/probe/pose';
@@ -31,8 +32,9 @@ import { chamberCineRun, sameAcquisitionPose, sameCineProbePosition } from '@/si
 import { computeAutoLaVolume, computeAutoRaArea } from '@/simulator/measurements/autoLaVolume';
 import { computeAutoPlaxMeasurements } from '@/simulator/measurements/autoPlax';
 import { findLvotGateFromPolar } from '@/simulator/measurements/autoLvotGate';
+import { tdiCursorInPlane } from '@/simulator/measurements/tdiAcquisition';
 import { tapseCine } from '@/simulator/measurements/tapseCine';
-import { mitralGateInterference } from '@/simulator/measurements/mitralGateFlow';
+import { mitralGateCore, mitralGateInterference } from '@/simulator/measurements/mitralGateFlow';
 import { mitralCwCursor } from '@/simulator/measurements/mitralCwCursor';
 import { aimTrWindow, focusTrCw, trCursorInPlane } from '@/simulator/measurements/tricuspidWindow';
 import { findDopplerTargetFromPolar, lvotDopplerTarget } from '@/simulator/measurements/autoDopplerTarget';
@@ -282,6 +284,13 @@ function viewScoreAt(ctx: RequestRouterCtx, viewId: string, phase: number) {
   };
 }
 
+/** Both the preset and a guided slide use the pulmonary ejection clock. */
+function alignedRvot(ctx: RequestRouterCtx, frame: CineFrame, canonical: ProbeControl) {
+  const { pulmonaryOpenS, pulmonaryCloseS } = ctx.tables.timings;
+  const phase = (pulmonaryOpenS + 0.4 * (pulmonaryCloseS - pulmonaryOpenS)) / ctx.tables.rrS;
+  return focusRvotPw(frame, canonical, viewScoreAt(ctx, 'psax-av', phase), ctx.sceneAt(phase));
+}
+
 /** Same apical footprint and long-axis family, even if view recognition was disabled during recording. */
 function isApicalRaWindow(ctx: RequestRouterCtx, frame: CineFrame): boolean {
   const probe = frame.acquisition.probe;
@@ -385,15 +394,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     if (req.focus === 'rvot-pw' && view.id === 'psax-av') {
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
       if (!frame) return null;
-      const pvPhase =
-        (ctx.tables.timings.pulmonaryOpenS +
-          0.4 * (ctx.tables.timings.pulmonaryCloseS - ctx.tables.timings.pulmonaryOpenS)) /
-        ctx.tables.rrS;
-      const pvScene = ctx.sceneAt(pvPhase);
-      return {
-        kind: 'canonicalControl',
-        ...focusRvotPw(frame, control, viewScoreAt(ctx, 'psax-av', pvPhase), pvScene),
-      };
+      return { kind: 'canonicalControl', ...alignedRvot(ctx, frame, control) };
     }
     if (view.id === 'rv-focused' && req.focus !== 'ra') {
       control = focusAnalyticRightVentricle(control, ctx.heart, ctx.thorax, ctx.tables);
@@ -603,6 +604,9 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
           ? diastolicArCwCursorFromCine(ctx.cine, refFrame)
           : aorticCwCursorFromCine(ctx.cine, refFrame),
       };
+    if (req.target === 'tdi-septal' || req.target === 'tdi-lateral' || req.target === 'rv-s-prime') {
+      return { kind: 'autoDopplerTarget', result: tdiCursorInPlane(refFrame, req.target) };
+    }
     if (req.target === 'mitral-cw') return {kind: 'autoDopplerTarget', result: mitralCwCursor(refFrame)};
     if (req.target === 'tr-cw') {
       // The colour locator evaluates systolic flow in the currently displayed plane.
@@ -628,12 +632,10 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
           f.acquisition.settings.sectorDeg === refFrame.acquisition.settings.sectorDeg &&
           withinDopplerWindow(f.acquisition.probe, refFrame.acquisition.probe);
     // Pick the optimal cardiac phase frame in cine when available:
-    // - mid-systole for LVOT/AV CW/RV S'
-    // - early-diastole for mitral/TDI e'
-    // - ED for TAPSE/RVOT PW (closed pulmonary valve orifice is crisply delineated at ED on PSAX-AV)
-    const earlyDiastolicTarget =
-      req.target === 'mitral-inflow' || req.target === 'tdi-septal' || req.target === 'tdi-lateral';
-    const tisular = req.target === 'tdi-septal' || req.target === 'tdi-lateral' || req.target === 'rv-s-prime';
+    // - mid-systole for LVOT/AV CW and RVOT PW
+    // - early-diastole for mitral inflow
+    // - ED for TAPSE
+    const earlyDiastolicTarget = req.target === 'mitral-inflow';
     const earlyDiastoleBounds = (marks: PhaseMarks) => {
       const aEnd =
         marks.hasAWave !== false && Number.isFinite(marks.aStart) && marks.aStart > marks.mitralOpen
@@ -653,7 +655,6 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       if (
         req.target === 'lvot' ||
         req.target === 'av-cw' ||
-        req.target === 'rv-s-prime' ||
         req.target === 'rvot-pw'
       ) {
         return marks.ejectionStart + 0.4 * (marks.ejectionEnd - marks.ejectionStart);
@@ -667,7 +668,6 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
       }
       return 0;
     };
-    const desiredPhase = desiredPhaseFor(pm);
     // Evaluate the active phase window inside the cine predicate using each frame's own beat marks
     // (critical in AF) so an IVRT/IVCT frame never shadows a valid open-diastole or systolic frame.
     const inTargetPhaseWindow = (f: CineFrame): boolean => {
@@ -676,7 +676,7 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         const { lo, hi } = earlyDiastoleBounds(fPm);
         return f.phase >= lo && f.phase <= hi;
       }
-      if (req.target === 'rv-s-prime' || req.target === 'rvot-pw') {
+      if (req.target === 'rvot-pw') {
         return f.phase >= fPm.ejectionStart && f.phase <= fPm.ejectionEnd;
       }
       return true;
@@ -687,11 +687,10 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     );
     const cand = found ? ctx.cine.select(found.offset) : undefined;
     const hasDesired = Boolean(cand && found && found.distance <= 0.14);
-    if ((req.target === 'mitral-inflow' || tisular) && !hasDesired) {
+    if (req.target === 'mitral-inflow' && !hasDesired) {
       // Cine has no frame inside the target phase window at this pose yet (e.g. clicking right after
-      // entering A4C/RV-focused or while mitral leaflets are still closed in IVRT): classify low-tier
-      // structure-only polar map(s) from refFrame's own beat/pose at the target phase (plus ±0.045
-      // adjacent walls for TDI targets) so mitral tips are open and annular walls avoid dropout.
+      // entering A4C or while mitral leaflets are still closed in IVRT). Classify the same
+      // beat and probe pose with the mitral tips open.
       const rPm = refFrame.acquisition.phaseMarks ?? pm;
       const synthPhase = desiredPhaseFor(rPm);
       const synthSpec = polarSpecFor(refFrame.acquisition.settings, 'low');
@@ -708,32 +707,43 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
         );
       };
       const synthStructure = classifyAtPhase(synthPhase);
-      const adjacentWalls = tisular
-        ? [classifyAtPhase(synthPhase - 0.045), classifyAtPhase(synthPhase + 0.045)]
-        : undefined;
       const result = findDopplerTargetFromPolar(synthStructure, synthSpec, req.target, {
-        systolicFrame: req.target === 'rv-s-prime',
-        mitralGateInterference: req.target === 'mitral-inflow' ? mitralGateInterference(refFrame) : undefined,
-        adjacentWalls,
+        mitralCore: mitralGateCore(refFrame),
+        mitralGateInterference: mitralGateInterference(refFrame),
       });
       return { kind: 'autoDopplerTarget', result };
     }
     const chosen = hasDesired ? cand! : refFrame;
     const isSystolic =
       chosen.phase >= pm.ejectionStart && chosen.phase <= pm.ejectionEnd + 0.05;
-    const neighbours: CineFrame[] = [];
-    if (tisular) for (const delta of [-0.045, 0.045]) {
-      const pos = ctx.cine.findNearestPhaseOffsetMatching(desiredPhase + delta, samePose);
-      const frame = pos && pos.distance < 0.05 ? ctx.cine.select(pos.offset) : undefined;
-      if (frame && frame !== chosen && !neighbours.includes(frame) &&
-          frame.spec.lines === chosen.spec.lines && frame.spec.samples === chosen.spec.samples) neighbours.push(frame);
-    }
     const result = findDopplerTargetFromPolar(chosen.structure, chosen.spec, req.target, {
       systolicFrame: isSystolic,
       gateLengthCm: ctx.input.spectral.gateLengthCm,
+      mitralCore: req.target === 'mitral-inflow' ? mitralGateCore(chosen) : undefined,
       mitralGateInterference: req.target === 'mitral-inflow' ? mitralGateInterference(chosen) : undefined,
-      adjacentWalls: neighbours.map(f => f.structure),
     });
+    if (req.target === 'rvot-pw' && result.ok) {
+      // Refine the visible hinge on the moving, registered root. A cursor
+      // alone cannot correct a 45° intercept on the diagnostic short axis.
+      const canonical = canonicalControl(getViewTarget('psax-av'), ctx.heart, ctx.thorax);
+      const slide = !ctx.input.frozen && sameCineProbePosition(refFrame.acquisition.probe, canonical, true);
+      const gate = slide
+        ? alignedRvot(ctx, refFrame, canonical)
+        : rvotLocator(refFrame).locate(refFrame.beam);
+      if (!gate || gate.cursorThetaRad === undefined || gate.gateDepthCm === undefined) {
+        return {
+          kind: 'autoDopplerTarget',
+          result: {
+            ok: false, target: req.target, reason: 'misaligned-view',
+            message: 'Ajusta la ventana para alinear el haz a menos de 20° con el TSVD antes de la válvula pulmonar.',
+          },
+        };
+      }
+      result.thetaRad = gate.cursorThetaRad;
+      result.rCm = gate.gateDepthCm;
+      if ('control' in gate) result.probe = gate.control;
+      result.summary = `Gate PW de 2 mm en TSVD antes de la válvula pulmonar (${result.rCm.toFixed(1)} cm).`;
+    }
     return { kind: 'autoDopplerTarget', result };
   }
   if (

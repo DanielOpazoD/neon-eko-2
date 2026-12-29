@@ -30,6 +30,8 @@ import {
 } from '@/simulator/doppler/color/colorDoppler';
 import {
   DEFAULT_SPECTRAL,
+  MITRAL_INFLOW_GATE_CM,
+  RVOT_GATE_CM,
   SPECTRAL_MODE_DEFAULTS,
   spectralDefaultsFor,
   TR_CW_SETUP,
@@ -45,6 +47,7 @@ import {
 import { easeInOut, lerpControl, presetGlideMs } from '@/simulator/probe/interpolate';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { loadCaseById } from '@/cases';
+import { effusionPosteriorShiftCm } from '@/simulator/anatomy/thoraxModel';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { frameBus } from '../frameBus';
@@ -390,8 +393,12 @@ export function spectralCursorForView(
     return { cursorThetaRad: clampTheta(-0.06 - steerRad), gateDepthCm: clampDepth(depth) };
   }
   if (modality === 'pw' && viewId === 'psax-av') {
-    // Pulmonary artery trunk just distal to PV in PSAX-AV for PA acceleration time / RVOT VTI.
-    return { cursorThetaRad: clampTheta(0.41 - steerRad), gateDepthCm: clampDepth(7.2) };
+    // Initial PSAX cursor on the ventricular side of the pulmonary hinge.
+    // The worker then refines both the intercostal alignment and depth.
+    const c = caseId ? loadCaseById(caseId) : undefined;
+    const depth = 5.57 + ((c?.bodyHabitus.chestWallThicknessCm ?? 2) - 2)
+      + effusionPosteriorShiftCm(c?.anatomy.pericardium.effusionCm ?? 0);
+    return { cursorThetaRad: clampTheta(0.26 - steerRad), gateDepthCm: clampDepth(depth) };
   }
   if (modality === 'cw' && viewId === 'a5c') {
     // Aortic valve / LVOT jet centerline in A5C (focusAvCw & canonical), compensating electronic steering.
@@ -468,13 +475,13 @@ export function spectralDefaultForView(
       // non-PH RVOT reaches ~0.95–1.05 m/s so ±0.75 m/s (baseline -0.35 -> [-1.10, +0.40 m/s]) prevents tip aliasing.
       const hasPh = (def?.hemodynamics.paspMmHg ?? 25) >= 40;
       return hasPh
-        ? { scaleMps: 0.65, baselineShiftMps: -0.3, wallFilterMps: 0.06, gainDb: 0 }
-        : { scaleMps: 0.75, baselineShiftMps: -0.35, wallFilterMps: 0.06, gainDb: 0 };
+        ? { gateLengthCm: RVOT_GATE_CM, scaleMps: 0.65, baselineShiftMps: -0.3, wallFilterMps: 0.06, gainDb: 0 }
+        : { gateLengthCm: RVOT_GATE_CM, scaleMps: 0.75, baselineShiftMps: -0.35, wallFilterMps: 0.06, gainDb: 0 };
     }
     if (viewId === 'a4c') {
       // Give brisk E waves room for beat variability and the deceleration skirt.
       const briskInflow = (def?.physiology.ePeakMps ?? 0) >= 1;
-      return { scaleMps: 1.0, baselineShiftMps: briskInflow ? 0.55 : 0.3, wallFilterMps: 0.08, gainDb: 0 };
+      return { gateLengthCm: MITRAL_INFLOW_GATE_CM, scaleMps: 1.0, baselineShiftMps: briskInflow ? 0.55 : 0.3, wallFilterMps: 0.08, gainDb: 0 };
     }
     if (viewId === 'suprasternal-arch') {
       // Descending aortic systole downward (-1.2 m/s) + AR diastolic reversal upward (+0.5 m/s) -> [+0.75, -1.45 m/s].
@@ -1708,6 +1715,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             ? {
                 spectral: {
                   ...s.spectral,
+                  ...(s.modality === 'pw' && { gateLengthCm: spectralDefaultsFor('pw').gateLengthCm }),
                   ...spectralDefaultForView(s.modality as SpectralModality, viewId, s.caseId),
                   gainDb: s.spectral.gainDb,
                 },

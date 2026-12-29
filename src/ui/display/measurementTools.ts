@@ -25,8 +25,6 @@ import {
   estimateStripBeatIndex,
   isPhtMeasurementId,
   OBLIQUE_BLIND_MESSAGE,
-  PHT_FROM_DT_FACTOR,
-  pressureHalfTimeFromDtMs,
   resampleManualVti,
   resolveAutoVtiRange,
   stripColumnPhase,
@@ -395,7 +393,7 @@ export function handleMeasurementToolClick(
         units: velocityUnits,
         modality,
         geometry: [p],
-        derived: { gradientMmHg: 4 * v * v },
+        ...(modality === 'tdi' ? {} : { derived: { gradientMmHg: 4 * v * v } }),
       },
       { stripPoints: [p] },
     );
@@ -431,13 +429,13 @@ export function handleMeasurementToolClick(
         redraw();
         return;
       }
-      const dt = computeDecelerationTime(a, b, strip);
+      const dt = computeDecelerationTime(a, b, strip, spec?.id);
       if (dt) {
         const isPht = isPhtMeasurementId(spec?.id);
         commit({
           kind: 'time',
           label: isPht ? 'Tiempo de hemipresión (PHT)' : 'Tiempo de desaceleración',
-          value: isPht ? pressureHalfTimeFromDtMs(dt.dtMs) : dt.dtMs,
+          value: dt.valueMs,
           units: 'ms',
           modality,
           geometry: [a, b, dt.intercept],

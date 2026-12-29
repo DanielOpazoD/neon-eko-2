@@ -662,7 +662,11 @@ export async function runAutoDopplerTarget(
   if (res.result.ok) {
     const r = res.result;
     const st = useSimStore.getState();
-    st.setModality(r.modality, { cursorThetaRad: r.thetaRad, gateDepthCm: r.rCm });
+    st.setModality(r.modality, {
+      cursorThetaRad: r.thetaRad, gateDepthCm: r.rCm,
+      ...(r.probe && { probe: r.probe }),
+      ...(r.gateLengthCm !== undefined && { spectral: { gateLengthCm: r.gateLengthCm } }),
+    });
     if (r.recommendedBaselineShiftMps !== undefined && isSpectralModality(r.modality)) {
       const after = useSimStore.getState();
       const maxShift = Math.round(after.spectral.scaleMps * 80) / 100;
@@ -1054,18 +1058,14 @@ export async function runAutoStripMeasure(
     const specId = site === 'lateral' ? 'e-prime-lateral' : 'e-prime-septal';
     const pt = { x: strip.x + out.ePrime.xPx, y: stripYForValue(out.ePrime.velocityMps, strip) };
     const vMps = Math.abs(out.ePrime.velocityMps);
-    pushRecord('ep', specId, 'velocity', vMps * 100, 'cm/s', [pt], out.beatIndex, {
-      gradientMmHg: 4 * vMps * vMps,
-    });
+    pushRecord('ep', specId, 'velocity', vMps * 100, 'cm/s', [pt], out.beatIndex);
     return out;
   }
 
   if (out.target === 'rv-s-prime') {
     const pt = { x: strip.x + out.sPrime.xPx, y: stripYForValue(out.sPrime.velocityMps, strip) };
     const vMps = Math.abs(out.sPrime.velocityMps);
-    pushRecord('sp', 'rv-s-prime', 'velocity', vMps * 100, 'cm/s', [pt], out.beatIndex, {
-      gradientMmHg: 4 * vMps * vMps,
-    });
+    pushRecord('sp', 'rv-s-prime', 'velocity', vMps * 100, 'cm/s', [pt], out.beatIndex);
     return out;
   }
 

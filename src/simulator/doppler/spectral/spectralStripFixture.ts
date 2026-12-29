@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { spectralCursorForView, spectralDefaultForView } from '@/app/store/acquisitionSlice';
 import { loadCaseById } from '@/cases';
+import { add, dot, scale, sub } from '@/core/vec3';
+import { computeHeartPose, heartAnchors, heartDirToTorso, heartToTorso } from '@/simulator/anatomy/heartModel';
+import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
+import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { baseInput } from '@/simulator/core/baseInput';
 import { SimulatorCore } from '@/simulator/core/simulatorCore';
 import { effectiveSpectralSettings } from '@/simulator/core/strip/stripCalibration';
@@ -28,7 +32,23 @@ export function setup(core: SimulatorCore, id: string, target: Target, viewId: s
   const valve = target === 'tr-cw' ? 'tricuspid' : 'mitral';
   const spectral = { ...spectralDefaultsFor(modality), ...spectralDefaultForView(modality, viewId, id, valve) };
   const gate = () => {
-    if (target === 'pa-valve') return { gateDepthCm: 6.4, cursorThetaRad: 0.459 };
+    if (target === 'pa-valve') {
+      // Stress the closest subvalvular position (one 2 mm gate length
+      // before the hinge). A gate crossing the valve itself also sees
+      // true diastolic regurgitation and cannot serve as a quiet control.
+      const { tables } = core.models;
+      const { pulmonaryOpenS: open, pulmonaryCloseS: close } = tables.timings;
+      const pose = computeHeartPose(heart, cycleStateAt(tables, (open + 0.4 * (close - open)) / tables.rrS));
+      const a = heartAnchors(heart);
+      const valve = heartToTorso(heart.frame, add(a.rvotB, { x: pose.swingX, y: 0, z: pose.pvZ }));
+      const axis = heartDirToTorso(heart.frame, a.paDir);
+      const beam = beamFrameFromPose(poseFromControl(thorax, aim.control));
+      const theta = aim.cursorThetaRad;
+      assert.ok(theta != null);
+      const dir = add(scale(beam.forward, Math.cos(theta)), scale(beam.lateral, Math.sin(theta)));
+      const hingeDepth = dot(sub(valve, beam.origin), axis) / dot(dir, axis);
+      return { gateDepthCm: hingeDepth - spectral.gateLengthCm, cursorThetaRad: theta };
+    }
     if (target === 'mitral') {
       const r = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
       assert.ok(r?.kind === 'autoDopplerTarget' && r.result.ok);

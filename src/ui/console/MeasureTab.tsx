@@ -17,10 +17,12 @@ import {
 } from '@/education/report';
 import type { DerivedRow } from '@/education/report';
 import { reportSections } from '@/education/reportSections';
+import { mModeTechniqueWarning } from '@/education/technique';
 import type { FrameAcquisition } from '@/simulator/core/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import {
+  getMeasurementSpec,
   MEASUREMENT_SPECS,
   type MeasurementTool,
 } from '@/simulator/measurements/protocol';
@@ -285,6 +287,12 @@ function MeasureWorkspace() {
 
   // Narrow Zustand HUD selectors: only re-render when view, frozen frameId, or 0.5 s quantized cine window changes.
   const currentViewId = useHudStore((h) => (showView ? (h.hud?.view?.bestViewId ?? null) : null));
+  const activeSpec = s.activeMeasurementId ? getMeasurementSpec(s.activeMeasurementId) : undefined;
+  const mModeWarning = useHudStore(({ hud }) =>
+    policy.hintsEnabled && activeSpec
+      ? mModeTechniqueWarning(activeSpec, hud?.acquisition?.modality ?? s.modality, currentViewId, hud?.gate ?? null)?.message
+      : undefined,
+  );
   const displayedFrameId = useHudStore((h) => (h.hud?.frozen ? h.hud.frameId : null));
   const measureAtSample = useHudStore((h) =>
     showsMeasureAtSample(s.modality, h.hud?.gate, h.hud?.view?.bestViewId),
@@ -366,9 +374,7 @@ function MeasureWorkspace() {
 
   const capturing = Boolean(s.activeMeasurementId) || s.activeTool !== 'none';
   if (capturing && subTab !== 'capturas') {
-    const spec = s.activeMeasurementId
-      ? MEASUREMENT_SPECS.find((m) => m.id === s.activeMeasurementId)
-      : undefined;
+    const spec = activeSpec;
     const tool = ALL_TOOLS.find((t) => t.id === s.activeTool);
     return (
       <>
@@ -401,6 +407,7 @@ function MeasureWorkspace() {
                 {showView && <span className="capture-views">{spec.views.map(viewLabel).join(' · ')}</span>}
               </div>
               {policy.hintsEnabled && <p className="capture-hint">{spec.instruction}</p>}
+              {mModeWarning && <p className="biplane-warn" role="status">{mModeWarning}</p>}
             </>
           )}
         </Section>

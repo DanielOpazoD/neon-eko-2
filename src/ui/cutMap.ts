@@ -1901,7 +1901,7 @@ export function beamMarks(
   const mode = MODALITIES[acq.modality];
   if (!mode) return marks;
   const th = clampCursorTheta(acq.cursorThetaRad, m.sectorRad);
-  const depth = clampGateDepth(acq.gateDepthCm, m.depthCm);
+  const depth = clampGateDepth(gate?.trackedDepthCm ?? acq.gateDepthCm, m.depthCm);
   if (acq.modality === 'm-mode' && acq.anatomicalMmode?.enabled) {
     const { p0, p1 } = ammEndpointsPx(m, acq.anatomicalMmode);
     marks.line = { x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y, kind: 'm-mode' };

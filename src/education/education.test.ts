@@ -748,7 +748,7 @@ describe('an M-mode LV line oblique to the minor axis', () => {
       const at24 = lvMmode(id, 24);
       const f = oblique(at24);
       assert.equal(f?.level, 'warn', id);
-      assert.equal(f?.message, 'Cursor a 24° del eje corto del VI: el modo M sobrestima ≈9 %. Mide en 2D o en PSAX.');
+      assert.match(f!.message, /24° del eje corto del VI.*≈9 %.*2D.*modo M anatómico/);
       // the warn is the intended teaching cost: the same capture on axis scores 0.75 of it
       assert.ok(Math.abs(at24.score - 0.75 * lvMmode(id, 10).score) < 1e-9, `${id}: ${at24.score}`);
     }

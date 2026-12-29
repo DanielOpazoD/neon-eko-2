@@ -103,23 +103,33 @@ export function isPhtMeasurementId(id: string | null | undefined): boolean {
 export { colorPisaAliasingVelocityMps } from '@/clinical/formulas';
 
 /**
- * Deceleration time from peak click `a` to slope click `b`, extrapolated linearly to the zero baseline.
- * Returns null if `b` is not strictly later and lower in speed than `a`.
+ * The linear intercept and DT describe the drawn slope. The measured value is DT,
+ * mitral PHT (Hatle), or AR PHT from the exponential decay of pressure ∝ v².
+ * The AR fit needs two nonzero velocities on the same side of the baseline.
  */
 export function computeDecelerationTime(
   a: { x: number; y: number },
   b: { x: number; y: number },
   strip: Pick<StripInfo, 'y' | 'height' | 'topValue' | 'bottomValue' | 'secondsPerColumn'> & StripSweep,
-): { dtMs: number; peakMps: number; intercept: { x: number; y: number } } | null {
-  const v0 = Math.abs(stripVelocityAtY(a.y, strip));
-  const v1 = Math.abs(stripVelocityAtY(b.y, strip));
+  measurementId?: string | null,
+): { dtMs: number; valueMs: number; peakMps: number; intercept: { x: number; y: number } } | null {
+  const peak = stripVelocityAtY(a.y, strip);
+  const end = stripVelocityAtY(b.y, strip);
+  const v0 = Math.abs(peak);
+  const v1 = Math.abs(end);
   // the times of acquisition, so a peak right of the sweep marker and a slope end left of it read their true interval
   const dtSlope = stripDeltaS(a, b, strip);
   if (!(v0 > v1 && dtSlope > 0)) return null;
+  if (measurementId === 'ar-pht' && !(peak * end > 0)) return null;
   const extraS = (v1 * dtSlope) / (v0 - v1);
   const yBase = stripYForValue(0, strip);
+  const dtMs = (dtSlope + extraS) * 1000;
+  const valueMs = measurementId === 'ar-pht'
+    ? dtSlope * 1000 * Math.LN2 / (2 * Math.log(v0 / v1))
+    : measurementId === 'mitral-pht' ? pressureHalfTimeFromDtMs(dtMs) : dtMs;
   return {
-    dtMs: (dtSlope + extraS) * 1000,
+    dtMs,
+    valueMs,
     peakMps: v0,
     // placed by time past the slope end: it may fall beyond the sweep marker, on older columns
     intercept: { x: b.x + extraS / strip.secondsPerColumn, y: yBase },

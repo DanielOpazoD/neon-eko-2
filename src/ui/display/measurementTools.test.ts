@@ -225,7 +225,7 @@ describe('measurement tools on the live image', () => {
     );
     st.setColor({ baselineShiftMps: 0.28 });
 
-    // PHT spec converts linear DT (200 ms) into Hatle PHT (58 ms) using the same slope tool
+    // Hatle conversion remains available for mitral PHT.
     assert.ok(Math.abs(pressureHalfTimeFromDtMs(200) - 58) < 1e-9);
     useSimStore.getState().setModality('cw');
     useSimStore.getState().setActiveMeasurement('ar-pht');
@@ -238,12 +238,12 @@ describe('measurement tools on the live image', () => {
     } as unknown as SimOutput;
     const pendSlope = { points: [] as { x: number; y: number }[] };
     // topValue=+4, bottomValue=-4 across 200px => 0 m/s at y=400, +4 m/s at y=300, +2 m/s at y=350
-    // Drop +4 -> +2 over 20 px (100 ms) => DT = 200 ms => PHT = 58 ms
+    // Halving AR velocity over 100 ms spans two pressure half-lives.
     handleMeasurementToolClick({ x: 100, y: 300 }, 1, cwHud, pendSlope, () => {});
     handleMeasurementToolClick({ x: 120, y: 350 }, 1, cwHud, pendSlope, () => {});
     const pht = useSimStore.getState().measurements.at(-1)!;
     assert.equal(pht.measurementId, 'ar-pht');
-    assert.ok(Math.abs(pht.value - 58) < 1e-6, `Expected PHT 58 ms, got ${pht.value}`);
+    assert.ok(Math.abs(pht.value - 50) < 1e-6, `Expected AR PHT 50 ms, got ${pht.value}`);
     assert.ok(Math.abs((pht.derived?.dtMs ?? 0) - 200) < 1e-6);
     assert.equal(useSimStore.getState().activeTool, 'none', 'PISA and PHT end their sequences');
     useSimStore.getState().clearMeasurements();
@@ -452,7 +452,7 @@ describe('measurement tools on the live image', () => {
   });
 
   /** A frozen spectral strip of acquisition `acq`: +1.5 m/s at y = 300, 0 at y = 450, 5 ms per pixel. */
-  const spectralHud = (modality: 'pw' | 'cw', viewId: string, acq = 9) => {
+  const spectralHud = (modality: 'pw' | 'cw' | 'tdi', viewId: string, acq = 9) => {
     const st = useSimStore.getState();
     return {
       frozen: true,
@@ -468,6 +468,30 @@ describe('measurement tools on the live image', () => {
       acquisition: { modality, stripAcquisitionId: acq, caseId: st.caseId, sessionEpoch: st.sessionEpoch },
     } as unknown as SimOutput;
   };
+
+  it('saves and edits manual tissue velocities without a pressure gradient', () => {
+    const initial = useSimStore.getState();
+    const initialHud = useHudStore.getState().hud;
+    try {
+      useSimStore.setState({ mode: 'sandbox', modality: 'tdi', measurements: [] });
+      initial.setActiveMeasurement('rv-s-prime');
+      const hud = spectralHud('tdi', 'rv-focused');
+      hud.strip.width = hud.strip.columns = 400;
+      handleMeasurementToolClick({ x: 100, y: 437 }, 1, hud, { points: [] }, () => {});
+      const measured = useSimStore.getState().measurements.at(-1)!;
+      assert.ok(Math.abs(measured.value - 13) < 1e-6);
+      assert.equal(measured.derived?.gradientMmHg, undefined);
+      const old = { ...measured, derived: { gradientMmHg: 0.0676 } };
+      const edit = recomputeEditedMeasurement(old, 0, { x: 100, y: 438 }, hud, {
+        phaseMarks: null, lvLengthCm: null, color: initial.color,
+      });
+      assert.ok(edit && Math.abs(edit.patch.value! - 12) < 1e-6);
+      assert.equal(edit.patch.derived?.gradientMmHg, undefined);
+    } finally {
+      useSimStore.setState(initial, true);
+      useHudStore.getState().setHud(initialHud);
+    }
+  });
 
   it('starts TD E and AR PHT at the peak already measured on this strip', () => {
     const st = useSimStore.getState();

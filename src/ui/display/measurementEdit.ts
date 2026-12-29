@@ -14,7 +14,6 @@ import {
   computeMModeExcursionCm,
   computeMModeSlopeCmps,
   isPhtMeasurementId,
-  pressureHalfTimeFromDtMs,
   stripDeltaS,
   stripVelocityAtY,
   summarizeManualVti,
@@ -321,6 +320,8 @@ export function recomputeEditedMeasurement(
     const pt = pts[0]!;
     const vMps = Math.abs(stripVelocityAtY(pt.y, hud.strip));
     const scale = ms.units === 'cm/s' ? 100 : 1;
+    const { gradientMmHg: _oldGradient, ...derived } = ms.derived ?? {};
+    if (ms.modality !== 'tdi') derived.gradientMmHg = 4 * vMps * vMps;
     return {
       vertexIndex: 0,
       patch: {
@@ -328,7 +329,7 @@ export function recomputeEditedMeasurement(
         captureStrip: { ...hud.strip },
         beatIndex: estimateStripBeatIndex(hud, [pt]),
         value: vMps * scale,
-        derived: { ...ms.derived, gradientMmHg: 4 * vMps * vMps },
+        derived,
         technique: regradeNyquistEdge(ms.technique, spec, hud, acquiredMode, [pt]),
       },
     };
@@ -363,10 +364,10 @@ export function recomputeEditedMeasurement(
   if (ms.captureStrip && ms.kind === 'time' && pts.length === 3 && hud.strip.kind === 'spectral') {
     const a = pts[0]!;
     const b = pts[1]!;
-    const dt = computeDecelerationTime(a, b, hud.strip);
+    const dt = computeDecelerationTime(a, b, hud.strip, ms.measurementId);
     if (!dt) return null;
     const isPht = isPhtMeasurementId(ms.measurementId);
-    const value = isPht ? pressureHalfTimeFromDtMs(dt.dtMs) : dt.dtMs;
+    const value = dt.valueMs;
     const nextGeom = [a, b, dt.intercept];
     let derived: Record<string, number>;
     if (ms.measurementId === 'mitral-pht') {

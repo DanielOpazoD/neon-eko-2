@@ -243,7 +243,9 @@ export function autoMeasureMitralInflow(
       // then ends at A onset and is extrapolated to baseline (ASE). HFrEF at 88 bpm: E is still at 50 % at A onset;
       // fitting through the plateau read DT 189–218 ms, this reads 132–165 ms (truth 140).
       if (hasExpectedA && ph >= phaseMarks.aStart && i > eIdx + postE) {
-        descEnd = i - 1;
+        // A PW packet straddling the upslope already broadens the final
+        // pre-A column. Exclude it from a short, interrupted E limb.
+        descEnd = i - (modal && phaseMarks.aStart < phaseMarks.eEnd ? 2 : 1);
         break;
       }
       if (v <= 0.15 * eAbs) {

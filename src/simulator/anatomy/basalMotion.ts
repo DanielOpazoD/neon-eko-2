@@ -60,13 +60,17 @@ export function myocardialZ(z: number, base: number, apex: number, excursion: nu
   return z - excursion * (1 - longitudinalLevel(z, base + excursion, apex, cuff));
 }
 
+/** The lateral insertion has the same normalized timing as the septum, with a longer stroke. */
+export function lateralMapseExtraCm({ mapseCm, ePrimeLateralCmps, ePrimeSeptalCmps }: HeartModel['physiology']) {
+  return mapseCm * (ePrimeLateralCmps / ePrimeSeptalCmps - 1);
+}
+
 /** The same imposed displacement moves the acoustic scatterers and drives
  * the spectral/Color derivative. Keep it out of the CT registration path. */
 export function basalDisplacement(m: HeartModel, k: import('@/simulator/cardiac-cycle/materialMotion').MaterialMotion) {
   const [septal, lateral] = lvSiteShares(m);
-  const { mapseCm, ePrimeLateralCmps, ePrimeSeptalCmps } = m.physiology;
-  // A longer lateral stroke, with the same normalized timing as the septum.
-  const lateralExtra = mapseCm * (ePrimeLateralCmps / ePrimeSeptalCmps - 1);
+  const { mapseCm } = m.physiology;
+  const lateralExtra = lateralMapseExtraCm(m.physiology);
   return {
     septal, lateral,
     lv: mapseCm * k.lv.position + k.iso.position,

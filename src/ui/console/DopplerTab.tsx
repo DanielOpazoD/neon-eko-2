@@ -499,7 +499,7 @@ export function DopplerTab() {
                 min={0.1}
                 max={1.5}
                 step={0.05}
-                format={(v) => `${(v * 10).toFixed(0)} mm`}
+                format={(v) => `${Number((v * 10).toFixed(1))} mm`}
                 disabled={s.closed || s.frozen}
                 onChange={(v) => s.setSpectral({ gateLengthCm: v })}
               />

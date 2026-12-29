@@ -13,7 +13,6 @@ import {
   computeMModeSlopeCmps,
   isPhtMeasurementId,
   mitralSlope,
-  pressureHalfTimeFromDtMs,
   resolveAutoVtiRange,
   slopeEndTooHigh,
   stripDeltaS,
@@ -141,7 +140,7 @@ export function computeLivePreview(
     }
     if (pending.length === 1) {
       const a = pending[0]!;
-      const dt = computeDecelerationTime(a, cursor, strip);
+      const dt = computeDecelerationTime(a, cursor, strip, activeMeasurementId);
       // an end the click would ignore (too close to the peak) reads as one, not as a DT that is never saved
       if (!dt || slopeEndTooHigh(a, cursor, strip, mitralSlope(activeMeasurementId, { gate: hud.gate ?? null }, modality))) {
         return {
@@ -152,11 +151,10 @@ export function computeLivePreview(
         };
       }
       const isPht = isPhtMeasurementId(activeMeasurementId);
-      const val = isPht ? pressureHalfTimeFromDtMs(dt.dtMs) : dt.dtMs;
       return {
         shape: 'ray',
         points: [a, cursor, dt.intercept],
-        label: `${isPht ? 'PHT' : 'TD'} ${Math.round(val)} ms`,
+        label: `${isPht ? 'PHT' : 'TD'} ${Math.round(dt.valueMs)} ms`,
         anchor: cursor,
       };
     }

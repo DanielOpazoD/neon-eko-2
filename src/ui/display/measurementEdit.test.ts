@@ -639,7 +639,7 @@ describe('direct drag-to-edit on frozen measurements', () => {
     });
     const editedAr = recomputeEditedMeasurement(arPht, 1, { x: 140, y: 267.5 }, hud, OPTS)!;
     assert.ok(editedAr);
-    assert.ok(Math.abs((editedAr.patch.value ?? 0) - expectedPht) < 1e-4);
+    assert.ok(Math.abs((editedAr.patch.value ?? 0) - 100) < 1e-4, 'AR pressure halves twice in 200 ms');
     assert.equal(editedAr.patch.derived?.mvaCm2, undefined);
     assert.equal('mvaCm2' in (editedAr.patch.derived ?? {}), false);
   });

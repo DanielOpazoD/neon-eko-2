@@ -10,7 +10,7 @@ import { rvRadialState } from '@/simulator/anatomy/rv';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { meanPulmonaryPressureMmHg } from '@/simulator/cardiac-cycle/cycleState';
 import { sampleTable, type BeatTables } from '@/simulator/cardiac-cycle/cycleModel';
-import { smoothstep } from '@/core/vec3';
+import { lerp, smoothstep } from '@/core/vec3';
 import type { FlowFieldParams } from './flowField';
 import {
   convergenceWeight,
@@ -18,7 +18,6 @@ import {
   FAST_JET_SHEAR,
   freeJetCentreline,
   jetProfile,
-  jetReach,
   type FlowSample,
 } from './jetProfiles';
 
@@ -364,6 +363,8 @@ export function samplePulmonarySystolicFlow(
   }
 }
 
+const PR_RISE_S = 0.024;
+
 /**
  * Instantaneous diastolic pulmonary regurgitation (PR) jet velocity (m/s) derived from pulmonary
  * arterial mean/diastolic pressure (`mPAP = 0.61·PASP + 2`, `PADP = RAP + 0.4·(PASP − RAP)`) minus
@@ -396,7 +397,7 @@ export function pulmonaryRegurgitationVelocityMps(
   const vRaw = vEnd + (vEarly - vEnd) * decay;
   const traceTaper = phSev >= 0.5 ? 1 : (0.55 + 0.45 * Math.exp(-u / 0.35)) * (0.72 + 0.28 * phSev);
   const envelope =
-    smoothstep(0, 0.024, dtSinceClose) * fadeOut(dtSinceClose, diaDur - 0.022, diaDur);
+    smoothstep(0, PR_RISE_S, dtSinceClose) * fadeOut(dtSinceClose, diaDur - 0.022, diaDur);
   return vRaw * traceTaper * envelope;
 }
 
@@ -425,75 +426,73 @@ export function samplePulmonaryRegurgitation(
   if (vPr < 0.08) return;
 
   const A = heartAnchors(p.heart);
-  const ox = A.rvotB.x;
-  const oy = A.rvotB.y;
-  const oz = A.rvotB.z + hp.pvZ;
-
-  // Retrograde axis pointing back from the pulmonary valve down the distal RVOT infundibulum
-  const rx = A.rvotM.x - A.rvotB.x;
-  const ry = A.rvotM.y - A.rvotB.y;
-  const rz = A.rvotM.z - A.rvotB.z;
-  const rLen = Math.hypot(rx, ry, rz) || 1;
-  const ux = rx / rLen;
-  const uy = ry / rLen;
-  const uz = rz / rLen;
-
-  const dx = x - ox;
-  const dy = y - oy;
-  const dz = z - oz;
-  const along = dx * ux + dy * uy + dz * uz;
+  // The moving annulus separates the two flow domains in both heart classifiers.
+  // sampleFlow has already removed the heart's lateral swing.
+  const dx = x - A.rvotB.x;
+  const dy = y - A.rvotB.y;
+  const dz = z - hp.pvZ - A.rvotB.z;
+  const paDepth = dx * A.paDir.x + dy * A.paDir.y + dz * A.paDir.z;
   const phSev = smoothstep(32, 65, p.paspMmHg);
-  const maxReach = 1.4 + 2.0 * phSev;
-  if (along < -1.5 || along > maxReach) return;
+  const d2 = dx * dx + dy * dy + dz * dz;
+  if (paDepth < 0 ? !allowJet : !allowPisa || phSev <= 0.15 || d2 >= 0.95 ** 2) return;
 
-  const qx = dx - ux * along;
-  const qy = dy - uy * along;
-  const qz = dz - uz * along;
-  const rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
   const rvotScale = 1 + 1.3 * (A.rvotR / 1.1 - 1);
   // Coaptation reduces the area feeding the regurgitant jet even while
   // the PA–RV gradient sustains a fast centreline. Use the same shrinking
   // orifice for the downstream jet and the upstream convergence field.
   const sinceClosure = ((phase * tables.rrS - tables.timings.pulmonaryCloseS) % tables.rrS + tables.rrS) % tables.rrS;
-  const areaFraction = 0.24 + 0.76 * Math.exp(-sinceClosure / 0.11);
+  // Let the PH jet develop with the velocity rise before it fills the neck.
+  const onset = 1 - phSev * fadeOut(sinceClosure, 0, PR_RISE_S);
+  const areaFraction = onset * (0.24 + 0.76 * Math.exp(-sinceClosure / 0.11));
   const r0 = (0.11 + 0.16 * phSev) * rvotScale * Math.sqrt(areaFraction);
 
-  if (along >= 0 && allowJet) {
-    const spreadSlope = (0.17 + 0.1 * phSev) * rvotScale;
-    const Rj = r0 + along * spreadSlope;
-    const rHalf = 0.84 * Rj;
-    if (rho < jetReach(rHalf, along, FAST_JET_SHEAR)) {
-      const prof = jetProfile(rho, rHalf, along, FAST_JET_SHEAR);
-      const fadeStart = 0.7 + 1.7 * phSev;
-      const decay = freeJetCentreline(along, 2 * r0) * fadeOut(along, fadeStart, maxReach);
-      const v = vPr * prof * decay;
-      if (v > 0.02) {
-        out.vx += ux * v;
-        out.vy += uy * v;
-        out.vz += uz * v;
-        out.dispersion = Math.max(
-          out.dispersion,
-          0.16 + 0.22 * phSev + (0.08 + 0.12 * phSev) * Math.min(1, rho / Math.max(0.08, Rj)),
-        );
-        out.present = 1;
-      }
+  if (paDepth >= 0) {
+    const d = Math.sqrt(d2);
+    if (d <= 0.08) return;
+    // Hemispheric convergence is confined to the arterial side of the valve.
+    const hemisphere = (vPr * r0 * r0) / (2 * d2 + 3 * r0 * r0);
+    const rho = Math.sqrt(Math.max(0, d2 - paDepth * paDepth));
+    const conv = hemisphere * fadeOut(d, 0.5, 0.95) * convergenceWeight(rho, paDepth, r0, 0.15, 0.38);
+    if (conv > 0) {
+      out.vx -= (dx / d) * conv;
+      out.vy -= (dy / d) * conv;
+      out.vz -= (dz / d) * conv;
+      out.dispersion = Math.max(out.dispersion, 0.08 * smoothstep(0, 0.2, conv));
+      out.present = 1;
     }
-  } else if (along < 0 && allowPisa && phSev > 0.15) {
-    const d = Math.hypot(dx, dy, dz);
-    if (d > 0.08 && d < 0.95) {
-      // Finite neck instead of a point sink capped by a flat velocity
-      // plateau. At distance d >> r0 this recovers Q/(2πd²).
-      const conv =
-        (vPr * r0 * r0) / (2 * d * d + 3 * r0 * r0) *
-        fadeOut(d, 0.5, 0.95) *
-        convergenceWeight(rho, -along, r0, 0.15, 0.38);
-      if (conv > 0) {
-        out.vx += (-dx / d) * conv;
-        out.vy += (-dy / d) * conv;
-        out.vz += (-dz / d) * conv;
-        out.dispersion = Math.max(out.dispersion, 0.08 * smoothstep(0, 0.2, conv));
-        out.present = 1;
-      }
-    }
+    return;
+  }
+
+  // Cross the orifice normal to the valve, then turn into the infundibulum.
+  // The oblique tract axis sets the downstream profile only, never the side.
+  const turn = smoothstep(0, r0 * (1 + phSev), -paDepth);
+  const rx = A.rvotM.x - A.rvotB.x;
+  const ry = A.rvotM.y - A.rvotB.y;
+  const rz = A.rvotM.z - A.rvotB.z;
+  const rLen = Math.hypot(rx, ry, rz) || 1;
+  const ux = lerp(-A.paDir.x, rx / rLen, turn);
+  const uy = lerp(-A.paDir.y, ry / rLen, turn);
+  const uz = lerp(-A.paDir.z, rz / rLen, turn);
+  const invLen = 1 / Math.sqrt(ux * ux + uy * uy + uz * uz);
+  const along = Math.max(0, (dx * ux + dy * uy + dz * uz) * invLen);
+  const maxReach = 1.4 + 2.0 * phSev;
+  if (along >= maxReach) return;
+  const rho = Math.sqrt(Math.max(0, d2 - along * along));
+  // In PH the plume fans out over its first diameter as it turns into the RVOT.
+  // Keep the slow shear tail inside the jet radius at the neck, then release it downstream.
+  const flare = phSev * Math.min(along, 2 * r0) * fadeOut(along, A.paRootR, 2 * A.paRootR);
+  const Rj = r0 + along * (0.17 + 0.1 * phSev) * rvotScale + flare;
+  const neck = phSev * fadeOut(along, r0, 2 * r0);
+  if (rho * neck > Rj) return;
+  const prof = jetProfile(rho, 0.84 * Rj, along, FAST_JET_SHEAR);
+  const decay = freeJetCentreline(along, 2 * r0) * fadeOut(along, 0.7 + 1.7 * phSev, maxReach);
+  const v = vPr * prof * decay;
+  if (v > 0.02) {
+    out.vx += ux * invLen * v;
+    out.vy += uy * invLen * v;
+    out.vz += uz * invLen * v;
+    const shear = 0.16 + 0.22 * phSev + (0.08 + 0.12 * phSev) * Math.min(1, rho / Math.max(0.08, Rj));
+    out.dispersion = Math.max(out.dispersion, shear);
+    out.present = 1;
   }
 }

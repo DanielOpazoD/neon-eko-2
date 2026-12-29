@@ -51,7 +51,14 @@ export interface Measurement {
   /** Historical provenance; absent only on measurements saved by earlier versions. */
   captureStrip?: StripInfo;
   /** Original raster and calibration in this study. Caliper edits keep their own coordinate system. */
-  evidence?: { png: string; sector: SectorMapping; strip?: StripInfo; flowAngleDeg?: number | null };
+  evidence?: {
+    png: string;
+    sector: SectorMapping;
+    strip?: StripInfo;
+    flowAngleDeg?: number | null;
+    /** TDI receiver depth on this image, distinct from the acquisition's ED anchor. */
+    trackedDepthCm?: number;
+  };
   acquisition?: FrameAcquisition;
   beatIndex?: number;
   rrS?: number;

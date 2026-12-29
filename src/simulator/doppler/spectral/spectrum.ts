@@ -44,6 +44,10 @@ export interface SpectralSettings {
   powerDb?: number;
 }
 
+/** Clinical PW sample lengths, independent of the general-purpose PW preset. */
+export const RVOT_GATE_CM = 0.2;
+export const MITRAL_INFLOW_GATE_CM = 0.25;
+
 export const DEFAULT_SPECTRAL: SpectralSettings = {
   scaleMps: 1.0,
   baselineShiftMps: 0,
@@ -693,11 +697,13 @@ export function displaySpectrum(
       ? Math.min(8 * reference, signalPower * acquisition.measured[b]!)
       : reference;
     const observed = (1 - correction) * rawMeasured + correction * reference;
-    // Compress tissue dynamic range at the weak end (partial wall
-    // coverage) without injecting a DC pedestal or filling spectral nulls.
+    // Boost weak returns from partial tissue coverage only in the wall
+    // filter's passband. With the tracked gate on muscle throughout IVRT,
+    // amplifying stop-band leakage would brighten the zero-velocity line.
     const tissue = acquisition?.mode === 'tdi' && acquisition.looks === 2;
     const sensitivity = tissue && signalPower > 0
-      ? (1 + 0.48 / (0.045 + observed / signalPower)) / (1 + 0.3 * observed * displayScale / signalPower)
+      ? (1 + 0.48 * wallFilterPower(v, s.wallFilterMps) / (0.045 + observed / signalPower))
+        / (1 + 0.3 * observed * displayScale / signalPower)
       : 1;
     const flow = calibratedDisplayPower(observed * displayScale * sensitivity);
     let mirrorPower = 0;
