@@ -24,8 +24,9 @@ import {
   type SpectralFrameTiming,
 } from '@/simulator/doppler/dopplerPerf';
 import { depthLimitedPulsedAcquisition } from '@/simulator/doppler/spectral/scatteringModel';
+import { valveClickSignal } from '@/simulator/doppler/spectral/valveClicks';
 import type { BeamFrame } from '@/simulator/probe/pose';
-import { clampCursorTheta } from '@/simulator/renderer/beamGeometry';
+import { clampCursorTheta, clampGateDepth } from '@/simulator/renderer/beamGeometry';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import { MMODE_DRIFT_PULSES } from '@/simulator/renderer/pulseTiming';
 import { APICAL_BEAM_COS } from '@/simulator/renderer/procedural/mmodeBeam';
@@ -68,7 +69,16 @@ import {
   type MmodeLine,
   type RowMap,
 } from './mmodeStrip';
-import type { GateInfo, PhaseMarks, SimInput, SimRequest, SimResponse, StripEvidence, StripInfo } from './protocol';
+import type {
+  GateInfo,
+  PhaseMarks,
+  SimInput,
+  SimRequest,
+  SimResponse,
+  SpectrumAudioClick,
+  StripEvidence,
+  StripInfo,
+} from './protocol';
 import { STRIP_MM_WIDTH } from './strip/autoTrace';
 import { writeCmmColumn, type CmmLine } from './strip/cmmColumn';
 import { sampleCmmLineVelocity } from './strip/cmmVelocitySampler';
@@ -83,6 +93,7 @@ import {
   buildSpectralRowMap,
   drawSweepMarker,
   shadeCwScale,
+  shadeStripScale,
   paintMmodeStripColumn,
   paintSpectralStripColumn,
   renderSpectralStripRgba,
@@ -95,7 +106,13 @@ import { pulmonaryVeinPeaks } from '@/simulator/doppler/flow-primitives/jetProfi
 import { StripTimeGrid } from './stripTimeGrid';
 import type { CineFrame } from './cineBuffer';
 import type { StripCoverage } from './stripCineBound';
-import { patientKey, probeKey, resolveFrozenColorSettings, stripAcquisitionKey } from './acquisitionKeys';
+import {
+  CW_RECEIVE_RANGE_CM,
+  patientKey,
+  probeKey,
+  resolveFrozenColorSettings,
+  stripAcquisitionKey,
+} from './acquisitionKeys';
 import { colorSignalPowerGain, dopplerSignalPowerGain } from './acousticOutputModes';
 
 /** Core services the strip engine reads per call (the core rebuilds it; mutable state lives on the engine). */
@@ -263,6 +280,7 @@ interface StripSweep {
   spectral: Float32Array | null;
   display: Float32Array | null;
   clickWeights: Float32Array | null;
+  clickDirs: Float32Array | null;
   mmode: Uint8ClampedArray | null;
   structures: Uint8Array | null;
   velocityRanges: Float32Array;
@@ -305,10 +323,16 @@ export class StripEngine {
   private stripDisplay: Float32Array | null = null;
   /** Physical valve-click weights (`valveClickSignal().weight`, unscaled; 0 in TDI) per spectral column. */
   private stripClickWeights: Float32Array | null = null;
+  /** Physical valve-click directions (`valveClickSignal().direction`, -1..+1; 0 in TDI) per spectral column. */
+  private stripClickDirs: Float32Array | null = null;
+  /** Last spectral column duration (s) (`1 / columnsPerSecond`) for sub-frame audio batch timing. */
+  private lastColumnDtS = 0;
+  private clickPtsScratch: number[] = [];
   /** colour M-mode: aliased axial velocity per (sample, column), NaN where no flow */
   private stripCmm: Float32Array | null = null;
   private stripCmmVar: Float32Array | null = null;
   private stripCmmPow: Float32Array | null = null;
+  private stripCmmTissue: Uint8Array | null = null;
   private stripStructures: Uint8Array | null = null;
   private stripMmode: Uint8ClampedArray | null = null;
   private stripCols = 0;
@@ -456,6 +480,7 @@ export class StripEngine {
     this.velocityRanges.fill(0);
     this.cwOrigins.fill(undefined);
     this.stripClickWeights?.fill(0);
+    this.stripClickDirs?.fill(0);
     this.lastColumn = null;
     this.lastClickWeight = undefined;
     this.spectralCache.reset();
@@ -492,6 +517,7 @@ export class StripEngine {
       spectral: this.stripSpectral,
       display: this.stripDisplay,
       clickWeights: this.stripClickWeights,
+      clickDirs: this.stripClickDirs,
       mmode: this.stripMmode,
       structures: this.stripStructures,
       marksByBeat: this.marksByBeat,
@@ -595,6 +621,7 @@ export class StripEngine {
     s.spectral = this.stripSpectral ? copyInto(s.spectral, this.stripSpectral, f32) : null;
     s.display = this.stripDisplay ? copyInto(s.display, this.stripDisplay, f32) : null;
     s.clickWeights = this.stripClickWeights ? copyInto(s.clickWeights ?? null, this.stripClickWeights, f32) : null;
+    s.clickDirs = this.stripClickDirs ? copyInto(s.clickDirs ?? null, this.stripClickDirs, f32) : null;
     s.mmode = this.stripMmode ? copyInto(s.mmode, this.stripMmode, (n) => new Uint8ClampedArray(n)) : null;
     s.structures = this.stripStructures ? copyInto(s.structures ?? null, this.stripStructures, n => new Uint8Array(n)) : null;
     s.velocityRanges = copyInto(s.velocityRanges ?? null, this.velocityRanges, f32);
@@ -636,6 +663,12 @@ export class StripEngine {
     columns: Float32Array[];
     beforeClickWeight: number;
     clickWeights: Float32Array;
+    clickDirections: Float32Array;
+    columnDtS: number;
+    audioColumns: Float32Array;
+    audioColumnCount: number;
+    audioColumnClickWeights: Float32Array;
+    audioClicks: SpectrumAudioClick[];
   } {
     this.showLive();
     const to = this.stripHead;
@@ -643,21 +676,98 @@ export class StripEngine {
     this.heardHead = to;
     const data = this.stripSpectral;
     const weights = this.stripClickWeights;
+    const dirs = this.stripClickDirs;
     const columns: Float32Array[] = [];
-    if (this.stripKind !== 'spectral' || !data || !weights || from >= to) {
-      return { before: null, columns, beforeClickWeight: 0, clickWeights: new Float32Array(0) };
+    const columnDtS = this.lastColumnDtS;
+    if (this.stripKind !== 'spectral' || !data || !weights || !dirs || from >= to) {
+      return {
+        before: null,
+        columns,
+        beforeClickWeight: 0,
+        clickWeights: new Float32Array(0),
+        clickDirections: new Float32Array(0),
+        columnDtS,
+        audioColumns: new Float32Array(0),
+        audioColumnCount: 0,
+        audioColumnClickWeights: new Float32Array(0),
+        audioClicks: [],
+      };
     }
     const view = (head: number): Float32Array => {
       const col = head % this.stripCols;
       return data.subarray(col * SPECTRAL_BINS, (col + 1) * SPECTRAL_BINS);
     };
-    const clickWeights = new Float32Array(to - from);
+    const n = to - from;
+    const clickWeights = new Float32Array(n);
+    const clickDirections = new Float32Array(n);
     for (let head = from; head < to; head++) {
+      const idx = head - from;
+      const col = head % this.stripCols;
       columns.push(view(head));
-      clickWeights[head - from] = weights[head % this.stripCols]!;
+      clickWeights[idx] = weights[col]!;
+      clickDirections[idx] = dirs[col]!;
     }
     const beforeClickWeight = from > 0 ? weights[(from - 1) % this.stripCols]! : 0;
-    return { before: from > 0 ? view(from - 1) : null, columns, beforeClickWeight, clickWeights };
+
+    // Pack up to 4 evenly spaced columns into standalone transferable buffers for the AudioWorklet
+    const audioColumnCount = Math.min(4, n);
+    const audioColumns = new Float32Array(audioColumnCount * SPECTRAL_BINS);
+    const audioColumnClickWeights = new Float32Array(audioColumnCount);
+    for (let k = 0; k < audioColumnCount; k++) {
+      const srcIdx = audioColumnCount === 1 ? n - 1 : Math.round((k * (n - 1)) / (audioColumnCount - 1));
+      audioColumns.set(columns[srcIdx]!, k * SPECTRAL_BINS);
+      audioColumnClickWeights[k] = clickWeights[srcIdx]!;
+    }
+
+    // Extract all threshold-crossing directional click runs in the burst with sub-frame timing offsets
+    const CLICK_DEADZONE = 0.05;
+    const audioClicks: SpectrumAudioClick[] = [];
+    let struck = beforeClickWeight >= CLICK_DEADZONE;
+    let floor = struck ? beforeClickWeight : 0;
+    let runPeakWeight = 0;
+    let runPeakIdx = -1;
+    const flushRun = () => {
+      if (runPeakIdx >= 0 && runPeakWeight >= CLICK_DEADZONE) {
+        audioClicks.push({
+          offsetS: (runPeakIdx + 0.5) * columnDtS,
+          weight: runPeakWeight,
+          direction: clickDirections[runPeakIdx]!,
+        });
+      }
+      runPeakWeight = 0;
+      runPeakIdx = -1;
+    };
+    for (let i = 0; i < n; i++) {
+      const w = clickWeights[i]!;
+      if (!(w >= CLICK_DEADZONE)) {
+        flushRun();
+        struck = false;
+        floor = 0;
+      } else {
+        if (struck) {
+          if (w >= floor * 2.5) struck = false;
+          else if (w < floor) floor = w;
+        }
+        if (!struck && w > runPeakWeight) {
+          runPeakWeight = w;
+          runPeakIdx = i;
+        }
+      }
+    }
+    flushRun();
+
+    return {
+      before: from > 0 ? view(from - 1) : null,
+      columns,
+      beforeClickWeight,
+      clickWeights,
+      clickDirections,
+      columnDtS,
+      audioColumns,
+      audioColumnCount,
+      audioColumnClickWeights,
+      audioClicks,
+    };
   }
 
   /**
@@ -792,6 +902,7 @@ export class StripEngine {
       this.stripDisplay =
         kind === 'spectral' ? new Float32Array(SPECTRAL_BINS * stripWidth).fill(SPECTRAL_DISPLAY_FLOOR) : null;
       this.stripClickWeights = kind === 'spectral' ? new Float32Array(stripWidth) : null;
+      this.stripClickDirs = kind === 'spectral' ? new Float32Array(stripWidth) : null;
       this.lastColumn = null;
       this.lastClickWeight = undefined;
       this.stripStructures = kind === 'm-mode' ? new Uint8Array(lineSamples * stripWidth) : null;
@@ -799,6 +910,7 @@ export class StripEngine {
       this.stripCmm = cmm ? new Float32Array(spec.samples * stripWidth).fill(NaN) : null;
       this.stripCmmVar = cmm ? new Float32Array(spec.samples * stripWidth) : null;
       this.stripCmmPow = cmm ? new Float32Array(spec.samples * stripWidth) : null;
+      this.stripCmmTissue = cmm ? new Uint8Array(spec.samples * stripWidth) : null;
       this.timeline.reset();
       this.stripSampleTime = new Float64Array(stripWidth);
       this.stripBeatIndex = new Uint32Array(stripWidth);
@@ -850,6 +962,7 @@ export class StripEngine {
       z: beam.forward.z * ct + beam.lateral.z * sn,
     };
     const colDtS = cps > 0 ? 1 / cps : 0;
+    this.lastColumnDtS = colDtS;
     for (const timeS of times) {
       const tMoment = performance.now();
       const moment = ctx.moment(timeS);
@@ -871,11 +984,16 @@ export class StripEngine {
         this.stepTiming,
         colDtS,
       );
+      let clickDir = 0;
+      if (clickWeight > 0 && inp.modality !== 'tdi') {
+        clickDir = this.computeClickDirection(beam, rayDir, spec, phase, moment, inp, colDtS);
+      }
       this.velocityRanges.set(range, col * 2);
       if (origins) this.cwOrigins[col] = origins;
       this.stripSpectral!.set(signalColumn, col * SPECTRAL_BINS);
       this.stripDisplay!.set(signalDisplay, col * SPECTRAL_BINS);
       this.stripClickWeights![col] = clickWeight;
+      this.stripClickDirs![col] = clickDir;
       this.lastColumn = signalColumn;
       this.lastClickWeight = clickWeight;
       this.stripPhase[col] = phase;
@@ -902,6 +1020,57 @@ export class StripEngine {
         this.stepTiming.stripRasterMs += performance.now() - tPaint;
       }
     }
+  }
+
+  /** Compute physical signed valve-click direction (-1..+1) on click-bearing PW/CW columns. */
+  private computeClickDirection(
+    beam: BeamFrame,
+    rayDir: { x: number; y: number; z: number },
+    spec: PolarFrameSpec,
+    phase: number,
+    moment: ReturnType<StripCtx['moment']>,
+    inp: SimInput,
+    colDtS: number,
+  ): number {
+    const sc = moment.scene;
+    const hf = sc.heart.frame;
+    const rayHeartDir = {
+      x: rayDir.x * hf.ex.x + rayDir.y * hf.ex.y + rayDir.z * hf.ex.z,
+      y: rayDir.x * hf.ey.x + rayDir.y * hf.ey.y + rayDir.z * hf.ey.z,
+      z: rayDir.x * hf.ez.x + rayDir.y * hf.ez.y + rayDir.z * hf.ez.z,
+    };
+    const pts = this.clickPtsScratch;
+    pts.length = 0;
+    const pushDepth = (r: number) => {
+      const px = beam.origin.x + rayDir.x * r - hf.origin.x;
+      const py = beam.origin.y + rayDir.y * r - hf.origin.y;
+      const pz = beam.origin.z + rayDir.z * r - hf.origin.z;
+      pts.push(
+        px * hf.ex.x + py * hf.ex.y + pz * hf.ex.z,
+        px * hf.ey.x + py * hf.ey.y + pz * hf.ey.z,
+        px * hf.ez.x + py * hf.ez.y + pz * hf.ez.z,
+      );
+    };
+    if (inp.modality === 'cw') {
+      const cwRangeCm = Math.max(spec.depthCm, CW_RECEIVE_RANGE_CM);
+      for (let r = 1.09; r < cwRangeCm; r += 0.36) pushDepth(r);
+    } else {
+      const gDepth = clampGateDepth(inp.gateDepthCm, spec.depthCm);
+      const g = inp.spectral.gateLengthCm;
+      pushDepth(gDepth - 0.5 * g);
+      pushDepth(gDepth);
+      pushDepth(gDepth + 0.5 * g);
+    }
+    return valveClickSignal(
+      sc.heart,
+      sc.heartPose,
+      moment.tables,
+      phase * moment.tables.rrS,
+      pts,
+      rayHeartDir,
+      undefined,
+      colDtS,
+    ).direction;
   }
 
   /** Evaluate each cell at its own acquisition time, including the tail of the previous beat. */
@@ -1186,9 +1355,10 @@ export class StripEngine {
     this.mmodeGreyAmm = amm;
     const effColor = this.acquired ? effectiveColorSettings(this.acquired) : inp.color;
     // the colour from the nearer of the two traced lines, through the full 8-pulse Kasai estimator
-    if (this.stripCmm)
+    if (this.stripCmm) {
+      const cmmSrc = t < 0.5 ? src.lo : src.hi;
       writeCmmColumn(
-        t < 0.5 ? src.lo : src.hi,
+        cmmSrc,
         spec.samples,
         effColor,
         this.stripHead,
@@ -1201,6 +1371,14 @@ export class StripEngine {
         // the live power is the strip's: a power change restarts it (stripAcquisitionKey)
         colorSignalPowerGain(inp),
       );
+      if (this.stripCmmTissue && cmmSrc.tissue) {
+        const ti = cmmSrc.tissue;
+        const limit = Math.min(spec.samples, ti.length);
+        for (let s = 0; s < limit; s++) {
+          this.stripCmmTissue[s * cols + col] = ti[s]!;
+        }
+      }
+    }
     this.stripPhase[col] = phase;
     this.stripSpan[col] = Math.min(65535, src.span);
     if (this.stripRgba && this.rowMap) {
@@ -1219,6 +1397,8 @@ export class StripEngine {
         displayColor,
         this.stripCmmVar,
         this.stripCmmPow,
+        null,
+        this.stripCmmTissue,
       );
     }
   }
@@ -1360,6 +1540,7 @@ export class StripEngine {
             this.stripCmmPow,
             // the columns not yet written stay black: a black byte reads 22 at +12 dB
             c < v.head ? grey.lut : null,
+            this.stripCmmTissue,
           );
         }
       }
@@ -1372,6 +1553,7 @@ export class StripEngine {
             for (let c = 0; c < 4; c++) rgba[dst + c] = this.stripRgba[src + c]!;
           }
       }
+      shadeStripScale(rgba, W, h, 46, 0.58, y0);
       drawSweepMarker(rgba, W, y0, h, head, 6);
       return {
         x: 0,
@@ -1452,6 +1634,7 @@ export class StripEngine {
         );
       }
       if (acquired.modality === 'cw') shadeCwScale(rgba, W, y0, h);
+      else shadeStripScale(rgba, W, h, 72, 0.62, y0);
       drawSweepMarker(rgba, W, y0, h, head);
       this.stepTiming.stripRasterMs += performance.now() - tRaster;
       const hprf = acquired.modality === 'pw' && Boolean(acquired.spectral.hprf);

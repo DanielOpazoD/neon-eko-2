@@ -544,6 +544,556 @@ export function aorticRegurgitantFrame(flow: FlowFieldParams, pose: HeartPose): 
 }
 
 /**
+ * Per-pose boundary-registered geometry for the diastolic AR jet in the active LVOT/LV cavity:
+ * caches the transverse AML–IVS unit vector `bu` (+bu anterior/IVS, −bu posterior/AML),
+ * the instantaneous 3D open AML free-edge coordinates `(amlTipAlong, amlTipD)`, and the
+ * measured anterior (IVS) and posterior (AML/LV) blood boundaries along `bu`.
+ */
+interface ArCoandaFrame {
+  /** Unit transverse vector perpendicular to `avAxis`, pointing anteriorly (+y) toward IVS. */
+  bux: number;
+  buy: number;
+  buz: number;
+  /** Binormal unit vector perpendicular to both `avAxis` and `bu`. */
+  latX: number;
+  latY: number;
+  latZ: number;
+  /** Instantaneous open anterior mitral leaflet free-edge tip in AR frame (cm). */
+  amlTipAlong: number;
+  amlTipD: number;
+  /** Protrusion weight [0, 1] when the open AML tip rises into the central AR jet path. */
+  amlProtrusion: number;
+  /** Measured anterior (+bu, IVS) and posterior (−bu, AML/LV wall) blood limits at 0.5 cm steps (0..6 cm). */
+  wallPos: Float64Array | null;
+  wallNeg: Float64Array | null;
+}
+
+const AR_WALL_STEP_CM = 0.5;
+const AR_WALL_SAMPLES = 13; // 0.0 .. 6.0 cm
+const AR_AML_SLOPE_PROX = 0.148;
+const AR_AML_TURN_START = 0.45;
+const AR_AML_TURN_END = 1.65;
+const AR_AML_TURN_MID = 0.5 * (AR_AML_TURN_START + AR_AML_TURN_END);
+const AR_AML_TURN_SPAN = AR_AML_TURN_END - AR_AML_TURN_START;
+// Across the mitral-tip inflow interface (1.8..3.1 cm) the open AML & oncoming filling stream
+// gently moderate the posterior slope (keeping slope <= 0 monotonically) before resuming distally.
+const AR_AML_INFLOW_DIP = 0.130;
+const AR_AML_DIP_START = 1.75;
+const AR_AML_DIP_END = 2.35;
+const AR_AML_DIP_MID = 0.5 * (AR_AML_DIP_START + AR_AML_DIP_END);
+const AR_AML_DIP_SPAN = AR_AML_DIP_END - AR_AML_DIP_START;
+const AR_AML_DISTAL_RESUME = 0.160;
+const AR_AML_DISTAL_START = 3.02;
+const AR_AML_DISTAL_END = 3.82;
+const AR_AML_DISTAL_MID = 0.5 * (AR_AML_DISTAL_START + AR_AML_DISTAL_END);
+const AR_AML_DISTAL_SPAN = AR_AML_DISTAL_END - AR_AML_DISTAL_START;
+const AR_WALL_S0_CM = 1.2;
+
+const arCoandaFrames = new WeakMap<HeartPose, { flow: FlowFieldParams; frame: ArCoandaFrame }>();
+const AR_TRAJ_TMP = { shift: 0, slope: 0, wallAttach: 0, wallDirSign: 0 };
+const AR_AML_TIP_SCRATCH: [number, number, number] = [0, 0, 0];
+
+/** Smooth C¹ soft minimum of (a, b) with blend radius k > 0. */
+function softMinVal(a: number, b: number, k: number): number {
+  const h = Math.max(0, k - Math.abs(a - b)) / k;
+  return Math.min(a, b) - 0.25 * k * h * h;
+}
+
+/** Exact derivative blend weight wB ∈ [0, 1] of softMinVal(a, b, k): d/ds = (1 - wB)*a' + wB*b'. */
+function softMinWeightB(a: number, b: number, k: number): number {
+  return Math.max(0, Math.min(1, 0.5 + (a - b) / (2 * k)));
+}
+
+/** Smooth C¹ soft maximum of (a, b) with blend radius k > 0. */
+function softMaxVal(a: number, b: number, k: number): number {
+  return -softMinVal(-a, -b, k);
+}
+
+/** Exact derivative blend weight wB ∈ [0, 1] of softMaxVal(a, b, k): d/ds = (1 - wB)*a' + wB*b'. */
+function softMaxWeightB(a: number, b: number, k: number): number {
+  return Math.max(0, Math.min(1, 0.5 + (b - a) / (2 * k)));
+}
+
+/** Sample a 1D wall boundary table and its finite-difference slope at coordinate `s` (cm). */
+function sampleWall1D(
+  tab: Float64Array,
+  stepCm: number,
+  s: number,
+): { val: number; slope: number } {
+  const maxIdx = tab.length - 1;
+  const f = Math.max(0, Math.min(maxIdx - 1e-6, s / stepCm));
+  const i = Math.min(maxIdx - 1, Math.floor(f));
+  const t = f - i;
+  const v0 = tab[i]!;
+  const v1 = tab[i + 1]!;
+  const val = v0 + (v1 - v0) * t;
+  // Smooth central difference across neighbouring stations so wall tangent stays C⁰/C¹ smooth
+  const iPrev = Math.max(0, i - 1);
+  const iNext = Math.min(maxIdx, i + 2);
+  const s0 = (tab[Math.min(maxIdx, i + 1)]! - tab[iPrev]!) / ((Math.min(maxIdx, i + 1) - iPrev) * stepCm);
+  const s1 = (tab[iNext]! - tab[i]!) / ((iNext - i) * stepCm);
+  return { val, slope: s0 + (s1 - s0) * t };
+}
+
+function getArCoandaFrame(p: FlowFieldParams, hp: HeartPose, af: AorticFlowFrame): ArCoandaFrame {
+  const cached = arCoandaFrames.get(hp);
+  if (cached?.flow === p) return cached.frame;
+  const ax = af.axis;
+  const bx0 = -ax.x * ax.y;
+  const by0 = 1 - ax.y * ax.y;
+  const bz0 = -ax.z * ax.y;
+  const bLen = Math.hypot(bx0, by0, bz0) || 1;
+  const bux = bx0 / bLen;
+  const buy = by0 / bLen;
+  const buz = bz0 / bLen;
+  // Right-handed binormal perpendicular to (-ax) and bu
+  const latX = -ax.y * buz + ax.z * buy;
+  const latY = -ax.z * bux + ax.x * buz;
+  const latZ = -ax.x * buy + ax.y * bux;
+
+  // Instantaneous 3D anterior mitral leaflet free-edge tip (unswung heart coordinates)
+  mitralFreeEdge(hp.valves.mitral, 0, 0, AR_AML_TIP_SCRATCH);
+  const tx = AR_AML_TIP_SCRATCH[0] - af.centre.x;
+  const ty = AR_AML_TIP_SCRATCH[1] - af.centre.y;
+  const tz = AR_AML_TIP_SCRATCH[2] - af.centre.z;
+  const amlTipAlong = -(tx * ax.x + ty * ax.y + tz * ax.z);
+  const amlTipD = tx * bux + ty * buy + tz * buz;
+  const amlProtrusion = smoothstep(-0.15, 0.55, amlTipD);
+
+  let wallPos: Float64Array | null = null;
+  let wallNeg: Float64Array | null = null;
+  const blood = p.lvBloodAt?.(hp);
+  if (blood) {
+    wallPos = new Float64Array(AR_WALL_SAMPLES);
+    wallNeg = new Float64Array(AR_WALL_SAMPLES);
+    let lastPos = 1.1;
+    let lastNeg = -1.1;
+    for (let i = 0; i < AR_WALL_SAMPLES; i++) {
+      const s = i * AR_WALL_STEP_CM;
+      const cx = af.centre.x - ax.x * s;
+      const cy = af.centre.y - ax.y * s;
+      const cz = af.centre.z - ax.z * s;
+      // Seed inside blood near axis (fallback slightly anterior if open AML occupies d=0)
+      let seedD = 0;
+      if (!blood(cx, cy, cz)) {
+        for (const tryD of [0.35, -0.35, 0.75, -0.75, 1.1]) {
+          if (blood(cx + tryD * bux, cy + tryD * buy, cz + tryD * buz)) {
+            seedD = tryD;
+            break;
+          }
+        }
+      }
+      const sx = cx + seedD * bux;
+      const sy = cy + seedD * buy;
+      const sz = cz + seedD * buz;
+      const hitPos = wallExit(blood, sx, sy, sz, bux, buy, buz, 0, 3.6);
+      const hitNeg = wallExit(blood, sx, sy, sz, -bux, -buy, -buz, 0, 3.6);
+      if (hitPos !== null) lastPos = seedD + hitPos;
+      if (hitNeg !== null) lastNeg = seedD - hitNeg;
+      wallPos[i] = lastPos;
+      wallNeg[i] = lastNeg;
+    }
+  }
+
+  const frame: ArCoandaFrame = {
+    bux,
+    buy,
+    buz,
+    latX,
+    latY,
+    latZ,
+    amlTipAlong,
+    amlTipD,
+    amlProtrusion,
+    wallPos,
+    wallNeg,
+  };
+  arCoandaFrames.set(hp, { flow: p, frame });
+  return frame;
+}
+
+/**
+ * Compute AR centerline displacement `shift` (cm along +bu: anterior/IVS positive, posterior/AML negative),
+ * exact C¹ slope `d(shift)/d(along)`, and wall-attachment fraction at station `along` (cm).
+ * Strictly zero for `along <= 0.45 cm` so proximal vena contracta width and alignment stay invariant.
+ */
+function evalArTrajectory(
+  p: FlowFieldParams,
+  cf: ArCoandaFrame,
+  along: number,
+  out: typeof AR_TRAJ_TMP,
+): void {
+  out.shift = 0;
+  out.slope = 0;
+  out.wallAttach = 0;
+  out.wallDirSign = 0;
+  if (along <= AR_AML_TURN_START) return;
+
+  const dirRad = p.arJetDirRad ?? 0;
+  const isEccentric = Math.abs(dirRad) > 0.08;
+  let shiftFree: number;
+  let slopeFree: number;
+
+  if (!isEccentric) {
+    // Natural central-to-AML diastolic Coandă deflection (NO diastolic mitral.open self-cancellation!):
+    // curves smoothly posteriorly toward the AML outflow face through the LVOT (0.45..2.0 cm),
+    // rides alongside the mitral-tip inflow shear interface (2.0..3.4 cm) without invading the
+    // lateral E-wave PW core, then resumes its posterior sweep deep into the mid-LV (3.4..5.5 cm).
+    const u1 = Math.min(1, Math.max(0, (along - AR_AML_TURN_START) / AR_AML_TURN_SPAN));
+    const d1 = u1 * u1 * (3 - 2 * u1);
+    const v1 = u1 === 1 ? along - AR_AML_TURN_MID : AR_AML_TURN_SPAN * u1 * u1 * u1 * (1 - 0.5 * u1);
+    const u2 = Math.min(1, Math.max(0, (along - AR_AML_DIP_START) / AR_AML_DIP_SPAN));
+    const d2 = u2 * u2 * (3 - 2 * u2);
+    const v2 = u2 === 1 ? along - AR_AML_DIP_MID : AR_AML_DIP_SPAN * u2 * u2 * u2 * (1 - 0.5 * u2);
+    const u3 = Math.min(1, Math.max(0, (along - AR_AML_DISTAL_START) / AR_AML_DISTAL_SPAN));
+    const d3 = u3 * u3 * (3 - 2 * u3);
+    const v3 = u3 === 1 ? along - AR_AML_DISTAL_MID : AR_AML_DISTAL_SPAN * u3 * u3 * u3 * (1 - 0.5 * u3);
+    shiftFree = -AR_AML_SLOPE_PROX * v1 + AR_AML_INFLOW_DIP * v2 - AR_AML_DISTAL_RESUME * v3;
+    slopeFree = -AR_AML_SLOPE_PROX * d1 + AR_AML_INFLOW_DIP * d2 - AR_AML_DISTAL_RESUME * d3;
+  } else {
+    // Eccentric AR (positive = anterior toward IVS, negative = posterior toward AML/LV wall):
+    // turns cleanly past the collimated VC neck (0.45 cm) at the declared eccentricity angle.
+    const eccEnd = 1.35;
+    const eccSpan = eccEnd - AR_AML_TURN_START;
+    const eccMid = 0.5 * (AR_AML_TURN_START + eccEnd);
+    const targetSlope = Math.tan(Math.max(-0.95, Math.min(0.95, dirRad)));
+    const u = Math.min(1, Math.max(0, (along - AR_AML_TURN_START) / eccSpan));
+    const deriv = u * u * (3 - 2 * u);
+    const val = u === 1 ? along - eccMid : eccSpan * u * u * u * (1 - 0.5 * u);
+    shiftFree = targetSlope * val;
+    slopeFree = targetSlope * deriv;
+    out.wallDirSign = dirRad > 0 ? 1 : -1;
+  }
+
+  let shift = shiftFree;
+  let slope = slopeFree;
+
+  // Boundary-registered Coandă clamping against the active LVOT/LV endocardial walls so the jet
+  // glides along IVS (+bu) or AML/posterior LV (−bu) without cutting into myocardium.
+  if (isEccentric && dirRad > 0 && cf.wallPos) {
+    const wall = sampleWall1D(cf.wallPos, AR_WALL_STEP_CM, along);
+    const bound = wall.val - 0.34;
+    const k = 0.55;
+    const wB = softMinWeightB(shift, bound, k);
+    shift = softMinVal(shift, bound, k);
+    slope = (1 - wB) * slope + wB * wall.slope;
+    out.wallAttach = wB;
+  } else if (cf.wallNeg && (isEccentric ? dirRad < 0 : along > AR_AML_TURN_START)) {
+    const wall = sampleWall1D(cf.wallNeg, AR_WALL_STEP_CM, along);
+    // For central AR, only clamp if the cavity wall actually closes within 0.35 cm of centerline
+    // (leaves normal/dilated AR free-jet momentum conservation untouched while guarding narrow LVs).
+    const standOff = isEccentric ? 0.34 : 0.35;
+    const bound = wall.val + standOff;
+    if (isEccentric || shift < bound + 0.35) {
+      const k = isEccentric ? 0.55 : 0.35;
+      const wB = softMaxWeightB(shift, bound, k);
+      shift = softMaxVal(shift, bound, k);
+      slope = (1 - wB) * slope + wB * wall.slope;
+      if (isEccentric) out.wallAttach = wB;
+    }
+  }
+
+  out.shift = shift;
+  out.slope = slope;
+}
+
+/**
+ * 3D centerline point and wall-attachment state of the diastolic AR jet at distance `along` (cm)
+ * into the LVOT/LV (unswung heart coordinates). Exported for tests and verification.
+ */
+export function arJetCentre(
+  p: FlowFieldParams,
+  hp: HeartPose,
+  along: number,
+): {
+  x: number;
+  y: number;
+  z: number;
+  shiftCm: number;
+  slope: number;
+  wallAttach: number;
+  amlTipAlong: number;
+  amlTipD: number;
+} | null {
+  if (!(p.arEroCm2 > 0)) return null;
+  const af = aorticRegurgitantFrame(p, hp);
+  if (!af) return null;
+  const cf = getArCoandaFrame(p, hp, af);
+  evalArTrajectory(p, cf, Math.max(0, along), AR_TRAJ_TMP);
+  return {
+    x: af.centre.x - af.axis.x * along + cf.bux * AR_TRAJ_TMP.shift,
+    y: af.centre.y - af.axis.y * along + cf.buy * AR_TRAJ_TMP.shift,
+    z: af.centre.z - af.axis.z * along + cf.buz * AR_TRAJ_TMP.shift,
+    shiftCm: AR_TRAJ_TMP.shift,
+    slope: AR_TRAJ_TMP.slope,
+    wallAttach: AR_TRAJ_TMP.wallAttach,
+    amlTipAlong: cf.amlTipAlong,
+    amlTipD: cf.amlTipD,
+  };
+}
+
+/**
+ * Per-pose boundary-registered RA endocardial geometry for systolic TR jets (IAS medial wall and
+ * lateral RA free wall, measured once per `HeartPose` from `p.raBloodAt` via `wallExit`).
+ */
+export interface TrWallFrame {
+  ox: number;
+  oy: number;
+  oz: number;
+  /** Medial (IAS, +x) and lateral (−x) RA blood limits at 0.5 cm steps along −z (dzj = 0..6 cm). */
+  xIas: Float64Array;
+  xLat: Float64Array;
+  /** Maximum dzj (cm) where RA cavity blood remains present near the jet corridor. */
+  roofDzj: number;
+}
+
+const TR_WALL_STEP_CM = 0.5;
+const TR_WALL_SAMPLES = 13; // dzj = 0.0 .. 6.0 cm
+const trWallFrames = new WeakMap<HeartPose, { flow: FlowFieldParams; wall: TrWallFrame | null }>();
+
+export interface TrCoandaState {
+  centerX: number;
+  slopeX: number;
+  wallAttach: number;
+  /** Active RA wall coordinate (IAS or lateral) and its local slope dx/d(dzj). */
+  wallX: number;
+  wallSlope: number;
+  /** +1 when hugging IAS (+x), −1 when hugging lateral RA wall (−x), 0 for trace/central. */
+  wallSide: number;
+  hasWall: boolean;
+}
+
+export const TR_COANDA_TMP: TrCoandaState = {
+  centerX: 0,
+  slopeX: 0,
+  wallAttach: 0,
+  wallX: 0,
+  wallSlope: 0,
+  wallSide: 0,
+  hasWall: false,
+};
+
+export function trWallFrame(
+  p: FlowFieldParams,
+  hp: HeartPose,
+  ox: number,
+  oy: number,
+  oz: number,
+): TrWallFrame | null {
+  const saved = trWallFrames.get(hp);
+  if (
+    saved?.flow === p &&
+    (saved.wall === null ||
+      (saved.wall.ox === ox && saved.wall.oy === oy && saved.wall.oz === oz))
+  ) {
+    return saved.wall;
+  }
+  const blood = p.raBloodAt?.(hp);
+  if (!blood) {
+    trWallFrames.set(hp, { flow: p, wall: null });
+    return null;
+  }
+  const xIas = new Float64Array(TR_WALL_SAMPLES);
+  const xLat = new Float64Array(TR_WALL_SAMPLES);
+  let lastIas = ox + 2.6;
+  let lastLat = ox - 2.0;
+  let roofDzj = 0;
+  let seedX = ox;
+  for (let i = 0; i < TR_WALL_SAMPLES; i++) {
+    const dzj = i * TR_WALL_STEP_CM;
+    const z = oz - dzj;
+    let sx = seedX;
+    let found = blood(sx, oy, z);
+    if (!found) {
+      for (const tryDx of [0, 0.4, -0.4, 0.8, 1.2, -0.8, 1.6, 2.0]) {
+        if (blood(ox + tryDx, oy, z)) {
+          sx = ox + tryDx;
+          found = true;
+          break;
+        }
+      }
+    }
+    if (found) {
+      const hitPos = wallExit(blood, sx, oy, z, 1, 0, 0, 0, 4.8);
+      const hitNeg = wallExit(blood, sx, oy, z, -1, 0, 0, 0, 4.8);
+      if (hitPos !== null) lastIas = sx + hitPos;
+      if (hitNeg !== null) lastLat = sx - hitNeg;
+      seedX = 0.5 * (lastIas + lastLat);
+      roofDzj = dzj;
+    } else if (i > 2 && roofDzj > 0) {
+      // Past the RA roof: pull bounds gently toward the roof midpoint so distal clamping stays inside RA
+      lastIas = lastIas * 0.75 + seedX * 0.25;
+      lastLat = lastLat * 0.75 + seedX * 0.25;
+    }
+    xIas[i] = lastIas;
+    xLat[i] = lastLat;
+  }
+  if (roofDzj < 1.5) {
+    trWallFrames.set(hp, { flow: p, wall: null });
+    return null;
+  }
+  for (let i = 0; i < 3; i++) {
+    const z = oz - i * TR_WALL_STEP_CM;
+    if (!blood(ox, oy, z)) {
+      xIas[i] = xIas[2]!;
+      xLat[i] = xLat[2]!;
+    }
+  }
+  const wall: TrWallFrame = { ox, oy, oz, xIas, xLat, roofDzj };
+  trWallFrames.set(hp, { flow: p, wall });
+  return wall;
+}
+
+const TR_VC_HOLD_CM = 0.45;
+
+/**
+ * Evaluate the boundary-registered Coandă trajectory of a systolic TR jet at atrial depth `dzj` (cm).
+ * - Strictly straight along −z (`centerX = ox, slopeX = 0`) for `dzj <= 0.45 cm` (preserves VC & CW peak).
+ * - Moderate-severe functional TR (`trEro >= 0.20`) and IAS-eccentric TR (`trJetDirRad >= 0`) curve smoothly
+ *   medially (+x) toward the interatrial septum, attaching smoothly along `xIas(dzj)` and curving inward
+ *   with the RA roof without bleeding outside the RA cavity.
+ * - Lateral-eccentric TR (`trJetDirRad < -0.08`) curves toward and attaches along `xLat(dzj)`.
+ */
+export function evalTrCoanda(
+  p: FlowFieldParams,
+  hp: HeartPose,
+  ox: number,
+  oy: number,
+  oz: number,
+  dzj: number,
+  trEro: number,
+  out: TrCoandaState = TR_COANDA_TMP,
+  tentCm = 0,
+): TrCoandaState {
+  out.centerX = ox;
+  out.slopeX = 0;
+  out.wallAttach = 0;
+  out.wallX = ox + 2.8;
+  out.wallSlope = 0;
+  out.wallSide = 0;
+  out.hasWall = false;
+  if (trEro <= 0 || dzj <= TR_VC_HOLD_CM) return out;
+
+  const dirRad = p.trJetDirRad ?? 0;
+  const isLateralEcc = dirRad < -0.08;
+  const isMedialEcc = dirRad > 0.08;
+  const wall = trWallFrame(p, hp, ox, oy, oz);
+  out.hasWall = wall !== null;
+
+  let shiftFree: number;
+  let slopeFree: number;
+
+  if (isLateralEcc) {
+    // Eccentric lateral-wall TR (−x): turns past VC neck toward the RA free wall
+    const span = 0.95;
+    const mid = TR_VC_HOLD_CM + 0.5 * span;
+    const targetSlope = Math.tan(Math.max(-0.95, dirRad));
+    const u = Math.min(1, Math.max(0, (dzj - TR_VC_HOLD_CM) / span));
+    const deriv = u * u * (3 - 2 * u);
+    const val = u === 1 ? dzj - mid : span * u * u * u * (1 - 0.5 * u);
+    shiftFree = targetSlope * val;
+    slopeFree = targetSlope * deriv;
+    out.wallSide = -1;
+  } else {
+    // Functional IAS-curving TR (or explicitly IAS-eccentric TR):
+    // Keep the proximal transannular CW core (through the tenting funnel + 0.55 cm into the RA)
+    // gently aligned along −z so A4C vs RV-focused CW envelopes stay anatomically distinct, then
+    // sweep smoothly and decisively toward the IAS (+x) across the mid-to-distal RA cavity.
+    const sev = smoothstep(0.15, 0.28, trEro);
+    const s1 = trEro >= 0.2 ? 0.055 : 0.035;
+    const span1 = 1.75; // 0.45 -> 2.20 cm
+    const mid1 = TR_VC_HOLD_CM + 0.5 * span1;
+    const u1 = Math.min(1, Math.max(0, (dzj - TR_VC_HOLD_CM) / span1));
+    const d1 = u1 * u1 * (3 - 2 * u1);
+    const v1 = u1 === 1 ? dzj - mid1 : span1 * u1 * u1 * u1 * (1 - 0.5 * u1);
+
+    const eccBoost = isMedialEcc ? Math.tan(Math.min(0.95, dirRad)) : 0;
+    const s2 = 0.84 * sev + eccBoost;
+    const start2 = isMedialEcc ? 0.65 : 1.24 + Math.max(0, tentCm);
+    const span2 = isMedialEcc ? 1.0 : 1.22;
+    const mid2 = start2 + 0.5 * span2;
+    const u2 = Math.min(1, Math.max(0, (dzj - start2) / span2));
+    const d2 = u2 * u2 * (3 - 2 * u2);
+    const v2 = u2 === 1 ? dzj - mid2 : span2 * u2 * u2 * u2 * (1 - 0.5 * u2);
+
+    shiftFree = s1 * v1 + s2 * v2;
+    slopeFree = s1 * d1 + s2 * d2;
+    out.wallSide = 1;
+  }
+
+  let centerX = ox + shiftFree;
+  let slopeX = slopeFree;
+
+  if (wall) {
+    if (out.wallSide > 0) {
+      const ias = sampleWall1D(wall.xIas, TR_WALL_STEP_CM, dzj);
+      out.wallX = ias.val;
+      out.wallSlope = ias.slope;
+      const standOff = isMedialEcc ? 0.36 : 0.56;
+      const bound = ias.val - standOff;
+      const k = 0.75;
+      const wB = softMinWeightB(centerX, bound, k);
+      centerX = softMinVal(centerX, bound, k);
+      slopeX = (1 - wB) * slopeX + wB * ias.slope;
+      out.wallAttach = wB;
+    } else if (out.wallSide < 0) {
+      const lat = sampleWall1D(wall.xLat, TR_WALL_STEP_CM, dzj);
+      out.wallX = lat.val;
+      out.wallSlope = lat.slope;
+      const standOff = 0.36;
+      const bound = lat.val + standOff;
+      const k = 0.65;
+      const wB = softMaxWeightB(centerX, bound, k);
+      centerX = softMaxVal(centerX, bound, k);
+      slopeX = (1 - wB) * slopeX + wB * lat.slope;
+      out.wallAttach = wB;
+    }
+  }
+
+  out.centerX = centerX;
+  out.slopeX = slopeX;
+  return out;
+}
+
+/**
+ * 3D centerline point and IAS/wall-attachment state of the systolic TR jet at atrial depth `dzj` (cm)
+ * (unswung heart coordinates). Exported for tests and verification.
+ */
+export function trJetCentre(
+  p: FlowFieldParams,
+  hp: HeartPose,
+  ox: number,
+  oy: number,
+  oz: number,
+  dzj: number,
+  annZ = oz - 0.3,
+): {
+  x: number;
+  y: number;
+  z: number;
+  shiftXCm: number;
+  slopeX: number;
+  wallAttach: number;
+  wallX: number;
+  hasWall: boolean;
+} {
+  const trEro = p.trEroCm2 ?? 0;
+  const dilated = smoothstep(0.15, 0.3, trEro) * smoothstep(1.6, 2.2, p.tvR);
+  const tent = dilated * Math.max(0, oz - annZ - 0.3);
+  const st = evalTrCoanda(p, hp, ox, oy, oz, Math.max(0, dzj), trEro, TR_COANDA_TMP, tent);
+  return {
+    x: st.centerX,
+    y: oy,
+    z: oz - dzj,
+    shiftXCm: st.centerX - ox,
+    slopeX: st.slopeX,
+    wallAttach: st.wallAttach,
+    wallX: st.wallX,
+    hasWall: st.hasWall,
+  };
+}
+
+/**
  * Azimuthal angle (rad) of transverse offset `(qx, qy, qz)` around unit jet axis `(ax, ay, az)`.
  * Uses a deterministic tangent basis perpendicular to the jet axis with zero allocations.
  */
@@ -896,18 +1446,18 @@ export function sampleRegurgitantJets(
       const t = dx * ax.x + dy * ax.y + dz * ax.z; // along the root axis (negative = into the LV)
       const along = -t;
       if (along >= 0 && allowArJet && along < 6) {
-        // The open AML guides the jet along its outflow face. Delay the
-        // posterior drift until the stream clears the tip, otherwise the
-        // leaflet intersects the core and splits the PLAX blood column.
-        const amlBend = 0.11 * smoothstep(0.35, 2.2, along) *
-          (1 - 0.90 * hp.valves.mitral.open * fadeOut(along, 3.15, 4.75));
-        const shiftY = -amlBend * Math.max(0, along - 0.35);
-        // Bend within the transverse plane. Subtracting a world-y shift directly
-        // also shifts the evaluation plane along an oblique valve axis.
-        const bendX = -ax.x * ax.y, bendY = 1 - ax.y * ax.y, bendZ = -ax.z * ax.y;
-        const qx = dx - ax.x * t - bendX * shiftY,
-          qy = dy - ax.y * t - bendY * shiftY,
-          qz = dz - ax.z * t - bendZ * shiftY;
+        const cf = getArCoandaFrame(p, hp, frame);
+        evalArTrajectory(p, cf, along, AR_TRAJ_TMP);
+        const shiftD = AR_TRAJ_TMP.shift;
+        const slopeD = AR_TRAJ_TMP.slope;
+        // Transverse displacement in the plane perpendicular to the valve axis (+bu anterior/IVS, −bu posterior/AML).
+        const txPerp = dx - ax.x * t;
+        const tyPerp = dy - ax.y * t;
+        const tzPerp = dz - ax.z * t;
+        const dCoord = txPerp * cf.bux + tyPerp * cf.buy + tzPerp * cf.buz;
+        const qx = txPerp - cf.bux * shiftD,
+          qy = tyPerp - cf.buy * shiftD,
+          qz = tzPerp - cf.buz * shiftD;
         const rho = Math.sqrt(qx * qx + qy * qy + qz * qz);
         // The core and entrained layer carry the same integrated axial momentum when
         // measured separately. Transfer momentum between them as the potential core decays.
@@ -930,6 +1480,31 @@ export function sampleRegurgitantJets(
         const velocityRatio = neckHalf / baseRHalf;
         const rhoEff = rho / radiusScale;
         const neckRho = rhoEff * velocityRatio;
+        const diameter = 2 * rVc;
+        const coreLength = JET_DECAY_B * diameter;
+        const mixing = smoothstep(2 * diameter, coreLength, expandAlong);
+        const gaussianWeight = smoothstep(0, coreLength, expandAlong);
+        const gaussianHalf = baseRHalf - 0.5 * neckScale * FAST_JET_SHEAR.growth * expandAlong;
+        const gaussianRatio = neckHalf / gaussianHalf;
+        const developingWeight = (1 - gaussianWeight) * velocityRatio * velocityRatio;
+        const mixedWeight = gaussianWeight * gaussianRatio * gaussianRatio;
+        const centreDecay = fadeOut(along, 4.0, 5.9);
+        const centreTaper = centreDecay * Math.sqrt(centreDecay);
+        const centreSpeed =
+          vj * Math.sqrt(1 - mixing + mixing * (developingWeight + mixedWeight)) * centreTaper;
+
+        let vBase = 0;
+        let v = 0;
+        let coreEnergy = 0;
+        let developingEnergy = 0;
+        let gaussianEnergy = 0;
+        let mixedEnergy = 0;
+        let taper = centreTaper;
+        let rhoNorm = rho / Math.max(0.08, rHalf);
+        let vxDir = -ax.x + slopeD * cf.bux;
+        let vyDir = -ax.y + slopeD * cf.buy;
+        let vzDir = -ax.z + slopeD * cf.buz;
+
         if (neckRho < Math.max(jetReach(neckHalf, 0, FAST_JET_SHEAR), 4.3 * p.arMomentumRadiusCm)) {
           // Stretch only the shear layer just beyond the neck. Its inner edge
           // joins the fast core with unit slope; the outer blood spreads sooner.
@@ -946,10 +1521,6 @@ export function sampleRegurgitantJets(
             // The area ratio (r0/r)·dr0/dr preserves the integral of velocity² over the section.
             areaJacobian = (sampledRadius / rhoEff) * radialDerivative;
           }
-          const diameter = 2 * rVc;
-          const coreLength = JET_DECAY_B * diameter;
-          const mixing = smoothstep(2 * diameter, coreLength, expandAlong);
-          const rhoNorm = rho / Math.max(0.08, rHalf);
           const rPar = Math.min(1, rhoNorm);
           // Beyond the momentum-matched section the dilute outer stream is
           // entrained first. Give every streamline a smooth decay from 4 cm;
@@ -959,30 +1530,20 @@ export function sampleRegurgitantJets(
           // progressively rather than ending on a single cross-section.
           const mixingEnd = 5.9 - 0.90 * rPar * rPar;
           const decay = fadeOut(along, 4.0, mixingEnd);
-          const taper = decay * Math.sqrt(decay);
+          taper = decay * Math.sqrt(decay);
           const core = jetProfile(sampledRadius, neckHalf, 0, FAST_JET_SHEAR);
-          const coreEnergy = (1 - mixing) * core * core * areaJacobian;
+          coreEnergy = (1 - mixing) * core * core * areaJacobian;
           // The entrained flow approaches a momentum-matched Gaussian as the
           // fast core decays. Its mean-speed radius is half a growing shear
           // thickness inside the outer layer. Normalize each profile at its own radius.
           const developing = jetProfile(neckRho, neckHalf, 0, FAST_JET_SHEAR);
-          const gaussianWeight = smoothstep(0, coreLength, expandAlong);
-          const gaussianHalf = baseRHalf - 0.5 * neckScale * FAST_JET_SHEAR.growth * expandAlong;
-          const gaussianRatio = neckHalf / gaussianHalf;
           const radial = rhoEff * gaussianRatio / p.arMomentumRadiusCm;
-          const developingWeight = (1 - gaussianWeight) * velocityRatio * velocityRatio;
-          const mixedWeight = gaussianWeight * gaussianRatio * gaussianRatio;
-          const developingEnergy = mixing * developingWeight * developing * developing;
-          const gaussianEnergy = mixing * mixedWeight * Math.exp(-radial * radial);
-          const mixedEnergy = developingEnergy + gaussianEnergy;
-          const vBase = vj * Math.sqrt(coreEnergy + mixedEnergy) * taper;
-          if (vBase <= 0) return;
-          const centreDecay = fadeOut(along, 4.0, 5.9);
-          const centreTaper = centreDecay * Math.sqrt(centreDecay);
-          const centreSpeed =
-            vj * Math.sqrt(1 - mixing + mixing * (developingWeight + mixedWeight)) * centreTaper;
-          let v = vBase;
-          if (shearRamp > 0 && rhoNorm > 0.05) {
+          developingEnergy = mixing * developingWeight * developing * developing;
+          gaussianEnergy = mixing * mixedWeight * Math.exp(-radial * radial);
+          mixedEnergy = developingEnergy + gaussianEnergy;
+          vBase = vj * Math.sqrt(coreEnergy + mixedEnergy) * taper;
+          v = vBase;
+          if (vBase > 0 && shearRamp > 0 && rhoNorm > 0.05) {
             const offCore = smoothstep(0.05, 0.35, rhoNorm);
             const profRatio = centreSpeed > 1e-6 ? vBase / centreSpeed : 0;
             const shearLayer = smoothstep(0.92, 0.55, profRatio);
@@ -993,66 +1554,143 @@ export function sampleRegurgitantJets(
               v = Math.min(centreSpeed, vBase * mod);
             }
           }
-          const ambVx = out.vx;
-          const ambVy = out.vy;
-          const ambVz = out.vz;
-          const ambientSpeed2 = ambVx * ambVx + ambVy * ambVy + ambVz * ambVz;
-          // A vanishing jet cannot broaden the spectrum of an unrelated crossing stream.
-          const velocityShare = ambientSpeed2 > 0 ? v / Math.sqrt(v * v + ambientSpeed2) : 1;
-          const vxRaw = -ax.x - amlBend * bendX;
-          const vyRaw = -ax.y - amlBend * bendY;
-          const vzRaw = -ax.z - amlBend * bendZ;
-          const vLen = Math.hypot(vxRaw, vyRaw, vzRaw) || 1;
-          const arVx = (vxRaw / vLen) * v;
-          const arVy = (vyRaw / vLen) * v;
-          const arVz = (vzRaw / vLen) * v;
-          if (ray) {
-            ray.aorticRegurgitation =
-              (-(vxRaw * ray.dx + vyRaw * ray.dy + vzRaw * ray.dz) * v) / vLen;
-            ray.arSpeed = v;
-          }
-          out.vx += arVx;
-          out.vy += arVy;
-          out.vz += arVz;
-          // A receive cell in the developing shear layer or AR+mitral collision zone contains distinct
-          // counter-streaming velocity populations plus developed 3D core turbulence, preventing artificial
-          // zero-axial wall-filter notches in oblique PLAX cuts while leaving VC neck & CW Vmax invariant.
-          const turbulence = p.turbulence['ar-jet'] ?? 0.38;
-          const shear = smoothstep(0, 2 * diameter, expandAlong);
-          let mixVarSq = 0;
-          // An oblique beam spans converging flow at the edge of the
-          // orifice even when the axial mean is near zero.
-          if (along < diameter && turbulence > 0) {
-            const turn = smoothstep(0.05, 0.55, rhoNorm) * fadeOut(along, Math.min(0.35, rVc), diameter);
-            mixVarSq += (0.4 * turbulence * turn * vBase) ** 2;
-          }
-          if (shear > 0 && turbulence > 0) {
-            const variance = Math.min(1, 2 * turbulence) * shear * vBase * Math.max(0, centreSpeed - vBase);
-            // In the dilute Gaussian tail the coherent spectral contribution
-            // fades when the local mean falls below the turbulent velocity scale.
-            const correlatedShare = smoothstep(0, turbulence * centreSpeed, vBase);
-            const coherentEnergy = coreEnergy + developingEnergy + gaussianEnergy * correlatedShare;
-            mixVarSq += (variance * coherentEnergy) / (coreEnergy + mixedEnergy);
-            // Developed 3D core turbulent RMS fluctuations past the laminar vena contracta neck
-            const coreTurb = 0.24 * turbulence * shear * vBase;
-            mixVarSq += coreTurb * coreTurb;
-          }
-          if (ambientSpeed2 > 0.01 && v > 0 && along > 0.15) {
-            // Unresolved two-stream variance when oblique diastolic AR collides with mitral inflow
-            const dv2 = (arVx - ambVx) ** 2 + (arVy - ambVy) ** 2 + (arVz - ambVz) ** 2;
-            const wColl = velocityShare * (1 - velocityShare) * smoothstep(0.15, 0.65, along) *
-              smoothstep(0, 0.24, v);
-            mixVarSq += 0.55 * wColl * dv2;
-          }
-          if (mixVarSq > 0) {
-            out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, Math.sqrt(mixVarSq));
-          }
-          const neckBlend = smoothstep(0.15, 0.7, along);
-          const baseTurb = turbulence * (0.35 + 0.65 * neckBlend);
-          const jetDispersion = baseTurb + 0.22 * neckBlend * Math.min(1, rho / Math.max(0.08, rHalf / neckScale));
-          out.dispersion = Math.max(out.dispersion, jetDispersion * velocityShare * taper);
-          out.present = 1;
         }
+
+        // Diastolic open-AML outflow-face Coandă glide: when the anterior mitral leaflet swings wide
+        // open across the central AR axis (amlProtrusion > 0, peak E-wave filling), impinging blood
+        // glides over the leaflet's outflow surface and clears its tip smoothly instead of severing
+        // the PLAX blood column (zero when AML is closed/diastatic, preserving free-jet momentum).
+        const qLat = txPerp * cf.latX + tyPerp * cf.latY + tzPerp * cf.latZ;
+        if (
+          cf.amlProtrusion > 0 &&
+          AR_TRAJ_TMP.wallDirSign === 0 &&
+          along > cf.amlTipAlong - 1.05 &&
+          along < cf.amlTipAlong + 1.15
+        ) {
+          const envS =
+            smoothstep(cf.amlTipAlong - 1.05, cf.amlTipAlong - 0.2, along) *
+            fadeOut(along, cf.amlTipAlong + 0.15, cf.amlTipAlong + 1.15);
+          if (envS > 0.01) {
+            // Glide surface rides smoothly along the outflow face toward the open tip, then wraps past it
+            const uTip = Math.min(1, Math.max(0, (along - (cf.amlTipAlong - 0.9)) / 0.9));
+            const tipArch = cf.amlTipD + 0.22 - 0.42 * (1 - uTip) * (1 - uTip);
+            const deltaG = 0.36;
+            const fn = Math.exp(-((dCoord - tipArch) * (dCoord - tipArch)) / (deltaG * deltaG));
+            const fl = Math.exp(-(qLat * qLat) / (0.78 * 0.78));
+            const vGlide = 0.62 * cf.amlProtrusion * centreSpeed * envS * fn * fl;
+            if (vGlide > 0.05 && vGlide > v) {
+              const share = smoothstep(0.55, 1.0, vGlide / Math.max(0.05, v));
+              const glideSlope = 0.24 * (1 - uTip) - 0.18 * smoothstep(cf.amlTipAlong - 0.05, cf.amlTipAlong + 0.5, along);
+              const sBlend = slopeD + share * (glideSlope - slopeD);
+              vxDir = -ax.x + sBlend * cf.bux;
+              vyDir = -ax.y + sBlend * cf.buy;
+              vzDir = -ax.z + sBlend * cf.buz;
+              v = vGlide;
+              if (vBase < vGlide) {
+                vBase = vGlide;
+                rhoNorm = Math.min(1, Math.abs(dCoord - tipArch) / deltaG);
+              }
+            }
+          }
+        }
+
+        // Eccentric AR boundary-registered Glauert Coandă wall sheet along IVS (+bu) or AML/posterior LV (−bu)
+        if (AR_TRAJ_TMP.wallAttach > 0.05 && AR_TRAJ_TMP.wallDirSign !== 0 && along > 0.7) {
+          const wallTab = AR_TRAJ_TMP.wallDirSign > 0 ? cf.wallPos : cf.wallNeg;
+          if (wallTab) {
+            const wSample = sampleWall1D(wallTab, AR_WALL_STEP_CM, along);
+            const dWall = AR_TRAJ_TMP.wallDirSign > 0 ? wSample.val - dCoord : dCoord - wSample.val;
+            if (dWall >= 0 && dWall < 1.35) {
+              const sWall = Math.max(0, along - 1.2);
+              const dc = 0.24 + 0.02 * sWall;
+              const deltaW = 0.42 + 0.06 * sWall;
+              const bLat = Math.max(0.45, baseRHalf) + 0.55 * (1 - Math.exp(-1.2 * sWall));
+              const fn = Math.exp(-((dWall - dc) * (dWall - dc)) / (deltaW * deltaW));
+              const fl = Math.exp(-(qLat * qLat) / (bLat * bLat));
+              const vWall =
+                centreSpeed *
+                AR_TRAJ_TMP.wallAttach *
+                Math.sqrt(AR_WALL_S0_CM / (sWall + AR_WALL_S0_CM)) *
+                fn *
+                fl *
+                fadeOut(along, 4.2, 5.9);
+              if (vWall > 0.04) {
+                const share = Math.max(
+                  smoothstep(0.55, 1, vWall / Math.max(0.04, v)),
+                  smoothstep(0.15, 0.8, fn * fl * AR_TRAJ_TMP.wallAttach),
+                );
+                const sBlend = slopeD + share * (wSample.slope - slopeD);
+                vxDir = -ax.x + sBlend * cf.bux;
+                vyDir = -ax.y + sBlend * cf.buy;
+                vzDir = -ax.z + sBlend * cf.buz;
+                v = Math.max(v, vWall);
+                vBase = Math.max(vBase, vWall);
+              }
+            }
+          }
+        }
+
+        if (vBase <= 0) return;
+        const ambVx = out.vx;
+        const ambVy = out.vy;
+        const ambVz = out.vz;
+        const ambientSpeed2 = ambVx * ambVx + ambVy * ambVy + ambVz * ambVz;
+        // A vanishing jet cannot broaden the spectrum of an unrelated crossing stream.
+        const velocityShare = ambientSpeed2 > 0 ? v / Math.sqrt(v * v + ambientSpeed2) : 1;
+        const vLen = Math.hypot(vxDir, vyDir, vzDir) || 1;
+        const arVx = (vxDir / vLen) * v;
+        const arVy = (vyDir / vLen) * v;
+        const arVz = (vzDir / vLen) * v;
+        if (ray) {
+          ray.aorticRegurgitation =
+            (-(vxDir * ray.dx + vyDir * ray.dy + vzDir * ray.dz) * v) / vLen;
+          ray.arSpeed = v;
+        }
+        out.vx += arVx;
+        out.vy += arVy;
+        out.vz += arVz;
+        // A receive cell in the developing shear layer or AR+mitral collision zone contains distinct
+        // counter-streaming velocity populations plus developed 3D core turbulence, preventing artificial
+        // zero-axial wall-filter notches in oblique PLAX cuts while leaving VC neck & CW Vmax invariant.
+        const turbulence = p.turbulence['ar-jet'] ?? 0.38;
+        const shear = smoothstep(0, 2 * diameter, expandAlong);
+        let mixVarSq = 0;
+        // An oblique beam spans converging flow at the edge of the
+        // orifice even when the axial mean is near zero.
+        if (along < diameter && turbulence > 0) {
+          const turn = smoothstep(0.05, 0.55, rhoNorm) * fadeOut(along, Math.min(0.35, rVc), diameter);
+          mixVarSq += (0.4 * turbulence * turn * vBase) ** 2;
+        }
+        if (shear > 0 && turbulence > 0) {
+          const variance = Math.min(1, 2 * turbulence) * shear * vBase * Math.max(0, centreSpeed - vBase);
+          // In the dilute Gaussian tail the coherent spectral contribution
+          // fades when the local mean falls below the turbulent velocity scale.
+          const correlatedShare = smoothstep(0, turbulence * centreSpeed, vBase);
+          const totalEnergy = coreEnergy + mixedEnergy;
+          const coherentShare =
+            totalEnergy > 1e-12
+              ? (coreEnergy + developingEnergy + gaussianEnergy * correlatedShare) / totalEnergy
+              : correlatedShare;
+          mixVarSq += variance * coherentShare;
+          // Developed 3D core turbulent RMS fluctuations past the laminar vena contracta neck
+          const coreTurb = 0.24 * turbulence * shear * vBase;
+          mixVarSq += coreTurb * coreTurb;
+        }
+        if (ambientSpeed2 > 0.01 && v > 0 && along > 0.15) {
+          // Unresolved two-stream variance when oblique diastolic AR collides with mitral inflow
+          const dv2 = (arVx - ambVx) ** 2 + (arVy - ambVy) ** 2 + (arVz - ambVz) ** 2;
+          const wColl = velocityShare * (1 - velocityShare) * smoothstep(0.15, 0.65, along) *
+            smoothstep(0, 0.24, v);
+          mixVarSq += 0.55 * wColl * dv2;
+        }
+        if (mixVarSq > 0) {
+          out.mixingWidthMps = Math.max(out.mixingWidthMps ?? 0, Math.sqrt(mixVarSq));
+        }
+        const neckBlend = smoothstep(0.15, 0.7, along);
+        const baseTurb = turbulence * (0.35 + 0.65 * neckBlend);
+        const jetDispersion = baseTurb + 0.22 * neckBlend * Math.min(1, rho / Math.max(0.08, rHalf / neckScale));
+        out.dispersion = Math.max(out.dispersion, jetDispersion * velocityShare * taper);
+        out.present = 1;
       } else if (along < 0 && allowArPisa) {
         // 3D hemispheric aortic-side PISA conserving Q_AR = 2·π·d²·v
         const rShell30 = Math.sqrt(q / (2 * Math.PI * 30));

@@ -28,6 +28,7 @@ import {
   stepSpectralScale,
   toggleHdZoom,
 } from './imageQuickBarModel';
+import { unlockSharedAudioContext } from '@/simulator/doppler/audio/audioGestureUnlock';
 
 type ImageQuickBarState = Pick<
   ReturnType<typeof useSimStore.getState>,
@@ -370,7 +371,10 @@ export function ImageQuickBarView({ s, docked = false }: { s: ImageQuickBarState
           aria-pressed={s.spectral.audioOn}
           aria-label={s.spectral.audioOn ? 'Silenciar audio Doppler' : 'Activar audio Doppler'}
           data-tip={s.spectral.audioOn ? 'Silenciar audio Doppler' : 'Activar sonido Doppler'}
-          onClick={() => s.setSpectral({ audioOn: !s.spectral.audioOn })}
+          onClick={() => {
+            if (!s.spectral.audioOn) unlockSharedAudioContext();
+            s.setSpectral({ audioOn: !s.spectral.audioOn });
+          }}
         >
           {s.spectral.audioOn ? <IconVolume size={13} /> : <IconVolumeOff size={13} />}
         </button>

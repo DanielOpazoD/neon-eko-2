@@ -65,12 +65,14 @@ import {
 import { samplePulmonaryVeins } from './pulmonaryVeinsFlow';
 import {
   AR_NECK_SCALE,
+  evalTrCoanda,
   inMitralPocket,
   jetRadiusEddy,
   jetVelocityEddy,
   mitralRegurgitantOrigin,
   mrJetInitialDirection,
   sampleRegurgitantJets,
+  TR_COANDA_TMP,
 } from './regurgitantJets';
 import {
   prepareClutterContext,
@@ -112,6 +114,10 @@ export {
 export interface FlowFieldParams {
   /** The blood boundary of the anatomy displayed at this phase, in unswung flow coordinates. */
   atrialBloodAt?: (pose: HeartPose) => (x: number, y: number, z: number) => boolean;
+  /** LVOT/LV cavity blood boundary at this phase (unswung heart frame), for AR Coandă registration. */
+  lvBloodAt?: (pose: HeartPose) => (x: number, y: number, z: number) => boolean;
+  /** Right atrial blood boundary at this phase (unswung heart frame), for TR IAS/wall Coandă registration. */
+  raBloodAt?: (pose: HeartPose) => (x: number, y: number, z: number) => boolean;
   /** Snapshot belonging to the same immutable beat as the other derived flow parameters. */
   flowPeaks: FlowPeaks;
   /**
@@ -149,8 +155,12 @@ export interface FlowFieldParams {
   mrProlapseGapCm?: number;
   mrJetDirRad: number;
   arEroCm2: number;
+  /** Optional AR jet eccentricity angle (rad; 0 = central/AML-curved, + = IVS-directed, − = AML-directed). */
+  arJetDirRad?: number;
   arMomentumRadiusCm: number;
   trEroCm2: number | null;
+  /** Optional TR jet eccentricity angle (rad; 0 = functional IAS-curved, + = IAS-eccentric, − = lateral-wall). */
+  trJetDirRad?: number;
   /** Dynamic/subaortic LVOT obstruction: maximal area reduction fraction and its onset (fraction of ejection). */
   lvotObstruction: { fMax: number; dynamic: boolean } | null;
   /** Pulmonary venous flow: the four ostia (heart frame at ED) and the S/D/Ar peak velocities (m/s). */
@@ -195,6 +205,29 @@ export function buildFlowParams(
       return hit && q.structure === Structure.LaCavity;
     };
   } : undefined;
+  const lvBloodAt = arEroCm2 > 0 ? (pose: HeartPose) => {
+    const q = makeSample();
+    return (x: number, y: number, z: number) => {
+      const hit = classifyHeart(heart, pose, x + pose.swingX, y, z, q);
+      // Treat the mobile mitral leaflets & chordae as interior LV cavity when locating the true
+      // LVOT/IVS and posterior endocardial walls so an open AML never mimics the posterior wall.
+      return hit && (
+        q.structure === Structure.LvCavity ||
+        q.structure === Structure.Lvot ||
+        q.structure === Structure.MitralAnterior ||
+        q.structure === Structure.MitralPosterior ||
+        q.structure === Structure.Chordae
+      );
+    };
+  } : undefined;
+  const trEroCm2 = c.hemodynamics.regurgitation.tr?.eroaCm2 ?? null;
+  const raBloodAt = (trEroCm2 ?? 0) > 0 ? (pose: HeartPose) => {
+    const q = makeSample();
+    return (x: number, y: number, z: number) => {
+      const hit = classifyHeart(heart, pose, x + pose.swingX, y, z, q);
+      return hit && q.structure === Structure.RaCavity;
+    };
+  } : undefined;
   const inflowPropagationCmps = flowPropagationCmps(c);
   const inflowWaveCmps = solveInflowWave(
     tables,
@@ -226,6 +259,8 @@ export function buildFlowParams(
   const lead = patent ? 0.02 * Math.hypot(A.avBend.x, A.avBend.y, A.avBend.z) : 0;
   return {
     atrialBloodAt,
+    lvBloodAt,
+    raBloodAt,
     flowPeaks: measureFlowPeaks(tables),
     heart,
     thorax,
@@ -253,8 +288,10 @@ export function buildFlowParams(
     mrProlapseGapCm: mr?.timing === 'late-systolic' ? PROLAPSE_SLIT_FRACTION * mrEroCm2 / p2ArcCm : undefined,
     mrJetDirRad: ((c.hemodynamics.regurgitation.mr?.jetDirectionDeg ?? 0) * Math.PI) / 180,
     arEroCm2,
+    arJetDirRad: ((c.hemodynamics.regurgitation.ar?.jetDirectionDeg ?? 0) * Math.PI) / 180,
     arMomentumRadiusCm: jetMomentumRadius(AR_NECK_SCALE * Math.sqrt(arEroCm2 / Math.PI)),
-    trEroCm2: c.hemodynamics.regurgitation.tr?.eroaCm2 ?? null,
+    trEroCm2,
+    trJetDirRad: ((c.hemodynamics.regurgitation.tr?.jetDirectionDeg ?? 0) * Math.PI) / 180,
     lvotObstruction,
     pulmonaryVeins: {
       laCenter: A.laCenter,
@@ -424,21 +461,17 @@ export function sampleTrFlow(
   const fadeStart = isTraceTr ? 0.7 : 3.8 + 0.6 * tent;
 
   if (dzj >= 0 && dzj < maxReach && allowTrJet) {
-    // The proximal high-speed core sets the CW axis. Broaden and bend the
-    // plume further toward the IAS (+x) only past this core.
+    // Proximal vena contracta (dzj <= 0.45 cm) stays straight along −z so VC & CW Vmax stay exact;
+    // mid-to-distal RA jet curves smoothly toward the IAS (+x) and attaches tangentially to the
+    // measured RA endocardial wall (or lateral wall when trJetDirRad < 0) without leaking out of RA.
     const spread = dilated * smoothstep(0.95, 2.65, dzj);
-    const septalBend = isTraceTr ? 0 : trEro >= 0.2 ? 0.065 + 0.04 * spread : 0.035;
-    const bendProgress = smoothstep(0.35, 2.4, dzj);
-    // The receiving plume realigns toward the middle of a dilated atrium.
-    // Carry the derivative of this turn into the velocity direction below.
-    const u = Math.min(1, Math.max(0, (dzj - 2.4) / 2.1));
-    const turn = dilated * u * u * (3 - 2 * u);
-    const bend = septalBend * bendProgress * (1 - turn);
-    const centerX = ox + bend * Math.max(0, dzj - 0.35);
-    // The initial flattened sheet relaxes as it mixes. Keeping the full
-    // aspect ratio all the way to the roof drives its edge into the septum.
-    const sheet = spread * (1 - 0.5 * turn);
-    const lateral = 1 + 0.93 * sheet;
+    const coanda = evalTrCoanda(p, hp, ox, oy, oz, dzj, trEro, TR_COANDA_TMP, tent);
+    const centerX = coanda.centerX;
+    const sheet = spread * (1 - 0.22 * smoothstep(3.2, maxReach, dzj));
+    // Asymmetric wall-hugging cross-section: broader along the IAS-facing flank while keeping
+    // the lateral RA free wall visibly more open than a symmetric cone.
+    const onWallSide = coanda.wallSide !== 0 && (x - centerX) * coanda.wallSide >= 0;
+    const lateral = 1 + (onWallSide ? 1.2 : 1.06) * sheet;
     const anterior = 1 + 0.25 * dilated * smoothstep(1.4, 2.8, dzj);
     const rhoJet = Math.hypot((x - centerX) / lateral, dy / anterior);
     const expandAlong = isTraceTr ? dzj : Math.max(0, dzj - 0.35);
@@ -459,61 +492,111 @@ export function sampleTrFlow(
         + 0.045 * Math.cos(13.6 * dzj - 10 * Math.PI * phase - 5 * phi);
       rHalf *= 1 + shearRamp * (0.16 * jetRadiusEddy(dzj, phase, phi) + sheet * roll);
     }
+    const centreDecay = freeJetCentreline(dzj, 2 * rVc) / Math.sqrt(lateral * anterior);
+    const centreSpeed = vmax * centreDecay * fadeOut(dzj, fadeStart, maxReach);
+    let vBase = 0;
+    let v = 0;
+    let prof = 0;
+    let slopeX = coanda.slopeX;
+
     if (rhoJet < jetReach(rHalf, expandAlong, FAST_JET_SHEAR)) {
       const rhoNorm = rhoJet / Math.max(0.08, rHalf);
-      const prof = jetProfile(rhoJet, rHalf, expandAlong, FAST_JET_SHEAR);
-      // The broadened section carries the same axial momentum (area × v²)
-      // as the round free jet from this orifice.
-      const centreDecay = freeJetCentreline(dzj, 2 * rVc) / Math.sqrt(lateral * anterior);
-      const centreSpeed = vmax * centreDecay * fadeOut(dzj, fadeStart, maxReach);
+      prof = jetProfile(rhoJet, rHalf, expandAlong, FAST_JET_SHEAR);
       // Parabolic rounded distal plume taper (eliminates flat horizontal cutoff on deep RA TR jets)
       const rPar = Math.min(1, rhoNorm);
       const alongEff = isTraceTr ? dzj : dzj + (0.5 + 0.18 * dilated) * shearRamp * rPar * rPar;
       const decay = centreDecay * fadeOut(alongEff, fadeStart, maxReach);
-      const vBase = vmax * prof * decay;
-      if (vBase > 1e-4) {
-        let v = vBase;
-        if (shearRamp > 0 && rhoNorm > 0.05) {
-          const offCore = smoothstep(0.05, 0.35, rhoNorm);
-          const shearLayer = smoothstep(0.92, 0.55, prof);
-          if (shearLayer > 0) {
-            const eddyV = jetVelocityEddy(dzj, phase, phi, rhoNorm);
-            const mod =
-              1 + 0.2 * shearRamp * offCore * shearLayer * (0.3 + 0.7 * Math.min(1, rhoNorm)) * eddyV;
-            v = Math.min(centreSpeed, vBase * mod);
-          }
+      vBase = vmax * prof * decay;
+      v = vBase;
+      if (vBase > 1e-4 && shearRamp > 0 && rhoNorm > 0.05) {
+        const offCore = smoothstep(0.05, 0.35, rhoNorm);
+        const shearLayer = smoothstep(0.92, 0.55, prof);
+        if (shearLayer > 0) {
+          const eddyV = jetVelocityEddy(dzj, phase, phi, rhoNorm);
+          const mod =
+            1 + 0.2 * shearRamp * offCore * shearLayer * (0.3 + 0.7 * Math.min(1, rhoNorm)) * eddyV;
+          v = Math.min(centreSpeed, vBase * mod);
         }
-        const tx = bend - septalBend * (dzj - 0.35) * dilated * 6 * u * (1 - u) / 2.1;
-        const tz = -Math.sqrt(Math.max(0, 1 - tx * tx));
-        out.vx += tx * v;
-        out.vz += tz * v;
-        const neckBlend = isTraceTr ? 1 : smoothstep(0.15, 0.7, dzj);
-        const trTurb = isTraceTr ? 0.16 : (p.turbulence['tr-jet'] ?? 0.32);
-        const baseTurb = trTurb * (0.4 + 0.6 * neckBlend);
-        const rawDisp =
-          baseTurb +
-          (isTraceTr ? 0.08 : 0.24 * neckBlend) *
-            Math.min(1, rhoJet / Math.max(0.08, Rj)) * smoothstep(0, 0.25, prof);
-        // Keep the ventricular-side leaflet tenting pocket (RvCavity) laminar inside the vena contracta
-        // before post-orifice turbulent mixing erupts in the RA receiving chamber.
-        const disp = structure === Structure.RvCavity ? Math.min(rawDisp, 0.08) : rawDisp;
-        out.dispersion = Math.max(out.dispersion, disp);
-        // Developing shear-layer + 3D core turbulent spectral broadening in RA receiving chamber (breaks axial zebra banding)
-        if (!isTraceTr && structure !== Structure.RvCavity) {
-          const diameter = 2 * rVc;
-          const shear = smoothstep(0, 2 * diameter, expandAlong);
-          if (shear > 0 && trTurb > 0) {
-            const variance = Math.min(1, 2 * trTurb) * shear * vBase * Math.max(0, centreSpeed - vBase);
-            const correlatedShare = smoothstep(0, trTurb * centreSpeed, vBase);
-            const coreTurb = 0.24 * trTurb * shear * vBase;
-            out.mixingWidthMps = Math.max(
-              out.mixingWidthMps ?? 0,
-              Math.sqrt(variance * correlatedShare + coreTurb * coreTurb),
-            );
-          }
-        }
-        out.present = 1;
       }
+    }
+
+    // Boundary-registered IAS / RA-wall Glauert Coandă sheet: as moderate-severe or eccentric TR
+    // approaches the measured IAS (or lateral) endocardium in mid-to-distal RA, flow attaches smoothly
+    // along the wall contour (strictly inside dWall >= 0 so color never bleeds outside RaCavity).
+    if (!isTraceTr && coanda.hasWall && coanda.wallSide !== 0 && dzj > 1.75) {
+      const dWall = coanda.wallSide > 0 ? coanda.wallX - x : x - coanda.wallX;
+      if (dWall >= 0 && dWall < 1.55) {
+        const approach = Math.max(
+          coanda.wallAttach,
+          smoothstep(2.15, 0.55, Math.abs(coanda.wallX - centerX)) * smoothstep(1.75, 2.65, dzj),
+        );
+        if (approach > 0.02) {
+          const sWall = Math.max(0, dzj - 2.0);
+          const dc = 0.28 + 0.025 * sWall;
+          const deltaW = 0.60 + 0.09 * sWall;
+          const bY = Math.max(0.70, Rj * anterior);
+          const fn = Math.exp(-((dWall - dc) * (dWall - dc)) / (deltaW * deltaW));
+          const fl = Math.exp(-(dy * dy) / (bY * bY));
+          // Glauert wall confinement along the IAS delays distal dilution relative to a free jet
+          const wallFade = fadeOut(dzj, fadeStart + 0.55, maxReach + 0.45);
+          const vWall =
+            vmax *
+            freeJetCentreline(dzj, 2 * rVc) *
+            approach *
+            0.78 *
+            Math.sqrt(1.6 / (sWall + 1.6)) *
+            fn *
+            fl *
+            smoothstep(1.75, 2.45, dzj) *
+            wallFade;
+          if (vWall > 0.04) {
+            const share = Math.max(
+              smoothstep(0.5, 1.0, vWall / Math.max(0.04, v)),
+              smoothstep(0.14, 0.78, fn * fl * approach),
+            );
+            slopeX = slopeX + share * (coanda.wallSlope - slopeX);
+            if (vWall > v) {
+              v = vWall;
+              vBase = Math.max(vBase, vWall);
+              prof = Math.max(prof, fn * fl);
+            }
+          }
+        }
+      }
+    }
+
+    if (vBase > 1e-4) {
+      const tLen = Math.hypot(slopeX, 1) || 1;
+      const tx = slopeX / tLen;
+      const tz = -1 / tLen;
+      out.vx += tx * v;
+      out.vz += tz * v;
+      const neckBlend = isTraceTr ? 1 : smoothstep(0.15, 0.7, dzj);
+      const trTurb = isTraceTr ? 0.16 : (p.turbulence['tr-jet'] ?? 0.32);
+      const baseTurb = trTurb * (0.4 + 0.6 * neckBlend);
+      const rawDisp =
+        baseTurb +
+        (isTraceTr ? 0.08 : 0.24 * neckBlend) *
+          Math.min(1, rhoJet / Math.max(0.08, Rj)) * smoothstep(0, 0.25, prof);
+      // Keep the ventricular-side leaflet tenting pocket (RvCavity) laminar inside the vena contracta
+      // before post-orifice turbulent mixing erupts in the RA receiving chamber.
+      const disp = structure === Structure.RvCavity ? Math.min(rawDisp, 0.08) : rawDisp;
+      out.dispersion = Math.max(out.dispersion, disp);
+      // Developing shear-layer + 3D core turbulent spectral broadening in RA receiving chamber (breaks axial zebra banding)
+      if (!isTraceTr && structure !== Structure.RvCavity) {
+        const diameter = 2 * rVc;
+        const shear = smoothstep(0, 2 * diameter, expandAlong);
+        if (shear > 0 && trTurb > 0) {
+          const variance = Math.min(1, 2 * trTurb) * shear * vBase * Math.max(0, centreSpeed - vBase);
+          const correlatedShare = smoothstep(0, trTurb * centreSpeed, vBase);
+          const coreTurb = 0.24 * trTurb * shear * vBase;
+          out.mixingWidthMps = Math.max(
+            out.mixingWidthMps ?? 0,
+            Math.sqrt(variance * correlatedShare + coreTurb * coreTurb),
+          );
+        }
+      }
+      out.present = 1;
     }
   } else if (dz > 0 && allowTrPisa && !isTraceTr) {
     // True 3D hemispheric TR PISA on the RV side: v(d) = Q_TR / (2·π·d²·100), radial vectors toward orifice

@@ -123,10 +123,22 @@ export function normalizeCase(input: CaseDefinitionInput): CaseDefinition {
               ar: {
                 eroaCm2: reg.ar.eroaCm2,
                 phtMs: reg.ar.phtMs ?? 450,
+                ...(reg.ar.jetDirectionDeg !== undefined
+                  ? { jetDirectionDeg: reg.ar.jetDirectionDeg }
+                  : {}),
               },
             }
           : {}),
-        ...(reg?.tr ? { tr: { eroaCm2: reg.tr.eroaCm2 } } : {}),
+        ...(reg?.tr
+          ? {
+              tr: {
+                eroaCm2: reg.tr.eroaCm2,
+                ...(reg.tr.jetDirectionDeg !== undefined
+                  ? { jetDirectionDeg: reg.tr.jetDirectionDeg }
+                  : {}),
+              },
+            }
+          : {}),
       },
     },
     acousticWindow: {

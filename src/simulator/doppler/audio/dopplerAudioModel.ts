@@ -1,6 +1,6 @@
 import { SPEED_OF_SOUND_MPS } from '@/core/units';
 import { dopplerSignalPowerGain } from '@/simulator/core/acousticOutputModes';
-import type { SimOutput } from '@/simulator/core/protocol';
+import type { SimOutput, SpectrumAudioBatch } from '@/simulator/core/protocol';
 import {
   CLICK_LEVEL,
   CLICK_SPREAD,
@@ -45,6 +45,13 @@ export interface DopplerAudioOptions {
    * When present, `clickLevel` comes from this weight via `weightToClickLevel` rather than `occupancyClick`.
    */
   clickWeight?: number;
+  /**
+   * True when the visual spectral strip is inverted (`spectral.invert`): flips displayed velocity sign before L/R
+   * assignment so physical toward-probe flow always stays in Left ear and away-from-probe stays in Right ear.
+   */
+  invert?: boolean;
+  /** Active spectral modality ('pw' | 'cw' | 'tdi') for AudioWorklet / Biquad voicing and transition resets. */
+  modality?: 'pw' | 'cw' | 'tdi';
 }
 
 export interface DopplerAudioBand {
@@ -215,6 +222,13 @@ function computeAliasingIntensity(
  * echoes quieter by their amplitude, the receiver hiss at its own level, the flow's character that of the full-power
  * column. At full power the sound is the calibrated one, unchanged.
  */
+const cleanedColScratch = new Float32Array(SPECTRAL_BINS);
+const bandCentersScratch = new Float64Array(AUDIO_BANDS);
+const flowPosScratch = new Float64Array(AUDIO_BANDS);
+const flowNegScratch = new Float64Array(AUDIO_BANDS);
+const hissPosScratch = new Float64Array(AUDIO_BANDS);
+const hissNegScratch = new Float64Array(AUDIO_BANDS);
+
 /**
  * Strip the symmetric broadband Gaussian valve-click pedestal injected by `presentSpectralColumn`
  * from a spectral column before feeding the 24 bandpass flow channels so valve transients sound
@@ -318,7 +332,7 @@ function stripClickPedestal(
   if (posEst === null || negEst === null) return column;
   const est = Math.min(maxPedestal, Math.max(0, Math.min(posEst, negEst)));
   if (!(est > 1e-4)) return column;
-  const cleaned = new Float32Array(nBins);
+  const cleaned = nBins === SPECTRAL_BINS ? cleanedColScratch : new Float32Array(nBins);
   for (let b = 0; b < nBins; b++) {
     const amp = column[b] ?? 0;
     const v = vMax - ((b + 0.5) / nBins) * span;
@@ -361,11 +375,12 @@ export function computeDopplerAudioFrame(
 
   // Quasi-logarithmic frequency centres give fine low-frequency resolution for TDI/venous/mitral
   // flows while covering high-pitched stenotic CW jets smoothly.
-  const bandCenters = new Float64Array(AUDIO_BANDS);
+  const bandCenters = bandCentersScratch;
   for (let i = 0; i < AUDIO_BANDS; i++) {
     const frac = (i + 0.5) / AUDIO_BANDS;
     bandCenters[i] = Math.exp(logMin + frac * logSpan);
   }
+  const invert = opts.invert === true;
   // Keep TDI echoes whose bins straddle the receiver cutoff. The sound
   // lifts slow tissue to AUDIO_MIN_HZ. Piling all the noise below that
   // frequency into the same band would mask weak tissue returns at IVCT.
@@ -384,7 +399,7 @@ export function computeDopplerAudioFrame(
       const i0 = Math.max(0, Math.min(AUDIO_BANDS - 1, Math.floor(pos)));
       const i1 = Math.min(AUDIO_BANDS - 1, i0 + 1);
       const frac = Math.max(0, Math.min(1, pos - i0));
-      const target = v >= 0 ? posPower : negPower;
+      const target = (invert ? v < 0 : v >= 0) ? posPower : negPower;
       target[i0] = target[i0]! + p * (1 - frac);
       target[i1] = target[i1]! + p * frac;
     },
@@ -408,10 +423,14 @@ export function computeDopplerAudioFrame(
       opts.clickWeight,
     );
 
-  const flowPos = new Float64Array(AUDIO_BANDS);
-  const flowNeg = new Float64Array(AUDIO_BANDS);
-  const hissPos = new Float64Array(AUDIO_BANDS);
-  const hissNeg = new Float64Array(AUDIO_BANDS);
+  const flowPos = flowPosScratch;
+  const flowNeg = flowNegScratch;
+  const hissPos = hissPosScratch;
+  const hissNeg = hissNegScratch;
+  flowPos.fill(0);
+  flowNeg.fill(0);
+  hissPos.fill(0);
+  hissNeg.fill(0);
 
   let totalPower = 0;
   let echoPower = 0;
@@ -595,10 +614,14 @@ function reducedPowerFrame(
   const edgeFloor = aliasingEdgeFloorMps(wfMps, scaleMps);
   const { shifted, straddlesZero, topBand, botBand } = aliasingEdgeBands(vMin, vMax, scaleMps, edgeFloor);
 
-  const flowPos = new Float64Array(AUDIO_BANDS);
-  const flowNeg = new Float64Array(AUDIO_BANDS);
-  const hissPos = new Float64Array(AUDIO_BANDS);
-  const hissNeg = new Float64Array(AUDIO_BANDS);
+  const flowPos = flowPosScratch;
+  const flowNeg = flowNegScratch;
+  const hissPos = hissPosScratch;
+  const hissNeg = hissNegScratch;
+  flowPos.fill(0);
+  flowNeg.fill(0);
+  hissPos.fill(0);
+  hissNeg.fill(0);
   let fullTotal = 0;
   let fullEchoPower = 0;
   let fullActive = 0;
@@ -765,6 +788,10 @@ export interface DopplerAudioInput {
   vMin: number;
   vMax: number;
   f0Hz: number;
+  /** True when the visual spectral strip is inverted so L/R stereo stays anchored to physical probe direction. */
+  invert?: boolean;
+  /** Sub-frame spectral columns & directional valve clicks for off-main-thread AudioWorklet synthesis. */
+  audioBatch?: SpectrumAudioBatch;
   opts: DopplerAudioOptions;
 }
 
@@ -776,6 +803,7 @@ export type DopplerAudioSource = Pick<
   | 'spectrumColumn'
   | 'spectrumClick'
   | 'spectrumClickWeight'
+  | 'spectrumAudioBatch'
   | 'spectralRange'
   | 'acquisition'
 >;
@@ -791,14 +819,25 @@ export type DopplerAudioSource = Pick<
 export function dopplerAudioInput(out: DopplerAudioSource): DopplerAudioInput {
   const live = !out.frozen && out.strip.kind === 'spectral';
   const acquisition = out.acquisition;
+  const modality =
+    acquisition?.modality === 'pw' ||
+    acquisition?.modality === 'cw' ||
+    acquisition?.modality === 'tdi'
+      ? acquisition.modality
+      : undefined;
+  const invert = Boolean(acquisition?.spectral.invert);
   return {
     column: live ? out.spectrumColumn : null,
     clickStrike: live ? (out.spectrumClick ?? null) : 0,
     vMin: out.spectralRange.vMin,
     vMax: out.spectralRange.vMax,
     f0Hz: (out.strip.frequencyMHz ?? 0) * 1e6,
+    ...(invert ? { invert: true } : {}),
+    ...(live && out.spectrumAudioBatch ? { audioBatch: out.spectrumAudioBatch } : {}),
     opts: {
-      ...(acquisition?.modality === 'tdi' ? { tissue: true } : {}),
+      ...(modality === 'tdi' ? { tissue: true } : {}),
+      ...(modality ? { modality } : {}),
+      ...(invert ? { invert: true } : {}),
       aliasing: out.strip.aliasing,
       prfHz: out.strip.prfHz,
       wallFilterMps: out.strip.wallFilterMps,

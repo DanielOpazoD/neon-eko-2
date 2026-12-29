@@ -35,6 +35,7 @@ import { Section, Segmented, Slider, Toggle } from '../controls';
 import { SWEEP_SPEED_STEPS } from '../imageQuickBarModel';
 import { useTip } from './useTip';
 import { wallFilterControl, wallFilterRequestFor, wallFilterText } from './wallFilterControl';
+import { unlockSharedAudioContext } from '@/simulator/doppler/audio/audioGestureUnlock';
 
 /**
  * Formats the PW/HPRF PRF status notice shown under the spectral scale slider.
@@ -462,7 +463,10 @@ export function DopplerTab() {
           label="Audio Doppler"
           value={s.spectral.audioOn}
           disabled={s.closed}
-          onChange={(v) => s.setSpectral({ audioOn: v })}
+          onChange={(v) => {
+            if (v) unlockSharedAudioContext();
+            s.setSpectral({ audioOn: v });
+          }}
         />
         {s.spectral.audioOn && (
           <Slider

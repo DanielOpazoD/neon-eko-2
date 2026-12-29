@@ -29,6 +29,7 @@ import type { DopplerAudio } from '@/simulator/doppler/audio/dopplerAudio';
 import { frameBus } from './frameBus';
 import { aiReportBlockCount } from '@/simulator/ai/aiReportTypes';
 import { throttleLatest } from './throttleLatest';
+import { suspendPendingAudioContext } from '@/simulator/doppler/audio/audioGestureUnlock';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 
 // Loaded on demand (engineering audit, B4): the 3D navigator carries three.js (540 kB) and the secondary
@@ -147,16 +148,25 @@ export function App() {
   useSimulation(size, onFrame);
 
   useEffect(() => {
-    // the Doppler sound is the scanner's: it stops with the scanner on another screen or in a hidden tab (the simulator
-    // pauses there, and the last spectrum would hold as a steady tone)
+    // Persistent click-free DopplerAudio lifecycle: suspends cleanly across tab-hide and 2D <-> PW/CW/TDI
+    // switches instead of destroying/recreating AudioContext, and keeps dopplerAudio lazily loaded.
     const wantAudio = spectral.audioOn && isSpectralModality(modality) && isSim && pageVisible;
     let cancelled = false;
     if (wantAudio && !audioRef.current) {
       import('@/simulator/doppler/audio/dopplerAudio').then(({ DopplerAudio }) => {
-        if (cancelled) return;
+        if (cancelled) {
+          if (!audioRef.current) suspendPendingAudioContext();
+          return;
+        }
         const st = useSimStore.getState();
-        if (!st.spectral.audioOn || !isSpectralModality(st.modality) || audioRef.current) return;
-        if (screenInMode(st.ui.screen, st.mode) !== 'simulator' || document.hidden) return;
+        if (!st.spectral.audioOn || !isSpectralModality(st.modality) || audioRef.current) {
+          if (!audioRef.current) suspendPendingAudioContext();
+          return;
+        }
+        if (screenInMode(st.ui.screen, st.mode) !== 'simulator' || document.hidden) {
+          suspendPendingAudioContext();
+          return;
+        }
         const instance = new DopplerAudio();
         instance.setVolume(st.spectral.volume);
         instance.start();
@@ -164,16 +174,30 @@ export function App() {
       });
       return () => {
         cancelled = true;
+        if (!audioRef.current) suspendPendingAudioContext();
       };
     }
     if (audioRef.current) {
       if (!wantAudio) {
-        audioRef.current.stop();
-        audioRef.current = null;
-      } else audioRef.current.setVolume(spectral.volume);
+        audioRef.current.suspend();
+      } else {
+        audioRef.current.setVolume(useSimStore.getState().spectral.volume);
+        audioRef.current.resume();
+      }
+    } else if (!wantAudio) {
+      suspendPendingAudioContext();
     }
     return undefined;
-  }, [spectral.audioOn, spectral.volume, modality, isSim, pageVisible]);
+  }, [spectral.audioOn, modality, isSim, pageVisible]);
+
+  useEffect(() => {
+    audioRef.current?.setVolume(spectral.volume);
+  }, [spectral.volume]);
+
+  useEffect(() => () => {
+    audioRef.current?.stop();
+    audioRef.current = null;
+  }, []);
 
   // Clean interface: the whole left rail hides. The exam keeps it, with a torso of skin and ribs and no guide
   // (decision 256): where the probe sits on the chest is the learner's own reference, not a hint.
