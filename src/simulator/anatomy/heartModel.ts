@@ -47,6 +47,7 @@ import type { ChamberPose, HeartPose } from './heartPose';
  */
 
 export interface HeartModel {
+  readonly seed: number;
   anatomy: AnatomyConfig;
   /** Scale of the RA body at the case's maximal reservoir phase. */
   raBodyScale?: number;
@@ -117,8 +118,17 @@ export function createHeartModel(
   );
   const segAmp = segmentAmplitudes(anatomy);
   return {
+    seed,
     anatomy,
+    raBodyScale: undefined,
+    iasBowBiasCm: undefined,
+    csRadiusCm: undefined,
+    atrialVolumeReference: false,
+    calibratingChambers: false,
     physiology,
+    referenceBeat: undefined,
+    registrationBeat: undefined,
+    rvReferenceEjection: undefined,
     lv,
     segAmp,
     frame: buildHeartFrame(anatomy, offset),

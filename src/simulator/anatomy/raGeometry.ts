@@ -1,22 +1,64 @@
 import type { CaseDefinition } from '@/cases/schema';
 import type { CycleState } from '@/simulator/cardiac-cycle/cycleState';
+import { heartAnchorsKey } from './anchors';
 import { classifyHeart, computeHeartPose, heartAnchors, type HeartModel } from './heartModel';
 import { makeSample, Structure } from './tissue';
 
-const byCase = new WeakMap<CaseDefinition, number>();
+const byKey = new Map<string, number>();
+const RA_SCALE_CACHE_MAX = 64;
+
+function raBodyScaleKey(heart: HeartModel, endSystole: CycleState): string {
+  const trialKey = heartAnchorsKey({ ...heart, calibratingChambers: true, raBodyScale: undefined });
+  return JSON.stringify([
+    trialKey,
+    endSystole.phase,
+    endSystole.timeInBeatS,
+    endSystole.rrS,
+    endSystole.lvVolumeMl,
+    endSystole.edvMl,
+    endSystole.esvMl,
+    endSystole.contraction,
+    endSystole.longitudinal,
+    endSystole.rvLongitudinal,
+    endSystole.atrialContraction,
+    endSystole.atrialHold,
+    endSystole.mvOpen,
+    endSystole.avOpen,
+    endSystole.pvOpen,
+    endSystole.tvOpen,
+    endSystole.registration?.tvOpen ?? null,
+    endSystole.ejectionProgress ?? null,
+    endSystole.mrEffectiveAreaCm2 ?? null,
+    endSystole.rvRelaxationWindow ?? null,
+    endSystole.ivcCollapse ?? null,
+    endSystole.material?.ringContraction ?? null,
+    endSystole.aorticPressure,
+    endSystole.mitralFlowMlps,
+    endSystole.aorticFlowMlps,
+  ]);
+}
 
 /** Fit the reservoir body around its registered vascular and tricuspid attachments. The native tricuspid
  * vestibule, septal face and venous openings are part of the classifier's clipping geometry.
  * Their contributions cannot be obtained by multiplying three ellipsoid radii. */
 export function sizedRightAtrialBody(
-  c: CaseDefinition,
+  _c: CaseDefinition,
   heart: HeartModel,
   endSystole: CycleState,
 ): number {
-  const kept = byCase.get(c);
-  if (kept !== undefined) return kept;
+  const key = raBodyScaleKey(heart, endSystole);
+  const kept = byKey.get(key);
+  if (kept !== undefined) {
+    byKey.delete(key);
+    byKey.set(key, kept);
+    return kept;
+  }
   const scale = fitRightAtrialBody(heart, endSystole);
-  byCase.set(c, scale);
+  if (byKey.size >= RA_SCALE_CACHE_MAX) {
+    const oldest = byKey.keys().next().value;
+    if (oldest !== undefined) byKey.delete(oldest);
+  }
+  byKey.set(key, scale);
   return scale;
 }
 

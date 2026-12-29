@@ -4,7 +4,7 @@ import type { AutoPlaxSuccess } from '@/simulator/measurements/autoPlax';
 import { specFor } from '@/app/measurementCapture';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { AutoLvotGateSuccess } from '@/simulator/measurements/autoLvotGate';
-import { LVOT_PW_LABELS, lvotSurveySequence, pwShowsSubvalvularRise, type LvotView, type LvotSurvey, type LvotPwSample } from '@/simulator/measurements/lvotSurvey';
+import { LVOT_PW_LABELS, lvotSurveySequence, pwShowsSubvalvularRise, type LvotView, type LvotSurvey, type LvotPwSample } from '@/simulator/measurements/lvotSurveyFormat';
 import { type FrameAcquisition, type PhaseMarks, type SimOutput } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { loadCaseById } from '@/cases';

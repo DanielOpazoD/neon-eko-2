@@ -205,7 +205,7 @@ function withinDopplerWindow(a: ProbeControl, b: ProbeControl): boolean {
 }
 
 /** Classify a structure-only polar map along `beam` (matching ProceduralSliceRenderer lung shadowing). */
-function classifyStructurePolar(
+export function classifyStructurePolar(
   scene: Parameters<typeof sceneClassifier>[0],
   beam: BeamFrame,
   spec: PolarFrameSpec,

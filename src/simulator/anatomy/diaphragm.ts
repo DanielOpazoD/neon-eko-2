@@ -3,7 +3,7 @@ import { smoothstep } from '@/core/vec3';
 import { classifyHeart } from './classify';
 import { computeHeartPose } from './heartPose';
 import { heartToTorso, torsoToHeart } from './heartFrame';
-import { anchorsCached } from './anchors';
+import { anchorsCached, heartAnchorsKey } from './anchors';
 import type { HeartModel, HeartPose } from './heartModel';
 import { makeSample, Structure } from './tissue';
 import {
@@ -196,6 +196,73 @@ export function fitDiaphragmMap(
   return { x0, z0, h };
 }
 
+const DIAPHRAGM_CACHE = new Map<string, DiaphragmMap>();
+const DIAPHRAGM_CACHE_MAX = 64;
+
+function cycleStatePoseKey(s: CycleState): unknown[] {
+  return [
+    s.phase,
+    s.timeInBeatS,
+    s.rrS,
+    s.lvVolumeMl,
+    s.edvMl,
+    s.esvMl,
+    s.contraction,
+    s.longitudinal,
+    s.rvLongitudinal,
+    s.atrialContraction,
+    s.atrialHold,
+    s.mvOpen,
+    s.avOpen,
+    s.pvOpen,
+    s.tvOpen,
+    s.ejectionProgress ?? null,
+    s.mrEffectiveAreaCm2 ?? null,
+    s.rvRelaxationWindow ?? null,
+    s.ivcCollapse ?? null,
+    s.material ?? null,
+    s.registration ?? null,
+    s.aorticPressure,
+    s.mitralFlowMlps,
+    s.aorticFlowMlps,
+  ];
+}
+
+function diaphragmCacheKey(
+  heart: HeartModel,
+  thorax: ThoraxModel,
+  endDiastole: HeartPose,
+  endSystole: HeartPose,
+): string {
+  return JSON.stringify([
+    heartAnchorsKey(heart),
+    Boolean(heart.registrationBeat),
+    heart.registrationBeat?.regurgitation ?? null,
+    thorax.habitus,
+    thorax.window,
+    thorax.aw,
+    thorax.bDepth,
+    thorax.n,
+    thorax.chestWall,
+    thorax.ribRadius,
+    thorax.ribSpacing,
+    thorax.rib2Y,
+    thorax.ribSlope,
+    thorax.lungShiftCm,
+    thorax.apicalNotchCm,
+    thorax.heartOffset,
+    thorax.abdomenSlope,
+    thorax.diaphragmRiseCm,
+    thorax.diaphragmTravelCm,
+    thorax.ivcCollapse,
+    thorax.columnShiftCm,
+    endDiastole.rvScale,
+    endSystole.rvScale,
+    cycleStatePoseKey(endDiastole.state),
+    cycleStatePoseKey(endSystole.state),
+  ]);
+}
+
 /** Match the anterior dome to the ventricular contact at end-diastole and end-ejection. */
 export function fitMovingDiaphragm(
   heart: HeartModel,
@@ -203,28 +270,44 @@ export function fitMovingDiaphragm(
   endDiastole: HeartPose,
   endSystole: HeartPose,
 ): DiaphragmMap {
+  const key = diaphragmCacheKey(heart, thorax, endDiastole, endSystole);
+  const cached = DIAPHRAGM_CACHE.get(key);
+  if (cached) {
+    DIAPHRAGM_CACHE.delete(key);
+    DIAPHRAGM_CACHE.set(key, cached);
+    return cached;
+  }
   const base = fitDiaphragmMap(heart, endDiastole.state, RESTING, thorax);
   const systolic = fitDiaphragmMap(heart, endSystole.state, RV_RESTING, thorax);
   const rvScaleEd = endDiastole.rvScale, rvScaleEs = endSystole.rvScale;
-  if (base === NO_DIAPHRAGM_MAP || systolic === NO_DIAPHRAGM_MAP || rvScaleEd - rvScaleEs < 1e-3)
-    return base;
-  const peakThorax = { ...thorax, diaphragmMap: systolic };
-  const lift = base.h.map((contact, i) => {
-    const x = base.x0 + i % DIAPHRAGM_MAP_N;
-    const z = base.z0 + Math.floor(i / DIAPHRAGM_MAP_N);
-    const dome = liverDomeY(thorax, x, z);
-    const y = Math.max(dome, contact);
-    const insideDepth = skinZ(thorax, x, y) - z - thorax.chestWall;
-    const margin = Math.min(leftLungBorderX(thorax, y) - x, x - rightLungBorderX(thorax));
-    const medial = smoothstep(0, CARDIOPHRENIC_MEDIAL_BLEND_CM, margin);
-    const anterior = smoothstep(0, 0.6, insideDepth) *
-      (1 - smoothstep(...CARDIOPHRENIC_DEPTH_BLEND_CM, insideDepth));
-    const costal = 1 - smoothstep(COSTAL_LEFT_START_CM, COSTAL_LEFT_END_CM, x);
-    const contactWeight = smoothstep(-0.9, -0.35, contact - dome);
-    const height = diaphragmY(peakThorax, x, z) - SYSTOLIC_CONTACT_CLEARANCE_CM;
-    return Math.max(0, height - contact) * medial * anterior * costal * contactWeight;
-  });
-  return { ...base, motion: { lift, rvScaleEd, rvScaleEs } };
+  let result: DiaphragmMap;
+  if (base === NO_DIAPHRAGM_MAP || systolic === NO_DIAPHRAGM_MAP || rvScaleEd - rvScaleEs < 1e-3) {
+    result = base;
+  } else {
+    const peakThorax = { ...thorax, diaphragmMap: systolic };
+    const lift = base.h.map((contact, i) => {
+      const x = base.x0 + i % DIAPHRAGM_MAP_N;
+      const z = base.z0 + Math.floor(i / DIAPHRAGM_MAP_N);
+      const dome = liverDomeY(thorax, x, z);
+      const y = Math.max(dome, contact);
+      const insideDepth = skinZ(thorax, x, y) - z - thorax.chestWall;
+      const margin = Math.min(leftLungBorderX(thorax, y) - x, x - rightLungBorderX(thorax));
+      const medial = smoothstep(0, CARDIOPHRENIC_MEDIAL_BLEND_CM, margin);
+      const anterior = smoothstep(0, 0.6, insideDepth) *
+        (1 - smoothstep(...CARDIOPHRENIC_DEPTH_BLEND_CM, insideDepth));
+      const costal = 1 - smoothstep(COSTAL_LEFT_START_CM, COSTAL_LEFT_END_CM, x);
+      const contactWeight = smoothstep(-0.9, -0.35, contact - dome);
+      const height = diaphragmY(peakThorax, x, z) - SYSTOLIC_CONTACT_CLEARANCE_CM;
+      return Math.max(0, height - contact) * medial * anterior * costal * contactWeight;
+    });
+    result = { ...base, motion: { lift, rvScaleEd, rvScaleEs } };
+  }
+  if (DIAPHRAGM_CACHE.size >= DIAPHRAGM_CACHE_MAX) {
+    const oldest = DIAPHRAGM_CACHE.keys().next().value;
+    if (oldest !== undefined) DIAPHRAGM_CACHE.delete(oldest);
+  }
+  DIAPHRAGM_CACHE.set(key, result);
+  return result;
 }
 
 export function diaphragmAtRvScale(map: DiaphragmMap, rvScale: number): DiaphragmMap {

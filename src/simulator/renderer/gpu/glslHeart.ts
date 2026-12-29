@@ -897,10 +897,9 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     }
     float raSleeveWall = 1e3;
     if (TVZ > 0.05) {
-      vec4 rr0 = rvRadii(az, z, 0.0, 0.0, 0.0);
-      float u0 = rr0.y;
+      float azN = az < 0.0 ? az + TWO_PI : az;
+      float u0 = (azN - RV_AZA) / (RV_AZP - RV_AZA);
       if (u0 > 0.0 && u0 < 1.0) {
-        float r0 = length(p.xy);
         // decision 220
         vec2 dT = vec2(x - TVS_CX, y - TVS_CY);
         float rhoT = length(dT);
@@ -908,15 +907,21 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
         float tvOffEd = tvOff - (TVS_LIFT + (rhoT > 1e-6 ? TVS_TILTC * (x - TVS_CX) / rhoT : TVS_TILTC)) * tvAtt;
         float zFloorEd = rvFloorZ(TV_CZ, 0.0, 0.0, u0, tvOffEd);
         float zFloorEs = rvFloorZ(TV_CZ, TVZ, PV_Z, u0, tvOff);
-        raSleeve = max(max(max(rr0.x + 0.1 - r0, r0 - (rr0.z - RV_FW)), max(zFloorEd - z, z - zFloorEs)), rhoT * tvWarpScale(dT) - (TVS_R + RA_SLEEVE_MARGIN_CM));
-        if (LA_FREE_WALL_CURVE > 0.5) {
-          float antF = clamp((y - (TVS_CY + 0.8)) / 0.5, 0.0, 1.0) * clamp((0.45 - z) / 0.25, 0.0, 1.0);
-          if (antF > 0.0) {
-            float dClip = dFreeRa - max(0.0, z - zFloorEd);
-            if (dClip > raSleeve) raSleeve += antF * (dClip - raSleeve);
+        float dSleeveFloor = max(max(zFloorEd - z, z - zFloorEs), rhoT * tvWarpScale(dT) - (TVS_R + RA_SLEEVE_MARGIN_CM));
+        float sleeveCutoff = max(max(dFreeRa, raBody), max(raColumn, raaEpi + 0.4)) + 0.5;
+        if (dSleeveFloor <= sleeveCutoff) {
+          vec4 rr0 = rvRadii(az, z, 0.0, 0.0, 0.0);
+          float r0 = length(p.xy);
+          raSleeve = max(max(rr0.x + 0.1 - r0, r0 - (rr0.z - RV_FW)), dSleeveFloor);
+          if (LA_FREE_WALL_CURVE > 0.5) {
+            float antF = clamp((y - (TVS_CY + 0.8)) / 0.5, 0.0, 1.0) * clamp((0.45 - z) / 0.25, 0.0, 1.0);
+            if (antF > 0.0) {
+              float dClip = dFreeRa - max(0.0, z - zFloorEd);
+              if (dClip > raSleeve) raSleeve += antF * (dClip - raSleeve);
+            }
           }
+          if (z >= zFloorEd || (fineAtria && x < TVS_CX && z >= zFloorEd - raWallHere) || (effAnalytic && dFreeRa >= raWallHere && y <= TVS_CY - 0.5)) raSleeveWall = raSleeve;
         }
-        if (z >= zFloorEd || (fineAtria && x < TVS_CX && z >= zFloorEd - raWallHere) || (effAnalytic && dFreeRa >= raWallHere && y <= TVS_CY - 0.5)) raSleeveWall = raSleeve;
       }
     }
     float dFreeRaNoSleeve = dFreeRa;

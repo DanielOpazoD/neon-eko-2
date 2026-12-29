@@ -496,7 +496,7 @@ export class SimulatorCore {
    * thread has yet to draw the frames in flight, so the acquisition goes on (clock, strips, cine) but nothing is composed
    * — the worker composed such frames, bitmap and all, and then dropped them.
    */
-  step(dtS: number, present = true): SimOutput | null {
+  step(dtS: number, present = true, options?: { render2d?: boolean }): SimOutput | null {
     if (this.disposed) return null;
     const tStepStart = performance.now();
     const inp = this.input;
@@ -616,10 +616,16 @@ export class SimulatorCore {
     const due = parallelColor
       ? this.frameAccumulator + 1e-9 >= frameInterval
       : this.frameAccumulator >= frameInterval * 0.85;
+    const render2d = options?.render2d !== false || present || !isStrip || needAmmFrame;
     // The strip can advance between B-mode ticks. Never composite its new ray over a prior sector.
     const sectorChanged = !this.frame || this.frame.spec.sectorRad !== spec.sectorRad || this.frame.spec.depthCm !== spec.depthCm;
-    if (!produced && (due || sectorChanged || (present && this.probeFramePending))) {
+    if (!produced && render2d && (due || sectorChanged || (present && this.probeFramePending))) {
       renderBmode();
+    } else if (!produced && !render2d && due) {
+      this.frameAccumulator = Math.min(
+        frameInterval,
+        Math.max(0, this.frameAccumulator - frameInterval),
+      );
     }
     // Independent Deferred Doppler Re-shading: if Doppler-only console settings changed between
     // B-mode acquisition ticks, re-shade Doppler directly on GPU against the resident Polar G-Buffer

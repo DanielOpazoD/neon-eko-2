@@ -1,4 +1,4 @@
-import type { LvotSurveyAim, LvotView } from '@/simulator/measurements/lvotSurvey';
+import type { LvotSurveyAim, LvotView } from '@/simulator/measurements/lvotSurveyFormat';
 import type { TrWindow } from '@/simulator/measurements/types';
 import type { TrWindowAim } from '@/simulator/measurements/tricuspidWindow';
 import type { EchoSourceId } from '@/simulator/renderer/scenePhysics';

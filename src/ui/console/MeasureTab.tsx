@@ -1,5 +1,5 @@
 import { mitralAnnularRatio, restrictedMitralInflow } from '@/clinical/guidelines/diastolicAssessment';
-import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurvey';
+import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurveyFormat';
 import { formatAtrialSize } from '../format';
 import { examClosed, modePolicy, showsCaseIdentity } from '@/app/modePolicy';
 import { keepFocusOffTab } from '@/app/shortcuts';

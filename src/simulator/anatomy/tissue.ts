@@ -282,5 +282,6 @@ export function makeSample(): TissueSample {
     myo: makeMyoFrame(),
     segment: 0,
     scar: 0,
+    ctSeptalWeight: 0,
   };
 }
