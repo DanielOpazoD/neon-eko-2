@@ -82,6 +82,7 @@ export function useSimulation(
       if (
         next.probe === prev.probe &&
         next.patient === prev.patient &&
+        next.windowDifficulty === prev.windowDifficulty &&
         next.settings === prev.settings &&
         next.presetFrequency === prev.presetFrequency &&
         next.modality === prev.modality &&
@@ -142,6 +143,7 @@ export function buildInput(display: { width: number; height: number }): SimInput
   return {
     probe: s.probe,
     patient: s.patient,
+    windowDifficulty: s.mode === 'exam' ? 'case' : s.windowDifficulty,
     settings: s.settings,
     neuralRealism: s.ui.neuralRealism,
     neuralStyle: s.ui.neuralStyle,

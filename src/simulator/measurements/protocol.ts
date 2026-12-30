@@ -1,3 +1,5 @@
+import { pisaRadiusCm } from '@/clinical/formulas';
+import { PISA } from '@/clinical/pisa';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import type { ImagingModality } from '@/simulator/renderer/types';
 import { Structure } from '@/simulator/anatomy/tissue';
@@ -38,8 +40,8 @@ export interface MeasurementSpec {
   placement?: PlacementRule;
   /** Maximum beam–flow (or beam–motion) angle in degrees for velocity-type measurements. */
   maxAngleDeg?: number;
-  /** Physiological direction relative to the probe, before display inversion. */
-  direction?: 1 | -1;
+  /** Before display inversion. Reversible waves require signal and timing on either side of zero. */
+  direction?: 1 | -1 | 'either';
   instruction: string;
   truth: (t: StructuredEchoTruth) => number | null;
   tolerancePct: number;
@@ -49,6 +51,23 @@ export interface MeasurementSpec {
 }
 
 const LV_CAVITY = [Structure.LvCavity];
+const hepaticPw = {
+  kind: 'velocity', units: 'm/s', tool: 'velocity',
+  modalities: ['pw'], views: ['subcostal-ivc', 'subcostal-4c'],
+  placement: { structures: [Structure.HepaticVein], label: 'la vena hepática antes de su unión con la VCI' },
+  maxAngleDeg: 25,
+  // These measurements describe phasic flow at the sampled respiratory instant.
+  // No single absolute reference velocity applies to all breaths.
+  truth: () => null, tolerancePct: 15, group: 'right',
+} satisfies Partial<MeasurementSpec>;
+const pulmonaryPw = {
+  modalities: ['pw'], views: ['a4c'],
+  placement: {
+    structures: [Structure.PulmonaryVein, Structure.LaCavity],
+    label: 'la vena pulmonar superior derecha (1 cm en la desembocadura)',
+  },
+  maxAngleDeg: 25, tolerancePct: 15, referenceIds: ['ase-diastolic-2025'], group: 'diastole',
+} satisfies Partial<MeasurementSpec>;
 
 export const PLAX_DIMENSION_IDS = ['lv-edd', 'lv-esd', 'ivsd', 'lvpwd', 'lvot-diameter', 'aortic-root', 'la-ap'] as const;
 
@@ -424,6 +443,16 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     group: 'diastole',
   },
   {
+    id: 'mv-a-duration',
+    label: 'Duración de la onda A mitral', shortLabel: 'Dur. A mitral',
+    kind: 'time', units: 'ms', tool: 'time', modalities: ['pw'], views: ['a4c'], phase: 'late-diastole',
+    placement: { structures: [Structure.MitralAnnulus, Structure.MitralAnterior, Structure.MitralPosterior,
+      Structure.LvCavity], label: 'el anillo mitral' },
+    instruction: 'En A4C, coloca la muestra PW en el anillo mitral. Marca el inicio y el final de A en la línea de base. Evita la fusión E/A y compara con Ar en un latido de duración similar.',
+    truth: (t) => t.mitral.aDurationMs ?? null,
+    tolerancePct: 15, referenceIds: ['ase-diastolic-2025'], group: 'diastole',
+  },
+  {
     id: 'mitral-dt',
     label: 'Tiempo de desaceleración de la onda E',
     shortLabel: 'TD E',
@@ -735,8 +764,8 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     tool: 'velocity',
     direction: -1,
     modalities: ['cw'],
-    views: ['a4c', 'rv-focused', 'psax-av', 'subcostal-4c'],
-    phase: 'systole',
+    views: [...PISA.tr.views],
+    phase: PISA.tr.phase,
     placement: {
       structures: [
         Structure.TricuspidValve,
@@ -907,6 +936,24 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     group: 'valves',
   },
   {
+    ...hepaticPw, id: 'hv-s', label: 'Onda S venosa hepática', shortLabel: 'VH S',
+    direction: 'either', phase: 'systole',
+    instruction: 'En subcostal con PW, marca el pico sistólico S de la vena hepática. Compara su dirección y amplitud con la onda D.',
+    referenceIds: ['ase-right-heart-2025', 'ase-scmr-regurgitation-2017'],
+  },
+  {
+    ...hepaticPw, id: 'hv-d', label: 'Onda D venosa hepática', shortLabel: 'VH D',
+    direction: 'either', phase: 'early-diastole',
+    instruction: 'En la misma vena hepática, marca la onda D al inicio de la diástole. Compara la espiración con la inspiración y conserva el signo si se invierte.',
+    referenceIds: ['ase-right-heart-2025', 'ase-tte-2019'],
+  },
+  {
+    ...hepaticPw, id: 'hv-ar', label: 'Onda Ar venosa hepática', shortLabel: 'VH Ar',
+    direction: 1, phase: 'late-diastole',
+    instruction: 'En subcostal con PW, marca el pico retrógrado durante la contracción auricular, después de la onda P.',
+    referenceIds: ['ase-right-heart-2025'],
+  },
+  {
     id: 'ao-desc-edv',
     label: 'Velocidad telediastólica retrógrada en aorta descendente',
     shortLabel: 'Ao desc. TD',
@@ -930,15 +977,26 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     group: 'lvot-av',
   },
   {
+    id: 'ao-abd-edv',
+    label: 'Velocidad telediastólica en aorta abdominal', shortLabel: 'Ao abd. TD',
+    kind: 'velocity', units: 'm/s', tool: 'velocity', direction: 'either',
+    modalities: ['pw'], views: ['subcostal-ivc', 'subcostal-4c'], phase: 'ed',
+    placement: { structures: [Structure.DescendingAorta], label: 'la luz de la aorta bajo el diafragma' },
+    instruction: 'En subcostal, desliza la sonda hacia caudal y dirige el haz hacia la cabeza. Usa PW con filtro de pared bajo en la aorta abdominal. Revisa toda la diástole y marca la velocidad al inicio del QRS. Compara el signo con la eyección, ya que ambos signos cambian si diriges el haz hacia los pies.',
+    // Use direction relative to systolic ejection. Absolute speed depends on beam obliquity.
+    truth: () => null, tolerancePct: 15, referenceIds: ['ase-scmr-regurgitation-2017'], group: 'lvot-av',
+  },
+  {
     id: 'ar-vmax',
     label: 'Velocidad máxima de la insuficiencia aórtica',
     shortLabel: 'Vmax IAo',
     kind: 'velocity',
     units: 'm/s',
     tool: 'velocity',
+    direction: 1,
     modalities: ['cw'],
     views: ['a5c', 'a3c'],
-    phase: 'early-diastole',
+    phase: PISA.ar.phase,
     placement: {
       structures: [
         Structure.AorticValve,
@@ -1017,8 +1075,8 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'cm',
     tool: 'caliper',
     modalities: ['color'],
-    views: ['a4c', 'a3c', 'a2c', 'plax'],
-    phase: 'systole',
+    views: [...PISA.mr.views],
+    phase: PISA.mr.phase,
     placement: {
       structures: [
         Structure.LvCavity,
@@ -1034,6 +1092,98 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
       'En A4C, A3C, A2C o PLAX con color, desplaza la línea de base hacia el chorro (v_a 30–40 cm/s). En mesosístole, mide el radio paralelo al haz de ultrasonido, del orificio mitral al primer borde de aliasing en el VI. Con Vmax y VTI de la IM se calculan el ORE y el volumen regurgitante.',
     truth: (t) => t.regurgitation.mr?.pisaRadius40Cm ?? null,
     tolerancePct: 20,
+    referenceIds: ['ase-scmr-regurgitation-2017'],
+    group: 'valves',
+  },
+  {
+    id: 'tr-pisa-radius',
+    label: 'Radio PISA de la insuficiencia tricuspídea',
+    shortLabel: 'PISA IT',
+    kind: 'linear',
+    units: 'cm',
+    tool: 'caliper',
+    modalities: ['color'],
+    views: [...PISA.tr.views],
+    phase: PISA.tr.phase,
+    placement: {
+      structures: [Structure.RvCavity, Structure.TricuspidValve, Structure.TricuspidAnnulus],
+      segment: 'jet',
+      label: 'la convergencia en el VD junto a la coaptación tricuspídea',
+    },
+    instruction: 'En mesosístole, ajusta la línea de base a una Va de 28–35 cm/s. Mide desde el orificio tricuspídeo hasta el primer borde de aliasing en el VD.',
+    truth: (t) => {
+      const tr = t.regurgitation.tr;
+      return tr && tr.eroaCm2 > 0 && tr.vmaxMps && tr.vmaxMps > 0 ? pisaRadiusCm(tr.eroaCm2, tr.vmaxMps) : null;
+    },
+    tolerancePct: 20,
+    referenceIds: ['ase-scmr-regurgitation-2017', 'ase-right-heart-2025'],
+    group: 'right',
+  },
+  {
+    id: 'ar-pisa-radius',
+    label: 'Radio PISA de la insuficiencia aórtica',
+    shortLabel: 'PISA IAo',
+    kind: 'linear',
+    units: 'cm',
+    tool: 'caliper',
+    modalities: ['color'],
+    views: [...PISA.ar.views],
+    phase: PISA.ar.phase,
+    placement: {
+      structures: [Structure.AorticValve, Structure.AorticRoot, Structure.AscendingAorta],
+      segment: 'jet',
+      label: 'la convergencia en la raíz aórtica por encima de las cúspides',
+    },
+    instruction: 'En diástole precoz, ajusta la línea de base a una Va de 35–40 cm/s. Mide desde el orificio hasta el primer borde de aliasing en la raíz aórtica.',
+    truth: (t) => {
+      const ar = t.regurgitation.ar;
+      return ar && ar.eroaCm2 > 0 && ar.vmaxMps > 0 ? pisaRadiusCm(ar.eroaCm2, ar.vmaxMps) : null;
+    },
+    tolerancePct: 20,
+    referenceIds: ['ase-scmr-regurgitation-2017'],
+    group: 'valves',
+  },
+  {
+    id: 'tr-vti',
+    label: 'VTI de la insuficiencia tricuspídea',
+    shortLabel: 'VTI IT',
+    kind: 'vti',
+    units: 'cm',
+    direction: -1,
+    tool: 'vti',
+    modalities: ['cw'],
+    views: [...PISA.tr.views],
+    phase: PISA.tr.phase,
+    placement: {
+      structures: [Structure.TricuspidValve, Structure.RaCavity, Structure.TricuspidAnnulus],
+      label: 'el orificio tricuspídeo',
+    },
+    maxAngleDeg: 20,
+    instruction: 'Con CW alineado con la IT, traza la envolvente sistólica regurgitante completa de un latido.',
+    truth: (t) => t.regurgitation.tr?.vtiCm ?? null,
+    tolerancePct: 12,
+    referenceIds: ['ase-scmr-regurgitation-2017', 'ase-right-heart-2025'],
+    group: 'right',
+  },
+  {
+    id: 'ar-vti',
+    label: 'VTI de la insuficiencia aórtica',
+    shortLabel: 'VTI IAo',
+    kind: 'vti',
+    units: 'cm',
+    direction: 1,
+    tool: 'vti',
+    modalities: ['cw'],
+    views: ['a5c', 'a3c'],
+    phase: PISA.ar.phase,
+    placement: {
+      structures: [Structure.AorticValve, Structure.AorticRoot, Structure.Lvot],
+      label: 'la válvula aórtica y el TSVI',
+    },
+    maxAngleDeg: 20,
+    instruction: 'En A5C o A3C con CW alineado con la IAo, traza la envolvente regurgitante desde el cierre aórtico hasta el final de la diástole.',
+    truth: (t) => t.regurgitation.ar?.vtiCm ?? null,
+    tolerancePct: 12,
     referenceIds: ['ase-scmr-regurgitation-2017'],
     group: 'valves',
   },
@@ -1073,6 +1223,7 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     group: 'valves',
   },
   {
+    ...pulmonaryPw,
     id: 'pv-s',
     label: 'Onda S venosa pulmonar',
     shortLabel: 'VP S',
@@ -1080,22 +1231,13 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'm/s',
     tool: 'velocity',
     direction: 1,
-    modalities: ['pw'],
-    views: ['a4c'],
     phase: 'systole',
-    placement: {
-      structures: [Structure.PulmonaryVein, Structure.LaCavity],
-      label: 'la vena pulmonar superior derecha (1 cm en la desembocadura)',
-    },
-    maxAngleDeg: 25,
     instruction:
       'En A4C con PW en la vena pulmonar superior derecha, marca el pico sistólico S. Se registra con signo negativo si el flujo se invierte.',
     truth: (t) => t.pulmonaryVein.sMps || null,
-    tolerancePct: 15,
-    referenceIds: ['ase-diastolic-2025'],
-    group: 'diastole',
   },
   {
+    ...pulmonaryPw,
     id: 'pv-d',
     label: 'Onda D venosa pulmonar',
     shortLabel: 'VP D',
@@ -1103,20 +1245,23 @@ export const MEASUREMENT_SPECS: MeasurementSpec[] = [
     units: 'm/s',
     tool: 'velocity',
     direction: 1,
-    modalities: ['pw'],
-    views: ['a4c'],
     phase: 'early-diastole',
-    placement: {
-      structures: [Structure.PulmonaryVein, Structure.LaCavity],
-      label: 'la vena pulmonar superior derecha (1 cm en la desembocadura)',
-    },
-    maxAngleDeg: 25,
     instruction:
       'Mismo registro venoso pulmonar: marca el pico de la onda diastólica D en espiración (con S el informe calcula la relación S/D).',
     truth: (t) => (t.pulmonaryVein.dMps > 0 ? t.pulmonaryVein.dMps : null),
-    tolerancePct: 15,
-    referenceIds: ['ase-diastolic-2025'],
-    group: 'diastole',
+  },
+  {
+    ...pulmonaryPw, id: 'pv-ar', label: 'Onda Ar venosa pulmonar', shortLabel: 'VP Ar',
+    kind: 'velocity', units: 'm/s', tool: 'velocity', direction: -1, phase: 'late-diastole',
+    instruction: 'En A4C con PW en la vena pulmonar superior derecha, marca el pico retrógrado Ar tras la onda P.',
+    truth: (t) => t.pulmonaryVein.arMps > 0 ? -t.pulmonaryVein.arMps : null,
+  },
+  {
+    ...pulmonaryPw, id: 'pv-ar-duration', label: 'Duración de Ar venosa pulmonar', shortLabel: 'Dur. Ar VP',
+    kind: 'time', units: 'ms', tool: 'time', phase: 'late-diastole',
+    instruction: 'En el mismo registro venoso pulmonar, marca el inicio y el fin de Ar en la línea de base, aunque termine después del QRS. Compara con la duración de A mitral.',
+    truth: (t) => t.mitral.aDurationMs && t.pulmonaryVein.arMinusAS !== undefined
+      ? t.mitral.aDurationMs + 1000 * t.pulmonaryVein.arMinusAS : null,
   },
   {
     id: 'mva-planimetry',

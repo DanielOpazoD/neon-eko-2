@@ -14,6 +14,7 @@ import {
 import { frameBus } from '@/app/frameBus';
 import { frameOfSession } from '@/app/store/helpers';
 import { modePolicy } from '@/app/modePolicy';
+import { caseWithWindowDifficulty, type WindowDifficulty } from '@/simulator/anatomy/windowDifficulty';
 import type { PatientState, ThoraxModel } from '@/simulator/anatomy/thoraxModel';
 import { FREE_BREATHING_LUNG_SHIFT_CM, respiratoryDepth, tidalHeartOrigin } from '@/simulator/cardiac-cycle/respiration';
 import type { HeartFrame } from '@/simulator/anatomy/heartFrame';
@@ -66,6 +67,7 @@ export { narrowPanelFovDeg, type CameraPreset, type NavigatorZoom };
 
 export interface NavigatorSceneOptions {
   heartAnatomy: AnatomyChoice;
+  windowDifficulty?: WindowDifficulty;
   caseId: string;
   patient: PatientState;
   /** What a drag on the torso does, read at each pointer event. */
@@ -136,12 +138,14 @@ export function mountNavigatorScene(
   {
     caseId,
     heartAnatomy,
+    windowDifficulty,
     patient,
     dragAction: dragActionRef,
     zoom: zoomRef,
     camera: cameraStateRef,
   }: NavigatorSceneOptions,
 ): NavigatorSceneHandle {
+  const caseDef = caseWithWindowDifficulty(loadCaseById(caseId), windowDifficulty);
   let thorax: ThoraxModel | null = null;
   let baseFrame: HeartFrame | null = null;
   let heartFrame: HeartFrame | null = null;
@@ -393,7 +397,7 @@ export function mountNavigatorScene(
     requestRender();
   };
   meshWorker.postMessage({
-    caseDef: loadCaseById(caseId),
+    caseDef,
     anatomy: heartAnatomy,
     patient,
     stepCm: 0.3,
@@ -921,7 +925,7 @@ export function mountNavigatorScene(
     currentPatient = next;
     meshWorker.postMessage({
       kind: 'updatePatient',
-      caseDef: loadCaseById(caseId),
+      caseDef,
       anatomy: heartAnatomy,
       patient: next,
     } satisfies UpdatePatientRequest);

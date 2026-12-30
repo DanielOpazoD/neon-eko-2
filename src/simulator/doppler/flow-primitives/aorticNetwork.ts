@@ -28,6 +28,17 @@ import type { FlowSample } from './flowField';
 
 /** Edge index of the descending thoracic aorta continuation in `AorticNetwork.edges`. */
 export const AORTIC_DESCENDING_EDGE = AORTIC_EXTENSION_SEGMENTS;
+/** Continuation from the aortic hiatus to the distal abdominal reservoir. */
+export const AORTIC_ABDOMINAL_EDGE = AORTIC_DESCENDING_EDGE + 1;
+export const ABDOMINAL_LENGTH_CM = 12;
+const DISTAL_OUTLET = 3;
+const VISCERAL_OUTLET = 4;
+
+/** Signed distance caudal to the transverse section through the centre of the hiatus. */
+export function abdominalAortaDepthCm(thorax: ThoraxModel, torsoY: number): number {
+  return diaphragmY(thorax, DESC_AORTA_X, DESC_AORTA_Z + thorax.columnShiftCm) - torsoY;
+}
+
 /** First sub-segment edge index in `AorticNetwork.edges` for supra-aortic branch `branch` (0=BCA, 1=LCCA, 2=LSA). */
 export function aorticBranchEdgeStart(branch: number): number {
   return AORTIC_ARCH_SEGMENTS_END + branch * AORTIC_BRANCH_SUBSEGS;
@@ -45,6 +56,7 @@ export interface AorticNetwork {
   dtS: number;
   storageMlps: Float64Array;
   startMlps: Float64Array;
+  /** Signed terminal flows: three supra-aortic branches, distal aorta, visceral bed. */
   outletsMlps: Float64Array;
   inflowMlps: number;
   /** Branch junction's main-edge index and material coordinate. */
@@ -67,13 +79,13 @@ function edgesAt(heart: HeartModel, thorax: ThoraxModel, g: AorticArchGeometry, 
     for (let i = 1; i < path.length; i++) edges.push([path[i - 1]!, path[i]!]);
   const end = g.arch.at(-1)!,
     z = DESC_AORTA_Z + thorax.columnShiftCm;
-  edges.push([
-    end,
-    {
-      p: torsoToHeart(heart.frame, { x: DESC_AORTA_X, y: diaphragmY(thorax, DESC_AORTA_X, z), z }),
-      radiusCm: DESC_AORTA_R * descAortaScale(thorax, pressure),
-    },
-  ]);
+  const y = diaphragmY(thorax, DESC_AORTA_X, z);
+  const radiusCm = DESC_AORTA_R * descAortaScale(thorax, pressure);
+  const hiatus = { p: torsoToHeart(heart.frame, { x: DESC_AORTA_X, y, z }), radiusCm };
+  edges.push([end, hiatus], [hiatus, {
+    p: torsoToHeart(heart.frame, { x: DESC_AORTA_X, y: y - ABDOMINAL_LENGTH_CM, z }),
+    radiusCm,
+  }]);
   return edges;
 }
 function projection(e: Edge, p: Vec3): number {
@@ -147,7 +159,9 @@ export function buildAorticNetwork(
     }
   }
   const inflowMlps = qAo - qAr + qWindkessel;
-  const available = inflowMlps - storageMlps.reduce((a, b) => a + b, 0);
+  // The thoracic solver supplies a prescribed flux at the hiatus. Account for the
+  // compliance of the added segment downstream only, preserving arch flow and EDV.
+  const available = inflowMlps - storageMlps.subarray(0, AORTIC_ABDOMINAL_EDGE).reduce((a, b) => a + b, 0);
   // Poiseuille r⁴ weights in antegrade systole using proximal trunk caliber (just distal to ostial flare)
   // vs descending thoracic aorta. During severe AR, let the larger distal
   // reservoir supply a growing share of late runoff (about 81→88% in the
@@ -164,7 +178,8 @@ export function buildAorticNetwork(
     for (let i = 0; i < 3; i++) weights[i] = weights[i]! * branchWeight;
   }
   const sum = weights.reduce((a, b) => a + b, 0);
-  const outletsMlps = Float64Array.from(weights, (w) => (available * w) / sum);
+  const outletsMlps = new Float64Array(VISCERAL_OUTLET + 1);
+  for (let i = 0; i < 3; i++) outletsMlps[i] = (available * weights[i]!) / sum;
   const startMlps = new Float64Array(edges.length);
   const junctions: { segment: number; u: number; branch: number }[] = [];
   for (let branch = 0; branch < 3; branch++) {
@@ -203,6 +218,14 @@ export function buildAorticNetwork(
     for (const j of junctions) if (j.segment === i) q -= startMlps[aorticBranchEdgeStart(j.branch)]!;
   }
   startMlps[AORTIC_DESCENDING_EDGE] = q;
+  const hiatusFlow = q - storageMlps[AORTIC_DESCENDING_EDGE]!;
+  startMlps[AORTIC_ABDOMINAL_EDGE] = hiatusFlow;
+  // Lump the celiac and mesenteric beds into one outlet. The one-third
+  // share is a model assumption, with both distal reservoirs contributing
+  // to retrograde flow during AR. Neither changes the prescribed valve flux.
+  const runoff = hiatusFlow - storageMlps[AORTIC_ABDOMINAL_EDGE]!;
+  outletsMlps[VISCERAL_OUTLET] = runoff / 3;
+  outletsMlps[DISTAL_OUTLET] = runoff - outletsMlps[VISCERAL_OUTLET]!;
   return { edges, before, after, dtS, storageMlps, startMlps, outletsMlps, inflowMlps, junctions };
 }
 export function aorticSectionFlow(n: AorticNetwork, edge: number, u: number): number {
@@ -212,6 +235,9 @@ export function aorticSectionFlow(n: AorticNetwork, edge: number, u: number): nu
   if (edge < AORTIC_ARCH_SEGMENTS_END)
     for (const j of n.junctions)
       if (j.segment === edge && u >= j.u) q -= n.startMlps[aorticBranchEdgeStart(j.branch)]!;
+  // Distribute the side outflow smoothly over the first visceral ostia.
+  if (edge === AORTIC_ABDOMINAL_EDGE)
+    q -= smoothstep(1, 4, u * ABDOMINAL_LENGTH_CM) * n.outletsMlps[VISCERAL_OUTLET]!;
   return q;
 }
 /** Normalized pulsatile aortic (Womersley-like blunt) profile: disk average = ∫₀¹ 2r·(4/3)(1−r⁶) dr = 1,
@@ -246,7 +272,7 @@ export function descendingAortaReversalMps(n: AorticNetwork): number {
 }
 const cache = new WeakMap<
   HeartPose,
-  { tables: BeatTables; phase: number; aorta: AorticExtension; network: AorticNetwork }
+  { tables: BeatTables; thorax: ThoraxModel; phase: number; aorta: AorticExtension; network: AorticNetwork }
 >();
 const hit: TubeDistance = { distance: Infinity, nx: 0, ny: 0, nz: 1, segment: -1 };
 export function sampleAorticNetwork(
@@ -277,17 +303,17 @@ export function sampleAorticNetwork(
     const p = heartToTorso(heart.frame, point),
       az = DESC_AORTA_Z + thorax.columnShiftCm;
     const r = DESC_AORTA_R * descAortaScale(thorax, hp.state.aorticPressure);
-    if (
-      p.y <= g.descendingTopTorsoY &&
-      p.y >= diaphragmY(thorax, p.x, p.z) &&
-      Math.hypot(p.x - DESC_AORTA_X, p.z - az) < r
-    )
-      segment = AORTIC_DESCENDING_EDGE;
+    if (p.y <= g.descendingTopTorsoY && Math.hypot(p.x - DESC_AORTA_X, p.z - az) < r) {
+      // Use one plane across the lumen, shared by both material edges.
+      const depth = abdominalAortaDepthCm(thorax, p.y);
+      if (depth <= 0) segment = AORTIC_DESCENDING_EDGE;
+      else if (depth <= ABDOMINAL_LENGTH_CM) segment = AORTIC_ABDOMINAL_EDGE;
+    }
   }
   if (segment < 0) return false;
   let saved = cache.get(hp);
-  if (!saved || saved.tables !== tables || saved.phase !== phase || saved.aorta !== aorta) {
-    saved = { tables, phase, aorta, network: buildAorticNetwork(heart, thorax, tables, hp, phase, continuation) };
+  if (!saved || saved.tables !== tables || saved.thorax !== thorax || saved.phase !== phase || saved.aorta !== aorta) {
+    saved = { tables, thorax, phase, aorta, network: buildAorticNetwork(heart, thorax, tables, hp, phase, continuation) };
     cache.set(hp, saved);
   }
   const n = saved.network,
@@ -303,7 +329,7 @@ export function sampleAorticNetwork(
   const radial = Math.hypot(x - a.x - u * dx, y - a.y - u * dy, z - a.z - u * dz);
   const q = aorticSectionFlow(n, segment, u);
   const reversal = q < 0 && n.inflowMlps < 0 &&
-    (segment < AORTIC_ARCH_SEGMENTS_END || segment === AORTIC_DESCENDING_EDGE);
+    (segment < AORTIC_ARCH_SEGMENTS_END || segment >= AORTIC_DESCENDING_EDGE);
   const velocity = (q / (Math.PI * r * r * 100)) * aorticVelocityProfile(radial / r, reversal);
   // Flux is relative to a moving material section. Doppler receives absolute velocity:
   // centre motion, radial expansion, and minimal rotation of the section (no imposed twist).

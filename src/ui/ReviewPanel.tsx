@@ -40,6 +40,7 @@ export function reviewExportInput(liveInput: SimInput, hud: SimOutput | null): S
     modality: acq.modality,
     probe: { ...acq.probe },
     patient: { ...acq.patient },
+    windowDifficulty: acq.windowDifficulty ?? 'case',
     anatomy: acq.anatomy ?? liveInput.anatomy,
     cursorThetaRad: acq.cursorThetaRad,
     gateDepthCm: acq.gateDepthCm,

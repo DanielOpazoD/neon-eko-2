@@ -3,7 +3,7 @@ import { LVOT_GATE_LENGTH_CM } from '@/simulator/doppler/lvotConstants';
 import { loadCaseById } from '@/cases';
 import { displayedUltrasound } from '@/app/measurementEvidence';
 import { frameOfSession } from '@/app/store/helpers';
-import { patientKey, probeKey } from '@/simulator/core/acquisitionKeys';
+import { patientModelKey, probeKey } from '@/simulator/core/acquisitionKeys';
 import { sameAcquisitionPose, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import { matchesRvLongAxis } from '@/simulator/measurements/rvContour';
 import { lvReferenceLengthCm } from '@/simulator/measurements/simpson';
@@ -527,12 +527,12 @@ function sameTargetFrame(start: ReturnType<typeof useSimStore.getState>, guided:
   if (guided) {
     const a = useHudStore.getState().hud?.acquisition;
     if (!a || !frameOfSession(a, start) || a.modality !== start.modality ||
-        probeKey(a.probe) !== probeKey(start.probe) || patientKey(a.patient) !== patientKey(start.patient) ||
+        probeKey(a.probe) !== probeKey(start.probe) || patientModelKey(a) !== patientModelKey(start) ||
         a.settings.depthCm !== start.settings.depthCm || a.settings.sectorDeg !== start.settings.sectorDeg)
       return false;
   }
   return s.mode !== 'exam' && s.mode === start.mode && s.sessionEpoch === start.sessionEpoch &&
-    s.caseId === start.caseId && s.anatomy === start.anatomy && patientKey(s.patient) === patientKey(start.patient) &&
+    s.caseId === start.caseId && s.anatomy === start.anatomy && patientModelKey(s) === patientModelKey(start) &&
     s.modality === start.modality && s.frozen === start.frozen && s.cineOffset === start.cineOffset &&
     !s.presetAnim && probeKey(s.probe) === probeKey(start.probe) &&
     s.settings.sectorDeg === start.settings.sectorDeg && s.settings.depthCm === start.settings.depthCm;

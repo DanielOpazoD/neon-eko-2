@@ -1,4 +1,4 @@
-import { patientKey, probeKey } from '@/simulator/core/acquisitionKeys';
+import { patientModelKey, probeKey } from '@/simulator/core/acquisitionKeys';
 import {
   AI_CLASS_LA,
   AI_CLASS_LV,
@@ -1341,11 +1341,10 @@ export function drawAiSegLayer(
   const nowMs = nowClockMs();
 
   const probe = acq?.probe ?? st.probe;
-  const patient = acq?.patient ?? st.patient;
   // Exclude invertLR (mirror-invariant in v3) so flipping L/R while live or frozen preserves rolling EF/FAC;
-  // include anatomy & patientKey so analytic/rodero or position/respiration changes reset trackers/biplane cleanly.
+  // include anatomy & patientModelKey so analytic/rodero or position/respiration changes reset trackers/biplane cleanly.
   const studyKey = `${st.caseId}|${st.sessionEpoch}|${st.anatomy}`;
-  const baseCtxKey = `${studyKey}|${probeKey(probe)}|${patientKey(patient)}|${settings.depthCm}|${settings.sectorDeg}|${st.settings.zoom.toFixed(2)}|${modality}`;
+  const baseCtxKey = `${studyKey}|${probeKey(probe)}|${patientModelKey(acq?.patient ? acq : st)}|${settings.depthCm}|${settings.sectorDeg}|${st.settings.zoom.toFixed(2)}|${modality}`;
   const bsaM2 = st.truth?.bsaM2 && st.truth.bsaM2 > 0 ? st.truth.bsaM2 : null;
   const targetViewId = st.targetViewId ?? null;
 

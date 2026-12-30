@@ -1,3 +1,4 @@
+import { pisaEligible, type PisaTarget } from '@/clinical/pisa';
 import {
   fractionalAreaChange,
   fractionalShorteningPct,
@@ -144,7 +145,8 @@ export const MEASURE_CHAINS: readonly (readonly string[])[] = [
   ['lv-edv-simpson', 'lv-esv-simpson', 'la-volume'],
   ['rv-edv', 'rv-esv'],
   ['mitral-e', 'mitral-a', 'mitral-dt'],
-  ['pv-s', 'pv-d'],
+  ['pv-s', 'pv-d', 'pv-ar', 'pv-ar-duration'],
+  ['hv-s', 'hv-d', 'hv-ar'],
   ['av-vti', 'av-vmax'],
   ['ar-vmax', 'ar-pht'],
   ['mr-vmax', 'mr-vti'],
@@ -222,7 +224,9 @@ export interface FrozenContextEvidence {
   /** Frozen frame cardiac phase (0..1) and beat phase marks, for phase-congruent Color suggestions. */
   phase?: number;
   phaseMarks?: PhaseMarks | null;
-  /** Whether the learner explicitly prepared Color Doppler for MR PISA («Preparar PISA»). */
+  tricuspidNeck?: SimOutput['tricuspidNeck'];
+  pisaTarget?: PisaTarget | null;
+  /** Previous MR-only sessions. */
   pisaPrepared?: boolean;
   /** Visible velocity bounds of a frozen spectral strip, used to suppress clipped-side CW chips. */
   stripRange?: { topValue: number; bottomValue: number; invert?: boolean } | null;
@@ -230,7 +234,7 @@ export interface FrozenContextEvidence {
   anatomicalMmode?: boolean;
 }
 
-const COLOR_AR_IDS: ReadonlySet<string> = new Set(['ar-vena-contracta']);
+const COLOR_AR_IDS: ReadonlySet<string> = new Set(['ar-vena-contracta', 'ar-pisa-radius']);
 const COLOR_MR_PRIORITY = ['mr-pisa-radius', 'mr-vena-contracta'] as const;
 
 /**
@@ -253,6 +257,7 @@ const CW_AORTIC_OUTFLOW_IDS: ReadonlySet<string> = new Set([
   'av-vmax',
   'ar-vmax',
   'ar-pht',
+  'ar-vti',
   'lvot-peak-velocity',
 ]);
 const CW_MR_IDS: ReadonlySet<string> = new Set(['mr-vmax', 'mr-vti']);
@@ -260,6 +265,7 @@ const CW_MITRAL_INFLOW_IDS: ReadonlySet<string> = new Set(['mitral-e', 'mitral-v
 const CW_DIASTOLIC_IDS: ReadonlySet<string> = new Set([
   'ar-vmax',
   'ar-pht',
+  'ar-vti',
   'mitral-e',
   'mitral-vti',
   'mitral-pht',
@@ -272,6 +278,7 @@ const CW_SYSTOLIC_IDS: ReadonlySet<string> = new Set([
   'mr-vmax',
   'mr-vti',
   'tr-vmax',
+  'tr-vti',
 ]);
 const APICAL_CW_VIEWS: ReadonlySet<string> = new Set(['a4c', 'a5c', 'a3c', 'rv-focused']);
 const CW_ONE_SIDED_MAJOR_MPS = 2.5;
@@ -364,7 +371,8 @@ export function contextualSpecs(
       modality === 'cw' && allowClinicalContext
         ? ordered.filter((spec) => cwRayCompatible(spec, gate))
         : ordered.filter((spec) => gateOnTarget(spec, gate, modality) !== false);
-    if (onTarget.length > 0) ordered = onTarget;
+    // A caval sample in a subcostal plane is neither hepatic nor aortic PW.
+    if (onTarget.length > 0 || (modality === 'pw' && viewId.startsWith('subcostal-'))) ordered = onTarget;
     if (modality === 'cw' && allowClinicalContext && gate.phaseAngleDeg) {
       const phaseMatched = ordered.filter((spec) => cwPhaseSignalCompatible(spec, gate));
       if (phaseMatched.length > 0) ordered = phaseMatched;
@@ -424,7 +432,8 @@ export function contextualSpecs(
     if (allowClinicalContext && context) {
       const hasMitralNeck = Boolean(context.mitralNeck);
       const hasAorticNeck = Boolean(context.aorticNeck);
-      const pisaPrepared = Boolean(context.pisaPrepared);
+      const prepared = context.pisaTarget ?? (context.pisaPrepared ? 'mr' : null);
+      const selected = prepared && pisaEligible(prepared, viewId) ? prepared : null;
       const marks = context.phaseMarks ?? null;
       const inSystole =
         context.phase !== undefined && marks
@@ -435,19 +444,21 @@ export function contextualSpecs(
           ? inPhaseWindow('diastole', context.phase, marks)
           : null;
 
-      if (hasAorticNeck && !hasMitralNeck && (inDiastole === true || inSystole !== true)) {
-        // Diastolic AR frame with aortic neck & no mitral neck: surface VC IAo only (never VC IM / PISA IM).
-        const arOnly = ordered.filter((spec) => COLOR_AR_IDS.has(spec.id));
-        if (arOnly.length > 0) ordered = arOnly;
-      } else if (
-        (hasMitralNeck && !hasAorticNeck && (inSystole === true || inDiastole !== true)) ||
-        (pisaPrepared && !hasAorticNeck)
-      ) {
-        // Systolic MR frame or explicitly prepared PISA: surface PISA IM & VC IM first without irrelevant Área AD / VC IAo.
-        const mrOnly = COLOR_MR_PRIORITY
-          .map((id) => ordered.find((spec) => spec.id === id))
+      const ar = hasAorticNeck && (inDiastole === true || inSystole !== true);
+      const tr = context.tricuspidNeck && (inSystole === true || inDiastole !== true);
+      // Keep a deliberately prepared valve available during cine scrubbing.
+      // In unprepared frames, prefer visible necks and preserve a second visible systolic jet.
+      if (selected === 'ar' || (!selected && ar)) {
+        const aortic = ordered.filter(spec => COLOR_AR_IDS.has(spec.id));
+        if (aortic.length) ordered = aortic;
+      } else if (selected === 'tr' || (!selected && tr && !hasMitralNeck)) {
+        const tricuspid = ordered.filter(spec => spec.id === 'tr-pisa-radius');
+        if (tricuspid.length) ordered = tricuspid;
+      } else if (selected === 'mr' || (hasMitralNeck && (inSystole === true || inDiastole !== true))) {
+        const ids = tr && !selected ? [...COLOR_MR_PRIORITY, 'tr-pisa-radius'] : COLOR_MR_PRIORITY;
+        const mitral = ids.map(id => ordered.find(spec => spec.id === id))
           .filter((spec): spec is MeasurementSpec => spec !== undefined);
-        if (mrOnly.length > 0) ordered = mrOnly;
+        if (mitral.length) ordered = mitral;
       } else {
         // When no aortic regurgitant neck is visible on an evaluated frame, suppress VC IAo in
         // systole (and in diastole when not required) so non-AR systolic/diastolic Color frames do
@@ -458,7 +469,7 @@ export function contextualSpecs(
           const withoutAr = ordered.filter((spec) => !COLOR_AR_IDS.has(spec.id));
           if (withoutAr.length > 0) ordered = withoutAr;
         }
-        if (context.mitralNeck === null && !pisaPrepared && inDiastole === true && inSystole !== true) {
+        if (context.mitralNeck === null && inDiastole === true && inSystole !== true) {
           const withoutVcIm = ordered.filter((spec) => spec.id !== 'mr-vena-contracta');
           if (withoutVcIm.length > 0) ordered = withoutVcIm;
         }
@@ -483,7 +494,7 @@ export function frozenImageSpecs(
   hud: SimOutput | null,
   showViewFeedback: boolean,
   requiredIds: readonly string[] = [],
-  options?: { pisaPrepared?: boolean },
+  options?: { pisaPrepared?: boolean; pisaTarget?: PisaTarget | null },
 ): MeasurementSpec[] {
   if (!showViewFeedback || !hud?.frozen || !hud.acquisition) return [];
   const onImage = measurements.filter((m) => measuredOnImage(m, hud));
@@ -497,6 +508,8 @@ export function frozenImageSpecs(
       showViewFeedback,
       effusionVisible: hud.structure?.includes(Structure.PericardialEffusion),
       mitralNeck: hud.mitralNeck,
+      tricuspidNeck: hud.tricuspidNeck,
+      pisaTarget: options?.pisaTarget,
       aorticNeck: hud.aorticNeck,
       phase: hud.phase,
       phaseMarks: hud.acquisition.phaseMarks ?? null,

@@ -1,3 +1,4 @@
+import { PISA, PISA_TARGETS, pisaDirection, pisaEligible, pisaTargetFor, type PisaTarget } from '@/clinical/pisa';
 /**
  * Anatomical 2D A5C framing tilt offset (degrees from canonical +8.5° outflow A5C): opens a wide,
  * continuous LVOT -> aortic valve -> sinuses corridor while preserving a clear left atrium and 0 LAA.
@@ -47,6 +48,7 @@ import {
 import { easeInOut, lerpControl, presetGlideMs } from '@/simulator/probe/interpolate';
 import { isSpectralModality } from '@/simulator/renderer/modality';
 import { loadCaseById } from '@/cases';
+import { isWindowDifficulty } from '@/simulator/anatomy/windowDifficulty';
 import { effusionPosteriorShiftCm } from '@/simulator/anatomy/anatomyConstants';
 import { getViewTarget } from '@/simulator/windows/viewDefinitions';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
@@ -204,31 +206,30 @@ function constrainWithAmm(s: SimStore): SimStore {
 
 export { DEFAULT_PATIENT };
 
-export const PISA_TARGET_VA_MPS = 0.38;
+export const PISA_TARGET_VA_MPS = PISA.mr.va;
 export const PISA_VA_MIN_CMPS = 25;
 export const PISA_VA_MAX_CMPS = 45;
 
-const PISA_VIEWS: ReadonlySet<string> = new Set(['a4c', 'a3c', 'a2c', 'plax']);
-
 /**
- * Color Doppler baseline shift (m/s) placing mitral regurgitant PISA aliasing velocity near
+ * Color Doppler baseline shift (m/s) placing regurgitant PISA aliasing velocity near
  * `targetVaMps` (~0.38 m/s, ASE 35–40 cm/s), respecting `invert` and strictly clamped to ±0.8·scaleMps.
  */
 export function pisaBaselineShiftMps(
   scaleMps: number,
   invert = false,
-  targetVaMps = PISA_TARGET_VA_MPS,
+  targetVaMps: number = PISA_TARGET_VA_MPS,
+  direction: 1 | -1 = -1,
 ): number {
   const safeScale = Math.max(0.05, scaleMps);
   const maxShift = Math.floor(safeScale * 80 + 1e-9) / 100;
   const desired = Math.round((safeScale - targetVaMps) * 100) / 100;
   const clamped = Math.max(-maxShift, Math.min(maxShift, desired));
-  const signed = invert ? -clamped : clamped;
+  const signed = direction * (invert ? clamped : -clamped);
   return signed === 0 ? 0 : signed;
 }
 
 /**
- * Ensure a live PISA view's Color ROI box covers the canonical mitral plane preset without
+ * Ensure a live PISA view's Color ROI box covers the canonical valve plane preset without
  * shrinking or jumping an already adequate box. Returns null when no bound needs widening.
  */
 export function pisaLiveBoxPatch(
@@ -237,9 +238,15 @@ export function pisaLiveBoxPatch(
   depthCm: number,
   sectorDeg: number,
   plaxOffsetDeg = 0,
+  target: PisaTarget = 'mr',
+  rvBasalDiameterCm?: number,
 ): Partial<ColorBoxBounds> | null {
-  if (!viewId || !PISA_VIEWS.has(viewId)) return null;
-  const preset = colorBoxForView(viewId, depthCm, (sectorDeg * Math.PI) / 180, plaxOffsetDeg);
+  if (!pisaEligible(target, viewId)) return null;
+  const preset = colorBoxForView(viewId, depthCm, (sectorDeg * Math.PI) / 180, plaxOffsetDeg, rvBasalDiameterCm);
+  // The basal short-axis AV preset can cut off the more lateral tricuspid inlet.
+  if (target === 'tr' && viewId === 'psax-av') {
+    preset.boxThetaMinRad = Math.min(preset.boxThetaMinRad, Math.max(0.04 - sectorDeg * Math.PI / 360, -0.61));
+  }
   const patch: Partial<ColorBoxBounds> = {};
   if (color.boxRMinCm > preset.boxRMinCm + 0.25) patch.boxRMinCm = preset.boxRMinCm;
   if (color.boxRMaxCm < preset.boxRMaxCm - 0.25) patch.boxRMaxCm = preset.boxRMaxCm;
@@ -251,39 +258,47 @@ export function pisaLiveBoxPatch(
 /**
  * Pure store transition for «Preparar PISA»:
  * - Disabled in exam mode (`!modePolicy(mode).showViewFeedback`) or closed exams.
- * - Live: widens clipped ROI edges to cover the mitral plane on PISA views and shifts baseline to Va ≈ 38 cm/s.
+ * - Live: widens clipped ROI edges to cover the valve plane and shifts baseline to the selected Va.
  * - Frozen: adjusts ONLY postprocess `baselineShiftMps` against the frozen frame's effective scale
  *   without touching acquired box geometry or depth.
  */
 export function preparePisaState(
   s: SimStore,
   hud: Pick<SimOutput, 'frozen' | 'acquisition' | 'view'> | null | undefined,
+  requested?: PisaTarget,
 ): SimStore | null {
   if (examClosed(s) || !modePolicy(s.mode).showViewFeedback) return null;
   const frozenAcq = s.frozen && hud?.frozen ? hud.acquisition : undefined;
   const effectiveModality = frozenAcq ? frozenAcq.modality : s.modality;
   if (effectiveModality !== 'color') return null;
+  const viewId = (!s.presetAnim ? hud?.view?.bestViewId : null) ?? s.targetViewId ?? null;
+  const target = requested ?? pisaTargetFor(s.activeMeasurementId)
+    ?? (s.pisaTarget && pisaEligible(s.pisaTarget, viewId) ? s.pisaTarget : null)
+    ?? PISA_TARGETS.find(t => pisaEligible(t, viewId)) ?? 'mr';
+  if (viewId && !pisaEligible(target, viewId)) return null;
+  const shift = (scale: number, invert: boolean) =>
+    pisaBaselineShiftMps(scale, invert, PISA[target].va, pisaDirection(target, viewId));
   if (s.frozen) {
     const effective = frozenAcq?.color
       ? resolveFrozenColorSettings(frozenAcq.color, s.color)
       : { ...s.color, scaleMps: acquisitionLimits(s).color.scaleMps };
-    const baselineShiftMps = pisaBaselineShiftMps(effective.scaleMps, effective.invert);
+    const baselineShiftMps = shift(effective.scaleMps, effective.invert);
     return {
       ...s,
       color: { ...s.color, baselineShiftMps },
-      pisaPrepared: true,
+      pisaTarget: target, pisaPrepared: true,
     };
   }
-  const viewId = (!s.presetAnim ? hud?.view?.bestViewId : null) ?? s.targetViewId ?? null;
   const boxPatch = pisaLiveBoxPatch(s.color, viewId, s.settings.depthCm, s.settings.sectorDeg,
-    plaxSurveyOffsetDeg(s.presetAnim?.to ?? s.probe));
+    plaxSurveyOffsetDeg(s.presetAnim?.to ?? s.probe), target,
+    target === 'tr' ? loadCaseById(s.caseId).anatomy.rv.basalDiameterCm : undefined);
   const nextColor = boxPatch ? { ...s.color, ...boxPatch } : s.color;
   const limits = acquisitionLimits({ ...s, color: nextColor });
-  const baselineShiftMps = pisaBaselineShiftMps(limits.color.scaleMps, nextColor.invert);
+  const baselineShiftMps = shift(limits.color.scaleMps, nextColor.invert);
   return constrainAcquisition({
     ...s,
     color: { ...nextColor, baselineShiftMps },
-    pisaPrepared: true,
+    pisaTarget: target, pisaPrepared: true,
   });
 }
 
@@ -537,6 +552,7 @@ export function pwCursorForView(
 export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, get) => ({
   probe: { ...START_PROBE },
   patient: { ...DEFAULT_PATIENT },
+  windowDifficulty: 'case',
   respirationSource: 'default',
   settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
   presetFrequency: null,
@@ -551,7 +567,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
   cineSpeed: 1,
   color: { ...DEFAULT_COLOR },
   colorBoxCustom: false,
-  pisaPrepared: false,
+  pisaTarget: null, pisaPrepared: false,
   spectral: { ...DEFAULT_SPECTRAL },
   sweepManual: false,
   spectralByMode: {},
@@ -610,6 +626,17 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           : {}),
       };
     }),
+  setWindowDifficulty: (windowDifficulty) =>
+    set((s) => {
+      if (s.mode === 'exam' || s.frozen || s.windowDifficulty === windowDifficulty ||
+          !isWindowDifficulty(windowDifficulty)) return s;
+      // The current probe stays in the learner's hand. A solved alignment from
+      // the previous chest wall would steer the next modality at the wrong depth.
+      cancelPendingPresets();
+      return {
+        windowDifficulty, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
+      };
+    }),
   setSettings: (st) =>
     set((s) => {
       if (examClosed(s)) return s;
@@ -644,7 +671,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       .request({ kind: 'autoOpt' })
       .then((res) => {
         const now = get();
-        if (res && res.kind === 'autoOpt' && !examClosed(now) && now.sessionEpoch === epoch) {
+        if (res && res.kind === 'autoOpt' && !examClosed(now) &&
+            now.sessionEpoch === epoch && now.windowDifficulty === start.windowDifficulty) {
           now.setSettings({ gainDb: res.gainDb, tgcDb: res.tgcDb });
         }
       })
@@ -662,6 +690,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     const pendingPwAlign: { value: PendingPwAlign | null } = { value: null };
     type PendingTapseAlign = {
       epoch: number;
+      windowDifficulty: AcquisitionSlice['windowDifficulty'];
       caseId: string;
       viewId: 'a4c' | 'rv-focused';
       probe: ProbeControl;
@@ -677,7 +706,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       const out: Partial<SimStore> = {
         ...(m === '2d' ? {} : restorePresetFrequency(s)),
         modality: m,
-        ...(m !== 'color' ? { pisaPrepared: false } : {}),
+        ...(m !== 'color' ? { pisaTarget: null, pisaPrepared: false } : {}),
         frozen: false,
         cineOffset: 0,
         cinePlaying: false,
@@ -1085,6 +1114,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             ) {
               pendingTapseAlign.value = {
                 epoch: s.sessionEpoch,
+                windowDifficulty: s.windowDifficulty,
                 caseId: s.caseId,
                 viewId: resolvedViewId,
                 probe: activeProbeForSteer,
@@ -1107,6 +1137,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           set((now) => {
             if (
               now.sessionEpoch !== tapseReq.epoch ||
+              now.windowDifficulty !== tapseReq.windowDifficulty ||
               now.caseId !== tapseReq.caseId ||
               now.modality !== 'm-mode' ||
               now.frozen ||
@@ -1190,7 +1221,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
     const memory = { ...s.spectralByMode };
     if (isSpectralModality(s.modality)) memory[s.modality as SpectralModality] = spectralVelocitySetup(s.spectral);
     memory.pw = spectralVelocitySetup(a.spectral);
-    set(constrainWithAmm({ ...s, modality: 'pw', pisaPrepared: false, anatomy: 'analytic',
+    set(constrainWithAmm({ ...s, modality: 'pw', pisaTarget: null, pisaPrepared: false, anatomy: 'analytic',
+      windowDifficulty: a.windowDifficulty ?? 'case',
       probe: a.probe, patient: a.patient, respirationSource: 'manual', settings: a.settings, presetFrequency: null, presetDepthCm: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
       color: a.color, spectral: a.spectral, sweepManual: true,
       spectralByMode: memory,
@@ -1255,7 +1287,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         ...s,
         color: { ...s.color, ...c },
         ...(touchesBox ? { colorBoxCustom: true } : {}),
-        ...(resetsBaseline ? { pisaPrepared: false } : {}),
+        ...(resetsBaseline ? { pisaTarget: null, pisaPrepared: false } : {}),
       });
     }),
   fitPresetColorBox: (angles) =>
@@ -1283,8 +1315,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         colorBoxCustom: false,
       });
     }),
-  preparePisa: (hud) => {
-    const next = preparePisaState(get(), hud === undefined ? useHudStore.getState().hud : hud);
+  preparePisa: (hud, target) => {
+    const next = preparePisaState(get(), hud === undefined ? useHudStore.getState().hud : hud, target);
     if (!next) return false;
     set(next);
     return true;
@@ -1474,7 +1506,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       set((s) => ({
         targetViewId: viewId,
         ...presetSweep(s, viewId),
-        pisaPrepared: false,
+        pisaTarget: null, pisaPrepared: false,
         a5cFramedPreset: null,
         trCwPreset: null,
         pwAlignPreset: null,
@@ -1739,7 +1771,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 trCwPreset,
                 pwAlignPreset,
                 targetViewId: viewId,
-                pisaPrepared: false,
+                pisaTarget: null, pisaPrepared: false,
                 frozen: false,
                 ...(!s.colorBoxCustom ? { color: { ...s.color, ...box } } : {}),
                 ...(!s.cursorCustom ? pwCur : {}),
@@ -1763,7 +1795,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           a5cFramedPreset,
           trCwPreset,
           pwAlignPreset,
-          pisaPrepared: false,
+          pisaTarget: null, pisaPrepared: false,
           frozen: false,
           teachingPointerOn: false,
           teachingArrows: [],
@@ -1926,7 +1958,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           import('../caseModels'),
           import('@/simulator/windows/viewTargets'),
         ]).then(async ([cm, vt]) => {
-          const { heart, thorax, tables } = cm.getCaseModels(get().caseId, get().patient);
+          const { heart, thorax, tables } = cm.getCaseModels(get().caseId, get().patient, get().windowDifficulty);
           let control = vt.canonicalControl(vt.getViewTarget(viewId), heart, thorax);
           if ((viewId === 'rv-focused' || viewId === 'a4c') && get().anatomy === 'analytic') {
             const { focusAnalyticRightVentricle, rvTapsePresetCursor } = await import('@/simulator/windows/rightAtrialFocus');

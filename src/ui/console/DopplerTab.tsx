@@ -1,3 +1,4 @@
+import { PISA, PISA_TARGETS, pisaEligible, pisaTargetFor, type PisaTarget } from '@/clinical/pisa';
 import { useEffect, useState } from 'react';
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
@@ -113,23 +114,17 @@ function SweepRow(props: { value: number; onChange: (mmPerS: number) => void; di
   );
 }
 
-/** Views where mitral PISA preparation is clinically supported in live Color Doppler. */
-export const PISA_CAPABLE_VIEWS: ReadonlySet<string> = new Set(['a4c', 'a3c', 'a2c', 'plax']);
-
-/**
- * Whether «Preparar PISA» is rendered in `DopplerTab`: strictly live Color on a PISA-capable view
- * outside exam mode (frozen Color defers PISA preparation to `FrozenMeasureStrip` / `ColorBoxNotice`,
- * avoiding duplicate triggers and keeping diastolic AR frames clean).
- */
+/** Live Color only. Frozen preparation belongs to the current frame's measurement controls. */
 export function showsDopplerTabPreparePisa(opts: {
   mode: SimStore['mode'];
   modality: SimStore['modality'];
   frozen: boolean;
   viewId: string | null;
+  target?: PisaTarget;
 }): boolean {
   if (!modePolicy(opts.mode).showViewFeedback) return false;
   if (opts.modality !== 'color' || opts.frozen) return false;
-  return opts.viewId !== null && PISA_CAPABLE_VIEWS.has(opts.viewId);
+  return opts.target ? pisaEligible(opts.target, opts.viewId) : PISA_TARGETS.some(t => pisaEligible(t, opts.viewId));
 }
 
 /**
@@ -148,6 +143,8 @@ export function DopplerTab() {
       modality: st.modality,
       mode: st.mode,
       preparePisa: st.preparePisa,
+      activeMeasurementId: st.activeMeasurementId,
+      pisaTarget: st.pisaTarget,
       presetAnim: st.presetAnim,
       resetAnatomicalMmode: st.resetAnatomicalMmode,
       resetColorBox: st.resetColorBox,
@@ -200,6 +197,9 @@ export function DopplerTab() {
   };
 
   if (mod === 'color') {
+    const armed = pisaTargetFor(s.activeMeasurementId);
+    const targets = PISA_TARGETS.filter(target => (!armed || armed === target) &&
+      showsDopplerTabPreparePisa({ mode: s.mode, modality: mod, frozen: s.frozen, viewId: effectiveViewId, target }));
     return (
       <Section
         title="Color Doppler"
@@ -244,22 +244,22 @@ export function DopplerTab() {
           onChange={(v) => s.setColor({ baselineShiftMps: v })}
           title={tip('Desplaza la línea base en dirección del chorro (maniobra PISA).')}
         />
-        {showsDopplerTabPreparePisa({
-          mode: s.mode,
-          modality: mod,
-          frozen: s.frozen,
-          viewId: effectiveViewId,
-        }) && (
+        {targets.length > 0 && (
           <div className="row end">
-            <button
-              type="button"
-              className="ghost"
-              disabled={s.closed}
-              onClick={() => s.preparePisa(useHudStore.getState().hud)}
-              data-tip="Desplaza la línea base hacia el chorro mitral para PISA (Va ≈ 38 cm/s)"
-            >
-              Preparar PISA
-            </button>
+            {targets.map(target => (
+              <button
+                key={target}
+                type="button"
+                className="ghost"
+                disabled={s.closed}
+                aria-pressed={s.pisaTarget === target}
+                aria-label={`Ajustar PISA ${PISA[target].label}`}
+                onClick={() => s.preparePisa(useHudStore.getState().hud, target)}
+                data-tip={`PISA ${PISA[target].label} · Ajustar la línea base a Va ≈ ${Math.round(100 * PISA[target].va)} cm/s`}
+              >
+                {target === 'mr' ? 'Preparar PISA' : `PISA ${PISA[target].label}`}
+              </button>
+            ))}
           </div>
         )}
         <Slider

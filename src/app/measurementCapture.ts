@@ -1,7 +1,8 @@
+import { pisaTargetFor } from '@/clinical/pisa';
 import { detectPlaxFrameAxes } from '@/simulator/measurements/autoPlax';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
-import { evidenceColumn, signedVelocityMps, stripTimeAtX } from '@/simulator/measurements/stripPoint';
+import { atrialWaveSupport, evidenceColumn, signedVelocityMps, stripTimeAtX } from '@/simulator/measurements/stripPoint';
 import { ivcProbeStepsCm, FREE_BREATHING_EXPIRATORY_DEPTH_MAX, FREE_BREATHING_INSPIRATORY_DEPTH_MIN } from '@/simulator/measurements/autoIvc';
 import { pisaPlacement, venaContractaPlacement } from '@/simulator/measurements/mitralPlacementMath';
 import type { PhaseMarks, SimOutput } from '@/simulator/core/protocol';
@@ -184,17 +185,52 @@ function stripContext(ctx: MeasurementContext, spec: MeasurementSpec, hud: SimOu
   const [a, b] = pts;
   if (!a) return;
   const e = hud.stripEvidence;
-  const col = evidenceColumn(hud, a.x);
+  // Regurgitant traces often start on the baseline. Grade the acquired peak
+  // and reject envelopes that mix the forward jet or another beat into the VTI.
+  const regurgitant = spec.id === 'tr-vti' || spec.id === 'ar-vti';
+  const speed = (p: Point) => Math.abs(signedVelocityMps(hud, p.y));
+  const peak = regurgitant ? pts.reduce((best, p) => speed(p) > speed(best) ? p : best, a) : a;
+  const col = evidenceColumn(hud, peak.x);
   if (e) {
     ctx.phase = e.phase[col] ?? NaN;
     ctx.phaseMarks = e.marksByBeat?.[e.beatIndex[col]!] ?? ctx.phaseMarks;
   }
-  if (hud.strip.kind === 'spectral' && spec.tool === 'velocity' && spec.direction) {
-    const signedMps = signedVelocityMps(hud, a.y);
-    const supported = nearStripSample(hud, a, [1], 2);
+  if (hud.strip.kind === 'spectral' && (spec.tool === 'velocity' || regurgitant) && spec.direction) {
+    const signedMps = signedVelocityMps(hud, peak.y);
+    const peakMarks = ctx.phaseMarks ?? hud.acquisition?.phaseMarks;
+    const arDiastoleStart = peakMarks?.ejectionEnd ?? 0.5;
+    const arDiastoleEnd = peakMarks?.ejectionStart ?? 0.12;
+    const arSplit = arDiastoleStart - 0.02;
+    const sameRegurgitantBeat = (p: Point) => {
+      if (!e) return false;
+      const c = evidenceColumn(hud, p.x);
+      if (c < 0 || col < 0) return false;
+      if (spec.id === 'ar-vti') {
+        const ph = e.phase[c];
+        const peakPh = e.phase[col];
+        if (ph === undefined || peakPh === undefined || !Number.isFinite(ph) || !Number.isFinite(peakPh)) return false;
+        if (!(ph >= arSplit || ph <= arDiastoleEnd + 0.02)) return false;
+        const cycleOf = (idx: number, phase: number) => e.beatIndex[idx]! - (phase < arSplit ? 1 : 0);
+        return cycleOf(c, ph) === cycleOf(col, peakPh);
+      }
+      return e.beatIndex[c] === e.beatIndex[col];
+    };
+    const supported = nearStripSample(hud, peak, [1], 2) && (!regurgitant || pts.every(p =>
+      speed(p) < 0.2 * Math.abs(signedMps) || (signedVelocityMps(hud, p.y) * signedMps > 0 && sameRegurgitantBeat(p))));
     // A truly reversed S has the opposite expected polarity even on an inverted display.
     const reversedS = spec.id === 'pv-s' && e?.pulmonarySReversed === true;
     ctx.spectralPoint = { signedMps, supported, reversedS };
+  }
+  if (b && (spec.id === 'pv-ar-duration' || spec.id === 'mv-a-duration')) {
+    const end = evidenceColumn(hud, b.x);
+    // A and Ar can end just beyond the QRS. Unwrap the endpoint by beat
+    // identity, not by screen position or by the phase of the frozen sector.
+    ctx.atrialInterval = {
+      endPhase: e && end >= 0 && col >= 0
+        ? e.phase[end]! + (e.beatIndex[end]! - e.beatIndex[col]!)
+        : NaN,
+      support: atrialWaveSupport(hud, col, end, spec.id === 'pv-ar-duration' ? -1 : 1),
+    };
   }
   if (!b || hud.strip.kind !== 'm-mode') return;
   if (spec.id === 'epss') ctx.epssEndpoints = epssEndpoints(hud, a, b, true);
@@ -340,9 +376,10 @@ export function evaluateCapture(
         extras.segment[1],
         hud.sector.pxPerCm,
       );
-    if (spec.id === 'mr-pisa-radius')
-      ctx.mitralPisaPlacement = pisaPlacement(
-        hud.mitralNeck,
+    const target = pisaTargetFor(spec.id);
+    if (target)
+      ctx.pisaPlacement = pisaPlacement(
+        target === 'mr' ? hud.mitralNeck : target === 'tr' ? hud.tricuspidNeck : hud.aorticNeck,
         extras.segment[0],
         extras.segment[1],
         hud.sector.pxPerCm,
@@ -354,6 +391,7 @@ export function evaluateCapture(
           along: s.along,
           plaxApex: ctx.viewId === 'plax' ? { x: hud.sector.apexX, y: hud.sector.apexY } : undefined,
         },
+        target,
       );
     if (spec.id === 'ar-vena-contracta')
       ctx.aorticNeckPlacement = venaContractaPlacement(

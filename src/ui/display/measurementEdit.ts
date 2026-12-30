@@ -1,9 +1,10 @@
+import { pisaDirection, pisaTargetFor } from '@/clinical/pisa';
 import { evaluateCapture, specFor } from '@/app/measurementCapture';
 import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import { mitralPhtArea } from '@/education/report';
 import type { FrameAcquisition, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import { polygonAreaCm2 } from '@/simulator/measurements/contourMath';
-import { signedVelocityMps, velocityReadingMps } from '@/simulator/measurements/stripPoint';
+import { signedVelocityMps, velocityEvidence, velocityReadingMps } from '@/simulator/measurements/stripPoint';
 import { discProfileFromContour, lvReferenceLengthCm, openAnnularTrace, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { ImagingModality } from '@/simulator/renderer/types';
@@ -193,7 +194,7 @@ export function recomputeEditedMeasurement(
   const marks = hud.acquisition?.phaseMarks ?? opts.phaseMarks;
   const stripGrade = (geometry: typeof pts) => {
     if (!spec) return {};
-    const timed = spec.tool === 'velocity' || hud.strip.kind === 'm-mode';
+    const timed = spec.tool === 'velocity' || spec.tool === 'time' || hud.strip.kind === 'm-mode';
     const phase = timed ? stripColumnPhase(hud, geometry[0]!.x) ?? undefined : undefined;
     return {
       ...(phase !== undefined ? { phase } : {}),
@@ -210,8 +211,10 @@ export function recomputeEditedMeasurement(
     let derived = ms.derived;
     let acquisition: FrameAcquisition | undefined;
     if (spec?.id === 'lvot-diameter') derived = { ...derived, areaCm2: circularArea(cm) };
-    if (spec?.id === 'mr-pisa-radius') {
-      derived = { ...derived, aliasingVelocityMps: colorPisaAliasingVelocityMps(opts.color) };
+    const target = pisaTargetFor(spec?.id);
+    if (target) {
+      const direction = pisaDirection(target, ms.sourceViewId ?? hud.view?.bestViewId);
+      derived = { ...derived, aliasingVelocityMps: colorPisaAliasingVelocityMps(opts.color, target, direction) };
       const baseAcq = ms.acquisition ?? hud.acquisition;
       if (baseAcq?.color) {
         acquisition = {
@@ -325,8 +328,7 @@ export function recomputeEditedMeasurement(
     const vMps = velocityReadingMps(ms.measurementId, signedMps);
     const scale = ms.units === 'cm/s' ? 100 : 1;
     const { gradientMmHg: _oldGradient, ...derived } = ms.derived ?? {};
-    derived.signedMps = signedMps;
-    if (ms.modality !== 'tdi') derived.gradientMmHg = 4 * vMps * vMps;
+    Object.assign(derived, velocityEvidence(hud, ms.measurementId, ms.modality, pt.x, signedMps));
     return {
       vertexIndex: 0,
       patch: {

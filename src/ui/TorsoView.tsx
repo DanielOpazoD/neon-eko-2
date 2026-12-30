@@ -65,6 +65,12 @@ export function TorsoView() {
   const cutMode = useSimStore((s) => navigatorLayers(s).cutMode);
   const anatomy = useSimStore((s) => modePolicy(s.mode).navigatorAnatomy);
   const livePatient = useSimStore((s) => s.patient);
+  const liveWindow = useSimStore((s) => s.mode === 'exam' ? 'case' : s.windowDifficulty);
+  const windowDifficulty = useHudStore((s) =>
+    s.hud?.frozen && s.hud.acquisition?.sessionEpoch === sessionEpoch
+      ? s.hud.acquisition.windowDifficulty ?? 'case'
+      : liveWindow,
+  );
   // Only posture and held breaths change this base. The scene translates the heart at the
   // displayed frame's respiratory time without a React update or a mesh rebuild.
   const patient = useHudStore(
@@ -85,6 +91,7 @@ export function TorsoView() {
     const handle = mountNavigatorScene(el, {
       caseId,
       heartAnatomy,
+      windowDifficulty,
       patient: latestPatientRef.current,
       dragAction: dragActionRef,
       zoom: zoomRef,
@@ -95,7 +102,7 @@ export function TorsoView() {
       sceneHandleRef.current = null;
       handle.dispose();
     };
-  }, [caseId, sessionEpoch, heartAnatomy, webglError]);
+  }, [caseId, sessionEpoch, heartAnatomy, windowDifficulty, webglError]);
 
   useEffect(() => {
     sceneHandleRef.current?.updatePatient(patient);

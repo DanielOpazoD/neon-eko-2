@@ -16,6 +16,7 @@ export function baseInput(over: Partial<SimInput> = {}): SimInput {
   return {
     probe: { u: 3.4, v: 0.4, rotationDeg: 25, tiltDeg: 6, rockDeg: -4, pressure: 0.55 },
     patient: { position: 'left-lateral', respiration: 'expiration', headElevationDeg: 0 },
+    windowDifficulty: 'case',
     settings: { ...DEFAULT_ACQUISITION, tgcDb: [...DEFAULT_ACQUISITION.tgcDb] },
     modality: '2d',
     frozen: false,

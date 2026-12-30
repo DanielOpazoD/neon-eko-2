@@ -46,7 +46,7 @@ import type { CineFrame } from './cineBuffer';
 import { colorLinePhaseOffset, pairedTransmitIndex, wrapPhase } from '@/simulator/doppler/color/colorSweep';
 import { colorFrameTimeS, colorReceiveLines } from '@/simulator/renderer/frameRate';
 import { colorSignalPowerGain } from './acousticOutputModes';
-import { MR_ELEV_MAX_ABS_NHZ, mrProximalElevationCm } from '../doppler/color/mitralElevation';
+import { MR_ELEV_MAX_ABS_NHZ, mrProximalElevationCm, trProximalElevationCm } from '../doppler/color/mitralElevation';
 import {
   colorAcquisitionKey,
   colorCpuAcquisitionKey,
@@ -222,8 +222,7 @@ const MR_ELEV_LV_W1 = Math.exp(-0.5 * (1.0 / 2.8) ** 2);
 const MR_ELEV_LV_W2 = Math.exp(-0.5 * (2.0 / 2.8) ** 2);
 const MR_ELEV_CENTRAL_LV_W1 = Math.exp(-0.5 * (1.0 / 3.2) ** 2);
 const MR_ELEV_CENTRAL_LV_W2 = Math.exp(-0.5 * (2.0 / 3.2) ** 2);
-const TR_ELEV_RV_MAX_STEP_CM = 0.75;
-const TR_ELEV_RV_SLICE_MULT = 2.6;
+const TR_ELEV_RV_MAX_STEP_CM = trProximalElevationCm();
 const TR_ELEV_RV_W1 = Math.exp(-0.5 * (1.0 / 2.6) ** 2);
 const TR_ELEV_RV_W2 = Math.exp(-0.5 * (2.0 / 2.6) ** 2);
 const MR_ELEV_LA_MAX_DIST_SQ = 6.5 * 6.5;
@@ -626,7 +625,7 @@ function integrateTrElevationSlice(
   const sliceHalfTr = sliceHalfWidthCm(r);
   const eStep = isRa
     ? Math.min(MR_ELEV_MAX_STEP_CM, MR_ELEV_SLICE_MULT * sliceHalfTr)
-    : Math.min(TR_ELEV_RV_MAX_STEP_CM, TR_ELEV_RV_SLICE_MULT * sliceHalfTr);
+    : trProximalElevationCm(sliceHalfTr);
   const rPocket = Math.max(0.75, flow.tvR * 0.55);
   const rPocketSq = rPocket * rPocket;
   if (!isRa) {

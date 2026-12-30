@@ -1,6 +1,10 @@
+import { PISA, PISA_TARGETS, PISA_SEVERE, pisaDirection } from '@/clinical/pisa';
 import { assessDiastolic, mitralAnnularRatio, restrictedMitralInflow, type FillingPressureAssessment } from '@/clinical/guidelines/diastolicAssessment';
 import { describeLvotPw, describeLvotWindows } from '@/simulator/measurements/lvotSurveyFormat';
 import { sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
+import { stripTimeAtX } from '@/simulator/measurements/stripPoint';
+import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
+import { FREE_BREATHING_EXPIRATORY_DEPTH_MAX, FREE_BREATHING_INSPIRATORY_DEPTH_MIN } from '@/simulator/measurements/autoIvc';
 import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { diastolicExclusions, modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';
 import { NORMAL_RANGES, rangeFlag, rangeText } from '@/clinical/guidelines/normalRanges';
@@ -78,6 +82,60 @@ export interface DerivedRow {
 export interface EducationalReport {
   rows: ReportRow[];
   derived: DerivedRow[];
+}
+
+/** Use the measured column rather than the respiration of the sector above the strip. */
+function hepaticBreath(m: Measurement): 'expiration' | 'inspiration' | undefined {
+  const state = m.acquisition?.patient?.respiration;
+  if (state === 'inspiration' || state === 'expiration') return state;
+  if (state === 'breath-hold') return 'expiration';
+  if (state !== 'free-breathing' || !m.captureStrip || !m.geometry[0]) return;
+  const time = stripTimeAtX(m.captureStrip, m.geometry[0].x);
+  if (time === null) return;
+  const depth = respiratoryDepth(time);
+  if (depth <= FREE_BREATHING_EXPIRATORY_DEPTH_MAX) return 'expiration';
+  if (depth >= FREE_BREATHING_INSPIRATORY_DEPTH_MIN) return 'inspiration';
+}
+
+function isPwVelocity(m: Measurement): boolean {
+  return m.modality === 'pw' && m.kind === 'velocity' && m.units === 'm/s' && Number.isFinite(m.value);
+}
+
+function hepaticFlowRows(study: Measurement[], rows: DerivedRow[], feedback: boolean): void {
+  const valid = study.filter(m => isPwVelocity(m) && !hasInvalidTechnique(m));
+  // In the subcostal hepatic window antegrade flow to the RA is away
+  // from the transducer. Display inversion is already removed at capture.
+  const s = valid.findLast(m => m.measurementId === 'hv-s');
+  const ds = valid.filter(m => m.measurementId === 'hv-d');
+  const d = ds.at(-1);
+  if (s && (s.value > 0 || (d && d.value < 0))) {
+    const ratio = s.value <= 0 && d && d.value < 0 ? s.value / d.value : undefined;
+    rows.push({
+      id: 'hv-sd-ratio', label: 'Flujo sistólico venoso hepático',
+      value: ratio === undefined ? 'S invertida' : 'S/D ' + ratio.toFixed(2),
+      formula: 'Dirección de S y relación S/D',
+      inputs: 'S ' + s.value.toFixed(2) + ' m/s' + (d ? ', D ' + d.value.toFixed(2) + ' m/s' : ''),
+      qualityNote: !feedback ? undefined : s.value > 0
+        ? 'La inversión sistólica apoya IT grave. Integrar con el resto del estudio.'
+        : ratio !== undefined && ratio < 1 ? 'Onda S atenuada respecto a D.' : undefined,
+    });
+  }
+  const exp = ds.findLast(m => hepaticBreath(m) === 'expiration');
+  const insp = ds.findLast(m => hepaticBreath(m) === 'inspiration');
+  const reversal = exp && exp.value > 0 ? exp : d && d.value > 0 ? d : undefined;
+  const reduced = exp && insp && exp.value <= 0 && exp.value > insp.value;
+  if (reversal || reduced) {
+    const expiratory = reversal === exp;
+    rows.push({
+      id: 'hv-d-variation', label: 'Flujo diastólico venoso hepático',
+      value: reversal ? 'D invertida' + (expiratory ? ' en espiración' : '') : 'D menor en espiración',
+      formula: 'Dirección de D y variación respiratoria',
+      inputs: reversal ? 'D ' + reversal.value.toFixed(2) + ' m/s'
+        : 'D insp. ' + insp!.value.toFixed(2) + ' m/s, esp. ' + exp!.value.toFixed(2) + ' m/s',
+      qualityNote: feedback && expiratory && reversal
+        ? 'La inversión diastólica espiratoria puede acompañar al taponamiento.' : undefined,
+    });
+  }
 }
 
 export function buildEducationalReport(
@@ -206,6 +264,7 @@ export function measuredRightAtrialPressure(
   const maxInspNoiseCm = Math.max(0.1, exp.value * 0.05);
   if (
     !sameAcquisitionStudy(a, b) || !sameAcquisitionStudy(a, reference) || !sameAcquisitionStudy(b, reference) ||
+    (a && b && (a.windowDifficulty ?? 'case') !== (b.windowDifficulty ?? 'case')) ||
     (a?.patient &&
       b?.patient &&
       (a.patient.position !== b.patient.position ||
@@ -417,7 +476,27 @@ export function deriveCalculations(
   const lvotPeak = measuredDynamicLvot(ms);
   const obstructed = simplifiedBernoulli(lvotPeak?.value ?? agg('lvot-peak-velocity')?.value ?? 0) >= 30 ||
     lvotVtiAgg?.beats.some((m) => m.technique?.findings.some((f) => f.message === LVOT_PW_BEFORE_SAM));
-  const arPresent = assessed('ar-') || (showViewFeedback && context?.aorticRegurgitation);
+  let reversedThroughout = false;
+  for (const site of ['ao-desc', 'ao-abd'] as const) {
+    const edv = agg(site + '-edv');
+    if (!edv || !edv.beats.every(isPwVelocity)) continue;
+    const abdominal = site === 'ao-abd';
+    const forward = edv.latest.derived?.antegradeSign ?? (abdominal ? 1 : -1);
+    if (!(edv.value * forward < 0)) continue;
+    const sustained = edv.beats.every(m => m.derived?.holodiastolicReversal === 1);
+    reversedThroughout ||= sustained;
+    const strong = abdominal || Math.abs(edv.value) >= 0.2;
+    rows.push({
+      id: site + '-reversal', label: abdominal ? 'Flujo en aorta abdominal' : 'Flujo en aorta descendente',
+      value: sustained ? 'Inversión holodiastólica' : 'Inversión telediastólica',
+      formula: 'Dirección al inicio del QRS respecto a la eyección',
+      inputs: 'VTD ' + edv.value.toFixed(2) + ' m/s' + beatNote(edv),
+      qualityNote: !showViewFeedback ? undefined : sustained
+        ? strong ? 'Hallazgo que apoya IAo grave.' : 'Integrar con los demás signos de IAo.'
+        : 'Confirma el flujo inverso durante toda la diástole antes de valorar la gravedad de la IAo.',
+    });
+  }
+  const arPresent = assessed('ar-') || reversedThroughout || (showViewFeedback && context?.aorticRegurgitation);
   let lvotArea: number | null = null;
   if (lvotD !== null) {
     lvotArea = Math.PI * (lvotD / 2) * (lvotD / 2);
@@ -554,38 +633,57 @@ export function deriveCalculations(
       formula: '4·Vmax²',
       inputs: `Vmax IM ${mrVmax.toFixed(2)} m/s${beatNote(mrVmaxAgg)}`,
     });
-  const mrPisaAgg = agg('mr-pisa-radius');
-  const shells = mrPisaAgg?.beats.map(m => ({
-    radius: m.value,
-    va: m.derived?.aliasingVelocityMps ?? (m.acquisition?.color ? colorPisaAliasingVelocityMps(m.acquisition.color) : 0.4),
-    assumed: m.derived?.aliasingVelocityMps === undefined && !m.acquisition?.color,
-  }));
-  if (shells?.length && shells.every(s => Number.isFinite(s.radius) && s.radius > 0 && Number.isFinite(s.va) && s.va > 0)
-      && mrVmax !== null && Number.isFinite(mrVmax) && mrVmax > 0
-      && mrPisaAgg?.beats.every(m => sameAcquisitionStudy(m.acquisition, mrVmaxAgg?.latest.acquisition))) {
+  // Average the instantaneous flows, not radii or colour scales from different beats.
+  for (const target of PISA_TARGETS) {
+    const radius = agg(`${target}-pisa-radius`);
+    if (!radius) continue;
+    const peak = target === 'mr' ? mrVmaxAgg : agg(`${target}-vmax`);
+    if (!peak || !Number.isFinite(peak.value) || peak.value <= 0 ||
+        !peak.beats.every(m => m.modality === 'cw') ||
+        !radius.beats.every(m => m.modality === 'color' && sameAcquisitionStudy(m.acquisition, peak.latest.acquisition))) continue;
+
+    const shells = radius.beats.map(m => ({
+      radius: m.value,
+      va: m.derived?.aliasingVelocityMps ?? (m.acquisition?.color
+        ? colorPisaAliasingVelocityMps(m.acquisition.color, target, pisaDirection(target, m.sourceViewId))
+        : 0.4),
+      assumed: m.derived?.aliasingVelocityMps === undefined && !m.acquisition?.color,
+    }));
+    if (!shells.length || shells.some(s => !Number.isFinite(s.radius) || s.radius <= 0 || !Number.isFinite(s.va) || s.va <= 0)) continue;
     const flow = shells.reduce((sum, s) => sum + pisaFlowRateMlps(s.radius, s.va), 0) / shells.length;
-    const eroa = flow / (100 * mrVmax);
-    const pisaNote = 'PISA supone una hemiesfera sobre un plano de 180°. En IM no holosistólica, una ORE instantánea puede sesgar el volumen. Contrastar con el método volumétrico.';
+    const { label } = PISA[target];
+    const limits = target === 'mr' ? null : PISA_SEVERE[target];
+    // Squaring a radius obtained via sqrt can undershoot an inclusive limit by a few ULPs.
+    const atLimit = (x: number, limit?: number) =>
+      limit && Math.abs(x - limit) <= 4 * Number.EPSILON * limit ? limit : x;
+    const eroa = atLimit(flow / (100 * peak.value), limits?.eroaCm2);
+    const note = target === 'mr'
+      ? 'PISA supone una hemiesfera sobre un plano de 180°. En IM no holosistólica, una ORE instantánea puede sesgar el volumen. Contrastar con el método volumétrico.'
+      : 'PISA supone una semiesfera. Integrar con los demás hallazgos.';
+    const quality = (severe: boolean) => severe && showViewFeedback
+      ? `Criterio cuantitativo de ${label} severa. ${note}` : note;
     const inputs = shells.map(s => `r ${s.radius.toFixed(2)} cm, v_a ${s.va.toFixed(2)} m/s${s.assumed ? ' (escala histórica asumida)' : ''}`);
     rows.push({
-      id: 'mr-eroa-pisa',
-      label: 'ORE de la IM (PISA)',
+      id: `${target}-eroa-pisa`,
+      label: `ORE de la ${label} (PISA)`,
       value: `${eroa.toFixed(2)} cm²`,
-      num: eroa, qualityNote: pisaNote,
-      formula: shells.length === 1 ? '2π·r²·v_a / Vmax IM' : 'Promedio de 2π·r²·v_a por latido / Vmax IM',
-      inputs: inputs.join(' · ') + ` · Vmax ${mrVmax.toFixed(2)} m/s${beatNote(mrVmaxAgg)}`,
+      num: eroa, qualityNote: quality(!!limits && eroa >= limits.eroaCm2),
+      formula: shells.length === 1 ? `2π·r²·v_a / Vmax ${label}` : `Promedio de 2π·r²·v_a por latido / Vmax ${label}`,
+      inputs: inputs.join(' · ') + ` · Vmax ${peak.value.toFixed(2)} m/s${beatNote(peak)}`,
     });
-    const mrVtiAgg = agg('mr-vti');
-    const mrVti = mrVtiAgg?.value ?? null;
-    if (mrVti !== null && mrVti > 0 && sameAcquisitionStudy(mrVtiAgg?.latest.acquisition, mrVmaxAgg?.latest.acquisition)) {
-      rows.push({
-        id: 'mr-rvol-pisa',
-        label: 'Volumen regurgitante IM (PISA)',
-        value: `${(eroa * mrVti).toFixed(0)} mL`,
-        formula: 'ORE × VTI IM', num: eroa * mrVti, qualityNote: pisaNote,
-        inputs: `ORE ${eroa.toFixed(2)} cm² × VTI ${mrVti.toFixed(0)} cm${beatNote(mrVtiAgg)}`,
-      });
-    }
+
+    // Only an actual regurgitant CW trace can supply VTI. Forward VTI, peak and model truth cannot.
+    const vti = agg(`${target}-vti`);
+    if (!vti || !vti.beats.every(m => m.kind === 'vti' && m.modality === 'cw' && m.units === 'cm' &&
+      Number.isFinite(m.value) && m.value > 0 && sameAcquisitionStudy(m.acquisition, peak.latest.acquisition))) continue;
+    const volume = atLimit(eroa * vti.value, limits?.rvolMl);
+    rows.push({
+      id: `${target}-rvol-pisa`,
+      label: `Volumen regurgitante ${label} (PISA)`,
+      value: `${volume.toFixed(0)} mL`,
+      formula: `ORE × VTI ${label}`, num: volume, qualityNote: quality(!!limits && volume >= limits.rvolMl),
+      inputs: `ORE ${eroa.toFixed(2)} cm² × VTI ${vti.value.toFixed(0)} cm${beatNote(vti)}`,
+    });
   }
   // Volumetric MR needs a valid pair and reliable forward flow, without concomitant AR.
   const totalSv = lv.biplane ? lv.biplane.edvMl - lv.biplane.esvMl : lv.single ? lv.single.ed.value - lv.single.es.value : null;
@@ -654,6 +752,22 @@ export function deriveCalculations(
       formula: 'S / D',
       inputs: `S ${pvS.toFixed(2)} m/s${beatNote(pvSAgg)}, D ${pvD.toFixed(2)} m/s${beatNote(pvDAgg)}`,
     });
+  hepaticFlowRows(studyMs, rows, showViewFeedback);
+  const arDuration = agg('pv-ar-duration'), aDuration = agg('mv-a-duration');
+  if (arDuration && aDuration && [arDuration, aDuration].every(a =>
+      a.beats.every(b => b.kind === 'time' && b.modality === 'pw' && b.units === 'ms' && b.value > 0 && Number.isFinite(b.value))) &&
+      context?.rhythm !== 'atrial-fibrillation' && context?.rhythm !== 'sinus-tachycardia') {
+    // Subtracting two sweep time differences can put an exact 30 ms just over
+    // the threshold. Discard sub-nanosecond floating point noise only.
+    const delta = Math.round((arDuration.value - aDuration.value) * 1e6) / 1e6;
+    rows.push({
+      id: 'pv-ar-minus-a', label: 'Duración de Ar pulmonar − A mitral',
+      value: delta.toFixed(0) + ' ms', num: delta, formula: 'Duración Ar − duración A',
+      inputs: `Ar ${arDuration.value.toFixed(0)} ms${beatNote(arDuration)}, A ${aDuration.value.toFixed(0)} ms${beatNote(aDuration)}`,
+      qualityNote: showViewFeedback && delta > 30
+        ? 'Ar − A > 30 ms sugiere presión telediastólica elevada del VI.' : undefined,
+    });
+  }
   const eAgg = agg('mitral-e'),
     aAgg = agg('mitral-a');
   const e = eAgg?.value ?? null,

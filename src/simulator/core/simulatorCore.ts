@@ -64,7 +64,7 @@ import { constrainAcquisition } from './acquisitionInput';
 import {
   analysisSettingsKey,
   artifactOverridesKey,
-  patientKey,
+  patientModelKey,
   persistenceSettingsKey,
   probeKey,
 } from './acquisitionKeys';
@@ -107,7 +107,9 @@ const PERSISTENCE_JUMP_CM = 0.45;
  * ECG ring and view analysis. The UI only sends inputs and draws outputs + overlays.
  */
 export class SimulatorCore {
-  readonly caseDef: CaseDefinition;
+  private readonly sourceCase: CaseDefinition;
+  private effectiveCase: CaseDefinition;
+  get caseDef(): CaseDefinition { return this.effectiveCase; }
   truth: StructuredEchoTruth;
   truthVersion = 0;
   private thorax: ThoraxModel;
@@ -238,7 +240,7 @@ export class SimulatorCore {
   private framePoseKey = '';
 
   constructor(caseDef: CaseDefinition, input: SimInput, options: SimulatorCoreOptions = {}) {
-    this.caseDef = caseDef;
+    this.sourceCase = caseDef;
     // An experimental image-formation asset arriving (the Cole kernels) changes what the beam meets:
     // invalidate cached frames and restart strips so every ray reflects the active kernel.
     this.experimental = new ExperimentalLoaders(() => {
@@ -250,19 +252,16 @@ export class SimulatorCore {
     this.input = constrainAcquisition(input);
     this.acquisitionModality = input.modality;
     this.sessionEpoch = input.sessionEpoch ?? 0;
-    const models = buildCaseModels(caseDef, input.patient);
+    const models = buildCaseModels(caseDef, input.patient, input.windowDifficulty);
+    this.effectiveCase = models.caseDef;
     this.thorax = models.thorax;
     this.heart = models.heart;
     this.tables = models.tables;
-    this.patientKey = patientKey(input.patient);
+    this.patientKey = patientModelKey(input);
     this.artifactKey = artifactOverridesKey(input.artifactOverrides);
     this.nominalTables = this.tables;
     this.clock = new CardiacClock(caseDef.rhythm, caseDef.seed);
-    this.truth = computeGroundTruth(caseDef, this.tables, {
-      breathing: input.patient.respiration === 'free-breathing',
-      heart: this.heart,
-      thorax: this.thorax,
-    });
+    this.truth = this.clinicalTruth(input.patient);
     this.syncBeatTables(false);
     this.consoleState = createConsoleState(caseDef.seed);
     this.caseArtifacts = caseArtifactLevels(caseDef);
@@ -276,6 +275,17 @@ export class SimulatorCore {
     this.backend = this.pickBackend(input.rendererBackend);
     this.flow = this.buildFlow();
     this.rememberBeat();
+  }
+
+  private clinicalTruth(patient: SimInput['patient']): StructuredEchoTruth {
+    // Descending-aorta reference velocity depends on thoracic geometry. Never
+    // grade against the simulated wall thickness, even after toggling breathing.
+    const { heart, thorax } = this.caseDef === this.sourceCase
+      ? { heart: this.heart, thorax: this.thorax }
+      : buildCaseModels(this.sourceCase, patient);
+    return computeGroundTruth(this.sourceCase, this.nominalTables, {
+      breathing: patient.respiration === 'free-breathing', heart, thorax,
+    });
   }
 
   private applyArtifactOverrides(o: SimInput['artifactOverrides']): void {
@@ -363,10 +373,19 @@ export class SimulatorCore {
     } else if (input.probe !== this.input.probe && probeKey(input.probe) !== probeKey(this.input.probe)) {
       this.probeFramePending = true;
     }
-    const key = patientKey(input.patient);
+    const sessionEpoch = input.sessionEpoch ?? 0;
+    const newSession = sessionEpoch !== this.sessionEpoch;
+    // A frozen console still owns the acquired thorax and strip. A pending
+    // window change takes effect on the first live input in the same study.
+    if (input.frozen && !newSession && input.windowDifficulty !== this.input.windowDifficulty) {
+      input = { ...input, windowDifficulty: this.input.windowDifficulty };
+    }
+    const windowChanged = (input.windowDifficulty ?? 'case') !== (this.input.windowDifficulty ?? 'case');
+    const key = patientModelKey(input);
     if (key !== this.patientKey) {
       const postureChanged = input.patient.position !== this.input.patient.position;
-      const models = buildCaseModels(this.caseDef, input.patient);
+      const models = buildCaseModels(this.sourceCase, input.patient, input.windowDifficulty);
+      this.effectiveCase = models.caseDef;
       this.thorax = models.thorax;
       this.heart = models.heart;
       const wasBreathing = this.tables.ivcCollapse !== null;
@@ -382,17 +401,15 @@ export class SimulatorCore {
           : this.nominalTables;
         this.tablesBeat = af || nowBreathing ? beat.beatIndex : -1;
         this.tablesVersion++;
-        this.truth = computeGroundTruth(this.caseDef, this.nominalTables, {
-          breathing: nowBreathing,
-          heart: this.heart,
-          thorax: this.thorax,
-        });
+        this.truth = this.clinicalTruth(input.patient);
         this.truthVersion++;
       }
       this.flow = this.buildFlow();
       this.rememberBeat();
       this.atlas.invalidate();
-      if (postureChanged) {
+      // Reacquire immediately, before any deferred Color pass can reuse an old G-buffer.
+      if (windowChanged) this.frame = null;
+      if (postureChanged || windowChanged) {
         // Switching physical patient posture (e.g. left-lateral <-> subcostal-supine) invalidates
         // prior-window cine frames so scrubbing Subcostal-IVC/4C never resurrects stale apical/PLAX frames,
         // while keeping expiration + inspiratory sniff frames intact within subcostal-supine.
@@ -422,8 +439,6 @@ export class SimulatorCore {
       this.artifactKey = nextArtifactKey;
       this.applyArtifactOverrides(input.artifactOverrides);
     }
-    const sessionEpoch = input.sessionEpoch ?? 0;
-    const newSession = sessionEpoch !== this.sessionEpoch;
     if (newSession) {
       // a new session (an exam started on the case in practice, decision 235) acquires from scratch: the view analysed
       // in the last one was still attached to the next frames and scored in the new one (A4C 97 the instant an exam
@@ -445,7 +460,7 @@ export class SimulatorCore {
       this.presetReferences.clear();
       this.measurementAims.clear();
     }
-    if (newSession || (!input.frozen && input.modality !== this.acquisitionModality)) {
+    if (newSession || windowChanged || (!input.frozen && input.modality !== this.acquisitionModality)) {
       this.strips.reset();
       this.colorDriver.resetHistory();
       this.gpu?.resetDopplerHistory();
@@ -874,7 +889,7 @@ export class SimulatorCore {
       budgetMs: this.frameBudgetMs,
       sceneAtPhase: (ph) => this.scene(ph),
     };
-    const poseKey = `${probeKey(inp.probe)}#${patientKey(inp.patient)}#${inp.modality}#${
+    const poseKey = `${probeKey(inp.probe)}#${patientModelKey(inp)}#${inp.modality}#${
       inp.hintViewId ?? ''}#${this.artifactKey}#${inp.anatomy ?? 'analytic'}#${inp.imageFormation ?? 'lattice'}#${
       inp.rendererBackend ?? ''}#${this.tier}#${this.assetVersion}`;
     const key = `${poseKey}#${analysisSettingsKey(inp.settings)}`;
@@ -1043,6 +1058,7 @@ export class SimulatorCore {
         modality: inp.modality,
         probe: inp.probe,
         patient: inp.patient,
+        windowDifficulty: inp.windowDifficulty ?? 'case',
         settings: inp.settings,
         color: inp.color,
         spectral: inp.spectral,

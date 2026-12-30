@@ -1,3 +1,4 @@
+import { PISA_SEVERE } from '@/clinical/pisa';
 import { DIASTOLIC_RULES, RIGHT_HEART_RULES } from '@/clinical/reference-values';
 /**
  * Normal ranges of the protocol's measurements by sex (decision 175), for the report and the impression. Values from the
@@ -111,6 +112,7 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   'e-eprime': same({ high: 14, highExclusive: true, referenceId: 'ase-diastolic-2025' }),
   'e-eprime-septal': same({ high: 15, referenceId: 'ase-diastolic-2025' }),
   'e-eprime-lateral': same({ high: 13, referenceId: 'ase-diastolic-2025' }),
+  'pv-ar-minus-a': same({ high: 30, referenceId: 'ase-diastolic-2025' }),
   // In the absence of outflow obstruction, RVSP estimates PASP.
   pasp: same({ high: 34, referenceId: 'ase-right-heart-2025' }),
   rvsp: same({ high: 34, referenceId: 'ase-right-heart-2025' }),
@@ -126,6 +128,10 @@ export const NORMAL_RANGES: Readonly<Record<string, Record<Sex, NormalRange>>> =
   // Valve and LVOT values: the guideline severity cut-offs, not population normals. A perfect study flags only AS,
   // MS and HOCM. The Vmax limit is SCLEROSIS_MAX_VMAX_MPS (valveGrading.ts imports this file, so it stays a literal);
   // exclusive bounds render `< 20`, `< 5`, `< 30`, `> 1,5`, `> 0,5` so values on the cut-off flag directly.
+  'tr-eroa-pisa': same({ high: PISA_SEVERE.tr.eroaCm2, highExclusive: true, decimals: 2, referenceId: 'ase-scmr-regurgitation-2017' }),
+  'tr-rvol-pisa': same({ high: PISA_SEVERE.tr.rvolMl, highExclusive: true, referenceId: 'ase-scmr-regurgitation-2017' }),
+  'ar-eroa-pisa': same({ high: PISA_SEVERE.ar.eroaCm2, highExclusive: true, decimals: 2, referenceId: 'ase-scmr-regurgitation-2017' }),
+  'ar-rvol-pisa': same({ high: PISA_SEVERE.ar.rvolMl, highExclusive: true, referenceId: 'ase-scmr-regurgitation-2017' }),
   'av-vmax': same({ high: 2.5, referenceId: AS }),
   'av-mean-gradient': same({ high: 20, highExclusive: true, referenceId: AS }),
   'ava-continuity': same({ low: 1.5, lowExclusive: true, referenceId: AS }),

@@ -1,7 +1,9 @@
+import type { PisaTarget } from '@/clinical/pisa';
 import type { StateCreator } from 'zustand';
 import type { WallMotionReading } from '@/education/wallMotionStudy';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
+import type { WindowDifficulty } from '@/simulator/anatomy/windowDifficulty';
 import type { AcquisitionSettings, ImagingModality, NeuralScannerStyle } from '@/simulator/renderer/types';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import type { ColorBoxBounds, ColorSettings } from '@/simulator/doppler/color/colorDoppler';
@@ -36,6 +38,7 @@ export type { ProductMode };
 export interface StudyCapture {
   id: string;
   dataUrl: string;
+  windowDifficulty?: WindowDifficulty;
   modality: ImagingModality;
   /** View recognized at capture time; never rendered in UI during an active exam. */
   viewId: string | null;
@@ -166,6 +169,7 @@ export interface GuidedPlacement extends CursorPosition {
 export interface AcquisitionSlice {
   probe: ProbeControl;
   patient: PatientState;
+  windowDifficulty: WindowDifficulty;
   /** Distinguishes an explicit hold, including expiration, from a fresh case's resting default. */
   respirationSource: 'default' | 'ivc' | 'manual';
   settings: AcquisitionSettings;
@@ -224,7 +228,9 @@ export interface AcquisitionSlice {
   color: ColorSettings;
   /** Whether the learner manually moved or resized the Color ROI box since the last preset/reset. */
   colorBoxCustom: boolean;
-  /** Whether the learner explicitly prepared Color Doppler for MR PISA («Preparar PISA»). */
+  /** Explicit Color preparation. Null until the learner chooses a valve. */
+  pisaTarget: PisaTarget | null;
+  /** Compatibility mirror for pre-valve-specific controls. */
   pisaPrepared: boolean;
   /** The spectral settings of the mode on screen; each spectral mode keeps its own velocity window (decision 230). */
   spectral: SpectralSettings;
@@ -253,6 +259,7 @@ export interface AcquisitionSlice {
   setProbe: (p: Partial<Omit<ProbeControl, 'grip'>>) => void;
   nudgeProbe: (p: Partial<Omit<ProbeControl, 'grip'>>, options?: { keepColorBox: boolean }) => void;
   setPatient: (p: Partial<PatientState>) => void;
+  setWindowDifficulty: (difficulty: WindowDifficulty) => void;
   setSettings: (s: Partial<AcquisitionSettings>) => void;
   setTgc: (band: number, db: number) => void;
   resetTgc: () => void;
@@ -270,8 +277,8 @@ export interface AcquisitionSlice {
   fitPresetColorBox: (angles: Pick<ColorSettings, 'boxThetaMinRad' | 'boxThetaMaxRad'>) => void;
   /** Re-frame the Color ROI box to the active view's anatomical preset and clear manual override. */
   resetColorBox: () => void;
-  /** Prepare Color Doppler for mitral PISA (Va ≈ 38 cm/s; live ROI coverage; postprocess-only when frozen; no-op in exam). */
-  preparePisa: (hud?: Pick<SimOutput, 'frozen' | 'acquisition' | 'view'> | null) => boolean;
+  /** Prepare Color Doppler for PISA (valve-specific Va; live ROI coverage; postprocess-only when frozen; no-op in exam). */
+  preparePisa: (hud?: Pick<SimOutput, 'frozen' | 'acquisition' | 'view'> | null, target?: PisaTarget) => boolean;
   setSpectral: (s: Partial<SpectralSettings>) => void;
   setCursor: (theta: number, depth?: number) => void;
   /** Toggle A4C CW target between mitral (VM) and tricuspid (VT), stepping onto the aligned TR-CW pose when the preset probe is untouched. */

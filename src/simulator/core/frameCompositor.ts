@@ -1,5 +1,6 @@
+import { sampleTable } from '../cardiac-cycle/tableSample';
 import { overlayColorField, type ColorField } from '@/simulator/doppler/color/colorDoppler';
-import { visibleMitralNeck } from '../measurements/mitralVenaContracta';
+import { visibleMitralNeck, visibleTricuspidNeck } from '../measurements/mitralVenaContracta';
 import { visibleAorticNeck } from '../measurements/aorticVenaContracta';
 import { spectralRange } from '@/simulator/doppler/spectral/spectrum';
 import type { BeamFrame } from '@/simulator/probe/pose';
@@ -312,8 +313,16 @@ export class FrameCompositor {
     const f = ctx.formation;
 
     const output: SimOutput = {
-      ...(frozen && cf && modality==='color' ? {mitralNeck:visibleMitralNeck(cf,sector,colorSettings),
-        aorticNeck:visibleAorticNeck(cf,sector,colorSettings)} : {}),
+      ...(frozen && cf && modality === 'color' ? {
+        mitralNeck: visibleMitralNeck(cf, sector, colorSettings),
+        tricuspidNeck: visibleTricuspidNeck(cf, sector, colorSettings),
+        aorticNeck: visibleAorticNeck(cf, sector, colorSettings),
+        pisaFlowMlps: {
+          mr: sampleTable(cf.tables.mrFlowMlps, cf.phase),
+          tr: sampleTable(cf.tables.trFlowMlps, cf.phase),
+          ar: sampleTable(cf.tables.arFlowMlps, cf.phase),
+        },
+      } : {}),
       ...(frozen && cf && inp.needFrozenHeart ? { frozenHeartState: cf.scene.heartPose.state } : {}),
       acquisition: displayedFrame?.acquisition,
       frameId,

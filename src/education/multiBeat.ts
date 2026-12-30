@@ -11,6 +11,8 @@ import { LEVEL_FACTOR } from './technique';
  *   where A4C and A2C captures represent orthogonal planes combined by `biplaneVolume()` or single-beat pairs.
  * - `lvot-peak-velocity` (peak dynamic obstruction gradient from the representative beat).
  * - `ivc-diameter` and `ivc-diameter-inspiration` (respiratory-phase measurements paired by `measuredRightAtrialPressure`).
+ * - Hepatic waves and abdominal aortic EDV, where a respiratory change or a
+ *   change of beam direction can swap polarity and cancel the measured signal.
  */
 export const NON_BEAT_AVERAGED_IDS = new Set([
   'lv-edv-simpson',
@@ -23,6 +25,7 @@ export const NON_BEAT_AVERAGED_IDS = new Set([
   'lvot-peak-velocity',
   'ivc-diameter',
   'ivc-diameter-inspiration',
+  'hv-s', 'hv-d', 'hv-ar', 'ao-abd-edv',
 ]);
 
 /** ASE/EACVI guideline cap: average the most recent 3–5 representative consecutive beats. */

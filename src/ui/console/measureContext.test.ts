@@ -1022,13 +1022,13 @@ describe('measurements offered on a frozen image and their sequence', () => {
       ['lv-esd', 'la-ap', 'epss'],
     );
     assert.deepEqual(contextualSpecs(null, 'pw', []), []);
-    // frozen PLAX colour: the two vena contractas, required first in the AR case; neither on A5C, where it is not read
+    // frozen PLAX colour: the two vena contractas, required first in the AR case; only the AR radius on A5C
     assert.deepEqual(ids(contextualSpecs('plax', 'color', [])), ['mr-vena-contracta', 'ar-vena-contracta', 'mr-pisa-radius']);
     assert.deepEqual(
       ids(contextualSpecs('plax', 'color', [], null, ['ar-vena-contracta'])),
       ['ar-vena-contracta', 'mr-vena-contracta', 'mr-pisa-radius'],
     );
-    assert.deepEqual(ids(contextualSpecs('a5c', 'color', [])), []);
+    assert.deepEqual(ids(contextualSpecs('a5c', 'color', [])), ['ar-pisa-radius']);
     // no effusion chip without evidence, however many calipers are already on the image
     const psax = contextualSpecs('psax-pm', '2d', [taken('ivsd'), taken('lv-edd')]);
     assert.ok(!ids(psax).includes('pericardial-effusion'), ids(psax).join());
@@ -1091,11 +1091,11 @@ describe('measurements offered on a frozen image and their sequence', () => {
     const ms = ['mitral-e', 'mitral-pht', 'la-volume', 'tr-vmax'];
     assert.deepEqual(ids(frozenImageSpecs([], mitral, true, ms)), ['mitral-e', 'mitral-pht', 'mr-vmax']);
     const taken3 = [taken('mitral-e'), taken('mr-vmax'), taken('mr-vti')];
-    assert.deepEqual(ids(frozenImageSpecs(taken3, cw(null), true)), ['tr-vmax', 'mitral-vti', 'mitral-pht']);
+    assert.deepEqual(ids(frozenImageSpecs(taken3, cw(null), true)), ['tr-vmax', 'tr-vti', 'mitral-vti']);
     assert.deepEqual(ids(frozenImageSpecs(taken3, mitral, true)), ['mitral-vti', 'mitral-pht']);
     // a line through the tricuspid offers the IT only
     const tr = cw([Structure.RvWall, Structure.RvCavity, Structure.RaCavity]);
-    assert.deepEqual(ids(frozenImageSpecs([], tr, true, ms)), ['tr-vmax']);
+    assert.deepEqual(ids(frozenImageSpecs([], tr, true, ms)), ['tr-vmax', 'tr-vti']);
     // no gate, or a line that crosses no target, keeps the view and modality list
     assert.deepEqual(ids(frozenImageSpecs([], cw(null), true)), ['mitral-e', 'mr-vmax', 'mr-vti']);
     assert.deepEqual(ids(frozenImageSpecs([], cw([Structure.Lung]), true)), ['mitral-e', 'mr-vmax', 'mr-vti']);

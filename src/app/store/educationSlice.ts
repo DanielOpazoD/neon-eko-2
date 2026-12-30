@@ -50,7 +50,7 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
       return {
         mode: m,
         caseId,
-        pisaPrepared: false,
+        pisaTarget: null, pisaPrepared: false,
         // another case's truth waits for its own core's `ready`: until then the previous case's would be read as its
         ...(caseId !== s.caseId ? { truth: null } : {}),
         examFinished: false,

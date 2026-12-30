@@ -118,6 +118,8 @@ export interface StructuredEchoTruth {
     } | null;
     ar: {
       eroaCm2: number;
+      vtiCm?: number;
+      pisaFlowMlps?: readonly number[];
       regurgitantVolumeMl: number;
       regurgitantFractionPct: number;
       vmaxMps: number;
@@ -132,6 +134,7 @@ export interface StructuredEchoTruth {
     } | null;
     tr: {
       eroaCm2: number;
+      pisaFlowMlps?: readonly number[];
       /** Optional for compatibility with archived reports predating the right-heart ledger. */
       regurgitantVolumeMl?: number;
       vtiCm?: number;
@@ -175,6 +178,8 @@ export interface StructuredEchoTruth {
      */
     ePeakEndExpiratoryMps?: number;
     aPeakMps: number;
+    /** From atrial contraction to the next mitral closure. Absent without organized atrial activity. */
+    aDurationMs?: number;
     eOverA: number | null;
     decelerationTimeMs: number;
     ivrtMs: number;
@@ -350,6 +355,7 @@ interface BeatMetrics {
   mrVtiCm: number;
   arVolumeMl: number;
   arVmaxMps: number;
+  arVtiCm: number;
   arPhtMs: number;
   trVolumeMl: number;
   trVtiCm: number;
@@ -459,6 +465,7 @@ function summarizeBeat(c: CaseDefinition, t: BeatTables, lvotArea: number): Beat
     mrVtiCm: rg.mrVtiCm,
     arVolumeMl: rg.arVolumeMl,
     arVmaxMps: rg.arVmaxMps,
+    arVtiCm: rg.arVtiCm,
     arPhtMs: rg.arPhtMs,
     trVolumeMl: rg.trVolumeMl,
     trVtiCm: rg.trVtiCm,
@@ -508,6 +515,7 @@ function ensembleMetrics(
     mrVti = 0,
     arVol = 0,
     arVmax = 0,
+    arVti = 0,
     arPht = 0,
     trVol = 0,
     trVti = 0,
@@ -540,6 +548,7 @@ function ensembleMetrics(
       mrVti += m.mrVtiCm;
       arVol += m.arVolumeMl;
       arVmax += m.arVmaxMps;
+      arVti += m.arVtiCm;
       arPht += m.arPhtMs;
       trVol += m.trVolumeMl;
       trVti += m.trVtiCm;
@@ -572,6 +581,7 @@ function ensembleMetrics(
     mrVtiCm: mrVti * inv,
     arVolumeMl: arVol * inv,
     arVmaxMps: arVmax * inv,
+    arVtiCm: arVti * inv,
     arPhtMs: arPht * inv,
     trVolumeMl: trVol * inv,
     trVtiCm: trVti * inv,
@@ -761,6 +771,8 @@ export function computeGroundTruth(
               regurgitantVolumeMl: exp.arVolumeMl,
               regurgitantFractionPct: (exp.arVolumeMl / Math.max(sv, 1)) * 100,
               vmaxMps: m.arVmaxMps,
+              vtiCm: m.arVtiCm,
+              pisaFlowMlps: Array.from(t.arFlowMlps),
               phtMs: m.arPhtMs,
               descendingEdvMps: descendingEdvMps(c, t, options),
               expectedVenaContractaCm: venaContractaFromEroaCm(arCfg.eroaCm2),
@@ -772,6 +784,7 @@ export function computeGroundTruth(
             regurgitantVolumeMl: m.trVolumeMl,
             vtiCm: m.trVtiCm,
             vmaxMps: m.trVmaxMps,
+            pisaFlowMlps: Array.from(t.trFlowMlps),
           }
         : null,
     },
@@ -805,6 +818,7 @@ export function computeGroundTruth(
       ePeakMps: m.ePeakMps,
       ePeakEndExpiratoryMps: eEndExpiratory,
       aPeakMps: m.aPeakMps,
+      ...(t.timings.hasAWave ? { aDurationMs: 1000 * (t.timings.aEndS - t.timings.aStartS) } : {}),
       eOverA,
       decelerationTimeMs: c.physiology.decelerationTimeMs,
       ivrtMs: c.physiology.ivrtMs,

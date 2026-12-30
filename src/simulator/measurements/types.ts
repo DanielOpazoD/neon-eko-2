@@ -69,6 +69,8 @@ export interface Measurement {
   jointCaptureId?: string;
   /** Rhythm of this recorded CW filling interval. */
   mitralCwRhythm?: RhythmConfig['type'];
+  /** Frozen Color beat reference, for scoring only. */
+  pisaFlowMlps?: number;
   derived?: Record<string, number>;
   /** Independent peaks in the selected window. The stored caliper and value belong to the displayed beat. */
   trComparison?: TrComparison;

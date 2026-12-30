@@ -1,3 +1,4 @@
+import { pisaDirection, pisaTargetFor } from '@/clinical/pisa';
 import { loadCaseById } from '@/cases';
 import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import { frameBus } from '@/app/frameBus';
@@ -8,7 +9,7 @@ import type { SimOutput, StripInfo } from '@/simulator/core/protocol';
 import { Structure } from '@/simulator/anatomy/tissue';
 import { polygonAreaCm2 } from '@/simulator/measurements/contourMath';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
-import { signedVelocityMps, velocityReadingMps } from '@/simulator/measurements/stripPoint';
+import { signedVelocityMps, velocityEvidence, velocityReadingMps } from '@/simulator/measurements/stripPoint';
 import { discProfileFromContour, lvReferenceLengthCm, openAnnularTrace, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import { OBLIQUE_A2C, showsAorticOutflow } from '@/simulator/measurements/simpsonPlane';
 import type { Measurement } from '@/simulator/measurements/types';
@@ -305,7 +306,9 @@ export function handleMeasurementToolClick(
       ...ms,
       captureSector: sectorTool ? { ...m } : undefined,
       captureStrip: sectorTool ? undefined : { ...strip },
-      acquisition: hud.acquisition,
+      acquisition: pisaTargetFor(as?.id) && hud.acquisition?.color
+        ? { ...hud.acquisition, color: resolveFrozenColorSettings(hud.acquisition.color, st.color) }
+        : hud.acquisition,
       beatIndex:
         ms.beatIndex ?? (sectorTool ? hud.beatIndex : estimateStripBeatIndex(hud, ms.geometry, ms.kind)),
       rrS: hud.rrS,
@@ -364,9 +367,10 @@ export function handleMeasurementToolClick(
       const colorAcq = hud.frozen && hud.acquisition?.color
         ? resolveFrozenColorSettings(hud.acquisition.color, st.color)
         : (hud.acquisition?.color ?? st.color);
+      const target = pisaTargetFor(spec?.id);
       const derived: Record<string, number> | undefined =
-        spec?.id === 'mr-pisa-radius'
-          ? { aliasingVelocityMps: colorPisaAliasingVelocityMps(colorAcq) }
+        target
+          ? { aliasingVelocityMps: colorPisaAliasingVelocityMps(colorAcq, target, pisaDirection(target, hud.view?.bestViewId)) }
           : spec?.id === 'lvot-diameter'
             ? { areaCm2: circularArea(cm) }
             : undefined;
@@ -378,6 +382,7 @@ export function handleMeasurementToolClick(
           units: 'cm',
           modality,
           geometry: [a, b],
+          ...(target && hud.pisaFlowMlps ? { pisaFlowMlps: hud.pisaFlowMlps[target] } : {}),
           ...(derived ? { derived } : {}),
         },
         { segment: [a, b] },
@@ -398,7 +403,7 @@ export function handleMeasurementToolClick(
         units: velocityUnits,
         modality,
         geometry: [p],
-        derived: { signedMps, ...(modality === 'tdi' ? {} : { gradientMmHg: 4 * v * v }) },
+        derived: velocityEvidence(hud, spec?.id, modality, p.x, signedMps),
       },
       { stripPoints: [p], phase: stripColumnPhase(hud, p.x) ?? undefined },
     );
@@ -417,7 +422,7 @@ export function handleMeasurementToolClick(
         units: 'ms',
         modality,
         geometry: [a, b],
-      });
+      }, { stripPoints: [a, b], phase: stripColumnPhase(hud, a.x) ?? undefined });
     }
     redraw();
     return;
