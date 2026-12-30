@@ -4,6 +4,8 @@
 // function back to JavaScript (shaderMirrors.ts) and evaluates it against its original on sampled inputs, so a
 // coefficient, branch or constant changed on one side only fails `npm test`.
 
+import { REGISTERED_SEGMENTS, TRICUSPID_CHORD_START } from '@/simulator/anatomy/chordae';
+
 /** Pure scalar functions shared by the CPU tracer and the WebGL2 shaders. */
 export const GLSL_GENERATED = /* glsl */ `
 // src/core/acousticTrig.ts: acousticTrig
@@ -535,6 +537,13 @@ float posteriorColumnDistance(float x, float y, float z, float ux, float uy, flo
   float dE = k0 > 1e-6 ? (k0 * (k0 - 1.0)) / k1 : -ESOPHAGUS_RZ;
   return min(dA, min(dS, dE));
 }
+// src/simulator/anatomy/classify/rightVentricle.ts: rvBandAzSlope
+float rvBandAzSlope(float x, float y) {
+  float hi = max(abs(x), abs(y)) + 1e-12;
+  float a = min(abs(x), abs(y)) / hi;
+  float s = a * a;
+  return (((-7.0 * 0.0464964749 * s + 5.0 * 0.15931422) * s - 3.0 * 0.327622764) * s + 1.0) / (hi * hi);
+}
 // src/simulator/anatomy/classify/rightVentricle.ts: rvFreeWallNow
 float rvFreeWallNow(float freeWallCm, float contraction) {
   return freeWallCm * (1.0 + 0.25 * contraction);
@@ -923,6 +932,15 @@ float cordAngularGain(float nb, float diameter, float k) {
   float along = min(1.0, abs(nb));
   float phase = min(1.5707963267948966, 0.5 * abs(k * diameter)) * along;
   return (1.0 - along * along) * exp(-2.0 * phase * phase);
+}
+// src/simulator/anatomy/chordae.ts: chordExtraReflect
+float chordExtraReflect(int segment, float mitralBoost) {
+  return segment >= ${TRICUSPID_CHORD_START} && segment < ${REGISTERED_SEGMENTS} ? 0.0 : mitralBoost;
+}
+// src/simulator/renderer/acoustic/acoustics.ts: cordScatterPower
+float cordScatterPower(float power, int segment, float mitralBoost) {
+  float gain = 1.0 + chordExtraReflect(segment, mitralBoost);
+  return power * gain * gain;
 }
 // src/simulator/renderer/acoustic/acoustics.ts: cordBeamPower
 float cordBeamPower(float px, float py, float pz, float dx, float dy, float dz,

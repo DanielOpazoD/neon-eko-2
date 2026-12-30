@@ -43,7 +43,7 @@ for (let i = 0; i < LV_PROF_BINS; i++) {
   BIN_COS[i] = Math.cos((Math.PI * i) / (LV_PROF_BINS - 1));
 }
 /** Per-shape lookup of g(ζ) and dg/dζ over [zetaTop, 1] (the per-sample CPU path avoids pow). */
-const G_TAB = 512;
+export const G_TAB = 512;
 
 export function lvShapeFor(sphericity: number): LvShape {
   const s = Math.min(1, Math.max(0, sphericity));

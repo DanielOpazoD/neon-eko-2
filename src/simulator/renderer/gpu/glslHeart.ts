@@ -12,11 +12,117 @@ import { CHORD_SEGMENTS, CHORD_STRIDE, CHORD_SUPPORT_CM, PAP_AXIS_COUNT, PAP_AXI
  */
 import { GLSL_HEART_CONSTANTS } from './glslHeartConstants';
 import { GLSL_HEART_VALVES } from './glslHeartValves';
+import { GLSL_RV_BAND_RADII } from './glslRvBandRadii';
 import { GLSL_HEART_CHAMBERS } from './glslHeartChambers';
 
 export { GLSL_HEART_CONSTANTS, GLSL_HEART_VALVES, GLSL_HEART_CHAMBERS };
 
 const GLSL_HEART_PROLOGUE = `${GLSL_HEART_CONSTANTS}${GLSL_HEART_VALVES}${GLSL_HEART_CHAMBERS}
+${GLSL_RV_BAND_RADII}
+// rightVentricle.ts rvMuscles. Apply the fillet to occupied muscle only,
+// keeping the chamber labels and the registered geometry unchanged.
+void rvMuscles(vec3 p, float az, vec3 rvc, float endo, float cavity, bool wall, inout Sample s) {
+  if (p.x >= 0.0 || (wall && endo >= 0.12)) return;
+  vec3 a = vec3(P(RVPAP_BASE), P(RVPAP_BASE + 1), P(RVPAP_BASE + 2));
+  vec3 b = vec3(P(RVPAP_BASE + 3), P(RVPAP_BASE + 4), P(RVPAP_BASE + 5));
+  float ra = P(RVPAP_BASE + 6), rb = P(RVPAP_BASE + 7);
+  float rIn = rvc.y, rOut = rvc.z;
+  float span = max(0.1, rOut - rIn);
+  float r = length(p.xy);
+  float fraction = (r - rIn) / span;
+  float station = clamp(fraction, 0.0, 1.0);
+  float extension = fraction - station;
+  float falloff = 1.0 / (1.0 + 8.0 * abs(extension));
+  float u = station + extension * falloff;
+  float sn = sin(RV_PAP_AZ);
+  float y0 = -0.06 + u * (0.06 + rOut * sn);
+  float arch = 4.0 * u * (1.0 - u);
+  float level = 0.64 + 0.07 * u + 0.022 * arch;
+  float z0 = ZANN + (LV_LEN - ZANN) * level;
+  float fan = max(0.0, TV_R - 1.7);
+  float spread = fan * (1.2 + 0.4 * u);
+  float w = 0.39 + 0.26 * u;
+  float height = 0.195 + 0.025 * u - 0.024 * arch;
+  float thin = 1.0 + 0.75 * spread / w;
+  float t = (p.y - y0 - spread) / (w + spread);
+  float h = (p.z - z0) / height * thin;
+  float rho = length(vec2(t, h));
+  float band = 0.18 * (rho - 1.0);
+  float pap = sdRoundCone(p, a, b, ra, rb);
+  if (!wall && min(band, pap) >= 0.0) return;
+  float muscle = smin(band, pap, 0.06);
+  float mural = wall ? s.sdf : -endo;
+  if (wall && muscle >= 0.08) return;
+  float bandShare = 1.0 - smoothstep(0.0, 0.06, band);
+  float papShare = (1.0 - bandShare) * (1.0 - smoothstep(0.0, 0.08, pap));
+  float bandWeight = clamp(0.5 + (pap - band) / 0.12, 0.0, 1.0);
+  vec3 n = vec3(0.0), m = vec3(0.0);
+  if (bandWeight > 0.0 || bandShare > 0.0) {
+    float dt = -(0.06 + rOut * sn + 0.4 * fan + t * (0.26 + 0.4 * fan)) / (w + spread);
+    float dArch = 4.0 - 8.0 * u;
+    float dThin = 0.75 * (0.4 * fan * w - 0.26 * spread) / (w * w);
+    float dh = -(LV_LEN - ZANN) * (0.07 + 0.022 * dArch) * thin / height
+      + h * (dThin / thin - (0.025 - 0.024 * dArch) / height);
+    float du = (t * dt + h * dh) * falloff * falloff / span;
+    float widthTerm = rOut - rIn > 0.1 ? fraction * du : 0.0;
+    float inner = widthTerm - du, outer = -widthTerm - t * u * sn / (w + spread);
+    vec4 slopes = rvBandRadiiGradient(az, p.z, rIn, rOut);
+    float da = (inner * slopes.x + outer * slopes.z) * rvBandAzSlope(p.x, p.y);
+    float dr = du / max(1e-6, r);
+    float k = 0.18 / max(1e-6, rho);
+    n = k * vec3(dr * p.x - da * p.y, dr * p.y + da * p.x + t / (w + spread),
+                 inner * slopes.y + outer * slopes.w + h * thin / height);
+    float ri = P(RV_REST_BASE), ro = P(RV_REST_BASE + 1);
+    float radial = ri + u * (ro - ri);
+    float my = -0.06 + u * (0.06 + ro * sn) + spread + t * (w + spread);
+    m = bandShare * vec3(-sqrt(max(0.0, radial * radial - my * my)), my, LV_LEN * level + h * height / thin);
+  }
+  if (bandWeight < 1.0 || papShare > 0.0) {
+    vec3 axis = b - a, v = p - a;
+    float len2 = max(1e-12, dot(axis, axis));
+    float f = dot(v, axis) / len2;
+    vec3 rv = v - axis * f;
+    float radius = length(rv), taper = ra - rb;
+    float foot = clamp(f - radius * taper / sqrt(max(1e-12, len2 * (len2 - taper * taper))), 0.0, 1.0);
+    vec3 g = v - axis * foot;
+    float len = length(g);
+    float k = len > 1e-6 ? (1.0 - bandWeight) / len : 0.0;
+    n = n * bandWeight + k * g;
+    if (papShare > 0.0) {
+      vec3 root = vec3(P(RV_REST_BASE + 2), P(RV_REST_BASE + 3), P(RV_REST_BASE + 4));
+      vec3 ed = vec3(P(RV_REST_BASE + 5), P(RV_REST_BASE + 6), P(RV_REST_BASE + 7)) - root;
+      float al = sqrt(len2), bl = length(ed);
+      float ar = length(axis.yz), br = length(ed.yz);
+      float scale = (0.42 * 0.9) / ra;
+      float side = scale * (axis.y * v.z - axis.z * v.y) / ar;
+      float forward = scale * rv.x * al / ar;
+      float station = clamp(f, 0.0, 1.0);
+      float along = station + (f - station) * scale * al / bl;
+      m += papShare * (root + along * ed + vec3(forward * br / bl,
+        -side * ed.z / br - forward * ed.x * ed.y / (br * bl),
+        side * ed.y / br - forward * ed.x * ed.z / (br * bl)));
+    }
+  }
+  float keep = wall ? 1.0 - smoothstep(0.02, 0.12, endo) : 1.0;
+  float weight = keep * clamp(0.5 + (mural - muscle) / 0.16, 0.0, 1.0);
+  if (weight < 1.0) {
+    if (!wall) s.n = rvSurfaceNormal(p, endo == cavity ? -1.0 : 0.0, s.n);
+    n = n * weight + s.n * (1.0 - weight);
+  }
+  float len = length(n);
+  if (len <= 1e-6) n = vec3(0.0, 1.0, 0.0);
+  float d = smin(muscle, mural, 0.08);
+  if (wall) {
+    float wWall = 1.0 - keep * (bandShare + papShare);
+    s.myo.m = wWall * s.myo.m + keep * m;
+    s.m = wWall * s.m + keep * m;
+    s.sdf += keep * (d - s.sdf);
+    s.n = n / (len > 1e-6 ? len : 1.0);
+  } else {
+    setSample(s, T_MYO, d, n, m, 0.0, band < 0.0 ? S_MOD_BAND : S_RV_PAP);
+  }
+}
+
 float tricuspidRingDistance(vec3 p, vec3 center) {
   vec2 dq = p.xy - center.xy;
   float phi = dot(dq, dq) > 1e-12 ? atan(dq.y, dq.x) : 0.0;
@@ -358,7 +464,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
       if (d < 0.0 && !cordHit) {
         cordHit = true;
         s.thinCm = 2.0 * P(o + 6);
-        setSample(s, T_CHORDAE, d, cb - ca, p, 0.0, S_CHORDAE);
+        setSample(s, T_CHORDAE, d, cb - ca, p, chordExtraReflect(i, MV_CHORD_BOOST), S_CHORDAE);
       }
     }
     if (cordHit) return true;
@@ -1232,7 +1338,10 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
   // src/simulator/anatomy/classify/rightVentricle.ts: classifyRightVentricle
   vec3 rvc, rvotB;
   float tvOffRv, dRvU, dRvot;
-  float dCavRv = rvWallFields(p, az, rvc, tvOffRv, dRvU, dRvot, rvotB);
+  // Differentiate the same azimuth that drives the two crescent radii.
+  // Preserve the registered path's original azimuth and the preceding LV cut.
+  float rvAz = FINE_ANATOMY > 0.5 ? fastAtan2(y, x) : az;
+  float dCavRv = rvWallFields(p, rvAz, rvc, tvOffRv, dRvU, dRvot, rvotB);
   {
     float dRv = rvc.x;
     float sc = CONTRACTION;
@@ -1258,36 +1367,22 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
       return true;
     }
     float sc3 = 1.0 - 0.3 * sc;
+    float endo = dCavRv;
+    bool hitRv = true;
+    bool fine = FINE_ANATOMY > 0.5;
     if (dCavRv < 0.0) {
       bool rvTrab = false;
-      float endo = dCavRv;
-      bool fine = FINE_ANATOMY > 0.5;
       if (fine) {
-        endo = rvEndocardium(p, az, rvc, dCavRv, dRvU);
+        endo = rvEndocardium(p, rvAz, rvc, dCavRv, dRvU);
         rvTrab = endo > 0.0;
       }
-      if (dRv < 0.0 && !rvTrab) {
+      if (!fine && dRv < 0.0) {
         float L = LV_LEN;
         float rIn = rvc.y, rOut = rvc.z;
-        float dBand = 1e3;
-        if (fine) {
-          if (x < 0.0) {
-            float u = clamp((length(p.xy) - rIn) / max(0.1, rOut - rIn), 0.0, 1.0);
-            float y0 = -0.06 + u * (0.06 + rOut * sin(RV_PAP_AZ));
-            float arch = 4.0 * u * (1.0 - u);
-            float z0 = ZANN + (L - ZANN) * (0.64 + 0.07 * u + 0.022 * arch);
-            float spread = max(0.0, TV_R - 1.7) * (1.2 + 0.4 * u);
-            float w = 0.39 + 0.26 * u;
-            float t = (y - y0 - spread) / (w + spread);
-            float h = (z - z0) / (0.195 + 0.025 * u - 0.024 * arch) * (1.0 + 0.75 * spread / w);
-            dBand = 0.18 * (length(vec2(t, h)) - 1.0);
-          }
-        } else {
-          vec3 b0 = vec3(-(rIn + 0.12), -0.2, L * 0.6);
-          float rB = rOut - fw * 1.2;
-          vec3 b1 = vec3(rB * cos(RV_PAP_AZ), rB * sin(RV_PAP_AZ), L * 0.68);
-          dBand = sdCapsule(p, b0, b1, 0.31);
-        }
+        vec3 b0 = vec3(-(rIn + 0.12), -0.2, L * 0.6);
+        float rB = rOut - fw * 1.2;
+        vec3 b1 = vec3(rB * cos(RV_PAP_AZ), rB * sin(RV_PAP_AZ), L * 0.68);
+        float dBand = sdCapsule(p, b0, b1, 0.31);
         if (dBand < 0.0) {
           setSample(s, T_MYO, dBand, vec3(0.0, 0.0, 1.0), p, 0.0, S_MOD_BAND);
           return true;
@@ -1297,10 +1392,8 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
           setSample(s, T_MYO, dRp, vec3(x, y, 0.0), p, 0.0, S_RV_PAP);
           return true;
         }
-        if (!fine) {
-          float trabDepth = rvReferenceTrabecularDepth(z, L, az);
-          rvTrab = trabDepth > 0.0 && length(p.xy) > rIn + 0.12 && dRv + trabDepth > 0.0;
-        }
+        float trabDepth = rvReferenceTrabecularDepth(z, L, az);
+        rvTrab = trabDepth > 0.0 && length(p.xy) > rIn + 0.12 && dRv + trabDepth > 0.0;
       }
       float rr = length(p.xy); if (rr == 0.0) rr = 1.0;
       // the supraventricular crest between the atrial inflow column and the outflow tract (decision 334)
@@ -1311,21 +1404,23 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
         return true;
       }
       setSample(s, rvTrab ? T_MYO : T_BLOOD, rvTrab ? (fine ? -smin(endo, fw - dCavRv, 0.04) : -fw) : endo, vec3(x / rr, y / rr, 0.0), vec3(x / sc3, y / sc3, rvTrab ? rvWallMaterialZ(z) : z), 0.0, rvTrab ? S_RV_WALL : (dRvot < dRvU ? S_RVOT : ((dRv >= 0.0 && z <= zAnnulus) ? S_RA_CAV : S_RV_CAV)));
-      if (rvTrab) {
-        if (fine) s.n = rvSurfaceNormal(p, 0.0, s.n);
-        rvMaterialFrame(s, p, s.m.z, dCavRv, fw);
+      if (rvTrab && fine) s.n = rvSurfaceNormal(p, 0.0, s.n);
+    } else {
+      // decision 367: the free wall ends at its tricuspid hinge
+      float ringH = length(p.xy - vec2(TVS_CX, TVS_CY)) - TVS_R;
+      bool aboveHinge = z < TV_CZ + TVZ + tvOffRv - LV_WALL_BASAL_OVERHANG_CM && dRvot >= fw + (LA_FREE_WALL_CURVE < 0.5 ? 0.0 : 0.35) && ringH > -RV_HINGE_INNER_CM && ringH < RV_HINGE_REACH_CM && (LA_FREE_WALL_CURVE < 0.5 || y <= TVS_CY + 1.8);
+      hitRv = dCavRv < fw && !aboveHinge;
+      if (hitRv) {
+        float rr = length(p.xy); if (rr == 0.0) rr = 1.0;
+        endo = rvEndocardium(p, rvAz, rvc, dCavRv, dRvU);
+        setSample(s, T_MYO, -min(endo, fw - dCavRv), vec3(x / rr, y / rr, 0.0), vec3(x / sc3, y / sc3, rvWallMaterialZ(z)), 0.0, S_RV_WALL);
+        s.n = rvSurfaceNormal(p, endo < fw - dCavRv ? -1.0 : 1.0, s.n);
       }
-      return true;
     }
-    // decision 367: the free wall ends at its tricuspid hinge
-    float ringH = length(p.xy - vec2(TVS_CX, TVS_CY)) - TVS_R;
-    bool aboveHinge = z < TV_CZ + TVZ + tvOffRv - LV_WALL_BASAL_OVERHANG_CM && dRvot >= fw + (LA_FREE_WALL_CURVE < 0.5 ? 0.0 : 0.35) && ringH > -RV_HINGE_INNER_CM && ringH < RV_HINGE_REACH_CM && (LA_FREE_WALL_CURVE < 0.5 || y <= TVS_CY + 1.8);
-    if (dCavRv < fw && !aboveHinge) {
-      float rr = length(p.xy); if (rr == 0.0) rr = 1.0;
-      float endo = rvEndocardium(p, az, rvc, dCavRv, dRvU);
-      setSample(s, T_MYO, -min(endo, fw - dCavRv), vec3(x / rr, y / rr, 0.0), vec3(x / sc3, y / sc3, rvWallMaterialZ(z)), 0.0, S_RV_WALL);
-      s.n = rvSurfaceNormal(p, endo < fw - dCavRv ? -1.0 : 1.0, s.n);
-      rvMaterialFrame(s, p, s.m.z, dCavRv, fw);
+    if (hitRv) {
+      bool wall = s.structure == S_RV_WALL;
+      if (wall) rvMaterialFrame(s, p, s.m.z, dCavRv, fw);
+      if (fine && (wall || dRv < 0.0)) rvMuscles(p, rvAz, rvc, endo, dCavRv, wall, s);
       return true;
     }
   }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real hardware Metal WebGL2 10/10 CPU <-> GPU parity verification (~30–40 s on Apple Silicon).
+ * Real hardware Metal WebGL2 CPU <-> GPU parity verification (13 checks).
  * Requires a live dev/preview server (defaults to http://localhost:3001/ or pass URL as argv[2]).
  */
 import fs from 'node:fs';
@@ -67,13 +67,16 @@ const res = await page.evaluate(async () => {
   const bA4cHi = await window.__echotwin.compareBackends('a4c', 0.95, 'normal-excellent-window', 'high');
   const bTampHi = await window.__echotwin.compareBackends('subcostal-4c', 0.62, 'pericardial-effusion-tamponade', 'high');
   const bAsHi = await window.__echotwin.compareBackends('psax-av', 0.22, 'aortic-stenosis-severe', 'high');
+  const bRvEd = await window.__echotwin.compareBackends('rv-focused', 0.00, 'pulmonary-hypertension-rv', 'high');
+  const bRvEs = await window.__echotwin.compareBackends('rv-focused', 0.36, 'pulmonary-hypertension-rv', 'high');
+  const bMsHi = await window.__echotwin.compareBackends('plax', 0.62, 'mitral-stenosis-severe', 'high');
   const img = await window.__echotwin.compareImageChain('plax', 0.25, 'normal-excellent-window', 'low');
   const imgHi = await window.__echotwin.compareImageChain('a4c', 0.95, 'normal-excellent-window', 'high');
   const imgSri = await window.__echotwin.compareImageChain('plax', 0.25, 'normal-excellent-window', 'low', { sri: 0.85, edgeEnhance: 0.6 });
   const dop = await window.__echotwin.compareDeferredDoppler('plax', 0.22, 'normal-excellent-window', 'low');
   const dopMr = await window.__echotwin.compareDeferredDoppler('a4c', 0.22, 'mvp-primary-mr', 'low', { gainDb: 6, baselineShiftMps: 0.2 });
 
-  return { renderer, bPlax, bPlaxHi, bA4cHi, bTampHi, bAsHi, img, imgHi, imgSri, dop, dopMr };
+  return { renderer, bPlax, bPlaxHi, bA4cHi, bTampHi, bAsHi, bRvEd, bRvEs, bMsHi, img, imgHi, imgSri, dop, dopMr };
 });
 
 await browser.close();
@@ -88,6 +91,9 @@ for (const [label, b] of [
   ['A4C-high', res.bA4cHi],
   ['Tamp-high', res.bTampHi],
   ['AS-high', res.bAsHi],
+  ['RV-focused-ED', res.bRvEd],
+  ['RV-focused-ES', res.bRvEs],
+  ['MS-PLAX-high', res.bMsHi],
 ]) {
   console.log(`  Backend ${label}: struct=${b.structureAgreement?.toFixed(4)} tissue=${b.tissueAgreement?.toFixed(4)} ampRel=${b.ampRelDiff?.toFixed(5)} trans=${b.transDiff?.toFixed(5)} err=${b.error ?? 'none'}`);
   check(!b.error, `${label} error: ${b.error}`);

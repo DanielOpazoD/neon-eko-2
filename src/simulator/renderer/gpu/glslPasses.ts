@@ -86,6 +86,24 @@ void joinMitralHinge(vec3 p, inout Sample s) {
 uniform vec4 uTissue[20]; // reflect, specular, attenuation, grain per tissue id
 uniform float uElevK;     // elevation plane: -1 / 0 / +1 (slice-thickness passes)
 
+// src/simulator/renderer/procedural/sliceRenderer.ts: cordMaskPower
+float cordMaskPower(int mask, vec3 pH, vec3 dirH, vec3 perpH, vec3 nrm, float dr, float dl, float lens, float k) {
+  float power = 0.0;
+  for (int i = 0; i < ${CHORD_SEGMENTS}; i++) {
+    if ((mask & (1 << i)) == 0) continue;
+    int o = CHORDAE_BASE + i * ${CHORD_STRIDE};
+    vec3 a = vec3(P(o), P(o + 1), P(o + 2));
+    vec3 v = vec3(P(o + 3), P(o + 4), P(o + 5)) - a;
+    vec3 p = pH - vec3(SWING_X, 0.0, 0.0) - a;
+    float fibre = cordBeamPower(
+      dot(p, dirH), dot(p, perpH), dot(p, nrm),
+      dot(v, dirH), dot(v, perpH), dot(v, nrm),
+      2.0 * P(o + 6), dr, dl, lens, k, CONTRACTION);
+    power += cordScatterPower(fibre, i, MV_CHORD_BOOST);
+  }
+  return power;
+}
+
 float heteroDb(int t) {
   if (t == T_MYO) return HETERO_DB_MYO;
   if (t == T_LIVER) return HETERO_DB_LIVER;
@@ -308,7 +326,10 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
   } else if (applyMyoIb) {
     sigma *= lvWallDisarrayIb(MYO_IB, LV_IVSD, LV_LVPWD, structure == S_LV_SEPT ? 1.0 : 0.0);
   }
-  if (extra > 0.0) {
+  if (tissue == T_CHORDAE) {
+    sigma *= 1.0 + extra;
+    props.y *= 1.0 + extra;
+  } else if (extra > 0.0) {
     float strength = structure == S_AV && isCoapt ? sqrt(extra) : extra;
     float facets = calciumFacetGain(lat((m + sdf * sn) * CALCIUM_FACET_FREQ, 2));
     sigma += strength * CALCIUM_GAIN * facets * (CALCIUM_BASE + CALCIUM_AMP * calciumNodule(lat(m * CALCIUM_FREQ + CALCIUM_OFFSET, 1)));
@@ -481,18 +502,7 @@ const GLSL_PASS_A_ECHO = /* glsl */ `
     specular *= wc;
   }
   if (inHeart && uElevK == 0.0 && (cord || s.structure == S_LV_CAV || s.structure == S_RV_CAV) && s.cordMask != 0) {
-    float power = 0.0;
-    for (int i = 0; i < ${CHORD_SEGMENTS}; i++) {
-      if ((s.cordMask & (1 << i)) == 0) continue;
-      int o = CHORDAE_BASE + i * ${CHORD_STRIDE};
-      vec3 a = vec3(P(o), P(o + 1), P(o + 2));
-      vec3 v = vec3(P(o + 3), P(o + 4), P(o + 5)) - a;
-      vec3 p = pH - vec3(SWING_X, 0.0, 0.0) - a;
-      power += cordBeamPower(
-        dot(p, dirH), dot(p, perpH), dot(p, nrm),
-        dot(v, dirH), dot(v, perpH), dot(v, nrm),
-        2.0 * P(o + 6), dr, r * SECTOR / LINES, e * LENS_SIGMA_RATIO, RX_K_CM, CONTRACTION);
-    }
+    float power = cordMaskPower(s.cordMask, pH, dirH, perpH, nrm, dr, r * SECTOR / LINES, e * LENS_SIGMA_RATIO, RX_K_CM);
     float scatter = uTissue[T_CHORDAE].x;
     float partialPower = min(1.0, power) * scatter * scatter;
     sigma = sqrt(cord ? max(sigma * sigma, partialPower) : sigma * sigma + partialPower);

@@ -131,6 +131,8 @@ export interface ChamberPose {
   paps: Float64Array;
   /** RV anterior papillary muscle (round cone, 8 floats), current frame. */
   rvPap: Float64Array;
+  /** Resting band attachment radii, then the ED papillary root and tip in heart space. */
+  rvRest: Float64Array;
   mvAngleAnt: number; // anterior leaflet angle (rad) in y–z plane from +z toward −y
   mvAnglePost: number;
   tvAngleAnt: number;
@@ -170,6 +172,8 @@ export interface ValveGeometry {
   /** Chord segments and their enclosing AABB, in heart-local centimetres. */
   chordae: Float64Array;
   chordaeBounds: number[];
+  /** Fractional echo pressure increase in the mitral fans only. */
+  mitralChordBoost: number;
   /** Pulmonary cusps: three 2-segment chains on the trunk axis (same layout as the aortic ones). */
   pvSegs: Float64Array;
   pvWidths: Float64Array;
@@ -816,6 +820,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
   );
   // RV anterior papillary muscle: cone from the free wall at the moderator-band insertion toward the tricuspid
   const rvPap = new Float64Array(8);
+  const rvRest = new Float64Array(8);
   {
     const zb = zAnn + A.rvPapZetaBase * inflow.length;
     const zt = zAnn + A.rvPapZetaTip * inflow.length;
@@ -867,14 +872,32 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
       0.42 * grow,
       0.28 * grow,
     ]);
+    if (!m.atrialVolumeReference && !m.calibratingChambers) {
+      // Independent of the phase at which the cine starts. Use the same attachment
+      // rules as the live cone, including the offset into the anterior wall.
+      const L = lv.lengthCm;
+      const atRest = (az: number, f: number) => rvRadii(m, A, lv.edProfile, 1, 0, L, 0, 0,
+        dynamicSeptalShiftCm(m.anatomy.rv.septalFlattening, 0), 0, az, f * L, rvRad);
+      atRest(Math.PI, 0.64);
+      rvRest[0] = rvRad[0]!;
+      atRest(A.rvPapAz, 0.71);
+      rvRest[1] = rvRad[2]! - 0.12; // full apical taper of rvCrescent
+      atRest(A.rvPapAz, A.rvPapZetaBase);
+      const root = rvRad[2]! + 0.15;
+      atRest(tipAz, A.rvPapZetaTip);
+      const tip = rvRad[0]! + 0.72 * (rvRad[2]! - rvRad[0]!);
+      rvRest.set([root * Math.cos(A.rvPapAz), root * Math.sin(A.rvPapAz), A.rvPapZetaBase * L,
+        tip * Math.cos(tipAz), tip * Math.sin(tipAz), A.rvPapZetaTip * L], 2);
+    }
   }
   const lvCavityPose = { prof: inflow, zAnn, lengthNow: inflow.length, septalShiftCm };
+  const restriction = rheumaticDomingFactor(m.anatomy.mitral.maxOpeningDeg);
   const chordae = buildChordae(
     mitral,
     tv,
     paps,
     rvPap,
-    rheumaticDomingFactor(m.anatomy.mitral.maxOpeningDeg),
+    restriction,
     (px, py, pz) => {
       const base = lvInflowCavitySdf(m, lvCavityPose, mitral, px, py, pz);
       if (!(m.regionalMeanFrac > 0)) return base;
@@ -895,6 +918,9 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
     cuspCount: cusps,
     chordae: chordae.segments,
     chordaeBounds: chordae.bounds,
+    // A stronger collagen return, capped by construction at +24% pressure,
+    // below the 0.28 calcium shadow/tail threshold. Keep CT and fitting inert.
+    mitralChordBoost: mitral.registeredProfile ? 0 : 0.16 * restriction + 0.08 * m.anatomy.mitral.calcification,
     pvSegs,
     pvWidths,
     pvHalf: A.pvR * Math.sin(Math.PI / 3) * 0.95,
@@ -914,6 +940,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
     longScale,
     paps,
     rvPap,
+    rvRest,
     mvAngleAnt,
     mvAnglePost,
     tvAngleAnt,
