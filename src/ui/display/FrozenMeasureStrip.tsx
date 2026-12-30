@@ -1,7 +1,7 @@
 import { examClosed, modePolicy, showsCaseIdentity } from '@/app/modePolicy';
 import { loadCaseById } from '@/cases';
 import { useHudStore, useSimStore } from '@/app/store';
-import { PISA_VA_MAX_CMPS, PISA_VA_MIN_CMPS } from '@/app/store/acquisitionSlice';
+import { PISA, pisaDirection, pisaTargetFor } from '@/clinical/pisa';
 import { colorPisaAliasingVelocityMps } from '@/clinical/formulas';
 import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
 import type { SimOutput } from '@/simulator/core/protocol';
@@ -22,7 +22,7 @@ import {
   type AutoMeasureActionId,
   type AutoMeasureSpec,
 } from './autoMeasureOrchestrator';
-import { isSystolicPisaFrame } from './ColorBoxNotice';
+import { isPisaFrame, pisaVaOutOfRange } from './ColorBoxNotice';
 
 const FROZEN_AUTO_BY_MEASUREMENT: Partial<Record<string, AutoMeasureActionId>> = {
   'lv-edd': 'plax-all',
@@ -105,6 +105,7 @@ export function FrozenMeasureStrip() {
       sessionEpoch: st.sessionEpoch,
       color: st.color,
       pisaPrepared: st.pisaPrepared,
+      pisaTarget: st.pisaTarget,
       phaseMarks: st.phaseMarks,
       examFinished: st.examFinished,
       closed: examClosed(st),
@@ -128,7 +129,7 @@ export function FrozenMeasureStrip() {
         : '-';
     const phaseKey = Number.isFinite(h.hud.phase) ? Math.round(h.hud.phase * 1000) : '-';
     const neckKey = (n: unknown) => (n === null ? '0' : n ? '1' : '?');
-    return `${h.hud.frameId}:${phaseKey}:${st?.acquisitionId ?? '-'}:${stripRangeKey}:a${amm}:${h.hud.view?.bestViewId ?? '-'}:${h.hud.acquisition?.modality ?? '-'}:${neckKey(h.hud.mitralNeck)}:${neckKey(h.hud.aorticNeck)}`;
+    return `${h.hud.frameId}:${phaseKey}:${st?.acquisitionId ?? '-'}:${stripRangeKey}:a${amm}:${h.hud.view?.bestViewId ?? '-'}:${h.hud.acquisition?.modality ?? '-'}:${neckKey(h.hud.mitralNeck)}:${neckKey(h.hud.aorticNeck)}:${neckKey(h.hud.tricuspidNeck)}:${h.hud.acquisition?.color?.scaleMps}`;
   });
 
   useEffect(() => {
@@ -147,8 +148,8 @@ export function FrozenMeasureStrip() {
     const required = showsCaseIdentity(s.mode, s.examFinished)
       ? loadCaseById(s.caseId).requiredMeasurements.map((r) => r.measurementId)
       : [];
-    return frozenImageSpecs(s.measurements, hud, showView, required, { pisaPrepared: s.pisaPrepared });
-  }, [imageKey, s.frozen, s.activeTool, s.closed, s.modality, s.measurements, s.mode, s.examFinished, s.caseId, s.pisaPrepared, showView]);
+    return frozenImageSpecs(s.measurements, hud, showView, required, { pisaPrepared: s.pisaPrepared, pisaTarget: s.pisaTarget });
+  }, [imageKey, s.frozen, s.activeTool, s.closed, s.modality, s.measurements, s.mode, s.examFinished, s.caseId, s.pisaPrepared, s.pisaTarget, showView]);
 
   const autoAction = useMemo(() => {
     void imageKey;
@@ -157,24 +158,27 @@ export function FrozenMeasureStrip() {
     return frozenAutoActionFor(specs, hud, effMod, policy.presetsEnabled);
   }, [imageKey, specs, s.modality, policy.presetsEnabled]);
 
-  const pisaInfo = useMemo(() => {
+  const pisa = useMemo(() => {
     void imageKey;
-    if (!showView || !specs.some((spec) => spec.id === 'mr-pisa-radius')) return null;
     const hud = useHudStore.getState().hud;
-    if (!hud?.frozen || hud.acquisition?.modality !== 'color') return null;
-    const eff = hud.acquisition.color
+    if (!showView || !hud?.frozen || hud.acquisition?.modality !== 'color') return [];
+    const color = hud.acquisition.color
       ? resolveFrozenColorSettings(hud.acquisition.color, s.color)
       : s.color;
-    const vaCmS = Math.round(colorPisaAliasingVelocityMps(eff) * 100);
-    const systolic = isSystolicPisaFrame(hud.phase, hud.acquisition.phaseMarks ?? s.phaseMarks);
-    const needsVa = vaCmS > PISA_VA_MAX_CMPS || vaCmS < PISA_VA_MIN_CMPS;
-    return {
-      vaCmS,
-      systolic,
-      needsVa,
-      canPreparePisa: systolic && needsVa && !s.pisaPrepared && !hud.aorticNeck,
-    };
-  }, [imageKey, showView, specs, s.color, s.phaseMarks, s.pisaPrepared]);
+    const marks = hud.acquisition.phaseMarks ?? s.phaseMarks;
+    const view = hud.view?.bestViewId;
+    return specs.flatMap(spec => {
+      const target = pisaTargetFor(spec.id);
+      if (!target) return [];
+      const vaCmS = Math.round(colorPisaAliasingVelocityMps(color, target, pisaDirection(target, view)) * 100);
+      return [{
+        id: spec.id, target, vaCmS, desired: Math.round(100 * PISA[target].va),
+        inPhase: isPisaFrame(target, hud.phase, marks),
+        needsVa: pisaVaOutOfRange(target, vaCmS),
+      }];
+    });
+  }, [imageKey, showView, specs, s.color, s.phaseMarks]);
+  const prepare = s.pisaTarget || s.pisaPrepared ? null : pisa.find(p => p.inPhase && p.needsVa);
 
   if (specs.length === 0) return null;
   const runningAuto = progress !== null;
@@ -236,19 +240,15 @@ export function FrozenMeasureStrip() {
           <IconMeasure size={13} />
         </span>
         {specs.map((spec) => {
-          const isPisa = spec.id === 'mr-pisa-radius' && pisaInfo !== null;
-          const tip = isPisa
-            ? !pisaInfo.systolic
-              ? `${spec.label} · Selecciona un cuadro mesosistólico (Va ${pisaInfo.vaCmS} cm/s)`
-              : pisaInfo.needsVa
-                ? `${spec.label} · Va ${pisaInfo.vaCmS} cm/s (recomendado ~38 cm/s)`
-                : `${spec.label} · Va ${pisaInfo.vaCmS} cm/s`
-            : spec.label;
+          const info = pisa.find(p => p.id === spec.id);
+          const tip = !info ? spec.label : !info.inPhase
+            ? `${spec.label} · Selecciona un cuadro ${info.target === 'ar' ? 'diastólico' : 'mesosistólico'} (Va ${info.vaCmS} cm/s)`
+            : `${spec.label} · Va ${info.vaCmS} cm/s${info.needsVa ? ` (recomendado ~${info.desired} cm/s)` : ''}`;
           return (
             <button
               key={spec.id}
               type="button"
-              className={`frozen-measure-btn${isPisa && !pisaInfo.systolic ? ' is-off-phase' : ''}`}
+              className={`frozen-measure-btn${info && !info.inPhase ? ' is-off-phase' : ''}`}
               aria-label={`Medir ${spec.label}`}
               data-tip={tip}
               onClick={() => {
@@ -261,15 +261,15 @@ export function FrozenMeasureStrip() {
             </button>
           );
         })}
-        {pisaInfo?.canPreparePisa && (
+        {prepare && (
           <button
             type="button"
             className="frozen-measure-btn is-pisa-prep"
-            aria-label="Preparar PISA (ajustar Va a ~38 cm/s)"
-            data-tip={`Desplazar línea base para PISA (Va ${pisaInfo.vaCmS} → ~38 cm/s)`}
-            onClick={() => s.preparePisa(useHudStore.getState().hud)}
+            aria-label={`Ajustar PISA ${PISA[prepare.target].label} a ~${prepare.desired} cm/s`}
+            data-tip={`Desplazar línea base para PISA (Va ${prepare.vaCmS} → ~${prepare.desired} cm/s)`}
+            onClick={() => s.preparePisa(useHudStore.getState().hud, prepare.target)}
           >
-            Preparar PISA
+            {prepare.target === 'mr' ? 'Preparar PISA' : `Va ${PISA[prepare.target].label} ~${prepare.desired}`}
           </button>
         )}
       </div>

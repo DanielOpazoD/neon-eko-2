@@ -1,4 +1,6 @@
+import { PISA, pisaDirection, pisaTargetFor } from '@/clinical/pisa';
 import type { Measurement } from '@/simulator/measurements/types';
+import { isSignedVelocity } from '@/simulator/measurements/stripPoint';
 import { getMeasurementSpec } from '@/simulator/measurements/protocol';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { sampleTable } from '@/simulator/cardiac-cycle/tableSample';
@@ -57,7 +59,7 @@ export function truthFor(id: string, t: StructuredEchoTruth): MeasurementTruth |
   if (!spec) return null;
   const value = spec.truth(t);
   // a truth that does not exist in this case (no TR jet, no A wave in AF) can be neither scored nor compared with
-  if (value === null || !Number.isFinite(value) || value === 0 || (value < 0 && id !== 'pv-s')) return null;
+  if (value === null || !Number.isFinite(value) || value === 0 || (value < 0 && !isSignedVelocity(id))) return null;
   return {
     value,
     units: spec.units,
@@ -80,20 +82,24 @@ export function truthForMeasurement(
   t: StructuredEchoTruth,
 ): (MeasurementTruth & { aliasingVelocityMps?: number }) | null {
   const truth = truthFor(id, t);
-  const mr = t.regurgitation.mr;
-  if (!truth || id !== 'mr-pisa-radius' || !mr || !(mr.vmaxMps > 0)) return truth;
-  const captured =
-    m.derived?.aliasingVelocityMps ??
-    (m.acquisition?.color ? colorPisaAliasingVelocityMps(m.acquisition.color) : undefined);
+  const target = pisaTargetFor(id);
+  if (!truth || !target) return truth;
+  const valve = t.regurgitation[target];
+  if (!valve?.vmaxMps || !(valve.vmaxMps > 0)) return truth;
+  const captured = m.derived?.aliasingVelocityMps ?? (m.acquisition?.color
+    ? colorPisaAliasingVelocityMps(m.acquisition.color, target, pisaDirection(target, m.sourceViewId))
+    : undefined);
   const va = captured !== undefined && Number.isFinite(captured) && captured > 0 ? captured : undefined;
-  if (mr.pisaFlowMlps?.length && m.phase > 0 && m.phase < 1) {
-    const q = sampleTable(mr.pisaFlowMlps, m.phase);
-    if (!(q > 0)) return null;
-    const value = Math.sqrt(q / (2 * Math.PI * 100 * (va ?? 0.4)));
-    return { ...truth, value, aliasingVelocityMps: va };
+  const q = m.phase > 0 && m.phase < 1
+    ? m.pisaFlowMlps ?? (valve.pisaFlowMlps?.length ? sampleTable(valve.pisaFlowMlps, m.phase) : undefined)
+    : undefined;
+  if (q !== undefined) {
+    if (!(q > 0) || !Number.isFinite(q)) return null;
+    return { ...truth, value: Math.sqrt(q / (2 * Math.PI * 100 * (va ?? 0.4))), aliasingVelocityMps: va };
   }
   if (va === undefined) return truth;
-  return { ...truth, value: pisaRadiusCm(mr.pisaEroaCm2 ?? mr.eroaCm2, mr.vmaxMps, va), aliasingVelocityMps: va };
+  const area = target === 'mr' ? t.regurgitation.mr?.pisaEroaCm2 ?? valve.eroaCm2 : valve.eroaCm2;
+  return { ...truth, value: pisaRadiusCm(area, valve.vmaxMps, va), aliasingVelocityMps: va };
 }
 
 export interface MeasurementScoreRow {
@@ -328,13 +334,14 @@ export function scoreMeasurements(
       continue;
     }
     const { measurement: m, beatCount, sourceId, biplane } = matched;
-    if (req.measurementId === 'mr-pisa-radius') {
+    const pisa = pisaTargetFor(req.measurementId);
+    if (pisa) {
       // A mean of radii needs a mean of matching references, not a single
       // radius at the latest beat's phase and velocity scale.
       const beats = matched.beats ?? [m];
       const radii = beats.map(b => truthForMeasurement(req.measurementId, b, truth)?.value ?? 0);
       if (radii.includes(0)) {
-        const note = 'Sin flujo regurgitante mitral en la fase seleccionada.';
+        const note = `Sin flujo regurgitante en la válvula ${PISA[pisa].valve} en la fase seleccionada.`;
         rows.push({
           measurementId: req.measurementId, label: t.label, truth: 0, units: t.units,
           measured: m.value, errorPct: null, tolerancePct: req.tolerancePct, viewScore: m.viewScore,

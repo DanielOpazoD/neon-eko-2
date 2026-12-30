@@ -1,4 +1,4 @@
-import { patientKey, probeKey } from '@/simulator/core/acquisitionKeys';
+import { patientModelKey, probeKey } from '@/simulator/core/acquisitionKeys';
 import {
   AI_CLASS_LA,
   AI_INPUT_SIZE,
@@ -612,7 +612,6 @@ export function drawAiStrainLayer(
   const acq = hud.acquisition ?? null;
   const settings = acq?.settings ?? st.settings;
   const probe = acq?.probe ?? st.probe;
-  const patient = acq?.patient ?? st.patient;
 
   const ecg = st.ui.showEcg ? ecgLayoutOf(hud, modality) : null;
   const ecgTop = ecg ? ecg.y : hud.height - 8;
@@ -652,7 +651,7 @@ export function drawAiStrainLayer(
   const ctxKey = [
     studyKey,
     probeKey(probe),
-    patientKey(patient),
+    patientModelKey(acq?.patient ? acq : st),
     settings.depthCm,
     settings.sectorDeg,
     settings.zoom.toFixed(2),
@@ -691,7 +690,7 @@ export function drawAiStrainLayer(
   const liveAcqSynced =
     !acq ||
     (probeKey(acq.probe) === probeKey(st.probe) &&
-      patientKey(acq.patient) === patientKey(st.patient) &&
+      patientModelKey(acq) === patientModelKey(st) &&
       acq.settings.depthCm === st.settings.depthCm &&
       acq.settings.sectorDeg === st.settings.sectorDeg &&
       Math.abs(acq.settings.zoom - st.settings.zoom) < 1e-3 &&

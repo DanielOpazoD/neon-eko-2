@@ -1,3 +1,4 @@
+import { PISA_SEVERE, pisaTargetFor } from '@/clinical/pisa';
 import { restrictedMitralInflow } from '@/clinical/guidelines/diastolicAssessment';
 import { NORMAL_RANGES, rangeFlag, rangeText, type Sex } from '@/clinical/guidelines/normalRanges';
 import { efCategory, LOW_FLOW_SVI_ML_M2, MILD_AS_MIN_VMAX_MPS, mitralSevereThresholds } from '@/clinical/guidelines/valveGrading';
@@ -31,7 +32,7 @@ export function esDecimal(text: string): string {
  * Sub-centimetre or squared diameters keep two decimals: a vena contracta or a PISA radius rounded to the millimetre
  * can cross a grading threshold, and the LVOT diameter is squared into the area the report prints next to it.
  */
-const FINE_LINEAR_IDS = new Set(['epss', 'lvot-diameter', 'mr-vena-contracta', 'ar-vena-contracta', 'mr-pisa-radius']);
+const FINE_LINEAR_IDS = new Set(['epss', 'lvot-diameter', 'mr-vena-contracta', 'ar-vena-contracta']);
 
 /** The precision family of each unit (an integral in cm is a VTI, below). */
 const UNIT_FAMILY: Record<string, string> = {
@@ -48,7 +49,7 @@ const UNIT_FAMILY: Record<string, string> = {
 
 /** Decimals the report prints for a value (REPORT_PRECISION, spec 55); two for a unit it does not know. */
 export function reportDecimals(units: string, kind?: MeasurementKind, id?: string | null): number {
-  if (id && FINE_LINEAR_IDS.has(id)) return 2;
+  if (id && (FINE_LINEAR_IDS.has(id) || pisaTargetFor(id))) return 2;
   const k = kind ?? (id ? getMeasurementSpec(id)?.kind : undefined);
   const family = k === 'vti' ? 'vtiCm' : UNIT_FAMILY[units];
   return (family ? REPORT_PRECISION[family]?.decimals : undefined) ?? 2;
@@ -184,11 +185,15 @@ function sectionOfSpec(spec: MeasurementSpec): ReportSectionId {
 }
 
 const DERIVED_SECTION: Record<string, ReportSectionId> = {
+  'ao-desc-reversal': 'aorta', 'ao-abd-reversal': 'aorta', 'pv-ar-minus-a': 'mitral',
+  'hv-sd-ratio': 'right', 'hv-d-variation': 'right',
   'lv-edv-biplane': 'lv', 'lv-esv-biplane': 'lv', 'ef-biplane': 'lv', 'sv-biplane': 'lv',
   'ef-simpson': 'lv', 'sv-simpson': 'lv', 'lv-edv-index': 'lv', 'lv-esv-index': 'lv', 'lv-geometry': 'lv', 'simpson-quality': 'lv', 'lv-fs': 'lv', 'lv-rwt': 'lv', 'lv-mass': 'lv', 'lv-mass-index': 'lv',
   'la-volume-biplane': 'la', 'la-volume-index': 'la',
   'lvot-area': 'aorta', 'sv-doppler': 'aorta', 'sv-index': 'aorta', 'cardiac-output': 'aorta', 'ava-continuity': 'aorta', 'velocity-ratio': 'aorta',
   'lvot-dynamic-gradient': 'aorta', 'av-peak-gradient': 'aorta', 'av-mean-gradient': 'aorta',
+  'tr-eroa-pisa': 'right', 'tr-rvol-pisa': 'right',
+  'ar-eroa-pisa': 'aorta', 'ar-rvol-pisa': 'aorta',
   'mr-peak-gradient': 'mitral', 'mr-eroa-pisa': 'mitral', 'mr-rvol-pisa': 'mitral', 'mr-rvol-volumetric': 'mitral',
   'mr-rf': 'mitral', 'mitral-mean-gradient': 'mitral',
   'mva-pht': 'mitral', 'pv-sd-ratio': 'mitral', 'e-a': 'mitral', 'mitral-e-variation': 'mitral', 'e-eprime': 'mitral',
@@ -545,8 +550,15 @@ function supportingValue(
       named('VC', measureIf('mr-vena-contracta', v => v > 0 && band(v, 0, 0.3, 0.7)))
     );
   }
+  if (id === 'tr-significant')
+    return named('ORE', derivedIf(by('tr-eroa-pisa'), v => v >= 0.2)) ??
+      named('VR', derivedIf(by('tr-rvol-pisa'), v => v >= 30));
   if (id === 'ar-mild' || id === 'ar-moderate' || id === 'ar-severe') {
+    const band = (v: number, moderate: number, severe: number) => id === 'ar-mild'
+      ? v > 0 && v < moderate : id === 'ar-moderate' ? v >= moderate && v < severe : v >= severe;
     return (
+      named('ORE', derivedIf(by('ar-eroa-pisa'), v => band(v, 0.1, PISA_SEVERE.ar.eroaCm2))) ??
+      named('VR', derivedIf(by('ar-rvol-pisa'), v => band(v, 30, PISA_SEVERE.ar.rvolMl))) ??
       named('VC', measureIf('ar-vena-contracta', v =>
         id === 'ar-mild' ? v > 0 && v < 0.3 : id === 'ar-moderate' ? v >= 0.3 && v <= 0.6 : v > 0.6)) ??
       named('PHT', measureIf('ar-pht', v =>

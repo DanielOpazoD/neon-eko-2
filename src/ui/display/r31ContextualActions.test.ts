@@ -326,7 +326,7 @@ describe('R31.4 — Clinically congruent frozen quick-measure suggestions', () =
     }
   });
 
-  it('Capture 05: surfaces ONLY VC IAo on diastolic PLAX Color AR with aorticNeck and no mitralNeck (zero VC IM / PISA IM / Preparar PISA)', () => {
+  it('Capture 05: surfaces VC IAo and PISA IAo on diastolic PLAX Color AR with aorticNeck and no mitralNeck (zero VC IM / PISA IM / Preparar PISA)', () => {
     const diaArHud = makeFrozenColorHud({
       viewId: 'plax',
       phase: 0.54,
@@ -338,15 +338,15 @@ describe('R31.4 — Clinically congruent frozen quick-measure suggestions', () =
     const specs = frozenImageSpecs([], diaArHud, true, ['lv-edd', 'ar-vmax', 'ar-pht', 'ar-vena-contracta']);
     assert.deepEqual(
       specs.map((s) => s.id),
-      ['ar-vena-contracta'],
-      'diastolic AR PLAX must offer VC IAo only without padding with mitral specs',
+      ['ar-vena-contracta', 'ar-pisa-radius'],
+      'diastolic AR PLAX must offer VC and PISA IAo without padding with mitral specs',
     );
 
-    // Even when requiredIds is empty (e.g. generic sandbox check), aorticNeck + diastole still isolates VC IAo
+    // Even when requiredIds is empty (e.g. generic sandbox check), aorticNeck + diastole still isolates aortic measures
     const specsNoReq = frozenImageSpecs([], diaArHud, true, []);
     assert.deepEqual(
       specsNoReq.map((s) => s.id),
-      ['ar-vena-contracta'],
+      ['ar-vena-contracta', 'ar-pisa-radius'],
     );
 
     // At the ejectionEnd boundary (0.38, where systole and diastole windows overlap), single-neck frames stay congruent
@@ -364,7 +364,7 @@ describe('R31.4 — Clinically congruent frozen quick-measure suggestions', () =
     );
     assert.deepEqual(
       boundaryAr.map((s) => s.id),
-      ['ar-vena-contracta'],
+      ['ar-vena-contracta', 'ar-pisa-radius'],
     );
     const boundaryMr = frozenImageSpecs(
       [],
@@ -383,7 +383,7 @@ describe('R31.4 — Clinically congruent frozen quick-measure suggestions', () =
       ['mr-pisa-radius', 'mr-vena-contracta'],
     );
 
-    // FrozenMeasureStrip renders VC IAo only, and neither FrozenMeasureStrip nor DopplerTab renders Preparar PISA
+    // FrozenMeasureStrip renders VC and PISA IAo, and neither FrozenMeasureStrip nor DopplerTab renders Preparar PISA
     const origHud = useHudStore.getState().hud;
     try {
       useHudStore.getState().setHud(diaArHud);
@@ -406,6 +406,8 @@ describe('R31.4 — Clinically congruent frozen quick-measure suggestions', () =
             const stripHtml = renderToStaticMarkup(createElement(FrozenMeasureStrip));
             const dopplerHtml = renderToStaticMarkup(createElement(DopplerTab));
             assert.match(stripHtml, /VC IAo/);
+            assert.match(stripHtml, /PISA IAo/);
+            assert.match(stripHtml, /Va IAo ~38/);
             assert.doesNotMatch(stripHtml, /VC IM|PISA IM|Preparar PISA/);
             assert.doesNotMatch(dopplerHtml, /Preparar PISA/);
           });
@@ -472,7 +474,7 @@ describe('R31.4 — Clinically congruent frozen quick-measure suggestions', () =
       );
     }
 
-    // Conversely, on A3C CW with true diastolic AR flow (diastole angle non-null), Vmax IAo & PHT IAo ARE offered (without Vmax IM)
+    // Conversely, an A3C CW diastolic AR jet offers its peak, PHT and regurgitant VTI
     const arGate: NonNullable<SimOutput['gate']> = {
       ...aorticAsGate,
       phaseAngleDeg: { systole: 24, diastole: 22 },
@@ -490,8 +492,8 @@ describe('R31.4 — Clinically congruent frozen quick-measure suggestions', () =
     );
     assert.ok(arSpecs.length <= 3);
     assert.deepEqual(
-      arSpecs.map((s) => s.id).slice(0, 2),
-      ['ar-vmax', 'ar-pht'],
+      arSpecs.map((s) => s.id),
+      ['ar-vmax', 'ar-pht', 'ar-vti'],
     );
     assert.equal(arSpecs.some((s) => s.id === 'mr-vmax'), false);
 
@@ -521,13 +523,13 @@ describe('R31.4 — Clinically congruent frozen quick-measure suggestions', () =
 describe('R31.4 — Zero duplicate «Preparar PISA» triggers across DopplerTab & FrozenMeasureStrip', () => {
   it('keeps DopplerTab live-only on PISA-capable views and FrozenMeasureStrip frozen-only with systolic mitral neck support', () => {
     // Pure helper contract
-    for (const v of ['a4c', 'a3c', 'a2c', 'plax']) {
+    for (const v of ['a4c', 'a3c', 'a2c', 'plax', 'a5c', 'psax-av', 'rv-focused', 'subcostal-4c']) {
       assert.equal(showsDopplerTabPreparePisa({ mode: 'sandbox', modality: 'color', frozen: false, viewId: v }), true);
       assert.equal(showsDopplerTabPreparePisa({ mode: 'guided', modality: 'color', frozen: false, viewId: v }), true);
       assert.equal(showsDopplerTabPreparePisa({ mode: 'sandbox', modality: 'color', frozen: true, viewId: v }), false);
       assert.equal(showsDopplerTabPreparePisa({ mode: 'exam', modality: 'color', frozen: false, viewId: v }), false);
     }
-    for (const nonPisa of ['psax-av', 'psax-pm', 'rv-focused', 'subcostal-ivc', 'subcostal-4c', null]) {
+    for (const nonPisa of ['psax-pm', 'subcostal-ivc', null]) {
       assert.equal(
         showsDopplerTabPreparePisa({ mode: 'sandbox', modality: 'color', frozen: false, viewId: nonPisa }),
         false,
@@ -661,7 +663,7 @@ describe('R31.4 — Zero duplicate «Preparar PISA» triggers across DopplerTab 
         },
       );
 
-      // 5) Frozen diastolic PLAX AR (aorticNeck present) -> total = 0 across both components
+      // 5) Frozen diastolic AR offers only the aortic Va adjustment, without a mitral trigger.
       const frozenDiaArPlax = makeFrozenColorHud({
         viewId: 'plax',
         phase: 0.54,
@@ -687,6 +689,7 @@ describe('R31.4 — Zero duplicate «Preparar PISA» triggers across DopplerTab 
         () => {
           staged<HudState>(useHudStore, { hud: frozenDiaArPlax }, () => {
             assert.equal(countPreparePisa(), 0);
+            assert.match(renderToStaticMarkup(createElement(FrozenMeasureStrip)), /Va IAo ~38/);
           });
         },
       );

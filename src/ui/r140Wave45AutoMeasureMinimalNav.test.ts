@@ -477,7 +477,7 @@ test('r140 · manual search results are one-click protocol tools even when VC al
   assert.ok(!matchingAutoMeasurements('VTI').includes('mr-cw'));
   assert.ok(matchingAutoMeasurements('VTI IM', { includeMrCw: true }).includes('mr-cw'));
   for (const [query, ids] of [
-    ['PISA', ['mr-pisa-radius']], ['derrame', ['pericardial-effusion']],
+    ['PISA', ['mr-pisa-radius', 'tr-pisa-radius', 'ar-pisa-radius']], ['derrame', ['pericardial-effusion']],
     ['VC', ['mr-vena-contracta', 'ar-vena-contracta']], ['TRIV', ['ivrt']],
     ['MAPSE', ['mapse']], ['Vp', ['cmm-vp']],
   ] as const) {

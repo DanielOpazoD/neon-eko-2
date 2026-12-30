@@ -23,7 +23,7 @@ import { useHudStore, useSimStore, type SimStore } from '@/app/store';
 import type { GuidedPlacement } from '@/app/store/types';
 import { cancelPendingPresets, clampProbe, clampSettings, currentPresetToken, frameOfSession } from '@/app/store/helpers';
 import { sameAcquisitionPose, sameAcquisitionStudy, sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
-import { patientKey, probeKey, stripAcquisitionKey } from '@/simulator/core/acquisitionKeys';
+import { patientModelKey, probeKey, stripAcquisitionKey } from '@/simulator/core/acquisitionKeys';
 import type { AutoChamberFailureReason, AutoChamberVolumeSuccess } from '@/simulator/measurements/autoVolume';
 import type { AutoStripMeasureTarget } from '@/simulator/core/strip/autoMeasureStrip';
 import type { DopplerTargetId } from '@/simulator/measurements/autoDopplerTarget';
@@ -510,7 +510,7 @@ function settledStrip(h: SimOutput | null, requested: SimStore): h is AcquiredHu
   const a = h.acquisition;
   return frameOfSession(a, requested) && a.modality === requested.modality &&
     a.stripAcquisitionId != null && h.strip.acquisitionId === a.stripAcquisitionId &&
-    patientKey(a.patient) === patientKey(requested.patient) &&
+    patientModelKey(a) === patientModelKey(requested) &&
     a.settings.depthCm === requested.settings.depthCm && a.settings.sectorDeg === requested.settings.sectorDeg &&
     a.gateDepthCm === requested.gateDepthCm && stripAcquisitionKey(a) === stripAcquisitionKey(requested);
 }
@@ -788,12 +788,12 @@ async function acquireFramedBeat(token: AbortSignal, respiration?: 'expiration' 
   const st = useSimStore.getState();
   const before = useHudStore.getState().hud?.frameId;
   if (st.frozen) st.toggleFreeze();
-  const patient = patientKey(st.patient);
+  const patient = patientModelKey(st);
   let start: number | undefined;
   return waitUntil(() => {
     const h = useHudStore.getState().hud;
     if (!acquiredForStudy(h, st) || h.frozen || h.frameId === before ||
-        h.acquisition.sessionEpoch !== st.sessionEpoch || patientKey(h.acquisition.patient) !== patient ||
+        h.acquisition.sessionEpoch !== st.sessionEpoch || patientModelKey(h.acquisition) !== patient ||
         !sameAcquisitionPose(h.acquisition, st) || h.acquisition.settings.zoom !== st.settings.zoom ||
         (respiration !== undefined && h.acquisition.patient.respiration !== respiration)) {
       start = undefined;
@@ -1065,7 +1065,7 @@ async function ensureViewReady(
     aimedForOtherPlane(opts.actionId, st0.probe);
   const viewMatches =
     acquiredForStudy(hud0, st0) && sameAcquisitionPose(hud0.acquisition, st0) &&
-    patientKey(hud0.acquisition.patient) === patientKey(st0.patient) &&
+    patientModelKey(hud0.acquisition) === patientModelKey(st0) &&
     hud0.view?.bestViewId === targetViewId &&
     (hud0.view.score ?? 0) >= 65 && sufficientOutflowAlignment(hud0.view) &&
     st0.presetAnim === null && !otherPlane;
@@ -1087,7 +1087,7 @@ async function ensureViewReady(
         () => {
           const h = useHudStore.getState().hud;
           if (!acquiredForStudy(h, st0) || h.frozen || !sameAcquisitionPose(h.acquisition, st0) ||
-              patientKey(h.acquisition.patient) !== patientKey(st0.patient)) return false;
+              patientModelKey(h.acquisition) !== patientModelKey(st0)) return false;
           const span = h.cineWindow ? h.cineWindow.endS - h.cineWindow.startS : 0;
           return h.timeS - t0 >= Math.max(0.75, rr * 1.05) || (h.cineLength >= 18 && span >= rr * 1.05);
         },
@@ -1114,12 +1114,12 @@ async function ensureViewReady(
     // The frames in flight still show the previous posture, and the worker says nothing while it rebuilds the thorax
     // and refits a CT heart to it: any two frames inside a fixed limit were either the old patient's or too late. Only
     // frames acquired with this patient settle the posture, and the view analysed in it.
-    const patient = patientKey(useSimStore.getState().patient);
+    const patient = patientModelKey(useSimStore.getState());
     let seen = 0;
     let lastId: number | undefined;
     const settled = await waitUntil(() => {
       const h = useHudStore.getState().hud;
-      if (!acquiredForStudy(h, study) || h.frozen || patientKey(h.acquisition.patient) !== patient) return false;
+      if (!acquiredForStudy(h, study) || h.frozen || patientModelKey(h.acquisition) !== patient) return false;
       if (h.frameId !== lastId) {
         lastId = h.frameId;
         seen++;
@@ -1638,7 +1638,7 @@ async function adaptStripForMeasurement(
       return null;
     }
     if (state.frozen && (state.cineOffset !== 0 || !sameAcquisitionStudy(hud.acquisition, state) ||
-      patientKey(hud.acquisition.patient) !== patientKey(state.patient) ||
+      patientModelKey(hud.acquisition) !== patientModelKey(state) ||
       !sameCineProbePosition(hud.acquisition.probe, state.probe, true) ||
       stripAcquisitionKey(hud.acquisition) !== stripAcquisitionKey(state))) {
       return 'Esta tira corresponde a una adquisición anterior. Vuelve al directo para ajustar la escala y adquirir un nuevo latido.';

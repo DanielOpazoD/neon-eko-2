@@ -1,3 +1,5 @@
+import { PISA, pisaTargetFor } from '@/clinical/pisa';
+import { pisaProximalBlood } from '@/simulator/measurements/mitralPlacementMath';
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import { modalityLabel } from '@/simulator/renderer/modality';
 import type { MeasurementSpec } from '@/simulator/measurements/protocol';
@@ -26,6 +28,7 @@ import type {
 export type { PhaseMarks } from '@/simulator/measurements/phaseWindow';
 
 export interface GateContext {
+  abdominalAntegradeSign?: 1 | -1 | null;
   /** structure and tissue at the sample volume (PW/TDI) */
   structure: number;
   tissue: number;
@@ -47,6 +50,8 @@ export interface GateContext {
 export interface MeasurementContext {
   lvotPwSamSite?: 'proximal' | 'accelerating';
   mitralNeckPlacement?: 'ok' | 'unseen' | 'site' | 'angle';
+  pisaPlacement?: 'ok' | 'unseen' | 'site' | 'side';
+  /** Older mitral captures. */
   mitralPisaPlacement?: 'ok' | 'unseen' | 'site' | 'side';
   aorticNeckPlacement?: 'ok' | 'unseen' | 'site' | 'angle';
   verifiedTrEnvelope?: boolean;
@@ -71,6 +76,7 @@ export interface MeasurementContext {
   /** PW/TDI: a measured point (velocity click, VTI trace point) sits at the scale edge, where a pulsed spectrum wraps */
   atNyquistEdge?: boolean;
   spectralPoint?: { signedMps: number; supported: boolean; reversedS: boolean };
+  atrialInterval?: { endPhase: number; support: 'ok' | 'signal' | 'polarity' };
   excursion?: { onTarget: boolean; sameBeat: boolean; endPhase: number };
   respiratoryPhase?: 'inspiration' | 'expiration' | 'intermediate';
   cavityCoverage?: number;
@@ -145,7 +151,7 @@ export function nyquistEdgeFinding(spec: MeasurementSpec, modality: string): Tec
 }
 
 /** Aortic CW jets, whose misalignment warning names the slide that aligns them. */
-const AORTIC_CW_IDS = new Set(['av-vmax', 'av-vti', 'ar-vmax']);
+const AORTIC_CW_IDS = new Set(['av-vmax', 'av-vti', 'ar-vmax', 'ar-vti']);
 /** Mitral CW specs whose placement must cross the diastolic mitral-orifice core, not just the LV cavity. */
 const CW_MITRAL_CORE_IDS = new Set(['mitral-e', 'mitral-pht']);
 export const CW_MITRAL_CORE_MIN_MPS = 0.25;
@@ -194,6 +200,7 @@ export function mModeTechniqueWarning(
 export function gateOnTarget(spec: MeasurementSpec, gate: GateContext, modality: string): boolean | null {
   const pl = spec.placement;
   if (!pl || !STRIP_TOOLS.includes(spec.tool)) return null;
+  if (spec.id === 'ao-abd-edv' && gate.abdominalAntegradeSign === null) return false;
   return modality === 'pw' || modality === 'tdi'
     ? pl.structures.includes(gate.structure) ||
         (gate.peakFlowStructure !== undefined && pl.structures.includes(gate.peakFlowStructure))
@@ -225,7 +232,14 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
   const verifiedMitral = spec.id === 'mitral-vti' && ctx.verifiedMitralEnvelope && ctx.modality === 'cw';
   const verifiedTr = spec.id === 'tr-vmax' && ctx.verifiedTrEnvelope && ctx.modality === 'cw';
   const verifiedLvot = spec.id === 'lvot-peak-velocity' && ctx.verifiedLvotEnvelope && ctx.modality === 'cw';
-  if (verifiedLvot && (ctx.viewId === 'a5c' || ctx.viewId === 'a3c')) add('view', 'ok', 'Ventana apical con cresta CW de origen subaórtico.');
+  // A correct subdiaphragmatic plane intentionally leaves the heart, so the
+  // cardiac view score is not a measure of abdominal Doppler acquisition.
+  const verifiedAbdominal = spec.id === 'ao-abd-edv' && ctx.modality === 'pw' && ctx.gate?.abdominalAntegradeSign != null;
+  const verifiedHepatic = spec.id.startsWith('hv-') && ctx.modality === 'pw' &&
+    ctx.gate?.structure === Structure.HepaticVein && ctx.gate.flowPresent && ctx.viewId && spec.views.includes(ctx.viewId);
+  if (verifiedAbdominal) add('view', 'ok', 'Ventana subcostal con la aorta bajo el diafragma.');
+  else if (verifiedHepatic) add('view', 'ok', 'Ventana subcostal con flujo en la vena hepática.');
+  else if (verifiedLvot && (ctx.viewId === 'a5c' || ctx.viewId === 'a3c')) add('view', 'ok', 'Ventana apical con cresta CW de origen subaórtico.');
   else if (verifiedTr) add('view', 'ok', 'La ventana muestra una envolvente CW de origen tricuspídeo.');
   else if (!ctx.viewId || !spec.views.includes(ctx.viewId))
     add(
@@ -258,17 +272,34 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
 
   if (ctx.spectralPoint && spec.direction) {
     const { signedMps, supported, reversedS } = ctx.spectralPoint;
-    if (!(signedMps * (reversedS ? -1 : spec.direction) > 0))
+    const direction = reversedS ? -1 : spec.direction;
+    if (!(direction === 'either' ? Math.abs(signedMps) > 0 : signedMps * direction > 0))
       add('polarity', 'invalid', 'La dirección del flujo o del movimiento no corresponde a la onda seleccionada. Revisa la inversión del espectro.');
     if (!supported) add('signal', 'invalid', 'Marca el pico sobre la banda espectral de la columna adquirida.');
     // The last PW column before QRS is valid for descending-aortic EDV.
     // Chamber ED calipers instead wait until the mitral A wave has ended.
-    const w = ctx.phaseMarks && (spec.id === 'ao-desc-edv'
+    const w = ctx.phaseMarks && (spec.id === 'ao-desc-edv' || spec.id === 'ao-abd-edv'
       ? { lo: -0.03, hi: Math.min(0.05, ctx.phaseMarks.ejectionStart / 2), label: 'telediástole al inicio del QRS' }
       : phaseWindow(spec.phase, ctx.phaseMarks));
+    if (w && spec.id === 'hv-d' && ctx.phaseMarks?.tricuspidOpen !== undefined) {
+      w.lo = ctx.phaseMarks.tricuspidOpen - 0.02;
+      w.label = 'diástole precoz (onda D hepática)';
+    }
     const valid = w && inWindow(ctx.phase, w.lo, w.hi);
     add('phase', valid ? 'ok' : 'invalid', valid ? `Columna en ${w.label}.`
       : w ? `El pico debe estar en ${w.label}.` : 'No se identifica esa onda en este latido.');
+  }
+
+  if (ctx.atrialInterval) {
+    const m = ctx.phaseMarks;
+    const { endPhase, support } = ctx.atrialInterval;
+    // Allow the longer venous reversal to extend beyond mitral closure.
+    const valid = m?.hasAWave && Math.abs(ctx.phase - m.aStart) <= 0.08 &&
+      endPhase > ctx.phase && endPhase >= m.aEnd - 0.08 &&
+      endPhase <= m.aEnd + (spec.id === 'pv-ar-duration' ? 0.12 : 0.08);
+    if (!valid) add('phase', 'invalid', 'Marca el inicio y el final de una misma onda de contracción auricular.');
+    if (support === 'signal') add('signal', 'invalid', 'El intervalo debe contener una onda visible en la muestra PW actual.');
+    if (support === 'polarity') add('polarity', 'invalid', 'Comprueba la dirección de la onda entre los dos extremos.');
   }
 
   if (ctx.excursion) {
@@ -412,21 +443,24 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
         }
       } else if (pl.segment === 'jet' || pl.segment === 'space') {
         const aortic = spec.id === 'ar-vena-contracta';
-        const pisa = spec.id === 'mr-pisa-radius';
+        const pisa = pisaTargetFor(spec.id);
+        const side = pisa === 'ar' ? 'Mide el radio PISA hacia la raíz aórtica, por encima de las cúspides.'
+          : pisa === 'tr' ? 'Mide el radio PISA desde el orificio tricuspídeo hacia el VD.'
+          : 'Mide el radio PISA hacia el lado ventricular (VI) del orificio mitral, no hacia la aurícula izquierda.';
         const neck = aortic
           ? ctx.aorticNeckPlacement
           : pisa
-            ? ctx.mitralPisaPlacement
+            ? ctx.pisaPlacement ?? (pisa === 'mr' ? ctx.mitralPisaPlacement : undefined)
             : spec.id === 'mr-vena-contracta'
               ? ctx.mitralNeckPlacement
               : 'ok';
         if (neck !== 'ok') {
           const msg = pisa
             ? neck === 'side'
-              ? 'Mide el radio PISA hacia el lado ventricular (VI) del orificio mitral, no hacia la aurícula izquierda.'
+              ? side
               : neck === 'site'
-                ? 'Sitúa un extremo del cáliper en el orificio regurgitante mitral y el otro en el borde de aliasing.'
-                : 'Congela un cuadro sistólico con color visible en la insuficiencia mitral para medir el radio PISA.'
+                ? `Sitúa un extremo del cáliper en el orificio de la válvula ${PISA[pisa].valve} y el otro en el borde de aliasing.`
+                : `Congela un cuadro ${pisa === 'ar' ? 'diastólico' : 'sistólico'} con color visible en la insuficiencia ${PISA[pisa].valve} para medir el radio PISA.`
             : neck === 'angle'
               ? 'Orienta el cáliper perpendicular al chorro en su cuello.'
               : neck === 'site'
@@ -437,12 +471,8 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
                   ? 'Congela un cuadro diastólico con color visible en el cuello de la insuficiencia aórtica.'
                   : 'Congela un cuadro sistólico con color visible en el cuello de la insuficiencia mitral.';
           add('placement', 'invalid', msg);
-        } else if (pisa && !seg.includes(Structure.LvCavity)) {
-          add(
-            'placement',
-            'invalid',
-            'Mide el radio PISA hacia el lado ventricular (VI) del orificio mitral, no hacia la aurícula izquierda.',
-          );
+        } else if (pisa && !seg.some(st => pisaProximalBlood(pisa, st))) {
+          add('placement', 'invalid', side);
         } else if (inTarget < (pl.segment === 'space' ? 0.8 : 0.5))
           add(
             'placement',
@@ -512,7 +542,11 @@ export function evaluateTechnique(spec: MeasurementSpec, ctx: MeasurementContext
     if (warning) findings.push(warning);
   } else if (verifiedMitral) add('alignment', 'ok', 'La línea CW recoge el núcleo del llenado mitral.');
   else if (verifiedTr || verifiedLvot) add('alignment', 'ok', 'El haz recoge la cresta del chorro.');
-  else if (spec.maxAngleDeg !== undefined && ctx.gate) {
+  else if (spec.id === 'ao-abd-edv' && ctx.gate && (ctx.gate.flowAngleDeg ?? 90) > DOPPLER_ANGLE_WARN_DEG) {
+    const angle = ctx.gate.flowAngleDeg ?? 90;
+    add('alignment', angle >= 89 ? 'invalid' : 'warn',
+      'Haz oblicuo sobre la aorta abdominal. Comprueba la inversión respecto a la eyección. La velocidad proyectada subestima la real.');
+  } else if (spec.maxAngleDeg !== undefined && ctx.gate) {
     const a = ctx.gate.flowAngleDeg;
     if (a === null || !ctx.gate.flowPresent)
       add(

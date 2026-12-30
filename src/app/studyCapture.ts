@@ -87,6 +87,7 @@ export function captureCurrentStudyStill(grab: () => string | null = () => captu
     id: `cap-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4)}`,
     dataUrl,
     modality,
+    windowDifficulty: hud?.acquisition ? hud.acquisition.windowDifficulty ?? 'case' : st.windowDifficulty,
     viewId: hud?.view?.bestViewId ?? null,
     viewScore: hud?.view?.score ?? null,
     phase: hud?.phase ?? 0,

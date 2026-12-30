@@ -13,6 +13,8 @@ import { sampleTable } from '@/simulator/cardiac-cycle/cycleModel';
 import { annularKinematics } from '@/simulator/cardiac-cycle/materialMotion';
 import { respiratoryDepth } from '@/simulator/cardiac-cycle/respiration';
 import { PATH_STEP_CM, relativeEchoAmplitude } from '@/simulator/doppler/acousticAccess';
+import { ABDOMINAL_LENGTH_CM, abdominalAortaDepthCm } from '@/simulator/doppler/flow-primitives/aorticNetwork';
+import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import {
   lvotNarrowing,
   sampleFlow,
@@ -1374,7 +1376,14 @@ export function computeGateInfo(
       annularMotionAngleDeg = radToDeg(Math.acos(Math.min(1, Math.abs(projection) / excursion)));
     }
   }
+  // Both sides of the diaphragm share one tissue ID. Along the abdominal segment
+  // antegrade flow is caudal (−Y), so a cranially directed beam sees positive flow.
+  const descendingGate = inp.modality === 'pw' && tissueSample.structure === Structure.DescendingAorta;
+  const depthBelowDiaphragm = descendingGate ? abdominalAortaDepthCm(gateScene.thorax, py) : 0;
+  const abdominal = depthBelowDiaphragm > 0 && depthBelowDiaphragm <= ABDOMINAL_LENGTH_CM &&
+    windowFromSkin(inp.probe.u, inp.probe.v) === 'subcostal';
   return {
+    ...(descendingGate ? { abdominalAntegradeSign: abdominal ? (dy > 0 ? 1 : -1) : null } : {}),
     thetaRad: theta,
     depthCm: r,
     ...(anchor ? { trackedDepthCm: depth } : {}),

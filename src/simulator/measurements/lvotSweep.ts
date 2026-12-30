@@ -1,4 +1,4 @@
-import { acquisitionSettingsKey, patientKey } from '@/simulator/core/acquisitionKeys';
+import { acquisitionSettingsKey, patientModelKey } from '@/simulator/core/acquisitionKeys';
 import type { CineBuffer, CineFrame } from '@/simulator/core/cineBuffer';
 import { qAngleBetween, qConjugate, qFromAxisAngle, qMul } from '@/core/quat';
 import { radToDeg, v3 } from '@/core/vec3';
@@ -24,7 +24,7 @@ function comparisonKey(f: CineFrame): string {
   const a = f.acquisition;
   return JSON.stringify([a.caseId, a.sessionEpoch, a.modelVersion, a.modality, a.anatomy,
     f.formation.anatomy, f.formation.imagen, f.spec.lines, f.spec.samples,
-    patientKey(a.patient), acquisitionSettingsKey(a.settings)]);
+    patientModelKey(a), acquisitionSettingsKey(a.settings)]);
 }
 
 export interface LvotSweep {

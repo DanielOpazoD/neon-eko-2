@@ -28,6 +28,15 @@ export function patientKey(p: PatientState): string {
   return `${p.position}|${p.respiration}|${p.headElevationDeg}`;
 }
 
+function windowKey(difficulty: SimInput['windowDifficulty'] = 'case'): string {
+  return difficulty === 'case' ? '' : `|window:${difficulty}`;
+}
+
+/** Every control that changes the model under the probe. Keep legacy keys for the case window. */
+export function patientModelKey({ patient, windowDifficulty }: Pick<SimInput, 'patient' | 'windowDifficulty'>): string {
+  return patientKey(patient) + windowKey(windowDifficulty);
+}
+
 /** Deterministic key for transducer probe pose and pressure. */
 export function probeKey(p: ProbeControl): string {
   const angles = `${p.u}|${p.v}|${p.rotationDeg}|${p.tiltDeg}|${p.rockDeg}|${p.pressure}`;
@@ -162,7 +171,7 @@ export function resolveFrozenColorSettings(
 
 type StripSettings = Pick<
   SimInput,
-  'modality' | 'settings' | 'spectral' | 'color' | 'cursorThetaRad' | 'gateDepthCm' | 'anatomicalMmode'
+  'modality' | 'settings' | 'spectral' | 'color' | 'cursorThetaRad' | 'gateDepthCm' | 'anatomicalMmode' | 'windowDifficulty'
 >;
 
 /** Probe motion changes which columns can be measured, even at identical strip settings. */
@@ -178,7 +187,7 @@ export function stripAcquisitionKey(inp: StripSettings & Pick<SimInput, 'probe'>
 export function stripSettingsKey(inp: StripSettings): string {
   const isCw = inp.modality === 'cw';
   const depthKey = isCw ? Math.max(inp.settings.depthCm, CW_RECEIVE_RANGE_CM) : inp.settings.depthCm;
-  const base = `${inp.modality}|${inp.spectral.sweepSpeedMmPerS}|${depthKey}|${inp.settings.frequencyMHz}|${inp.cursorThetaRad}`;
+  const base = `${inp.modality}${windowKey(inp.windowDifficulty)}|${inp.spectral.sweepSpeedMmPerS}|${depthKey}|${inp.settings.frequencyMHz}|${inp.cursorThetaRad}`;
   if (inp.modality === 'm-mode') {
     return inp.anatomicalMmode?.enabled ? `${base}|${anatomicalMmodeKey(inp.anatomicalMmode)}` : base;
   }
@@ -203,7 +212,7 @@ export function simInputKey(inp: SimInput): string {
   const sp = inp.spectral;
   return [
     probeKey(inp.probe),
-    patientKey(inp.patient),
+    patientModelKey(inp),
     acquisitionSettingsKey(inp.settings),
     inp.modality,
     inp.frozen ? 1 : 0,

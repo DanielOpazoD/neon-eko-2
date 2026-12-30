@@ -1,7 +1,13 @@
+import type { SimStore } from '@/app/store';
+import { colorPisaAliasingVelocityMps, pisaEroaCm2, pisaFlowRateMlps } from '@/clinical/formulas';
+import { pisaDirection, pisaTargetFor, type PisaTarget } from '@/clinical/pisa';
+import { aggregateValidProtocolMeasurement } from '@/education/multiBeat';
+import { resolveFrozenColorSettings } from '@/simulator/core/acquisitionKeys';
+import { sameAcquisitionStudy } from '@/simulator/measurements/acquisitionPose';
 import type { SimOutput } from '@/simulator/core/protocol';
 import { polygonAreaCm2 } from '@/simulator/measurements/contourMath';
 import type { MeasurementTool } from '@/simulator/measurements/protocol';
-import { signedVelocityMps, velocityReadingMps } from '@/simulator/measurements/stripPoint';
+import { isSignedVelocity, signedVelocityMps, velocityReadingMps } from '@/simulator/measurements/stripPoint';
 import { discProfileFromContour, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import { MODALITIES } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
@@ -24,6 +30,8 @@ import {
 export interface LivePreview {
   /** Preview shape rendered on the overlay canvas in cyan. */
   shape: 'line' | 'ray' | 'guide' | 'span' | 'polyline' | 'contour';
+  /** Upstream half of the isovelocity shell, in displayed sector pixels. */
+  hemisphere?: { radiusPx: number; startRad: number; endRad: number };
   /** Geometry vertices for the preview shape. */
   points: { x: number; y: number }[];
   /** Live clinical readout chip drawn near the cursor. */
@@ -36,6 +44,36 @@ export interface LivePreview {
   invalid?: boolean;
 }
 
+type PreviewState = Pick<SimStore, 'mode' | 'color' | 'measurements'>;
+type PreviewFrame = Pick<SimOutput, 'sector' | 'acquisition'> & Partial<Pick<SimOutput, 'view'>>;
+type Point = { x: number; y: number };
+
+/** The guide depends only on the learner's endpoints, never the model's orifice or flow. */
+export function pisaPreview(target: PisaTarget, p0: Point, p1: Point, hud: PreviewFrame, state?: PreviewState): LivePreview {
+  const radiusPx = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  const cm = computeLinearCm(p0, p1, hud.sector.pxPerCm);
+  const axis = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+  const decimal = (v: number) => v.toFixed(2).replace('.', ',');
+  let label = `${decimal(cm)} cm`;
+  const color = hud.acquisition?.color && state
+    ? resolveFrozenColorSettings(hud.acquisition.color, state.color) : hud.acquisition?.color ?? state?.color;
+  if (state?.mode !== 'exam' && color && Number.isFinite(cm) && cm > 0) {
+    const va = colorPisaAliasingVelocityMps(color, target, pisaDirection(target, hud.view?.bestViewId));
+    if (Number.isFinite(va) && va > 0) {
+      label += ` · Va ${Math.round(va * 100)} · Q ${Math.round(pisaFlowRateMlps(cm, va))} mL/s`;
+      const peak = state && aggregateValidProtocolMeasurement(state.measurements, `${target}-vmax`);
+      if (peak && Number.isFinite(peak.value) && peak.value > 0 &&
+          peak.beats.every(m => m.modality === 'cw' && sameAcquisitionStudy(m.acquisition, hud.acquisition))) {
+        label += ` · ORE ${decimal(pisaEroaCm2(cm, va, peak.value))} cm²`;
+      }
+    }
+  }
+  return {
+    shape: 'line', points: [p0, p1], anchor: p1, label,
+    hemisphere: { radiusPx, startRad: axis - Math.PI / 2, endRad: axis + Math.PI / 2 },
+  };
+}
+
 /**
  * Pure real-time rubber-band preview & clinical readout while the pointer moves over a frozen
  * ultrasound display with an armed measurement tool. Uses the exact same clinical formulas as
@@ -46,8 +84,9 @@ export function computeLivePreview(
   activeMeasurementId: string | null,
   pending: readonly { x: number; y: number }[],
   cursor: { x: number; y: number } | null,
-  hud: Pick<SimOutput, 'frozen' | 'sector' | 'strip' | 'acquisition'> & Partial<Pick<SimOutput, 'gate'>>,
+  hud: PreviewFrame & Pick<SimOutput, 'frozen' | 'strip'> & Partial<Pick<SimOutput, 'gate'>>,
   liveModality: ImagingModality,
+  state?: PreviewState,
 ): LivePreview | null {
   if (!hud.frozen || !cursor || tool === 'none') return null;
   if (!toolActsAt(tool, cursor, hud)) return null;
@@ -65,6 +104,8 @@ export function computeLivePreview(
       const cm = computeMModeExcursionCm(a, cursor, strip);
       return { shape: 'line', points: [a, { x: a.x, y: cursor.y }], label: `${cm.toFixed(2)} cm`, anchor: cursor };
     }
+    const target = pisaTargetFor(activeMeasurementId);
+    if (target && modality === 'color') return pisaPreview(target, a, cursor, hud, state);
     const cm = computeLinearCm(a, cursor, m.pxPerCm);
     return {
       shape: 'line',
@@ -113,7 +154,7 @@ export function computeLivePreview(
     const label =
       units === 'cm/s'
         ? `${Math.round(vMps * 100)} cm/s`
-        : activeMeasurementId === 'pv-s' || activeMeasurementId === 'ao-desc-edv'
+        : isSignedVelocity(activeMeasurementId)
         ? `${vMps.toFixed(2)} m/s`
         : `${vMps.toFixed(2)} m/s · ΔP ${(4 * vMps * vMps).toFixed(0)} mmHg`;
     return {
@@ -270,6 +311,9 @@ export function captureStepPrompt(
   }
   switch (tool) {
     case 'caliper':
+      if (pisaTargetFor(activeMeasurementId)) return pendingCount === 0
+        ? 'Paso 1/2 · Marca el orificio regurgitante.'
+        : 'Paso 2/2 · Marca el primer borde de aliasing.';
       return pendingCount === 0
         ? `Paso 1/2: marca el primer extremo en ${modality === 'm-mode' || modality === 'cmm' ? 'el modo M' : 'la imagen 2D'}.`
         : 'Paso 2/2: marca el segundo extremo para completar.';

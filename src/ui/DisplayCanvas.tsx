@@ -333,6 +333,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         hoverPtRef.current,
         out,
         state.modality,
+        state,
       );
       const activeHandle =
         out.frozen &&

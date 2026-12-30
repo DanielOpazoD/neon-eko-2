@@ -108,7 +108,7 @@ import type { CineFrame } from './cineBuffer';
 import type { StripCoverage } from './stripCineBound';
 import {
   CW_RECEIVE_RANGE_CM,
-  patientKey,
+  patientModelKey,
   probeKey,
   resolveFrozenColorSettings,
   stripAcquisitionKey,
@@ -1099,7 +1099,7 @@ export class StripEngine {
       : theta;
     const key = [
       frameKey, cursor, this.mmodeSamples, ctx.caseDef.id, probeKey(inp.probe),
-      patientKey(inp.patient), inp.modality, inp.imageFormation, cps,
+      patientModelKey(inp), inp.modality, inp.imageFormation, cps,
     ].join('|');
     if (this.mmode.key !== key || this.mmode.bins !== bins) this.mmode.reset(key, bins);
 

@@ -1,4 +1,5 @@
 import type { CaseDefinition } from '@/cases/schema';
+import { caseWithWindowDifficulty, type WindowDifficulty } from './windowDifficulty';
 import { computeHeartPose, createHeartModel, heartLandmarks, type HeartModel } from './heartModel';
 import {
   createThoraxModel,
@@ -56,7 +57,12 @@ export function calibrateAorticOpenings(heart: HeartModel, caseDef: CaseDefiniti
     : 0;
 }
 
-export function buildCaseModels(caseDef: CaseDefinition, patient: PatientState): CaseModels {
+export function buildCaseModels(
+  source: CaseDefinition,
+  patient: PatientState,
+  windowDifficulty: WindowDifficulty = 'case',
+): CaseModels {
+  const caseDef = caseWithWindowDifficulty(source, windowDifficulty);
   const thorax = createThoraxModel(
     caseDef.bodyHabitus,
     caseDef.acousticWindow,

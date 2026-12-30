@@ -1,10 +1,11 @@
 import { examClosed, modePolicy } from '@/app/modePolicy';
 import { useHudStore, useSimStore } from '@/app/store';
+import { isWindowDifficulty } from '@/simulator/anatomy/windowDifficulty';
 import { VIEW_TARGETS } from '@/simulator/windows/viewDefinitions';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { useShallow } from 'zustand/shallow';
 import { CaseCard } from '../CaseCard';
-import { Section, Slider } from '../controls';
+import { Section, Slider, Toggle } from '../controls';
 import { PresetViews } from '../PresetViews';
 import { useTip } from './useTip';
 
@@ -32,6 +33,8 @@ export function AcquireTab() {
       frozen: st.frozen,
       mode: st.mode,
       respiration: st.patient.respiration,
+      windowDifficulty: st.windowDifficulty,
+      setWindowDifficulty: st.setWindowDifficulty,
       probe: st.probe,
       resetProbe: st.resetProbe,
       setPatient: st.setPatient,
@@ -91,8 +94,35 @@ export function AcquireTab() {
         <CaseCard />
       </div>
 
-      <div className="section" data-tour="sonda">
-        <details className="adv" style={{ marginTop: 0, borderTop: 0, paddingTop: 0 }}>
+      <div className="section acquire-options" data-tour="sonda">
+        <details className="adv">
+          <summary>Paciente</summary>
+          <Toggle
+            label="Respiración libre"
+            value={s.respiration === 'free-breathing'}
+            disabled={s.closed || s.frozen || sniffing}
+            onChange={(free) => s.setPatient({ respiration: free ? 'free-breathing' : 'expiration' })}
+          />
+          {s.mode !== 'exam' && (
+            <div className="row">
+              <label htmlFor="window-difficulty">Ventana acústica</label>
+              <select
+                id="window-difficulty"
+                value={s.windowDifficulty}
+                disabled={s.frozen}
+                onChange={(e) => {
+                  if (isWindowDifficulty(e.target.value)) s.setWindowDifficulty(e.target.value);
+                }}
+              >
+                <option value="case">Caso</option>
+                <option value="optimal">Óptima</option>
+                <option value="moderate">Moderada</option>
+                <option value="difficult">Difícil</option>
+              </select>
+            </div>
+          )}
+        </details>
+        <details className="adv">
           <summary>Ajuste manual de sonda</summary>
           <div style={{ marginTop: 6 }}>
             <Slider

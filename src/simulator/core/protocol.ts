@@ -1,3 +1,4 @@
+import type { PisaTarget } from '@/clinical/pisa';
 import type { LvotSurveyAim, LvotView } from '@/simulator/measurements/lvotSurveyFormat';
 import type { TrWindow } from '@/simulator/measurements/types';
 import type { TrWindowAim } from '@/simulator/measurements/tricuspidWindow';
@@ -5,6 +6,7 @@ import type { EchoSourceId } from '@/simulator/renderer/scenePhysics';
 import type { WallMotionBeat } from '@/simulator/measurements/wallMotionBeat';
 import type { ProbeControl } from '@/simulator/probe/pose';
 import type { PatientState } from '@/simulator/anatomy/thoraxModel';
+import type { WindowDifficulty } from '@/simulator/anatomy/windowDifficulty';
 import type { AcquisitionSettings, ImagingModality } from '@/simulator/renderer/types';
 import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
 import type { DopplerPerfFrame } from '@/simulator/doppler/dopplerPerf';
@@ -73,6 +75,8 @@ export interface AnatomicalMmodeLine {
 export interface SimInput {
   probe: ProbeControl;
   patient: PatientState;
+  /** Legacy captures without this field use the case's acoustic window. */
+  windowDifficulty?: WindowDifficulty;
   settings: AcquisitionSettings;
   modality: ImagingModality;
   frozen: boolean;
@@ -135,6 +139,8 @@ export interface FrameAcquisition {
   modality: ImagingModality;
   probe: ProbeControl;
   patient: PatientState;
+  /** Legacy captures without this field use the case's acoustic window. */
+  windowDifficulty?: WindowDifficulty;
   settings: AcquisitionSettings;
   color: ColorSettings;
   spectral: SpectralSettings;
@@ -211,6 +217,8 @@ export interface StripInfo {
 
 /** What sits at the Doppler/M-mode cursor this frame (for technique evaluation of measurements). */
 export interface GateInfo {
+  /** Antegrade Doppler sign at a subcostal PW gate in the abdominal aorta. Null on the thoracic segment. */
+  abdominalAntegradeSign?: 1 | -1 | null;
   thetaRad: number;
   depthCm: number;
   /** Current annular TDI range along this cursor. depthCm remains its end-diastolic reference. */
@@ -258,6 +266,9 @@ export interface SimOutput {
   frozenHeartState?: import('../cardiac-cycle/cycleState').CycleState;
   /** Frozen colour image, in pixels of its displayed sector. */
   mitralNeck?: import('../measurements/mitralVenaContracta').MitralNeck | null;
+  tricuspidNeck?: import('../measurements/mitralVenaContracta').MitralNeck | null;
+  /** Scoring reference from the selected beat, never used in readouts. */
+  pisaFlowMlps?: Record<PisaTarget, number>;
   aorticNeck?: import('../measurements/mitralVenaContracta').MitralNeck | null;
   /** Present on current acquisitions; optional for saved reports from earlier versions. */
   acquisition?: FrameAcquisition;

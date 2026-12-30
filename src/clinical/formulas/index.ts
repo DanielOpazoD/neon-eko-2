@@ -1,3 +1,5 @@
+import { pisaDirection, type PisaTarget } from '../pisa';
+
 /**
  * Single source of truth for clinical formulas (spec 53). Pure functions, SI-ish internal units:
  * cm, m/s, mL, mmHg. No rounding here — round only at presentation (spec 55).
@@ -250,16 +252,16 @@ export function aliasVelocity(vMps: number, nyquistMps: number, baselineShiftMps
 }
 
 /**
- * Color PISA aliasing velocity (m/s) of mitral regurgitant convergence. That flow runs away from the probe in every
- * PISA view (A4C/A3C/A2C/PLAX), so it aliases at the lower colour edge −N + shift, or with invert (applied before
- * aliasing) at the upper edge N + shift. A baseline shifted away from the jet raises v_a: N 0.62 m/s, shift −0.22
- * aliases at 0.84 m/s, not 0.40, which halved the ERO.
+ * Magnitude at the first aliasing edge. Inversion acts before wrapping:
+ * away aliases at −N + shift, toward at N + shift. Archived calls default to MR.
  */
 export function colorPisaAliasingVelocityMps(
   color: { scaleMps: number; baselineShiftMps: number; invert?: boolean },
+  target: PisaTarget = 'mr',
+  direction: 1 | -1 = pisaDirection(target),
 ): number {
   const shift = color.invert ? -color.baselineShiftMps : color.baselineShiftMps;
-  return Math.max(0.05, color.scaleMps - shift);
+  return Math.max(0.05, color.scaleMps + direction * shift);
 }
 
 /**

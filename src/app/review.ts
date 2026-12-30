@@ -1,3 +1,4 @@
+import { isWindowDifficulty } from '@/simulator/anatomy/windowDifficulty';
 import type {
   EchoSourceId,
   PointExplanation,
@@ -588,6 +589,7 @@ function isValidReviewInput(input: unknown): input is SimInput {
   if (!isPlainObject(settings) || !Array.isArray(settings.tgcDb)) return false;
   if (!isPlainObject(input.probe)) return false;
   if (!isPlainObject(input.patient)) return false;
+  if (input.windowDifficulty !== undefined && !isWindowDifficulty(input.windowDifficulty)) return false;
   if (!isPlainObject(input.color)) return false;
   if (!isPlainObject(input.spectral)) return false;
   if (

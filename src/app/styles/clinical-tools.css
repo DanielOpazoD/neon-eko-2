@@ -691,6 +691,17 @@ details.adv {
   border-top: 1px solid var(--border-soft);
   padding-top: 6px;
 }
+/* The two closed controls share the original single line; either opens at full width. */
+.acquire-options:not(:has(details[open])) {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+.acquire-options > details.adv {
+  margin-top: 0;
+  border-top: 0;
+  padding-top: 0;
+}
 details.adv > summary {
   cursor: pointer;
   list-style: none;

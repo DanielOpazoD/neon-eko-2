@@ -1,3 +1,4 @@
+import { PISA, pisaDirection, pisaEligible, pisaTargetFor, type PisaTarget } from '@/clinical/pisa';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/shallow';
 import { examClosed, modePolicy } from '@/app/modePolicy';
@@ -8,13 +9,14 @@ import { acquisitionLimits } from '@/simulator/core/acquisitionInput';
 import {
   acquisitionSettingsKey,
   colorAcquisitionKey,
-  patientKey,
+  patientModelKey,
   probeKey,
   resolveFrozenColorSettings,
 } from '@/simulator/core/acquisitionKeys';
 import type { FrameAcquisition, SimOutput } from '@/simulator/core/protocol';
 import type { ColorSettings } from '@/simulator/doppler/color/colorDoppler';
 import { inWindow, phaseWindow, type PhaseMarks } from '@/simulator/measurements/phaseWindow';
+import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import {
   colorBoxCheck,
   colorContactReader,
@@ -26,7 +28,7 @@ import type { ColorBoxSample } from './colorBoxFeedback';
 
 type Controls = Pick<
   FrameAcquisition,
-  'caseId' | 'sessionEpoch' | 'anatomy' | 'probe' | 'patient' | 'settings' | 'color'
+  'caseId' | 'sessionEpoch' | 'anatomy' | 'probe' | 'patient' | 'windowDifficulty' | 'settings' | 'color'
 >;
 function acquisitionKey(s: Controls, ignoreAngularBox = false) {
   return [
@@ -34,7 +36,7 @@ function acquisitionKey(s: Controls, ignoreAngularBox = false) {
     s.sessionEpoch,
     s.anatomy,
     probeKey(s.probe),
-    patientKey(s.patient),
+    patientModelKey(s),
     acquisitionSettingsKey(s.settings),
     colorAcquisitionKey(ignoreAngularBox ? { ...s.color, boxThetaMinRad: 0, boxThetaMaxRad: 0 } : s.color),
     s.color.palette,
@@ -50,10 +52,20 @@ export function isSystolicPisaFrame(
   phase: number,
   marks: PhaseMarks | null | undefined,
 ): boolean {
-  const w = marks ? phaseWindow('systole', marks) : null;
+  return isPisaFrame('mr', phase, marks);
+}
+
+export function isPisaFrame(target: PisaTarget, phase: number, marks: PhaseMarks | null | undefined): boolean {
+  const w = marks ? phaseWindow(PISA[target].phase, marks) : null;
   if (w) return inWindow(phase, w.lo, w.hi);
   const p = ((phase % 1) + 1) % 1;
-  return p >= 0.06 && p <= 0.42;
+  return target === 'ar' ? p >= 0.42 : p >= 0.06 && p <= 0.42;
+}
+
+export function pisaVaOutOfRange(target: PisaTarget, vaCmS: number): boolean {
+  if (target === 'tr') return vaCmS < 28 || vaCmS > 35;
+  if (target === 'ar') return vaCmS < 35 || vaCmS > 40;
+  return vaCmS > PISA_VA_MAX_CMPS || vaCmS < PISA_VA_MIN_CMPS;
 }
 
 /** Effective Color Doppler settings driving the displayed PISA aliasing boundary (live PRF limit or frozen postprocess). */
@@ -69,6 +81,7 @@ export function effectiveColorForPisa(
 }
 
 export interface PisaCueState {
+  target: PisaTarget;
   vaCmS: number;
   vaOutOfRange: boolean;
   canAdjust: boolean;
@@ -78,10 +91,10 @@ export interface PisaCueState {
 /**
  * Single source of truth for the discreet PISA HUD pill over Color Doppler (shared by both
  * `useColorBoxFeedback` and `ColorBoxNotice`).
- * - Shown ONLY when effective modality is `'color'` and either `activeMeasurementId === 'mr-pisa-radius'`
- *   or `pisaPrepared` (explicitly activated via «Preparar PISA», never from passive baseline shifts).
+ * - Shown ONLY when effective modality is `'color'` and a PISA caliper is armed
+ *   or a valve is prepared (explicitly activated via «Preparar PISA», never from passive baseline shifts).
  * - Obeys blind exam rules strictly: in exam mode (`!showViewFeedback`), returns only a neutral
- *   `Va` readout when `mr-pisa-radius` is already armed, never phase/neck hints or adjust actions.
+ *   `Va` readout when a caliper is armed, never phase/neck hints or adjust actions.
  */
 export function derivePisaCue(
   s: Pick<
@@ -98,46 +111,46 @@ export function derivePisaCue(
     | 'activeMeasurementId'
     | 'phaseMarks'
     | 'ui'
-  >,
-  hud: Pick<SimOutput, 'frozen' | 'acquisition' | 'phase' | 'mitralNeck'> | null | undefined,
+  > & Partial<Pick<SimStore, 'pisaTarget' | 'targetViewId' | 'probe'>>,
+  hud: Pick<SimOutput, 'frozen' | 'acquisition' | 'phase' | 'mitralNeck' | 'aorticNeck' | 'tricuspidNeck'> &
+    Partial<Pick<SimOutput, 'view'>> | null | undefined,
 ): PisaCueState | null {
   if (s.ui.reviewMode) return null;
   const frozenAcq = s.frozen && hud?.frozen ? hud.acquisition : undefined;
   const effectiveModality = frozenAcq ? frozenAcq.modality : s.modality;
   if (effectiveModality !== 'color') return null;
 
-  const armed = s.activeMeasurementId === 'mr-pisa-radius';
+  const armed = pisaTargetFor(s.activeMeasurementId);
   const showFeedback = modePolicy(s.mode).showViewFeedback;
-
-  if (!showFeedback) {
-    if (!armed) return null;
-    const effective = effectiveColorForPisa(s, hud);
-    const vaCmS = Math.round(colorPisaAliasingVelocityMps(effective) * 100);
-    return { vaCmS, vaOutOfRange: false, canAdjust: false, hint: null };
-  }
-
-  if (!armed && !s.pisaPrepared) return null;
-
+  const target = armed ?? (showFeedback ? s.pisaTarget ?? (s.pisaPrepared ? 'mr' : null) : null);
+  if (!target) return null;
   const effective = effectiveColorForPisa(s, hud);
-  const vaCmS = Math.round(colorPisaAliasingVelocityMps(effective) * 100);
-  const vaOutOfRange = vaCmS > PISA_VA_MAX_CMPS || vaCmS < PISA_VA_MIN_CMPS;
+  if (!showFeedback) {
+    // Blind exam: never consult hidden view classification; derive AR convergence direction
+    // purely from the examinee's own physical probe skin window.
+    const probe = frozenAcq?.probe ?? s.probe;
+    const examDir: 1 | -1 = target === 'ar'
+      ? (probe && windowFromSkin(probe.u, probe.v) === 'parasternal' ? -1 : 1)
+      : -1;
+    const vaCmS = Math.round(colorPisaAliasingVelocityMps(effective, target, examDir) * 100);
+    return { target, vaCmS, vaOutOfRange: false, canAdjust: false, hint: null };
+  }
+  const view = hud?.view?.bestViewId ?? s.targetViewId;
+  if (!armed && view && !pisaEligible(target, view)) return null;
+  const vaCmS = Math.round(colorPisaAliasingVelocityMps(effective, target, pisaDirection(target, view)) * 100);
 
+  const vaOutOfRange = pisaVaOutOfRange(target, vaCmS);
   let hint: string | null = null;
   if (s.frozen && hud?.frozen && armed) {
     const marks = hud.acquisition?.phaseMarks ?? s.phaseMarks;
-    if (!isSystolicPisaFrame(hud.phase, marks)) {
-      hint = 'Selecciona un cuadro mesosistólico con convergencia visible';
-    } else if (hud.mitralNeck === null) {
-      hint = 'Sin cuello mitral visible en este cuadro';
+    const neck = target === 'ar' ? hud.aorticNeck : target === 'tr' ? hud.tricuspidNeck : hud.mitralNeck;
+    if (!isPisaFrame(target, hud.phase, marks)) {
+      hint = `Selecciona un cuadro ${target === 'ar' ? 'diastólico' : 'mesosistólico'} con convergencia visible`;
+    } else if (neck === null) {
+      hint = `Sin cuello ${target === 'ar' ? 'aórtico' : target === 'tr' ? 'tricuspídeo' : 'mitral'} visible en este cuadro`;
     }
   }
-
-  return {
-    vaCmS,
-    vaOutOfRange,
-    canAdjust: vaOutOfRange && !examClosed(s),
-    hint,
-  };
+  return { target, vaCmS, vaOutOfRange, canAdjust: vaOutOfRange && !examClosed(s) && (!view || pisaEligible(target, view)), hint };
 }
 
 /** Primitive frozen-frame key so `useColorBoxFeedback` stays silent on 60 Hz live frames and re-evaluates on frozen scale/view/modality changes. */
@@ -229,10 +242,10 @@ export function useColorBoxFeedback() {
     }
   }, []);
 
-  const frozenKey = useHudStore((h) => frozenPisaFeedbackKey(h.hud));
+  const frameKey = useHudStore(h => h.hud?.frozen ? frozenPisaFeedbackKey(h.hud) : h.hud?.view?.bestViewId);
   const pisaVisible = useSimStore((s) => {
-    void frozenKey;
-    return derivePisaCue(s, s.frozen ? useHudStore.getState().hud : null) !== null;
+    void frameKey;
+    return derivePisaCue(s, useHudStore.getState().hud) !== null;
   });
 
   const notice = useMemo<Notice | null>(
@@ -250,12 +263,15 @@ export function ColorBoxNotice({ notice }: { notice?: Notice }) {
       anatomy: st.anatomy,
       probe: st.probe,
       patient: st.patient,
+      windowDifficulty: st.windowDifficulty,
       mode: st.mode,
       examFinished: st.examFinished,
       modality: st.modality,
       frozen: st.frozen,
       color: st.color,
       pisaPrepared: st.pisaPrepared,
+      pisaTarget: st.pisaTarget,
+      targetViewId: st.targetViewId,
       settings: st.settings,
       spectral: st.spectral,
       gateDepthCm: st.gateDepthCm,
@@ -264,6 +280,7 @@ export function ColorBoxNotice({ notice }: { notice?: Notice }) {
       ui: st.ui,
     })),
   );
+  const showFeedback = modePolicy(s.mode).showViewFeedback;
   const frozenHud = useHudStore(
     useShallow((h) =>
       h.hud?.frozen
@@ -271,10 +288,13 @@ export function ColorBoxNotice({ notice }: { notice?: Notice }) {
             frozen: true as const,
             phase: h.hud.phase,
             mitralNeck: h.hud.mitralNeck,
+            aorticNeck: h.hud.aorticNeck,
+            tricuspidNeck: h.hud.tricuspidNeck,
+            view: showFeedback ? h.hud.view : undefined,
             acquisition: h.hud.acquisition,
             acqScaleMps: h.hud.acquisition?.color?.scaleMps ?? null,
             acqModality: h.hud.acquisition?.modality ?? null,
-            viewId: h.hud.view?.bestViewId ?? null,
+            viewId: showFeedback ? (h.hud.view?.bestViewId ?? null) : null,
           }
         : null,
     ),
@@ -287,7 +307,10 @@ export function ColorBoxNotice({ notice }: { notice?: Notice }) {
     s.mode !== 'exam' &&
     !s.ui.reviewMode &&
     acquisitionKey(s) === box.key;
-  const pisaCue = derivePisaCue(s, frozenHud);
+  const liveView = useHudStore(h => showFeedback && !s.frozen && (s.pisaTarget || pisaTargetFor(s.activeMeasurementId))
+    ? h.hud?.view?.bestViewId : null);
+  const pisaCue = derivePisaCue(liveView ? { ...s, targetViewId: liveView } : s, frozenHud);
+  const targetVa = pisaCue && Math.round(100 * PISA[pisaCue.target].va);
 
   if (!boxVisible && !pisaCue) return null;
 
@@ -311,16 +334,16 @@ export function ColorBoxNotice({ notice }: { notice?: Notice }) {
       {pisaCue && (
         <div className="pisa-notice" role="status" aria-live="polite" data-testid="pisa-notice">
           <span className={`pisa-notice-va${pisaCue.vaOutOfRange ? ' warn' : ''}`}>
-            PISA · Va {pisaCue.vaCmS} cm/s
+            {pisaCue.target === 'mr' ? 'PISA' : `PISA ${PISA[pisaCue.target].label}`} · Va {pisaCue.vaCmS} cm/s
           </span>
           {pisaCue.canAdjust && (
             <button
               type="button"
               className="pisa-notice-btn"
-              onClick={() => useSimStore.getState().preparePisa(useHudStore.getState().hud)}
-              title="Desplazar línea base para PISA (Va ≈ 38 cm/s)"
+              onClick={() => useSimStore.getState().preparePisa(useHudStore.getState().hud, pisaCue.target)}
+              title={`Desplazar línea base para PISA (Va ≈ ${targetVa} cm/s)`}
             >
-              Ajustar Va (~38 cm/s)
+              Ajustar Va (~{targetVa} cm/s)
             </button>
           )}
           {pisaCue.hint && <span className="pisa-notice-hint">{pisaCue.hint}</span>}

@@ -1,3 +1,4 @@
+import type { PisaTarget } from '@/clinical/pisa';
 import { Structure } from '../anatomy/tissue';
 
 export interface MitralNeck {
@@ -35,13 +36,15 @@ export interface PisaStructureSample {
   plaxApex?: Pt;
 }
 
+export function pisaProximalBlood(target: PisaTarget, structure: number): boolean {
+  if (target === 'ar') return structure === Structure.AorticRoot || structure === Structure.AscendingAorta;
+  return structure === (target === 'tr' ? Structure.RvCavity : Structure.LvCavity);
+}
+
 /**
- * Grade a mitral PISA radius caliper against the visible systolic regurgitant neck:
- * - Requires a visible systolic MR jet (`unseen` when absent, e.g. normal heart or diastolic frame).
- * - At least one endpoint must sit near the regurgitant orifice (`<= 0.45 cm`, located 0.2 cm upstream of `neck`).
- * - The far endpoint must extend toward the LV convergence hemisphere (opposite the LA jet direction or along
- *   the proximal PLAX beam into the LV, never lying purely inside `LaCavity` without reaching `LvCavity`),
- *   rejecting calipers in the LA roof, posterior LA (e.g. horizontal eccentric PLAX jets), LV apex, or along the LA jet.
+ * All three neck projections sit 2 mm downstream of the valve orifice.
+ * Require an endpoint within 4.5 mm of it and a radius extending upstream.
+ * Either click order remains valid for historical calipers.
  */
 export function pisaPlacement(
   neck: MitralNeck | null | undefined,
@@ -49,6 +52,7 @@ export function pisaPlacement(
   b: Pt,
   ppc: number,
   structures?: PisaStructureSample,
+  target: PisaTarget = 'mr',
 ) {
   if (!neck) return 'unseen' as const;
   const ox = neck.x - 0.2 * ppc * neck.dx;
@@ -66,13 +70,16 @@ export function pisaPlacement(
   const farAlongJet = ((far.x - ox) * neck.dx + (far.y - oy) * neck.dy) / ppc;
   if (structures) {
     const farStructure = da <= db ? structures.ends[1] : structures.ends[0];
-    if (farStructure === Structure.LaCavity || !structures.along.includes(Structure.LvCavity)) {
+    const downstream = target === 'ar'
+      ? farStructure === Structure.Lvot || farStructure === Structure.LvCavity
+      : farStructure === (target === 'tr' ? Structure.RaCavity : Structure.LaCavity);
+    if (downstream || !structures.along.some(st => pisaProximalBlood(target, st))) {
       return 'side' as const;
     }
     // An eccentric jet turns across the PLAX beam. A radius measured along
     // the beam toward the probe may then be almost perpendicular to the jet.
     const apex = structures.plaxApex;
-    if (apex && farStructure === Structure.LvCavity) {
+    if (target === 'mr' && apex && farStructure === Structure.LvCavity) {
       const bx = apex.x - ox,
         by = apex.y - oy;
       const beam = Math.hypot(bx, by);

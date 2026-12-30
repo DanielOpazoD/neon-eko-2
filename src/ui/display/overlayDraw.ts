@@ -53,7 +53,8 @@ import { colorBoxCornerPixels, type ColorBoxHandleId } from './colorBoxHandles';
 import { editableVertexCount, isDenseAutoContour } from './measurementEdit';
 import { splitWrappedStripSegments, type StripSweep } from './measurementGeometry';
 import { measurementGeometryOn } from './measurementPlacement';
-import type { LivePreview } from './measurementPreview';
+import { pisaTargetFor } from '@/clinical/pisa';
+import { pisaPreview, type LivePreview } from './measurementPreview';
 import {
   drawAnatomyLabelsLayer,
   drawPickedRegion,
@@ -1636,6 +1637,16 @@ export function drawOverlay(
   const allowChipDelete = !ui.reviewMode && !examClosed(st);
   const gradeTechnique = modePolicy(st.mode).showViewFeedback && !composingForExport;
   for (const { ms, geometry } of shown) {
+    if (!composingForExport && modality === 'color' && activeHandle?.dragging &&
+        activeHandle.measurementId === ms.id && geometry.length === 2) {
+      const target = pisaTargetFor(ms.measurementId);
+      if (target) {
+        const preview = pisaPreview(target, geometry[0]!, geometry[1]!, hud, st);
+        preview.anchor = geometry[activeHandle.vertexIndex]!;
+        drawLivePreview(ctx, preview, hud.strip, true);
+        continue; // The live value replaces the saved chip during the drag.
+      }
+    }
     let anchor = geometry[geometry.length - 1];
     if (ms.kind === 'vti' && geometry.length > 2 && stripBaselineY !== undefined) {
       let bestDist = -1;
@@ -2762,11 +2773,21 @@ function drawLivePreview(
   ctx: CanvasRenderingContext2D,
   preview: LivePreview,
   strip?: StripInfo,
+  editing = false,
 ): void {
   const pts = preview.points;
   if (!pts.length) return;
   const accent = preview.invalid ? '#f87171' : '#5cc8ff';
   ctx.save();
+  const arc = preview.hemisphere;
+  if (arc && arc.radiusPx > 0) {
+    ctx.beginPath();
+    ctx.arc(pts[0]!.x, pts[0]!.y, arc.radiusPx, arc.startRad, arc.endRad);
+    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(165, 225, 255, 0.82)';
+    ctx.stroke();
+  }
   if (preview.shape === 'span' && pts.length >= 2) {
     const y0 = pts[0]!.y;
     const h = pts[1]!.y - y0;
@@ -2796,7 +2817,7 @@ function drawLivePreview(
     ctx.moveTo(pts[0]!.x, pts[0]!.y);
     ctx.lineTo(pts[1]!.x, pts[1]!.y);
     ctx.stroke();
-  } else if (pts.length >= 2) {
+  } else if (!editing && pts.length >= 2) {
     const onStrip =
       strip &&
       strip.kind !== null &&
@@ -2846,7 +2867,12 @@ function drawLivePreview(
             ),
           },
         }
-      : undefined;
+      : arc ? {
+          obstacles: [{
+            left: pts[0]!.x - arc.radiusPx - 3, right: pts[0]!.x + arc.radiusPx + 3,
+            top: pts[0]!.y - arc.radiusPx - 3, bottom: pts[0]!.y + arc.radiusPx + 3,
+          }],
+        } : undefined;
   drawValueChip(
     ctx,
     preview.label,

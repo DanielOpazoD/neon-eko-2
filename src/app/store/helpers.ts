@@ -256,6 +256,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral'
     // black behind the lung) and a study ended in CW opened the next case in CW
     patient: { ...DEFAULT_PATIENT },
     respirationSource: 'default' as const,
+    windowDifficulty: 'case' as const,
     sweepManual: false,
     modality: '2d' as const,
     // Keep machine-level Color preferences (palette, asked wallFilterMps, scaleMps) while clearing case/ROI state
@@ -266,7 +267,7 @@ export function freshSession(s: Pick<SimStore, 'settings' | 'color' | 'spectral'
       palette: s.color.palette ?? DEFAULT_COLOR.palette,
     },
     colorBoxCustom: false,
-    pisaPrepared: false,
+    pisaTarget: null, pisaPrepared: false,
     // Keep audio & strip tint preferences while clearing per-case spectral setup (invert, HPRF, power, gate, sweep)
     spectral: {
       ...DEFAULT_SPECTRAL,

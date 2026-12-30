@@ -1,5 +1,5 @@
 import { useSimStore } from '@/app/store';
-import { acquisitionSettingsKey, patientKey } from '@/simulator/core/acquisitionKeys';
+import { acquisitionSettingsKey, patientModelKey } from '@/simulator/core/acquisitionKeys';
 import { sameCineProbePosition } from '@/simulator/measurements/acquisitionPose';
 import type { AutoPlaxResult, AutoPlaxSuccess } from '@/simulator/measurements/autoPlax';
 import { steerSectorInPlane, TILT_LIMIT_DEG } from '@/simulator/probe/pose';
@@ -20,13 +20,13 @@ export async function acquireGuidedPlaxSweep(
   // the fan sets the tilt dial: one read again past its limit (`stepProbe`) has no plane 4° either side on the dial
   if (Math.abs(base.tiltDeg) > TILT_LIMIT_DEG) return [];
 
-  const settings = acquisitionSettingsKey(initial.settings), patient = patientKey(initial.patient);
+  const settings = acquisitionSettingsKey(initial.settings), patient = patientModelKey(initial);
   let expected = base;
   const owned = () => {
     const s = useSimStore.getState();
     return current() && s.caseId === initial.caseId && s.anatomy === initial.anatomy && s.modality === initial.modality &&
       s.imageFormation === initial.imageFormation && s.quality === initial.quality && !s.frozen &&
-      acquisitionSettingsKey(s.settings) === settings && patientKey(s.patient) === patient &&
+      acquisitionSettingsKey(s.settings) === settings && patientModelKey(s) === patient &&
       sameCineProbePosition(s.probe, expected, true);
   };
   const move = (tiltDeg: number) => {
@@ -103,13 +103,13 @@ export async function recoverGuidedPlaxRoot(
   const base = initial.probe;
   const shifted = steerSectorInPlane(base, side * 14);
   const settings = acquisitionSettingsKey(initial.settings);
-  const patient = patientKey(initial.patient);
+  const patient = patientModelKey(initial);
   const owns = (probe: typeof base) => {
     const state = useSimStore.getState();
     return current() && state.caseId === initial.caseId && state.anatomy === initial.anatomy &&
       state.modality === initial.modality && state.quality === initial.quality &&
       state.imageFormation === initial.imageFormation && !state.frozen &&
-      acquisitionSettingsKey(state.settings) === settings && patientKey(state.patient) === patient &&
+      acquisitionSettingsKey(state.settings) === settings && patientModelKey(state) === patient &&
       sameCineProbePosition(state.probe, probe, true);
   };
   if (!owns(base)) return null;
