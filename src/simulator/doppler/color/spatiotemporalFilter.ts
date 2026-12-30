@@ -413,6 +413,7 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
 
       let nCount = 0;
       let diagonals = 0;
+      let ortho = 0;
       let nGeomW = 0;
       let nPowSum = 0;
       let nVarPowSum = 0;
@@ -440,6 +441,8 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
           nCount++;
           // Bits 0..3 correspond to (-,-), (-,+), (+,-), (+,+).
           if (dl && dk) diagonals |= 1 << (dl + (dk + 1) / 2 + 1);
+          else if (dl === 0) ortho |= dk < 0 ? 1 : 2;
+          else ortho |= dl < 0 ? 4 : 8;
           nGeomW += wGeom;
           nPowSum += wp;
           nVarPowSum += wp * varBuf[h]!;
@@ -564,12 +567,15 @@ export function applyColorSpatialFilter(p: SpatialFilterParams): void {
       // ensemble. Use the same-class support before renormalizing the PSF.
       // Limit only display power, keeping temporal history unchanged.
       const support = smoothstep(5.5, 12, nGeomW);
-      // Two opposite diagonal samples can resolve a thin oblique blood
-      // channel. Retain its measured central power even when neither
-      // neighboring line has full axial coverage. No invalid gate is filled.
-      // The axial and lateral neighbors have weight two, corners one,
-      // so nGeomW - nCount counts the occupied orthogonal neighbors.
-      const through = nGeomW - nCount <= 2 && ((diagonals & 9) === 9 || (diagonals & 6) === 6);
+      // Two opposite diagonal or opposite orthogonal samples (with no occupied
+      // perpendicular orthogonal neighbors) can resolve a thin oblique or
+      // axis-aligned vena contracta channel. Retain its measured central power
+      // without rescuing 1-sided wall edges or isolated specks. No invalid gate
+      // is filled. Axial and lateral neighbors have weight two, corners one, so
+      // nGeomW - nCount counts the occupied orthogonal neighbors.
+      const through =
+        nGeomW - nCount <= 2 &&
+        ((diagonals & 9) === 9 || (diagonals & 6) === 6 || ortho === 3 || ortho === 12);
       const powOut = Math.min(isClutter || through ? 1 : 0.22 + 0.78 * support * support,
         clamp01(powC + (powSmooth - powC) * powMix));
 

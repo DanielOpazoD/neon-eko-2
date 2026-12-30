@@ -34,7 +34,7 @@ import {
 } from './shaderMirrors';
 import { packScene, PARAM_TEXELS, type PackedScene } from './paramLayout';
 import { GLSL_CONSOLE_FRAG, GLSL_PRESENT_FRAG, GLSL_SRI_FRAG } from './glslImage';
-import { grayMapByte } from '../postprocess/consolePipeline';
+import { edgeLateralWeight, grayMapByte } from '../postprocess/consolePipeline';
 import {
   GLSL_REFINER_C1_FRAG,
   GLSL_REFINER_CONV8_FRAG,
@@ -1434,8 +1434,9 @@ test('2-pass GPU SRI + Console edge enhancement matches CPU console across all g
       cpuSri.set(logCpu);
       gpuSri.set(logGpu);
     }
-    // CPU noise-gated 2D 4-neighbor edge enhancement (consolePipeline.ts)
+    // CPU noise-gated 2D 4-neighbor depth-adaptive edge enhancement (consolePipeline.ts)
     const invSpan = 1 / (0.34 - 0.18);
+    const invMaxSi = 1 / Math.max(1, samples - 1);
     for (let li = 0; li < lines; li++) {
       const base = li * samples;
       const prevBase = (li > 0 ? li - 1 : 0) * samples;
@@ -1444,9 +1445,11 @@ test('2-pass GPU SRI + Console edge enhancement matches CPU console across all g
       cpuEdge[base + samples - 1] = cpuSri[base + samples - 1]!;
       for (let si = 1; si < samples - 1; si++) {
         const c = cpuSri[base + si]!;
+        const wl = edgeLateralWeight(si * invMaxSi);
+        const wa = 0.5 - wl;
         const m =
-          0.325 * (cpuSri[base + si - 1]! + cpuSri[base + si + 1]!) +
-          0.175 * (cpuSri[prevBase + si]! + cpuSri[nextBase + si]!);
+          wa * (cpuSri[base + si - 1]! + cpuSri[base + si + 1]!) +
+          wl * (cpuSri[prevBase + si]! + cpuSri[nextBase + si]!);
         const gt = c <= 0.18 ? 0 : c >= 0.34 ? 1 : (c - 0.18) * invSpan;
         const gate = gt * gt * (3 - 2 * gt);
         const v = c + (c - m) * uEdge * gate;

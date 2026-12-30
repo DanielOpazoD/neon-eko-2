@@ -1480,6 +1480,13 @@ uniform sampler2D uDead;   // pass L: samples behind a pleural entry on their ow
 layout(location = 0) out vec4 outA;   // σ, beam-averaged transmission (or lungShare on dead), lung flag (±lungShare encoded), in-body flag
 ${GLSL_BEAM_WINDOW_FN}
 
+// src/simulator/renderer/procedural/beamMarch.ts: mineralApertureRadius
+float mineralApertureRadius(float r, float focusCm, float dTheta, float kLines) {
+  float halfCm = beamHalfWidthCm(min(r, focusCm), focusCm);
+  float cap = halfCm / max(BEAM_ATTEN_MIN_ARC_CM, r * dTheta);
+  return max(1.0, min(kLines, cap));
+}
+
 // Two half-depth integrals of the steered path, read from the pencil prefix transmissions.
 float obliqueTransmission(int si, int qNear, int qFar, float central) {
   if (qNear < 0 || qNear >= int(LINES) || qFar < 0 || qFar >= int(LINES)) return central;
@@ -1521,6 +1528,7 @@ void main() {
   vec2 mineralWeight = vec2(0.0);
   bool calcified = AV_CALC > 0.0 || MV_CALC > 0.0;
   int radius = calcified ? max(1, K) : K;
+  float mineralR = calcified ? mineralApertureRadius(r, FOCUS, dTheta, float(K)) : float(K);
   for (int j = -kMax; j <= kMax; j++) {
     if (j < -radius || j > radius) continue;
     int q = li + j;
@@ -1531,9 +1539,12 @@ void main() {
     if (!qDead && b.w < 0.5) continue;
     vec3 paths = texelFetch(uPencilMineral, ivec2(si, q), 0).rgb;
     if (calcified && !qDead && b.z < 0.5) {
-      vec2 w = vec2(d.y, paths.y) * mineralRayWeight(float(j), float(K));
-      mineralSum += w * paths.xz;
-      mineralWeight += w;
+      float rw = mineralRayWeight(float(j), mineralR);
+      if (rw > 0.0) {
+        vec2 w = vec2(d.y, paths.y) * rw;
+        mineralSum += w * paths.xz;
+        mineralWeight += w;
+      }
     }
     if (abs(j) > K) continue;
     nBody += 1.0;

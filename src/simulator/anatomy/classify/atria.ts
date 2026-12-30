@@ -98,6 +98,7 @@ import {
   LA_ROOT_RELEASE_CM,
   LA_ROOT_TOP_CM,
   leftAtrialMouthLumen,
+  PV_SVC_CLEARANCE_CM,
   RA_ANTEROMEDIAL_BLEND_CM,
   RA_ANTEROMEDIAL_FROM,
   RA_ANTEROMEDIAL_R_CM,
@@ -124,7 +125,10 @@ import {
   raFreeWallDisplacement,
   rightAppendageDistance,
   rightVeinDistance,
+  SVC_ROOF_FILLET_CM,
   svcDistance,
+  svcRoofLumenFillet,
+  svcRoofWallFillet,
 } from './atriaVessels';
 
 export { iasThickness, LA_CORNER_HEIGHT_CM } from '../laGeometry';
@@ -184,7 +188,10 @@ export {
   raFreeWallDisplacement,
   rightAppendageDistance,
   rightVeinDistance,
+  SVC_ROOF_FILLET_CM,
   svcDistance,
+  svcRoofLumenFillet,
+  svcRoofWallFillet,
 } from './atriaVessels';
 
 /** Transport the wall grain with reservoir expansion and mitral annular descent. */
@@ -282,11 +289,13 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // The upper muscular rim merges with the caval wall. During emptying
   // it rolls onto the right face, leaving the fossa and LA face fixed.
   const roll = Math.max(0, Math.min(1, (cavalRoof + 0.6 - z) / 0.6));
-  const tIas = iasThicknessFor(
-    fo,
-    m.atrialVolumeReference ? IAS_FOSSA_REF_CM : IAS_FOSSA_CM,
-    m.atrialVolumeReference ? IAS_MUSCULAR_CM : IAS_MUSCULAR_ANALYTIC_CM,
-  ) + (0.04 + 0.06 * dilation) * recoil * roll * roll * (3 - 2 * roll);
+  const tIas =
+    iasThicknessFor(
+      fo,
+      m.atrialVolumeReference ? IAS_FOSSA_REF_CM : IAS_FOSSA_CM,
+      m.atrialVolumeReference ? IAS_MUSCULAR_CM : IAS_MUSCULAR_ANALYTIC_CM,
+    ) +
+    (0.04 + 0.06 * dilation) * recoil * roll * roll * (3 - 2 * roll);
   const xFace = xIas + IAS_LEFT_FACE_CM;
   // LA: ellipsoid flattened against the septum (medial clip), against the oesophagus / descending aorta
   // (posterior clip) and under the pulmonary bifurcation (roof clip)
@@ -1000,6 +1009,10 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const iasLaAllowed = nearLaBody && (m.atrialVolumeReference || raNearForIas || nearRoot || atCavalRim);
   const inSeptum = x <= xFace && x >= xFace - tIas && (iasLaAllowed || nearRaSept);
   const dRaWithRaa = m.atrialVolumeReference ? dR : smin(dR, dRaa, 0.22);
+  // The posterior caval orifice is bounded anteriorly by the atrial
+  // rim and laterally by the right atrial wall beside the caval bend.
+  const cavalRim = smax(y - ra.y + 0.66, Math.min(A.svcM.x - x - 0.54, svc + 0.4), 0.18);
+  const dSvcMouth = Math.max(svc, cavalRim, PV_SVC_CLEARANCE_CM - rVeinDist);
   // Round the inner corner where the inferior caval wall enters the atrium.
   // The fillet belongs to the vein, keeping the annular trace and RA volume
   // independent of the caval diameter and respiratory collapse.
@@ -1008,6 +1021,26 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     if (mouth < 0) {
       setSample(out, Tissue.Blood, mouth, (x - ra.x) / rr.x, (y - ra.y) / rr.y, (z - czR) / rzR,
         x, y, z, 0, Structure.Ivc);
+      return true;
+    }
+  }
+  // Round the inner roof corner where the superior caval wall enters the atrium.
+  // The fillet belongs to the vein so RA cavity volume remains unchanged.
+  if (
+    fine &&
+    !query &&
+    !inSeptum &&
+    dR >= 0 &&
+    dSvcMouth >= 0 &&
+    dSvcMouth < SVC_ROOF_FILLET_CM &&
+    dRaa >= 0 &&
+    c.laCav > raLaMin &&
+    septumPlane < 0
+  ) {
+    const mouth = svcRoofLumenFillet(dR, dSvcMouth);
+    if (mouth < 0) {
+      setSample(out, Tissue.Blood, mouth, (x - ra.x) / rr.x, (y - ra.y) / rr.y, (z - czR) / rzR,
+        x, y, z, 0, Structure.Svc);
       return true;
     }
   }
@@ -1083,15 +1116,14 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     !m.atrialVolumeReference && dRaWallBase < raWallHere + 0.04 && dRaa >= 0
       ? Math.max(0, smin(dRaWallBase, dRaa, 0.22))
       : dRaWallBase;
-  // Follow that same inner surface with the muscular sleeve, limited to
-  // 1.6 mm of additional reach so the intrahepatic vein keeps its own wall.
-  const dRaWall = fine
+  // Follow both caval ostial fillets with the muscular sleeve, limited so
+  // each distal vein keeps its own thin vessel wall.
+  const dRaWallIvc = fine
     ? Math.max(dRaAppendageWall - 0.16, smin(dRaAppendageWall, dIvc, 0.32))
     : dRaAppendageWall;
-  // The posterior caval orifice is bounded anteriorly by the atrial
-  // rim and laterally by the right atrial wall beside the caval bend.
-  const cavalRim = smax(y - ra.y + 0.66, Math.min(A.svcM.x - x - 0.54, svc + 0.4), 0.18);
-  const dSvc = fine ? Math.max(svc, smin(cavalRim, raWallHere - dRaWall, 0.08)) : svc;
+  const dSvc = fine ? Math.max(svc, smin(cavalRim, raWallHere - dRaWallIvc, 0.08)) : svc;
+  const dSvcRoof = Math.max(dSvc, PV_SVC_CLEARANCE_CM - rVeinDist);
+  const dRaWall = fine ? svcRoofWallFillet(dRaWallIvc, dSvcRoof, raWallHere) : dRaWallIvc;
   if (query === Surface.Right) {
     out.sdf = face < 0 ? -dRaWall : dRaWall - raWallHere;
     return false;
@@ -1259,11 +1291,14 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
       let iny = 0,
         inz = 0;
       if (fo > 1e-4) {
-        const rim = side > 0 ? 0 : iasThicknessSlope(
-          fo,
-          m.atrialVolumeReference ? IAS_FOSSA_REF_CM : IAS_FOSSA_CM,
-          m.atrialVolumeReference ? IAS_MUSCULAR_CM : IAS_MUSCULAR_ANALYTIC_CM,
-        );
+        const rim =
+          side > 0
+            ? 0
+            : iasThicknessSlope(
+                fo,
+                m.atrialVolumeReference ? IAS_FOSSA_REF_CM : IAS_FOSSA_CM,
+                m.atrialVolumeReference ? IAS_MUSCULAR_CM : IAS_MUSCULAR_ANALYTIC_CM,
+              );
         const slope = side * (iasBowSlope(fo, hp.state.contraction, iasBias) + rim) / fo;
         iny = slope * ((y - A.fossaY) / 0.36);
         inz = slope * ((z - A.fossaZ - IAS_FOSSA_DESCENT_SHARE * zAnn) / 0.49);

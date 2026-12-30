@@ -4,6 +4,9 @@ import {
   EDGE_AXIAL_WEIGHT,
   EDGE_GATE_HI,
   EDGE_GATE_LO,
+  EDGE_LAT_DEPTH_HI,
+  EDGE_LAT_DEPTH_LO,
+  EDGE_LAT_NEAR_SCALE,
   EDGE_LATERAL_WEIGHT,
   GRAY_LUT_SIZE,
   HIGH_CONTRAST_GAMMA,
@@ -582,6 +585,15 @@ layout(location = 1) out vec4 outPacked;
 #define EDGE_GATE_HI ${glslFloat(EDGE_GATE_HI)}
 #define EDGE_AXIAL_WEIGHT ${glslFloat(EDGE_AXIAL_WEIGHT)}
 #define EDGE_LATERAL_WEIGHT ${glslFloat(EDGE_LATERAL_WEIGHT)}
+#define EDGE_LAT_NEAR_SCALE ${glslFloat(EDGE_LAT_NEAR_SCALE)}
+#define EDGE_LAT_DEPTH_LO ${glslFloat(EDGE_LAT_DEPTH_LO)}
+#define EDGE_LAT_DEPTH_HI ${glslFloat(EDGE_LAT_DEPTH_HI)}
+
+// src/simulator/renderer/postprocess/consolePipeline.ts: edgeLateralWeight
+float edgeLateralWeight(float uDepth) {
+  float latScale = EDGE_LAT_NEAR_SCALE + (1.0 - EDGE_LAT_NEAR_SCALE) * smoothstep(EDGE_LAT_DEPTH_LO, EDGE_LAT_DEPTH_HI, uDepth);
+  return EDGE_LATERAL_WEIGHT * latScale;
+}
 
 // src/simulator/renderer/postprocess/consolePipeline.ts: clinicalToe
 float clinicalToe(float y) {
@@ -607,8 +619,10 @@ void main() {
   if (uEdge > 0.0 && si > 0 && si < uSamples - 1) {
     int liPrev = max(0, li - 1);
     int liNext = min(uLines - 1, li + 1);
-    float m = EDGE_AXIAL_WEIGHT * (logAt(si - 1, li) + logAt(si + 1, li))
-            + EDGE_LATERAL_WEIGHT * (logAt(si, liPrev) + logAt(si, liNext));
+    float wl = edgeLateralWeight(float(si) / float(max(1, uSamples - 1)));
+    float wa = 0.5 - wl;
+    float m = wa * (logAt(si - 1, li) + logAt(si + 1, li))
+            + wl * (logAt(si, liPrev) + logAt(si, liNext));
     float gate = smoothstep(EDGE_GATE_LO, EDGE_GATE_HI, c);
     y = max(c + (c - m) * uEdge * gate, 0.0);
   }
@@ -770,6 +784,8 @@ void main() {
         float velAlpha = mix(velAlphaRaw, 1.0, smoothstep(0.18, 0.45, vari));
         velAlpha = mix(velAlphaRaw, velAlpha, occupied);
         float bloodFraction = 1.0;
+        bool diagSlit = false;
+        bool axisSlit = false;
         if (material == ${Tissue.Blood}) {
           int t00 = colorTissue(ivec2(s0, l0)), t10 = colorTissue(ivec2(s0, cl1));
           int t01 = colorTissue(ivec2(cs1, l0)), t11 = colorTissue(ivec2(cs1, cl1));
@@ -778,11 +794,18 @@ void main() {
             (t10 == ${Tissue.Blood} ? fl * (1.0 - fs) : 0.0) +
             (t01 == ${Tissue.Blood} ? (1.0 - fl) * fs : 0.0) +
             (t11 == ${Tissue.Blood} ? fl * fs : 0.0);
-          bool slit = (v00 * v11 > 0.0 && t00 == ${Tissue.Blood} && t11 == ${Tissue.Blood} && t10 == ${Tissue.Valve} && t01 == ${Tissue.Valve})
+          diagSlit = (v00 * v11 > 0.0 && t00 == ${Tissue.Blood} && t11 == ${Tissue.Blood} && t10 == ${Tissue.Valve} && t01 == ${Tissue.Valve})
             || (v10 * v01 > 0.0 && t10 == ${Tissue.Blood} && t01 == ${Tissue.Blood} && t00 == ${Tissue.Valve} && t11 == ${Tissue.Valve});
-          if (slit) {
+          axisSlit = (v00 * v01 > 0.0 && t00 == ${Tissue.Blood} && t01 == ${Tissue.Blood} && t10 == ${Tissue.Valve} && t11 == ${Tissue.Valve})
+            || (v10 * v11 > 0.0 && t10 == ${Tissue.Blood} && t11 == ${Tissue.Blood} && t00 == ${Tissue.Valve} && t01 == ${Tissue.Valve})
+            || (v00 * v10 > 0.0 && t00 == ${Tissue.Blood} && t10 == ${Tissue.Blood} && t01 == ${Tissue.Valve} && t11 == ${Tissue.Valve})
+            || (v01 * v11 > 0.0 && t01 == ${Tissue.Blood} && t11 == ${Tissue.Blood} && t00 == ${Tissue.Valve} && t10 == ${Tissue.Valve});
+          if (diagSlit) {
             edgeAlpha = 1.0;
             bloodFraction = 1.0;
+          } else if (axisSlit) {
+            edgeAlpha = 1.0;
+            bloodFraction = max(bloodFraction, 0.84);
           }
           float support = min(1.0, bloodFraction * 1.5) * powAlpha * velAlpha;
           tissuePrio += (1.0 - tissuePrio) * support;
@@ -802,7 +825,8 @@ void main() {
           float boxDistance = min(min(rt.x - uBox.x, uBox.y - rt.x),
             rt.x * min(rt.y - uBox.z, uBox.w - rt.y));
           float bloodArea = bloodFraction * bloodFraction;
-          alpha *= wSum * smoothstep(0.0, 0.10, boxDistance) * (0.2 + 0.8 * bloodArea * bloodArea);
+          float slitWeight = diagSlit ? max(wSum, 0.88) : (axisSlit ? max(wSum, 0.76) : wSum);
+          alpha *= slitWeight * smoothstep(0.0, 0.10, boxDistance) * (0.2 + 0.8 * bloodArea * bloodArea);
         }
         rgb = floor(colorMap(v, scale, vari, uColorMap.y > 0.5, baseline, uColorPalette) * (alpha * edgeCov) + rgb * (1.0 - alpha) + 0.5);
       }

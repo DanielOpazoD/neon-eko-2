@@ -141,6 +141,13 @@ export const RA_MEMBRANOUS_R_CM = 0.5;
 /** Reach (cm) from the ventricular epicardium over which the atrium follows the septal crest (decision 223). */
 export const RA_CREST_REACH_CM = 1.5;
 
+/** Smooth anatomical fillet radius (cm) at the SVC–RA roof junction (analytic hearts only). */
+export const SVC_ROOF_FILLET_CM = 0.22;
+/** Maximum outward sleeve reach (cm) of the muscular RA roof wall onto the SVC ostium. */
+export const SVC_ROOF_SLEEVE_CM = 0.12;
+/** Superior vena cava vessel wall thickness (cm). */
+export const SVC_WALL_CM = 0.12;
+
 /** Distance to the superior vena cava, which enters the roof of the atrium from above (decision 219). */
 export function svcDistance(A: AnchorsCached, x: number, y: number, z: number): number {
   // its entry segment and the rest that rises (decision 324)
@@ -148,6 +155,22 @@ export function svcDistance(A: AnchorsCached, x: number, y: number, z: number): 
     sdCapsule(x, y, z, A.svcA.x, A.svcA.y, A.svcA.z, A.svcM.x, A.svcM.y, A.svcM.z, A.svcR),
     sdCapsule(x, y, z, A.svcM.x, A.svcM.y, A.svcM.z, A.svcB.x, A.svcB.y, A.svcB.z, A.svcR),
   );
+}
+
+/** Smooth inner ostial corner where the superior vena cava enters the RA roof (cm). Shared with GLSL. */
+export function svcRoofLumenFillet(dRa: number, dSvcMouth: number): number {
+  return smin(dRa, dSvcMouth, SVC_ROOF_FILLET_CM);
+}
+
+/**
+ * Smoothly fillets the muscular RA roof wall onto the SVC ostium so its outer boundary tapers
+ * tangentially into the 1.2 mm SVC vessel wall while its inner boundary stays congruent with
+ * `svcRoofLumenFillet`. Shared with GLSL.
+ */
+export function svcRoofWallFillet(dRaWall: number, dSvcRoof: number, raWallCm: number): number {
+  const w = Math.max(1e-4, raWallCm);
+  const outerShift = Math.max(0, raWallCm - SVC_WALL_CM) * Math.min(1, Math.max(0, dRaWall / w));
+  return Math.max(dRaWall - SVC_ROOF_SLEEVE_CM, smin(dRaWall, dSvcRoof + outerShift, SVC_ROOF_FILLET_CM));
 }
 
 /**
@@ -684,7 +707,7 @@ export function classifyAtrialVessels(
   {
     // the superior vena cava's lumen keeps clear of the right pulmonary veins' by both walls (decision 370)
     const dSvcLumen = Math.max(dSvc, PV_SVC_CLEARANCE_CM - rightVeinDistance(c, x, y, z));
-    if (dSvcLumen < 0.12) {
+    if (dSvcLumen < SVC_WALL_CM) {
       const dS1 = sdCapsule(x, y, z, A.svcA.x, A.svcA.y, A.svcA.z, A.svcM.x, A.svcM.y, A.svcM.z, A.svcR);
       const dS2 = sdCapsule(x, y, z, A.svcM.x, A.svcM.y, A.svcM.z, A.svcB.x, A.svcB.y, A.svcB.z, A.svcR);
       const nSvc =
@@ -698,7 +721,7 @@ export function classifyAtrialVessels(
       setSample(
         out,
         Tissue.VesselWall,
-        -Math.min(dSvcLumen, 0.12 - dSvcLumen),
+        -Math.min(dSvcLumen, SVC_WALL_CM - dSvcLumen),
         nSvc[0]!,
         nSvc[1]!,
         nSvc[2]!,

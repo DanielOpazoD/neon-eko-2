@@ -172,9 +172,17 @@ bool classifyHeart(vec3 p0, out Sample s) {
       vec2 hinge = vec2(MV_CX, MV_CY) + (p.xy - vec2(MVL_CX, MVL_CY) - inset) * (MV_R / MVL_R);
       float calcium = mitralLeafletCalcium(MV_CALC, fr, float(lf), MV_CALC_BASAL, qM);
       setSample(s, T_VALVE, dM - t, nM, vec3(hinge, fibreLength * fr), calcium, lf == 0 ? S_MV_ANT : S_MV_POST);
-      if (MV_CALC_BASAL <= 0.5 && MV_CALC > 0.0) {
+      if (MV_CALC > 0.0) {
         float core = padding > 0.0 ? smoothstep(0.0, 2.0 * padding, t - dM) : 1.0;
-        s.mineralFraction = 0.85 * MV_CALC * core * mitralCalciumPatch(fr, qM, float(lf));
+        if (MV_CALC_BASAL <= 0.5) {
+          s.mineralFraction = 0.85 * MV_CALC * core * mitralCalciumPatch(fr, qM, float(lf));
+        } else if (lf == 1) {
+          float bf = clamp((fr - 0.08) / 0.40, 0.0, 1.0);
+          float basalPatch = 1.0 - bf * bf * (3.0 - 2.0 * bf);
+          float aq = clamp((abs(qM) - 0.55) / 0.40, 0.0, 1.0);
+          float basalArc = 1.0 - aq * aq * (3.0 - 2.0 * aq);
+          s.mineralFraction = min(1.0, 1.15 * MV_CALC * core * basalPatch * basalArc);
+        }
       }
       return true;
     }
@@ -887,7 +895,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
       s.sdf = face < 0 ? -depth : depth - (query == FACE_COLUMN ? raWallHere : raaWallT);
       return false;
     }
-    float dSvc = min(sdCapsule(p, vec3(SVC_AX, SVC_AY, SVC_AZ), vec3(SVC_MX, SVC_MY, SVC_MZ), SVC_R), sdCapsule(p, vec3(SVC_MX, SVC_MY, SVC_MZ), vec3(SVC_BX, SVC_BY, SVC_BZ), SVC_R));
+    float svc = min(sdCapsule(p, vec3(SVC_AX, SVC_AY, SVC_AZ), vec3(SVC_MX, SVC_MY, SVC_MZ), SVC_R), sdCapsule(p, vec3(SVC_MX, SVC_MY, SVC_MZ), vec3(SVC_BX, SVC_BY, SVC_BZ), SVC_R));
     vec3 cavalNormal;
     float dIvc = min(FINE_ANATOMY > 0.5 ? venousSegmentDistance(p, IVC_R, false, cavalNormal) : sdCapsule(p, vec3(IVC_AX, IVC_AY, IVC_AZ), vec3(IVC_BX, IVC_BY, IVC_BZ), IVC_R), sdCapsule(p, vec3(IVC_BX, IVC_BY, IVC_BZ), vec3(IVC_BX + IVC_HEPATIC_X, IVC_BY + IVC_HEPATIC_Y, IVC_BZ + IVC_HEPATIC_Z), IVC_R));
     // decision 223
@@ -955,14 +963,23 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float raEllIas = sdEllipsoid(vec3(LA_FREE_WALL_CURVE < 0.5 ? xIas : xRaFace, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, raDepth, rzR));
     bool raNearForIas = raEllIas < (fineAtria ? 0.55 : 0.45) || dFreeRa < 0.28 || dFlatRa < 0.25;
     bool nearRaSept = LA_FREE_WALL_CURVE >= 0.5 && z < iasZMax && raNearForIas && (relL < 0.5 || z < AV_CZ - 0.4);
-    bool atCavalRim = fineAtria && dSvc < RA_WALL_CM && z >= cavalRoof && rVeinDist > 0.0;
+    bool atCavalRim = fineAtria && svc < RA_WALL_CM && z >= cavalRoof && rVeinDist > 0.0;
     bool iasLaAllowed = nearLaBody && (LA_FREE_WALL_CURVE < 0.5 || raNearForIas || nearRoot || atCavalRim);
     bool inSeptum = x <= xFace && x >= xFace - tIas && (iasLaAllowed || nearRaSept);
     float dRaWithRaa = LA_FREE_WALL_CURVE < 0.5 ? dR : smin(dR, dRaa, 0.22);
+    float cavalRim = smax(y - ra.y + 0.66, min(SVC_MX - x - 0.54, svc + 0.4), 0.18);
+    float dSvcMouth = max(max(svc, cavalRim), PV_SVC_CLEARANCE_CM - rVeinDist);
     if (fineAtria && query == 0 && !inSeptum && dR >= 0.0 && dIvc >= 0.0 && dIvc < 0.32 && dRaa >= 0.0 && d > raLaMin) {
       float mouth = smin(dR, dIvc, 0.32);
       if (mouth < 0.0) {
         setSample(s, T_BLOOD, mouth, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, S_IVC);
+        return true;
+      }
+    }
+    if (fineAtria && query == 0 && !inSeptum && dR >= 0.0 && dSvcMouth >= 0.0 && dSvcMouth < 0.22 && dRaa >= 0.0 && d > raLaMin && septumPlane < 0.0) {
+      float mouth = svcRoofLumenFillet(dR, dSvcMouth);
+      if (mouth < 0.0) {
+        setSample(s, T_BLOOD, mouth, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, S_SVC);
         return true;
       }
     }
@@ -1000,15 +1017,16 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     if (fineAtria) {
       raBody = max(raBody - 0.16, smin(raBody, dIvc, 0.32));
       raBody = smin(raBody, raColumn, vestibuleBlend);
-      raBody = max(raBody - 0.16, smin(raBody, dSvc, 0.32));
+      raBody = max(raBody - 0.16, smin(raBody, svc, 0.32));
     }
     if (query == FACE_EPI) return false;
     bool flatRaWall = LA_FREE_WALL_CURVE >= 0.5 && z > zTopR - 0.45 && z < zBotR + raWallHere && dFlatRaWall < dFreeRaWall;
     float dRaWallBase = flatRaWall ? dFlatRaWall : dFreeRaWall;
     float dRaAppendageWall = LA_FREE_WALL_CURVE >= 0.5 && dRaWallBase < raWallHere + 0.04 && dRaa >= 0.0 ? max(0.0, smin(dRaWallBase, dRaa, 0.22)) : dRaWallBase;
-    float dRaWall = fineAtria ? max(dRaAppendageWall - 0.16, smin(dRaAppendageWall, dIvc, 0.32)) : dRaAppendageWall;
-    float cavalRim = smax(y - ra.y + 0.66, min(SVC_MX - x - 0.54, dSvc + 0.4), 0.18);
-    if (fineAtria) dSvc = max(dSvc, smin(cavalRim, raWallHere - dRaWall, 0.08));
+    float dRaWallIvc = fineAtria ? max(dRaAppendageWall - 0.16, smin(dRaAppendageWall, dIvc, 0.32)) : dRaAppendageWall;
+    float dSvc = fineAtria ? max(svc, smin(cavalRim, raWallHere - dRaWallIvc, 0.08)) : svc;
+    float dSvcRoof = max(dSvc, PV_SVC_CLEARANCE_CM - rVeinDist);
+    float dRaWall = fineAtria ? svcRoofWallFillet(dRaWallIvc, dSvcRoof, raWallHere) : dRaWallIvc;
     if (query == FACE_RA) {
       s.sdf = face < 0 ? -dRaWall : dRaWall - raWallHere;
       return false;
