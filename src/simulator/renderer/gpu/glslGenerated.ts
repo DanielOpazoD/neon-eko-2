@@ -411,6 +411,16 @@ float iasBowSlope(float fo, float contraction, float biasCm) {
 float hepaticConfluence(float ivc, float hv) {
   return smin(ivc, hv, 0.28);
 }
+// src/simulator/anatomy/classify/atriaVessels.ts: svcRoofLumenFillet
+float svcRoofLumenFillet(float dRa, float dSvcMouth) {
+  return smin(dRa, dSvcMouth, 0.22);
+}
+// src/simulator/anatomy/classify/atriaVessels.ts: svcRoofWallFillet
+float svcRoofWallFillet(float dRaWall, float dSvcRoof, float raWallCm) {
+  float w = max(1e-4, raWallCm);
+  float outerShift = max(0.0, raWallCm - 0.12) * clamp(dRaWall / w, 0.0, 1.0);
+  return max(dRaWall - 0.12, smin(dRaWall, dSvcRoof + outerShift, 0.22));
+}
 // src/simulator/anatomy/pulmonaryVeins.ts: rightVeinOstiumX
 float rightVeinOstiumX(float laX, float a, float t, float xMin) {
   return max(laX - a * cos(t), xMin);

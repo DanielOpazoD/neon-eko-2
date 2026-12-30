@@ -952,6 +952,7 @@ void main() {
   float targetClass = (c.a <= 0.0) ? 1.0 : centerClass;
   int nCount = 0;
   int diagonals = 0;
+  int ortho = 0;
   float nGeomW = 0.0;
   float nPowSum = 0.0;
   float nVarPowSum = 0.0;
@@ -973,6 +974,8 @@ void main() {
       float wp = wGeom * tap.a;
       nCount++;
       if (dl != 0 && ds != 0) diagonals |= 1 << (dl + (ds + 1) / 2 + 1);
+      else if (dl == 0) ortho |= (ds < 0) ? 1 : 2;
+      else ortho |= (dl < 0) ? 4 : 8;
       nGeomW += wGeom;
       nPowSum += wp;
       nVarPowSum += wp * tap.b;
@@ -1071,7 +1074,7 @@ void main() {
   float powSmooth = bGeomW > 1e-6 ? (bPow / bGeomW) : c.a;
   float powMix = sm * (0.25 + 0.45 * laminarFactor);
   float support = smoothstep(5.5, 12.0, nGeomW);
-  bool through = nGeomW - float(nCount) <= 2.0 && ((diagonals & 9) == 9 || (diagonals & 6) == 6);
+  bool through = nGeomW - float(nCount) <= 2.0 && ((diagonals & 9) == 9 || (diagonals & 6) == 6 || ortho == 3 || ortho == 12);
   float powOut = min(isClutter || through ? 1.0 : 0.22 + 0.78 * support * support,
     clamp(mix(c.a, powSmooth, powMix), 0.0, 1.0));
 

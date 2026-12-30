@@ -729,6 +729,8 @@ export function overlayColorField(
     // support the broadband return. Preserve the velocity ramp in shear.
     const occupied = tissue ? wSum * powAlpha : 1;
     const velAlpha = velAlphaRaw + (1 - velAlphaRaw) * turbKeep * occupied;
+    let diagSlit = false;
+    let axisSlit = false;
     if (tissue) {
       // Registered blood fraction is independent of color validity. A bright
       // specular echo can cross the lumen, a dark wall is still a wall.
@@ -737,16 +739,29 @@ export function overlayColorField(
         bloodFraction =
           (t00 === Tissue.Blood ? w00 : 0) + (t10 === Tissue.Blood ? w10 : 0) +
           (t01 === Tissue.Blood ? w01 : 0) + (t11 === Tissue.Blood ? w11 : 0);
-        // A narrow oblique orifice can leave only two opposite blood
-        // samples. If both were detected, their combined area is the
-        // coverage. Do not charge the valve's area again as missing flow.
-        const slit = (v00 === v00 && v11 === v11 && t00 === Tissue.Blood && t11 === Tissue.Blood &&
-          t10 === Tissue.Valve && t01 === Tissue.Valve) ||
+        // A narrow oblique or axis-aligned orifice can leave only two blood
+        // samples flanked by valve cusps. If both were detected, their combined
+        // area is the coverage. Do not charge the valve's area again as missing flow.
+        diagSlit =
+          (v00 === v00 && v11 === v11 && t00 === Tissue.Blood && t11 === Tissue.Blood &&
+            t10 === Tissue.Valve && t01 === Tissue.Valve) ||
           (v10 === v10 && v01 === v01 && t10 === Tissue.Blood && t01 === Tissue.Blood &&
-          t00 === Tissue.Valve && t11 === Tissue.Valve);
-        if (slit) {
+            t00 === Tissue.Valve && t11 === Tissue.Valve);
+        axisSlit =
+          (v00 === v00 && v01 === v01 && t00 === Tissue.Blood && t01 === Tissue.Blood &&
+            t10 === Tissue.Valve && t11 === Tissue.Valve) ||
+          (v10 === v10 && v11 === v11 && t10 === Tissue.Blood && t11 === Tissue.Blood &&
+            t00 === Tissue.Valve && t01 === Tissue.Valve) ||
+          (v00 === v00 && v10 === v10 && t00 === Tissue.Blood && t10 === Tissue.Blood &&
+            t01 === Tissue.Valve && t11 === Tissue.Valve) ||
+          (v01 === v01 && v11 === v11 && t01 === Tissue.Blood && t11 === Tissue.Blood &&
+            t00 === Tissue.Valve && t10 === Tissue.Valve);
+        if (diagSlit) {
           edgeAlpha = 1;
           bloodFraction = 1;
+        } else if (axisSlit) {
+          edgeAlpha = 1;
+          bloodFraction = Math.max(bloodFraction, 0.84);
         }
         const support = Math.min(1, bloodFraction * 1.5) * powAlpha * velAlpha;
         tissuePrio += (1 - tissuePrio) * support;
@@ -782,7 +797,8 @@ export function overlayColorField(
       const boxDistance = Math.min(r - c.boxRMinCm, c.boxRMaxCm - r,
         r * Math.min(th - c.boxThetaMinRad, c.boxThetaMaxRad - th));
       const bloodArea = bloodFraction * bloodFraction;
-      alpha *= wSum * smoothstep(0, 0.10, boxDistance) * (0.2 + 0.8 * bloodArea * bloodArea);
+      const slitWeight = diagSlit ? Math.max(wSum, 0.88) : axisSlit ? Math.max(wSum, 0.76) : wSum;
+      alpha *= slitWeight * smoothstep(0, 0.10, boxDistance) * (0.2 + 0.8 * bloodArea * bloodArea);
     }
     // Premultiplied AA composition over black: edgeCov * (alpha * C + (1 - alpha) * B) = (alpha * edgeCov) * C + (1 - alpha) * (edgeCov * B)
     const colorBlend = alpha * edgeCov;

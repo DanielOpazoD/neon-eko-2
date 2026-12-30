@@ -1856,7 +1856,7 @@ export const RINGDOWN_GAIN = 0.15;
 export const RINGDOWN_DECAY_CM = 0.34;
 export const RINGDOWN_PERIOD_CM = 0.24;
 /** THI suppression & lateral array-edge apodization of near-field piezoelectric transducer ring-down. */
-export const RINGDOWN_THI_SCALE = 0.96;
+export const RINGDOWN_THI_SCALE = 0.82;
 export const RINGDOWN_EDGE_TAPER = 0.45;
 
 export function transducerRingdown(rCm: number): number {

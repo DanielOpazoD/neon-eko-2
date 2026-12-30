@@ -9,7 +9,9 @@ import {
   atrialMyoShadowGain,
   ATTEN_NP_PER_DB,
   BEAM_ATTEN_MAX_LINES,
+  BEAM_ATTEN_MIN_ARC_CM,
   beamAttenWindowLines,
+  beamHalfWidthCm,
   COMPOUND_STEER_RAD,
   FOCUS_HALF_APERTURE_MM,
   CLUTTER_AMP,
@@ -188,6 +190,24 @@ export function beamWindowHalfLines(
   return spatialCompound > 0
     ? Math.min(BEAM_ATTEN_MAX_LINES, Math.floor(baseK * (1 + 0.55 * spatialCompound) + 0.5))
     : baseK;
+}
+
+/**
+ * Focus-bounded mineral shadow aperture radius (lines) at depth `r` (mirrors GLSL `mineralApertureRadius`).
+ * Beyond the focal zone (`r > focusCm`), a calcific shadow propagates along diverging radial rays rather
+ * than re-averaging across the expanding far-field transmit beam width: clamp the physical half-width to
+ * the focal waist `beamHalfWidthCm(Math.min(r, focusCm), focusCm)` divided by the local arc `r * dTheta`
+ * (floored at 1 line for smooth, non-aliased penumbra ramps and bounded above by `K`).
+ */
+export function mineralApertureRadius(
+  r: number,
+  focusCm: number,
+  dTheta: number,
+  kLines: number,
+): number {
+  const halfCm = beamHalfWidthCm(Math.min(r, focusCm), focusCm);
+  const cap = halfCm / Math.max(BEAM_ATTEN_MIN_ARC_CM, r * dTheta);
+  return Math.max(1, Math.min(kLines, cap));
 }
 
 /** Two half-depth integrals on an oblique in-plane path to the same cardiac scatterer. */
@@ -377,7 +397,8 @@ export function beamMarch(
     // Average transmitted pressures, not dB. Weight the aperture by its surviving
     // non-mineral pressure so a blocked neighbour cannot illuminate a plaque.
     // Keep the unmodified pencil row until both frequencies have been integrated.
-    const radius = Math.max(1, K);
+    const mineralR = mineralApertureRadius(r, spec.focusCm, dTheta, K);
+    const radius = Math.min(Math.max(1, K), Math.ceil(mineralR));
     if (mineral && lastMineral >= 0) {
       const lo = Math.max(0, firstMineral - radius);
       const hi = Math.min(lines - 1, lastMineral + radius);
@@ -386,7 +407,8 @@ export function beamMarch(
         for (let q = Math.max(0, li - radius); q <= Math.min(lines - 1, li + radius); q++) {
           const j = q * samples + si;
           if (ti[j] === Tissue.None || ti[j] === Tissue.Lung) continue;
-          const rayWeight = mineralRayWeight(q - li, K);
+          const rayWeight = mineralRayWeight(q - li, mineralR);
+          if (rayWeight <= 0) continue;
           const w = tr[j]! * rayWeight;
           const txWeight = fundamental ? fundamental[j]! * rayWeight : w;
           sum += w;

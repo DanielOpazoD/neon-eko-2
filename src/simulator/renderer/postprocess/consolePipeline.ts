@@ -95,6 +95,23 @@ export const EDGE_GATE_LO = 0.18;
 export const EDGE_GATE_HI = 0.34;
 export const EDGE_AXIAL_WEIGHT = 0.325;
 export const EDGE_LATERAL_WEIGHT = 0.175;
+/** Depth-adaptive lateral edge-enhance taper (mirrored 1:1 in GLSL_CONSOLE_FRAG). */
+export const EDGE_LAT_NEAR_SCALE = 0.45;
+export const EDGE_LAT_DEPTH_LO = 0.08;
+export const EDGE_LAT_DEPTH_HI = 0.42;
+
+/**
+ * Depth-adaptive lateral unsharp weight for 2D edge enhancement: tapers gently in the dense near
+ * field (`uDepth < 0.42`) where polar lines are ~0.3 mm apart so sub-speckle near-field grain is
+ * not amplified, reaching full `EDGE_LATERAL_WEIGHT` (`0.175`) across mid/far depths. Pair with
+ * axial weight `0.5 - wl` so `2 * wa + 2 * wl === 1.0` (exact zero DC gain shift at every depth).
+ */
+export function edgeLateralWeight(uDepth: number): number {
+  const latScale =
+    EDGE_LAT_NEAR_SCALE +
+    (1 - EDGE_LAT_NEAR_SCALE) * smoothstep(EDGE_LAT_DEPTH_LO, EDGE_LAT_DEPTH_HI, uDepth);
+  return EDGE_LATERAL_WEIGHT * latScale;
+}
 /**
  * RMS of the white complex receiver noise before the receive response (decision 91). The response has unit energy, so it
  * keeps E|n|², and a complex Gaussian detects to a mean envelope of √π/2 times its RMS: noise alone reads NOISE_FLOOR.
@@ -1014,6 +1031,7 @@ export function applyConsole(
       }
     } else {
       const invSpan = 1 / (EDGE_GATE_HI - EDGE_GATE_LO);
+      const invMaxSi = 1 / Math.max(1, samples - 1);
       const lastLine = lines - 1;
       for (let li = 0; li < lines; li++) {
         const base = li * samples;
@@ -1025,9 +1043,11 @@ export function applyConsole(
         }
         for (let si = 1; si < samples - 1; si++) {
           const c = cur[base + si]!;
+          const wl = edgeLateralWeight(si * invMaxSi);
+          const wa = 0.5 - wl;
           const m =
-            EDGE_AXIAL_WEIGHT * (cur[base + si - 1]! + cur[base + si + 1]!) +
-            EDGE_LATERAL_WEIGHT * (cur[prevBase + si]! + cur[nextBase + si]!);
+            wa * (cur[base + si - 1]! + cur[base + si + 1]!) +
+            wl * (cur[prevBase + si]! + cur[nextBase + si]!);
           const gt = c <= EDGE_GATE_LO ? 0 : c >= EDGE_GATE_HI ? 1 : (c - EDGE_GATE_LO) * invSpan;
           const gate = gt * gt * (3 - 2 * gt);
           const v = c + (c - m) * e * gate;

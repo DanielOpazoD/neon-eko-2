@@ -101,15 +101,24 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
       );
       out.thinCm = 2 * (t - padding);
       out.sheetGap = mitralHit.d - (t - padding);
-      // Only the plaques mineralize in rheumatic disease. Basal MAC belongs to the annulus below.
-      if (!basal && mitral.calcification > 0) {
+      // Rheumatic disease mineralizes commissural/nodular leaflet plaques; degenerative-basal
+      // disease extends posterior MAC smoothly from the mural annulus into the basal posterior leaflet.
+      if (mitral.calcification > 0) {
         // Even the fused tips retain a fibrous component.
         // A symmetric transition about the material face preserves the
         // core's integrated mass independently of echo brightness.
         const u = padding > 0 ? Math.min(1, (t - mitralHit.d) / (2 * padding)) : 1;
         const core = u * u * (3 - 2 * u);
-        out.mineralFraction = 0.85 * mitral.calcification * core *
-          mitralCalciumPatch(mitralHit.frac, mitralHit.q, mitralHit.leaflet);
+        if (!basal) {
+          out.mineralFraction = 0.85 * mitral.calcification * core *
+            mitralCalciumPatch(mitralHit.frac, mitralHit.q, mitralHit.leaflet);
+        } else if (mitralHit.leaflet === 1) {
+          const bf = Math.max(0, Math.min(1, (mitralHit.frac - 0.08) / 0.40));
+          const basalPatch = 1 - bf * bf * (3 - 2 * bf);
+          const aq = Math.max(0, Math.min(1, (Math.abs(mitralHit.q) - 0.55) / 0.40));
+          const basalArc = 1 - aq * aq * (3 - 2 * aq);
+          out.mineralFraction = Math.min(1, 1.15 * mitral.calcification * core * basalPatch * basalArc);
+        }
       }
       return true;
     }
