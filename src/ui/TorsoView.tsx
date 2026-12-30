@@ -83,26 +83,41 @@ export function TorsoView() {
   const sceneHandleRef = useRef<NavigatorSceneHandle | null>(null);
   const latestPatientRef = useRef(patient);
   latestPatientRef.current = patient;
-  const [webglError] = useState(probeWebgl);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     const el = ref.current;
-    if (!el || webglError) return;
-    const handle = mountNavigatorScene(el, {
-      caseId,
-      heartAnatomy,
-      windowDifficulty,
-      patient: latestPatientRef.current,
-      dragAction: dragActionRef,
-      zoom: zoomRef,
-      camera: navigatorCamera,
+    if (!el) return;
+    let cancelled = false;
+    let handle: NavigatorSceneHandle | null = null;
+    // Defer 1 frame so React StrictMode's synchronous mount/unmount/mount dev cycle never
+    // allocates and force-loses a throwaway WebGL2 context while sim.worker boots its GPU context.
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled) return;
+      try {
+        handle = mountNavigatorScene(el, {
+          caseId,
+          heartAnatomy,
+          windowDifficulty,
+          patient: latestPatientRef.current,
+          dragAction: dragActionRef,
+          zoom: zoomRef,
+          camera: navigatorCamera,
+        });
+        sceneHandleRef.current = handle;
+        setWebglError(null);
+      } catch (e) {
+        setWebglError(e instanceof Error ? e.message : String(e));
+      }
     });
-    sceneHandleRef.current = handle;
     return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
       sceneHandleRef.current = null;
-      handle.dispose();
+      handle?.dispose();
     };
-  }, [caseId, sessionEpoch, heartAnatomy, windowDifficulty, webglError]);
+  }, [caseId, sessionEpoch, heartAnatomy, windowDifficulty, retryNonce]);
 
   useEffect(() => {
     sceneHandleRef.current?.updatePatient(patient);
@@ -151,10 +166,20 @@ export function TorsoView() {
                 La imagen ecográfica, el mapa del corte y los controles de la sonda siguen
                 funcionando.
               </span>
+              <button
+                type="button"
+                className="panel-error-retry"
+                onClick={() => {
+                  setWebglError(null);
+                  setRetryNonce((n) => n + 1);
+                }}
+              >
+                Reintentar 3D
+              </button>
             </div>
           )}
         </div>
-        {!frozen && (
+        {!frozen && !webglError && (
           <div
             className="torso-gesture"
             role="group"
@@ -181,18 +206,6 @@ export function TorsoView() {
       {split && <CutMapView />}
     </div>
   );
-}
-
-function probeWebgl(): string | null {
-  try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2');
-    if (!gl) return 'este navegador no ofrece un contexto WebGL2';
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return null;
-  } catch (e) {
-    return e instanceof Error ? e.message : String(e);
-  }
 }
 
 /** 3D navigator layers + camera framing actions tucked inside one clean popover. */

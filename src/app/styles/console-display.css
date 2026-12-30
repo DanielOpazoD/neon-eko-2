@@ -740,7 +740,22 @@
 .torso-3d > .panel-error {
   position: absolute;
   inset: 8px 8px auto 8px;
-  z-index: 2;
+  margin: 0;
+  z-index: 6;
+}
+.panel-error-retry {
+  margin-top: 2px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: var(--r-xs);
+  cursor: pointer;
+}
+.panel-error-retry:hover {
+  background: rgba(255, 255, 255, 0.18);
 }
 /* above the ECG band the overlay draws along the bottom edge; subtle interactive backing for ViewQuickMenu */
 .hud-br {

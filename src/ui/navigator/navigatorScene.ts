@@ -152,8 +152,18 @@ export function mountNavigatorScene(
   let shownDepth = 0;
   let shownFrozenId: number | undefined;
   let ribClearanceCm = 0;
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
-  const softwareGl = isSoftwareWebglContext(renderer.getContext());
+  let renderer: THREE.WebGLRenderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
+  } catch {
+    renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, stencil: true });
+  }
+  const glCtx = renderer.getContext();
+  if (!glCtx || glCtx.isContextLost()) {
+    renderer.dispose();
+    throw new Error('este navegador no ofrece un contexto WebGL2');
+  }
+  const softwareGl = isSoftwareWebglContext(glCtx);
   renderer.localClippingEnabled = true;
   renderer.setPixelRatio(softwareGl ? 1 : Math.min(2, window.devicePixelRatio || 1));
   renderer.setClearColor(0x0f1319, 0);
