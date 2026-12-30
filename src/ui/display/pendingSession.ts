@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react';
 interface PendingHandlers {
   undo: () => void;
   finish: () => void;
+  deleteKnot?: () => boolean;
 }
 
 let pendingCount = 0;
@@ -32,6 +33,9 @@ export const pendingSession = {
     if (!handlers || pendingCount <= 0) return false;
     handlers.undo();
     return true;
+  },
+  deleteKnot(): boolean {
+    return handlers?.deleteKnot?.() ?? false;
   },
   finish(): boolean {
     if (!handlers || pendingCount <= 0) return false;

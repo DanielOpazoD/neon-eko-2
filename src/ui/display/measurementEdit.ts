@@ -4,11 +4,12 @@ import { circularArea, rvVolumeFromAreaMl } from '@/clinical/formulas';
 import { mitralPhtArea } from '@/education/report';
 import type { FrameAcquisition, PhaseMarks, SimOutput } from '@/simulator/core/protocol';
 import { polygonAreaCm2 } from '@/simulator/measurements/contourMath';
-import { signedVelocityMps, velocityEvidence, velocityReadingMps } from '@/simulator/measurements/stripPoint';
+import { evidenceColumn, signedVelocityMps, velocityEvidence, velocityReadingMps } from '@/simulator/measurements/stripPoint';
 import { discProfileFromContour, lvReferenceLengthCm, openAnnularTrace, volumeFromProfileMl } from '@/simulator/measurements/simpson';
 import type { Measurement } from '@/simulator/measurements/types';
 import type { ImagingModality } from '@/simulator/renderer/types';
-import { estimateStripBeatIndex, stripColumnBeforeMove, stripColumnPhase } from './measurementGeometry';
+import { editedVtiCurve, vtiDeltaS } from './autoVti';
+import { estimateStripBeatIndex, stripColumnBeforeMove, stripColumnPhase, stripYForValue, wrapStripX } from './measurementGeometry';
 import { measurementGeometryOn } from './measurementPlacement';
 import {
   colorPisaAliasingVelocityMps,
@@ -33,12 +34,15 @@ export interface RecomputeEditOptions {
   phaseMarks: PhaseMarks | null;
   lvLengthCm: number | null;
   mapseCm?: number;
+  shiftKey?: boolean;
   color: { scaleMps: number; baselineShiftMps: number; invert?: boolean };
 }
 
 export interface RecomputeEditResult {
   patch: Partial<Measurement>;
-  /** Updated vertex index in `patch.geometry` (can shift when manual VTI vertices reorder along x). */
+  /** Only applied to an explicitly linked, still automatic peak in the same store transaction. */
+  linkedPeak?: Partial<Measurement>;
+  /** Index in editKnots for Auto-VTI, otherwise in geometry. */
   vertexIndex: number;
 }
 
@@ -69,11 +73,12 @@ export function isDenseAutoContour(
 
 /**
  * Number of directly draggable vertices for a saved measurement.
- * Dense auto-traced contours/envelopes return 0 (no individual point dragging), and 3-point
+ * Auto-VTI exposes only its control knots. Dense legacy envelopes remain locked and 3-point
  * deceleration slopes expose only the peak (0) and slope (1) points because point 2 is derived.
  */
 export function editableVertexCount(ms: Measurement): number {
   if (isDenseAutoContour(ms)) return 0;
+  if (ms.kind === 'vti' && ms.editKnots) return ms.editKnots.length;
   if (ms.kind === 'vti' && (ms.geometry.length > 24 || (ms.userAssisted && ms.mitralCwRhythm))) return 0;
   if (ms.kind === 'velocity' && ms.modality === 'cw' && (
     (ms.measurementId === 'tr-vmax' && ms.trComparison?.beats.length) ||
@@ -147,12 +152,13 @@ export function hitTestMeasurementVertex(
     const count = editableVertexCount(ms);
     if (count === 0) continue;
     if (!measurementMatchesModality(ms, displayedModality)) continue;
-    const pts = measurementGeometryOn(ms, hud);
+    const pts = measurementGeometryOn(ms, hud, ms.editKnots);
     if (!pts || pts.length < count) continue;
     for (let vi = 0; vi < count; vi++) {
       const q = pts[vi]!;
       const d2 = (p.x - q.x) ** 2 + (p.y - q.y) ** 2;
-      if (d2 <= bestD2) {
+      // The linked CW peak sits on the crest. Give that knot priority in either save order.
+      if (d2 < bestD2 || (d2 === bestD2 && (!best || ms.editKnots))) {
         bestD2 = d2;
         best = {
           measurementId: ms.id,
@@ -180,13 +186,25 @@ export function recomputeEditedMeasurement(
   if (!hud.frozen) return null;
   const editable = editableVertexCount(ms);
   if (vertexIndex < 0 || vertexIndex >= editable) return null;
-  const currentPts = measurementGeometryOn(ms, hud);
+  const currentPts = measurementGeometryOn(ms, hud, ms.editKnots);
   if (!currentPts || currentPts.length < editable) return null;
 
   const space: 'sector' | 'strip' = ms.captureStrip ? 'strip' : 'sector';
   const clamped = clampEditPoint(nextScreenPt, space, hud);
   if (space === 'strip' && stripColumnBeforeMove(hud.strip, clamped.x)) return null;
   const pts = currentPts.map((q) => ({ ...q }));
+  if (ms.kind === 'vti' && ms.editKnots) {
+    if (opts.shiftKey && (vertexIndex === 0 || vertexIndex === pts.length - 1)) {
+      clamped.y = stripYForValue(0, hud.strip);
+    }
+    const prev = pts[vertexIndex]!;
+    if (Math.hypot(prev.x - clamped.x, prev.y - clamped.y) < 1e-6) return null;
+    // Crossing the write head swaps newest and oldest data even for a tiny drag.
+    // The screen-edge wrap, in contrast, stays continuous in acquisition time.
+    if (Math.abs(vtiDeltaS(prev, clamped, hud.strip)) > hud.strip.columns * hud.strip.secondsPerColumn / 2) return null;
+    pts[vertexIndex] = clamped;
+    return reshapeAutoVti(ms, pts, vertexIndex, hud, opts);
+  }
   pts[vertexIndex] = clamped;
 
   const spec = specFor(ms.measurementId ?? null);
@@ -336,6 +354,7 @@ export function recomputeEditedMeasurement(
         captureStrip: { ...hud.strip },
         beatIndex: estimateStripBeatIndex(hud, [pt]),
         value: vMps * scale,
+        ...(ms.autoVtiId ? { autoVtiId: undefined, userEdited: true } : {}),
         derived,
         ...stripGrade([pt]),
       },
@@ -429,4 +448,131 @@ export function recomputeEditedMeasurement(
   }
 
   return null;
+}
+
+type Point = Measurement['geometry'][number];
+
+/** One edit transaction for a drag, insertion or deletion. Never sort a knot past
+ * a neighbour or let the sweep head turn a short drag into a second beat. */
+function reshapeAutoVti(
+  ms: Measurement, knots: Point[], vertexIndex: number, hud: SimOutput, opts: RecomputeEditOptions,
+): RecomputeEditResult | null {
+  const { strip, stripEvidence } = hud;
+  if (!hud.frozen || !ms.captureStrip || strip.kind !== 'spectral' || !ms.editKnots ||
+      ms.kind !== 'vti' || knots.length < 3 || knots.length > 20 ||
+      !(strip.columns > 0 && strip.width > 0 && strip.secondsPerColumn > 0) ||
+      (hud.acquisition && hud.acquisition.modality !== ms.modality)) return null;
+  for (const [i, point] of knots.entries()) {
+    if (stripColumnBeforeMove(strip, point.x) ||
+        (i && !(vtiDeltaS(knots[i - 1]!, point, strip) > 1e-6))) return null;
+  }
+  const mitral = ms.measurementId === 'mitral-vti';
+  const curve = editedVtiCurve(knots, strip, mitral);
+  if (!curve) return null;
+  const { geometry, summary, peak, durationS } = curve;
+  const { vtiCm, ...derived } = summary;
+  const marks = hud.acquisition?.phaseMarks ?? opts.phaseMarks;
+  const beatAt = (p: Point) => stripEvidence?.beatIndex[evidenceColumn(hud, p.x)];
+  const first = knots[0]!, last = knots.at(-1)!;
+  // An edit within the original interval keeps the worker's exact beat even
+  // when the frozen cine cursor is on a different RR. Never infer a new rhythm.
+  const prior = measurementGeometryOn(ms, hud, ms.editKnots);
+  if (!prior) return null;
+  const within = vtiDeltaS(prior[0]!, first, strip) >= -1e-8 &&
+    vtiDeltaS(last, prior.at(-1)!, strip) >= -1e-8;
+  const beatIndex = beatAt(peak) ?? (within ? ms.beatIndex : undefined) ??
+    estimateStripBeatIndex(hud, [first, last], 'vti');
+  const sameBeat = beatIndex === ms.beatIndex && (stripEvidence
+    ? beatAt(first) === beatIndex && beatAt(last) === beatIndex
+    : within);
+  const shared = {
+    captureStrip: { ...strip }, beatIndex, rrS: sameBeat ? ms.rrS : undefined,
+    userEdited: true, userAssisted: true,
+  };
+  const peakId = ms.measurementId === 'av-vti' ? 'av-vmax' : ms.measurementId === 'mr-vti' ? 'mr-vmax' : null;
+  const phase = stripColumnPhase(hud, peak.x) ?? ms.phase;
+  const verifiedMitralEnvelope = mitral && sameBeat && ms.mitralCwRhythm !== undefined;
+  const evalHud =
+    sameBeat && ms.sourceViewId !== null && hud.view
+      ? { ...hud, view: { ...hud.view, bestViewId: ms.sourceViewId, score: ms.viewScore ?? hud.view.score } }
+      : hud;
+  const preservedLvotView =
+    sameBeat && (ms.sourceViewId === 'a5c' || ms.sourceViewId === 'a3c') ? ms.sourceViewId : undefined;
+  return {
+    vertexIndex,
+    patch: {
+      ...shared, geometry, editKnots: knots, value: vtiCm,
+      derived: { ...derived, ...(mitral ? { fillingTimeS: durationS } : {}) },
+      technique: evaluateCapture(specFor(ms.measurementId ?? null), evalHud, ms.modality, marks,
+        { stripPoints: geometry, userAssisted: true, verifiedMitralEnvelope, lvotView: preservedLvotView }),
+      mitralCwRhythm: mitral && sameBeat ? ms.mitralCwRhythm : undefined,
+      trComparison: undefined, lvotSurvey: undefined,
+    },
+    linkedPeak: peakId ? {
+      ...shared, phase, geometry: [peak], value: derived.vmaxMps,
+      derived: velocityEvidence(hud, peakId, ms.modality, peak.x, signedVelocityMps(hud, peak.y)),
+      technique: evaluateCapture(specFor(peakId), evalHud, ms.modality, marks,
+        { phase, stripPoints: [peak], userAssisted: true, lvotView: preservedLvotView }),
+    } : undefined,
+  };
+}
+
+export function deleteAutoVtiKnot(
+  ms: Measurement, index: number, hud: SimOutput, opts: RecomputeEditOptions,
+): RecomputeEditResult | null {
+  if (!ms.editKnots || ms.editKnots.length <= 3 || index <= 0 || index >= ms.editKnots.length - 1) return null;
+  const knots = measurementGeometryOn(ms, hud, ms.editKnots);
+  if (!knots) return null;
+  return reshapeAutoVti(ms, knots.filter((_, i) => i !== index), Math.min(index, knots.length - 2), hud, opts);
+}
+
+// Frozen hover and cine redraws can reuse a trace in its original coordinates.
+const displayPaths = new WeakMap<Measurement, Point[]>();
+
+/** Draw the same smooth path before and after the first edit. Only an explicit edit
+ * replaces the dense geometry and the original numerical summary in the store. */
+export function autoVtiPathOn(ms: Measurement, hud: SimOutput): Point[] | null {
+  if (!ms.editKnots || ms.userEdited || !ms.captureStrip) return measurementGeometryOn(ms, hud);
+  let path = displayPaths.get(ms);
+  if (!path) {
+    path = editedVtiCurve(ms.editKnots, ms.captureStrip, ms.measurementId === 'mitral-vti')?.geometry ?? ms.geometry;
+    displayPaths.set(ms, path);
+  }
+  return measurementGeometryOn(ms, hud, path);
+}
+
+/** Project the double click onto the painted contour, never the flyback between screen edges. */
+export function insertAutoVtiKnot(
+  ms: Measurement, p: Point, hud: SimOutput, opts: RecomputeEditOptions, radius = 6,
+): RecomputeEditResult | null {
+  if (!ms.editKnots || ms.editKnots.length >= 20 || hud.strip.kind !== 'spectral') return null;
+  const knots = measurementGeometryOn(ms, hud, ms.editKnots);
+  const line = autoVtiPathOn(ms, hud);
+  if (!knots || !line) return null;
+  const { strip } = hud;
+  let best: Point | undefined, distance = radius;
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1]!, b = line[i]!;
+    const dx = b.x - a.x + (b.x < a.x ? strip.width : 0), dy = b.y - a.y;
+    const px = p.x - a.x + (b.x < a.x && p.x < strip.x + strip.width / 2 ? strip.width : 0);
+    const t = Math.min(1, Math.max(0, (px * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)));
+    const d = Math.hypot(px - t * dx, p.y - a.y - t * dy);
+    if (d < distance) {
+      best = { x: wrapStripX(a.x + t * dx, strip), y: a.y + t * dy };
+      distance = d;
+    }
+  }
+  if (!best) return null;
+  const minGap = Math.min(radius, 1.5);
+  if (
+    knots.some(k => {
+      const dx = Math.abs(k.x - best!.x);
+      return Math.hypot(Math.min(dx, strip.width - dx), k.y - best!.y) < minGap;
+    })
+  ) return null;
+  const index = knots.findIndex(k => vtiDeltaS(best!, k, strip) > 0);
+  if (index <= 0) return null;
+  const next = [...knots];
+  next.splice(index, 0, best);
+  return reshapeAutoVti(ms, next, index, hud, opts);
 }

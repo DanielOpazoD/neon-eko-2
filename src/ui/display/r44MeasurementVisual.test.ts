@@ -15,7 +15,7 @@ import {
 } from './overlayDraw';
 
 interface Op {
-  op: 'fill' | 'stroke' | 'moveTo' | 'lineTo' | 'roundRect' | 'fillText';
+  op: 'fill' | 'stroke' | 'moveTo' | 'lineTo' | 'roundRect' | 'fillText' | 'arc';
   x?: number;
   y?: number;
   w?: number;
@@ -102,7 +102,9 @@ function makeMockCanvas(
     stroke() {
       ops.push({ op: 'stroke', strokeStyle, lineWidth, dash: [...lineDash], pathMoves });
     },
-    arc() {},
+    arc(x: number, y: number, radius: number) {
+      ops.push({ op: 'arc', x, y, w: radius });
+    },
     roundRect(x: number, y: number, w: number, h: number) {
       ops.push({ op: 'roundRect', x, y, w, h, fillStyle });
     },
@@ -483,6 +485,7 @@ describe('R44-V3: Frozen CW Vmax clears playhead (ecgTop - 11) & DOM-measured bo
     topValue: number,
     bottomValue: number,
     mountedFrozenBar?: { left: number; top: number; width: number; height: number },
+    examFinished?: boolean,
   ) {
     const W = 865;
     const H = 685;
@@ -537,7 +540,8 @@ describe('R44-V3: Frozen CW Vmax clears playhead (ecgTop - 11) & DOM-measured bo
     } as unknown as SimOutput;
     const st = {
       ...baseSt,
-      mode: 'sandbox' as const,
+      mode: examFinished === undefined ? 'sandbox' as const : 'exam' as const,
+      examFinished: examFinished ?? false,
       modality,
       frozen: true,
       measurements: [{ ...ms, captureStrip: stripInfo }],
@@ -548,15 +552,38 @@ describe('R44-V3: Frozen CW Vmax clears playhead (ecgTop - 11) & DOM-measured bo
     const targets: MeasurementChipDeleteTarget[] = [];
     const prevWindow = (globalThis as { window?: unknown }).window;
     (globalThis as { window?: unknown }).window = { devicePixelRatio: 1 };
-    const { canvas } = makeMockCanvas(W, H, mountedFrozenBar);
+    const { canvas, ops } = makeMockCanvas(W, H, mountedFrozenBar);
     try {
       drawOverlay(canvas, hud, st, [], [], null, null, null, null, null, targets);
     } finally {
       if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
       else (globalThis as { window?: unknown }).window = prevWindow;
     }
-    return { chip: targets[0]!, ecgTop: ecgLayoutOf(hud, modality).y };
+    return { chip: targets[0]!, ecgTop: ecgLayoutOf(hud, modality).y, ops };
   }
+
+  it('paints only the editable VTI knots in a blind exam and reveals the label after the edit lock', () => {
+    const knots = Array.from({ length: 7 }, (_, i) => ({ x: 330 + 20 * i, y: 410 - 90 * Math.sin(Math.PI * i / 6) }));
+    const ms: Measurement = {
+      ...AUTO_META, id: 'mv', measurementId: 'mitral-vti', kind: 'vti', label: 'VTI mitral',
+      value: 30, units: 'cm', modality: 'cw', frameId: 10, phase: 0.25, timeS: 1.18,
+      geometry: knots, editKnots: knots, derived: { meanGradientMmHg: 8 }, createdAt: '',
+    };
+    const render = (finished: boolean) => {
+      const { ops } = runStrip('cw', ms, 2, -2, undefined, finished);
+      return {
+        handles: ops.filter(op => op.op === 'arc' && op.w === 2.9).map(({ x, y }) => ({ x, y })),
+        text: ops.map(op => op.text).filter(Boolean).join(' '),
+      };
+    };
+    const blind = render(false);
+    assert.deepEqual(blind.handles, knots);
+    assert.match(blind.text, /VTI/);
+    assert.doesNotMatch(blind.text, /mitral|a4c|gradiente/i);
+    const closed = render(true);
+    assert.deepEqual(closed.handles, []);
+    assert.match(closed.text, /mitral/i);
+  });
 
   it('forces a deep frozen CW Vmax VAo peak (y = 632) strictly above the frozen playhead tip (ecgTop - 7)', () => {
     const cwVmax: Measurement = {

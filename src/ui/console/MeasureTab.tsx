@@ -7,6 +7,7 @@ import { formatCaptureCaption } from '@/app/studyCapture';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
 import { rvspFromTr, simplifiedBernoulli, strokeVolume } from '@/clinical/formulas';
 import {
+  blindReportMeasurement,
   measuredAorticMeanGradient,
   mitralPhtArea,
   reportContext,
@@ -41,12 +42,13 @@ import {
   techniqueQuality,
 } from './MeasurementReview';
 import { hasEvidenceProtocol } from '@/app/measurementEvidence';
-import type { Measurement } from '@/simulator/measurements/types';
+import { blindDopplerLabel, type Measurement } from '@/simulator/measurements/types';
 import { useShallow } from 'zustand/shallow';
 import { Section } from '../controls';
 import {
   AUTO_MEASURE_SPECS,
   cancelGuidedAutoMeasure,
+  isAutoVtiAction,
   measuresAcquiredImage,
   runGuidedAutoMeasure,
   useAutoMeasureProgress,
@@ -209,8 +211,15 @@ export function noticeAutoDismissMs(notice: AutoNotice | null): number | null {
 export function classifyAutoActionNotice(
   res: { ok: boolean; message: string },
   technique?: { level: 'ok' | 'warn' | 'invalid'; label?: string; detail?: string } | null,
-  includeOkTechnique = false,
+  context?: { actionId: AutoMeasureActionId; showIdentity: boolean },
 ): AutoNotice {
+  // Both worker failures and success summaries can name a valve or grade the
+  // acquisition. The learner already has the measured values on the strip.
+  if (context && !context.showIdentity && isAutoVtiAction(context.actionId)) {
+    return res.ok
+      ? { kind: 'ok', text: 'Trazado guardado.' }
+      : { kind: 'err', text: 'No se obtuvo un trazado medible en esta tira.' };
+  }
   if (!res.ok) return { kind: 'err', text: res.message };
   if (technique && technique.level !== 'ok') {
     return {
@@ -220,7 +229,7 @@ export function classifyAutoActionNotice(
   }
   return {
     kind: 'ok',
-    text: includeOkTechnique
+    text: context?.actionId === 'lvot-vti'
       ? [res.message, technique?.label, technique?.detail].filter(Boolean).join(' ')
       : res.message,
   };
@@ -346,7 +355,7 @@ function MeasureWorkspace() {
           }
         }
       }
-      setNotice(classifyAutoActionNotice(res, quality, actionId === 'lvot-vti'));
+      setNotice(classifyAutoActionNotice(res, quality, { actionId, showIdentity }));
     }
   };
 
@@ -372,7 +381,7 @@ function MeasureWorkspace() {
 
   const listDerivedText = useMemo(() => {
     if (!s.measurements.length) return '';
-    const derived = deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showIdentity, reportContext(s.truth, !showIdentity));
+    const derived = worksheetCalculations(s.measurements, s.truth, showIdentity);
     const presentation = derivedPresentationMap(derived, s.truth, !showIdentity);
     return derivedCopyText(derived, presentation);
   }, [s.measurements, s.truth, showIdentity]);
@@ -399,7 +408,7 @@ function MeasureWorkspace() {
             </button>
           }
         >
-          <b>{spec ? spec.label : (tool?.label ?? s.activeTool)}</b>
+          <b>{spec && (showIdentity || s.activeTool !== 'auto-vti') ? spec.label : (tool?.label ?? s.activeTool)}</b>
           {spec && (
             <>
               <div className="capture-tags">
@@ -1707,6 +1716,15 @@ export function derivedCopyText(
     .join('\n');
 }
 
+/** The worksheet and clipboard must not identify a blind trace via a derived
+ * formula or a valve-specific label. Scoring retains the full measurement set. */
+function worksheetCalculations(
+  measurements: Measurement[], truth: StructuredEchoTruth | null, showIdentity: boolean, showView = showIdentity,
+) {
+  const visible = showIdentity ? measurements : measurements.map(blindReportMeasurement);
+  return deriveCalculations(visible, truth?.bsaM2 ?? null, showView, reportContext(truth, !showIdentity));
+}
+
 export function CapturasWorksheet({
   s,
   showView,
@@ -1733,7 +1751,7 @@ export function CapturasWorksheet({
 }) {
   const [lightboxId, setLightboxId] = useState<string | null>(null);
   const derived = useMemo(
-    () => deriveCalculations(s.measurements, s.truth?.bsaM2 ?? null, showView, reportContext(s.truth, !showIdentity)),
+    () => worksheetCalculations(s.measurements, s.truth, showIdentity, showView),
     [s.measurements, s.truth, showView, showIdentity],
   );
   const derivedPresentation = useMemo(
@@ -1903,7 +1921,10 @@ export function MeasureList({
   }, [s.measurements.length]);
 
   const copy = async () => {
-    const body = clinicalMeasurements(s.measurements).map((m) => `${m.label}: ${line(m)}`).join('\n');
+    const body = clinicalMeasurements(s.measurements).map((m) => {
+      const label = showView ? m.label : blindDopplerLabel(m) ?? m.label;
+      return `${label}: ${line(m)}`;
+    }).join('\n');
     const text = derivedText ? `${body}\n\nCálculos derivados:\n${derivedText}` : body;
     // the browser says whether it took the text: over plain http there is no clipboard at all (decision 201)
     try {
@@ -1969,6 +1990,7 @@ export function MeasureList({
       </div>
       {s.measurements.map((source) => {
         const m = rvAreaMeasurement(source) ?? source;
+        const neutralLabel = showView ? null : blindDopplerLabel(m);
         const sub = secondaryMeta(m);
         const badge = techniqueBadge(m, showView);
         const tracked = hasEvidenceProtocol(source);
@@ -1989,8 +2011,8 @@ export function MeasureList({
           <div key={m.id} data-measurement-id={m.id} className={`measure-row${onScreen ? ' on-screen' : ''}`}>
             <span className="m-label">
               <span className="m-title-line">
-                {chipLabel(m) === m.label
-                  ? <span>{m.label}</span>
+                {neutralLabel || chipLabel(m) === m.label
+                  ? <span>{neutralLabel ?? m.label}</span>
                   : <span data-tip={m.label} aria-label={m.label} role="img">{chipLabel(m)}</span>}
                 {badge && !tracked && (
                   <span

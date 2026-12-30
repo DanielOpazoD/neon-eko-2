@@ -171,7 +171,7 @@ export function aggregateAorticMeanGradient(ms: Measurement[]): MeasurementAggre
 
 /**
  * Resolve the representative value for a protocol measurement ID.
- * - Keeps latest capture per distinct `beatIndex` (so re-measuring the same beat replaces it).
+ * - Keeps the latest capture per beat, respecting manual Doppler corrections.
  * - Prefers technically valid captures whenever at least one exists.
  * - Averages up to the last 5 distinct beats (`isAveraged = beatCount >= 2`); a free-breathing mitral E or PV D keeps
  *   up to 8 (one breath) and reads its end-expiratory maximum.
@@ -226,6 +226,28 @@ export function aggregateProtocolMeasurement(
   return aggregateGroup(all, id);
 }
 
+/** A direct caliper outranks a peak moved via its contour. Auto may replace neither. */
+function dopplerPriority(m: Measurement): number {
+  if (m.kind !== 'vti' && m.measurementId !== 'av-vmax' && m.measurementId !== 'mr-vmax') return 0;
+  if (!m.userAssisted) return 2;
+  if (!m.userEdited) return 0;
+  return m.kind === 'vti' || m.autoVtiId ? 1 : 2;
+}
+
+/** Resolve duplicates before averaging, without moving a corrected beat forward on an Auto retry. */
+export function distinctBeats(pool: Measurement[], separateViews = false): Measurement[] {
+  const byBeat = new Map<number | string, Measurement>();
+  for (const m of pool) {
+    const beat = typeof m.beatIndex === 'number' && Number.isFinite(m.beatIndex) ? m.beatIndex : 'single';
+    const key = separateViews ? `${m.sourceViewId}:${beat}` : beat;
+    const previous = byBeat.get(key);
+    if (previous && beat !== 'single' && dopplerPriority(previous) > dopplerPriority(m)) continue;
+    byBeat.delete(key);
+    byBeat.set(key, m);
+  }
+  return Array.from(byBeat.values());
+}
+
 function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
   const valid = all.filter((m) => !hasInvalidTechnique(m));
   const candidates = valid.length > 0 ? valid : all;
@@ -249,13 +271,6 @@ function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
   const pool = id === 'lvot-diameter' && candidates.some(m => m.lvotDiameterPlane === 'compared')
     ? candidates.filter(m => !m.lvotDiameterPlane || m.lvotDiameterPlane === 'compared')
     : candidates;
-  const byBeat = new Map<number | 'single', Measurement>();
-  for (const m of pool) {
-    const key =
-      typeof m.beatIndex === 'number' && Number.isFinite(m.beatIndex) ? m.beatIndex : 'single';
-    if (byBeat.has(key)) byBeat.delete(key);
-    byBeat.set(key, m);
-  }
   // In free breathing mitral E is read at end-expiration (ASE), where it peaks: the mean of the cycle read the tamponade's
   // expiratory and inspiratory beats [0.75, 0.49] as 0.62 m/s (−17 % against 0.75, 93 pts) and its 35 % fall nowhere.
   // The model modulates E and, with it, the pulmonary venous D (its conduit, in phase with E), so the expiratory E keeps
@@ -263,7 +278,7 @@ function aggregateGroup(all: Measurement[], id: string): MeasurementAggregate {
   // fibrillation, where E varies with each RR and ASE averages the beats: the largest of five read high against the AF
   // ensemble mean. A free-breathing run keeps up to one breath (8 beats at the tamponade's 108 lpm): five consecutive
   // beats read its fall at 22-35 %. A run with a held beat among the last eight keeps the usual five.
-  const ordered = Array.from(byBeat.values());
+  const ordered = distinctBeats(pool);
   const caseId = ordered[ordered.length - 1]!.acquisition?.caseId;
   const freeBreathing = (bs: Measurement[]) =>
     (id === 'mitral-e' || id === 'pv-d' || id === 'tricuspid-e') &&

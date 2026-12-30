@@ -9,7 +9,7 @@ import { trAcquisitionView } from '@/simulator/windows/viewLabels';
 import { diastolicExclusions, modelDiastolicAssessment, modelPulmonaryAssessment } from './modelInterpretation';
 import { NORMAL_RANGES, rangeFlag, rangeText } from '@/clinical/guidelines/normalRanges';
 import { gradeAorticRegurgitation, gradeMitralRegurgitation } from '@/clinical/guidelines/valveGrading';
-import type { Measurement } from '@/simulator/measurements/types';
+import { blindDopplerLabel, type Measurement } from '@/simulator/measurements/types';
 import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { RIGHT_HEART_RULES } from '@/clinical/reference-values';
 import { clinicalMeasurements, rvAreaStudy } from './rvVolumeStudy';
@@ -21,6 +21,7 @@ import {
   aggregateProtocolMeasurement,
   aggregateValidProtocolMeasurement,
   currentStudy,
+  distinctBeats,
   hasInvalidTechnique,
   lvotVtiForFlow,
   formatAggregateValue,
@@ -138,13 +139,21 @@ function hepaticFlowRows(study: Measurement[], rows: DerivedRow[], feedback: boo
   }
 }
 
+/** Present blind Auto traces as free signals. Keeping their protocol IDs would also
+ * reveal their target through reference ranges, formulas and supporting findings. */
+export function blindReportMeasurement(m: Measurement): Measurement {
+  const label = blindDopplerLabel(m);
+  return label ? { ...m, label, measurementId: null } : m;
+}
+
 export function buildEducationalReport(
   measurements: Measurement[],
   truth: StructuredEchoTruth | null,
   hideTruth: boolean,
 ): EducationalReport {
   const sex = truth?.sex ?? null;
-  const rows: ReportRow[] = clinicalMeasurements(measurements).map((m) => {
+  const visible = hideTruth ? measurements.map(blindReportMeasurement) : measurements;
+  const rows: ReportRow[] = clinicalMeasurements(visible).map((m) => {
     // until the exam is finished the report names no view and grades no technique: both say which view the image
     // shows, which is part of what the exam asks (decision 154)
     const tq =
@@ -173,16 +182,19 @@ export function buildEducationalReport(
       technique: tq,
     };
   });
-  const derived = deriveCalculations(measurements, truth?.bsaM2 ?? null, !hideTruth, reportContext(truth, hideTruth));
+  const derived = deriveCalculations(visible, truth?.bsaM2 ?? null, !hideTruth, reportContext(truth, hideTruth));
   return { rows, derived };
 }
 
 /** Average validated mitral tracings within the most recently used window. */
 export function measuredMitralGradient(ms: Measurement[]) {
-  const verified = currentStudy(ms).filter(m => m.measurementId === 'mitral-vti' && m.modality === 'cw' &&
-    m.mitralCwRhythm && Number.isFinite(m.rrS) && m.rrS! > 0 &&
-    Number.isFinite(m.derived?.meanGradientMmHg) && m.derived!.meanGradientMmHg! >= 0 &&
-    !hasInvalidTechnique(m));
+  // Resolve corrections per window before rejecting unknown timing. Otherwise a duplicate
+  // Auto of that beat can silently supply the very gradient the edit invalidated.
+  const hasGradient = (m: Measurement) => m.mitralCwRhythm && Number.isFinite(m.rrS) && m.rrS! > 0 &&
+    Number.isFinite(m.derived?.meanGradientMmHg) && m.derived!.meanGradientMmHg! >= 0;
+  const traces = currentStudy(ms).filter(m => m.measurementId === 'mitral-vti' && m.modality === 'cw' &&
+    !hasInvalidTechnique(m) && (m.userEdited || hasGradient(m)));
+  const verified = distinctBeats(traces, true).filter(hasGradient);
   const last = verified.at(-1);
   if (!last) return null;
   // Repeated measures of the same beat count once. Keep one acoustic window and rhythm.

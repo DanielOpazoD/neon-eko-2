@@ -501,6 +501,8 @@ export function useShortcuts(): void {
             pendingSession.undo();
           } else if (s.ui.reviewMode && s.reviewSelectedId)
             s.removeReviewMarker(s.reviewSelectedId);
+          else if (s.frozen && !e.repeat && !examClosed(s) && pendingSession.deleteKnot())
+            e.preventDefault();
           else return;
           break;
         case 'z':

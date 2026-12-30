@@ -5,7 +5,7 @@ import { useSimStore } from '@/app/store';
 import { examClosed, showsCaseIdentity } from '@/app/modePolicy';
 import { polarToPixel } from '@/simulator/renderer/scanConvert';
 import { reprojectGeometry } from '@/simulator/measurements/geometry';
-import type { Measurement } from '@/simulator/measurements/types';
+import { blindDopplerLabel, type Measurement } from '@/simulator/measurements/types';
 import { viewLabel } from '@/simulator/windows/viewLabels';
 import { MODALITIES, modalityLabel } from '@/simulator/renderer/modality';
 import type { ImagingModality } from '@/simulator/renderer/types';
@@ -158,7 +158,7 @@ export function MeasurementReview({
   };
   const { sector, strip } = e;
   const height = strip ? strip.y + strip.height : sector.height;
-  const pts = strip && m.captureStrip ? reprojectStripGeometry(m.geometry, m.captureStrip, strip) :
+  const pts = strip && m.captureStrip ? reprojectStripGeometry(m.geometry, m.captureStrip, strip, Boolean(m.editKnots || m.autoVtiId)) :
     reprojectGeometry(m.geometry, m.captureSector, sector);
   const segments = pts && strip && m.captureStrip
     ? splitWrappedStripSegments(pts, strip, m.kind === 'vti')
@@ -176,7 +176,8 @@ export function MeasurementReview({
   const a = m.acquisition;
   const { name, value, closedTrace, velocityAxis, details, gate: showGate, gateDepth } = reviewLayout(m, e);
   const phase = phases[m.measurementId ?? ''];
-  const heading = [name, feedback && m.sourceViewId && viewLabel(m.sourceViewId), phase].filter(Boolean).join(' · ');
+  const heading = (!feedback && blindDopplerLabel(m)) ||
+    [name, feedback && m.sourceViewId && viewLabel(m.sourceViewId), phase].filter(Boolean).join(' · ');
   const quality = feedback && techniqueQuality(m);
   const gate = showGate && a && gateDepth != null && polarToPixel(sector, gateDepth, a.cursorThetaRad);
   const gateEnds = showGate && a && gateDepth != null ? [-0.5, 0.5].map(end =>

@@ -150,6 +150,22 @@ describe('the reason under a corrected impression finding', () => {
     assert.doesNotMatch(finishedConclusion, /IVAI/);
   });
 
+  it('withholds a linked Auto peak from the supporting evidence of a blind conclusion', () => {
+    const peak: Measurement = {
+      id: 'peak', autoVtiId: 'trace', measurementId: 'av-vmax', label: 'Vmáx VAo',
+      modality: 'cw', kind: 'velocity', value: 4.5, units: 'm/s', userAssisted: true, userEdited: true,
+      frameId: 1, phase: 0.2, timeS: 0.2, geometry: [], sourceViewId: 'a5c', viewScore: 95,
+      imageQualityScore: 90, referenceGuidelineIds: [], createdAt: '',
+    };
+    const report = (examFinished: boolean) => render({ ...base, mode: 'exam', examFinished,
+      measurements: [peak], impressionSelection: ['as-severe'] }).split('</article>')[0]!;
+    const active = report(false);
+    assert.match(active, /<li>Estenosis aórtica severa<\/li>/);
+    assert.match(active, /4,50 m\/s/);
+    assert.doesNotMatch(active, /av-vmax|av-peak-gradient|A5C|VAo/);
+    assert.match(report(true), /Estenosis aórtica severa \(Vmáx 4,50 m\/s\)/);
+  });
+
   it('does not score 100/100 or grade findings when truth is null on a finished exam, while keeping active-exam count', () => {
     const finishedNullBlank = render({
       caseId: 'hocm-sam',

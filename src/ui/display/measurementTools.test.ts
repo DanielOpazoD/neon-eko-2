@@ -724,11 +724,16 @@ describe('measurement tools on the live image', () => {
       assert.equal(useSimStore.getState().activeMeasurementId, null);
       // a Vmax already clicked on this beat is not doubled
       useSimStore.getState().removeMeasurement(ms[0]!.id);
+      velocitiesMps[2] = 1.4;
       useSimStore.getState().setActiveMeasurement('av-vti');
       handleMeasurementToolClick({ x: 100, y: 400 }, 1, cwHud, pend, () => {});
       handleMeasurementToolClick({ x: 120, y: 400 }, 1, cwHud, pend, () => {});
       await new Promise((resolve) => setTimeout(resolve, 0));
       assert.deepEqual(useSimStore.getState().measurements.map((m) => m.measurementId), ['av-vmax', 'av-vti']);
+      const [peak, replacement] = useSimStore.getState().measurements;
+      assert.equal(peak!.id, vmax.id);
+      assert.equal(peak!.autoVtiId, replacement!.id);
+      assert.equal(peak!.value, 1.4);
     } finally {
       frameBus.request = request;
       useSimStore.getState().setActiveMeasurement(null);

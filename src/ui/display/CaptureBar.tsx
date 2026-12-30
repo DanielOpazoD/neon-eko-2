@@ -1,4 +1,4 @@
-import { examClosed } from '@/app/modePolicy';
+import { examClosed, showsExamNotice } from '@/app/modePolicy';
 import { useSimStore } from '@/app/store';
 import { MEASUREMENT_SPECS } from '@/simulator/measurements/protocol';
 import { modalityLabel } from '@/simulator/renderer/modality';
@@ -8,6 +8,7 @@ import { captureStepPrompt, minPointsToFinish } from './measurementPreview';
 import {
   AUTO_MEASURE_SPECS,
   cancelGuidedAutoMeasure,
+  isAutoVtiAction,
   useAutoMeasureProgress,
 } from './autoMeasureOrchestrator';
 import { pendingSession, usePendingPointCount } from './pendingSession';
@@ -32,6 +33,7 @@ export function CaptureBar() {
       modality: st.modality,
       frozen: st.frozen,
       closed: examClosed(st),
+      blind: showsExamNotice(st),
       setModality: st.setModality,
       toggleFreeze: st.toggleFreeze,
       setActiveMeasurement: st.setActiveMeasurement,
@@ -46,7 +48,9 @@ export function CaptureBar() {
       <div className="capture-bar capture-bar-auto" role="status" aria-live="polite">
         <div className="capture-bar-main">
           <span className="capture-dot" aria-hidden="true" />
-          <b className="capture-bar-title">{AUTO_MEASURE_SPECS[autoProgress.actionId].shortLabel}</b>
+          <b className="capture-bar-title">
+            {s.blind && isAutoVtiAction(autoProgress.actionId) ? 'VTI auto' : AUTO_MEASURE_SPECS[autoProgress.actionId].shortLabel}
+          </b>
           <span className="capture-bar-step">{autoProgress.phaseLabel}</span>
         </div>
         <div className="capture-bar-actions">
@@ -71,7 +75,8 @@ export function CaptureBar() {
   const targetModLabel = modCheck.suggestedModality
     ? modalityLabel(modCheck.suggestedModality)
     : null;
-  const prompt = captureStepPrompt(
+  const blindTrace = s.blind && s.activeTool === 'auto-vti';
+  const prompt = blindTrace ? `${pendingCount === 0 ? 1 : 2} / 2` : captureStepPrompt(
     s.activeTool,
     pendingCount,
     s.frozen,
@@ -95,7 +100,7 @@ export function CaptureBar() {
       <div className="capture-bar-main">
         <span className="capture-dot" aria-hidden="true" />
         <b className="capture-bar-title">
-          {spec ? spec.shortLabel : toolTitle}
+          {spec && !blindTrace ? spec.shortLabel : toolTitle}
         </b>
         <span className="capture-bar-step" role="status">{prompt}</span>
       </div>

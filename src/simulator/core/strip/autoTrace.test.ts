@@ -13,16 +13,132 @@ import {
   spectralDefaultsFor,
   spectralRange,
 } from '@/simulator/doppler/spectral/spectrum';
+import { summarizeEnvelope } from '@/simulator/measurements/vti';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
 import { buildChainedBeatTables, computePhaseMarks } from '../beatChaining';
 import { autoMeasureRvotAt } from './autoMeasureSpectral';
 import {
   autoTraceBestSystolicBeat,
   autoTraceSpectralEnvelope,
+  autoTraceSpectralEnvelopeNeural,
   singleHumpBounds,
   type AutoTraceBeatSuccess,
 } from './autoTrace';
 import type { SpectralTraceTarget } from './outflowQuality';
+
+describe('Automatic spectral fallback under thermal snow', () => {
+  const cols = 128;
+  function fixture(baseFrac: number, noise: number, offset = 0, peak = 4.2) {
+    // A 7 m/s span rounds each window endpoint just outside its nominal fraction.
+    const span = baseFrac === 0.06 || baseFrac === 0.94 ? 7 : 9;
+    const spectral = {
+      ...spectralDefaultsFor('cw'), scaleMps: span / 2, baselineShiftMps: (baseFrac - 0.5) * span, wallFilterMps: 0.14,
+    };
+    let seed = 71;
+    const rand = () => ((seed = (1664525 * seed + 1013904223) >>> 0) / 0xffffffff);
+    const strip = new Float32Array(cols * SPECTRAL_BINS);
+    const truth: number[] = [];
+    for (let c = 0; c < cols; c++) {
+      const u = (c / cols - 0.08) / 0.36;
+      const v = (baseFrac > 0.5 ? peak : -peak) * (u > 0 && u < 1 ? Math.sin(Math.PI * u) ** 0.85 : 0);
+      truth.push(v);
+      for (let b = 0; b < SPECTRAL_BINS; b++) {
+        const bin = span * (baseFrac - (b + 0.5) / SPECTRAL_BINS);
+        const inJet = bin * v > 0 && Math.abs(bin) > spectral.wallFilterMps && Math.abs(bin) < Math.abs(v);
+        const echo = inJet ? 0.74 * (0.45 + 0.5 * bin / v) : 0;
+        strip[c * SPECTRAL_BINS + b] = Math.min(1, echo + offset + noise * rand());
+      }
+    }
+    const args = [strip, cols, cols, spectral, 0, cols - 1] as const;
+    return { args, truth, strip };
+  }
+
+  for (const bf of [0.42, 0.06, 0.08, 0.11, 0.89, 0.92, 0.94]) {
+    it(`rescues a signed CW jet at baseline ${bf}`, () => {
+      // 0.22·U has p10 ~0.022, well below the old 0.10 gate. Also isolate the old
+      // baseline exclusion using a high floor at 0.08 and 0.92.
+      const raised = bf === 0.08 || bf === 0.92;
+      const { args, truth } = fixture(bf, raised ? 0.08 : 0.22, raised ? 0.18 : 0);
+      const direct = autoTraceSpectralEnvelopeNeural(...args);
+      const auto = autoTraceSpectralEnvelope(...args);
+      const vti = (v: number[]) => summarizeEnvelope(v, 0.01).vtiCm;
+      const error = (v: number[]) => (vti(v) / vti(truth) - 1) * 100;
+      assert.ok(Math.abs(error(direct.velocitiesMps)) < 6);
+      assert.ok(Math.abs(error(auto.velocitiesMps)) < 6,
+        `Auto VTI ${vti(auto.velocitiesMps).toFixed(2)} vs ${vti(truth).toFixed(2)} cm (${error(auto.velocitiesMps).toFixed(2)}%), neural ${error(direct.velocitiesMps).toFixed(2)}%`);
+      assert.deepEqual(auto.velocitiesMps, direct.velocitiesMps);
+      assert.ok(auto.velocitiesMps[32]! * truth[32]! > 0);
+    });
+  }
+
+  it('preserves every clean classical sample, including shifted baselines', () => {
+    for (const [bf, noise] of [[0.08, 0.12], [0.42, 0.15], [0.92, 0.12]] as const) {
+      const { args, strip } = fixture(bf, noise);
+      const before = autoTraceSpectralEnvelope(...args);
+      // Removing subthreshold noise on the opposite side forces the classical path.
+      for (let i = 0; i < strip.length; i++) {
+        const above = (i % SPECTRAL_BINS + 0.5) / SPECTRAL_BINS < bf;
+        if (above === (bf < 0.5)) strip[i] = 0;
+      }
+      assert.ok(before.velocitiesMps.some(v => Math.abs(v) > 4.2));
+      assert.deepEqual(before, autoTraceSpectralEnvelope(...args));
+    }
+  });
+
+  it('follows the same jet and supporting bins across the circular strip boundary', () => {
+    const { args, strip } = fixture(0.42, 0.22);
+    const first = cols - 22;
+    const wrapped = new Float32Array(strip.length);
+    wrapped.set(strip.subarray(0, 22 * SPECTRAL_BINS), first * SPECTRAL_BINS);
+    wrapped.set(strip.subarray(22 * SPECTRAL_BINS));
+    const trace = autoTraceSpectralEnvelope(wrapped, cols, cols, args[3], first, first - 1);
+    assert.deepEqual(trace.velocitiesMps, autoTraceSpectralEnvelope(...args).velocitiesMps);
+    assert.equal(trace.x0, first + 0.5);
+  });
+
+  it('abstains on blank, moderate, high-floor and saturated noise-only selections', () => {
+    for (const bf of [0.08, 0.42, 0.92]) {
+      const cases = [[0, 0], [0.16, 0], [0.07, 0.09], [0.22, 0], [0.12, 0.30], [0.4, 0], [1, 0]] as const;
+      for (const [noise, offset] of cases) {
+        const { args } = fixture(bf, noise, offset, 0);
+        const trace = autoTraceSpectralEnvelope(...args);
+        assert.deepEqual(trace.velocitiesMps, new Array(cols).fill(0), `baseline ${bf}, noise ${offset} + ${noise}·U`);
+      }
+    }
+  });
+
+  it('rejects occasional adjacent hot bins in noise with an exponential tail', () => {
+    const { args, strip } = fixture(0.92, 1, 0, 0);
+    for (let i = 0; i < strip.length; i++) strip[i] = Math.min(1, -0.32 * Math.log(1 - strip[i]!));
+    const direct = autoTraceSpectralEnvelopeNeural(...args);
+    assert.ok(direct.velocitiesMps.some(v => v > 1), 'fixture must challenge the neural output');
+    assert.ok(autoTraceSpectralEnvelope(...args).velocitiesMps.every(v => v === 0));
+  });
+
+  it('rejects pure snow even when the selection is too short or too shifted for inference', () => {
+    for (const bf of [0.01, 0.05, 0.06, 0.42, 0.94, 0.95, 0.99]) {
+      for (const noise of [0.16, 0.22]) {
+        const { args, strip } = fixture(bf, noise, 0, 0);
+        for (const n of [1, 2, 7, 8, cols]) {
+          const trace = autoTraceSpectralEnvelope(strip, cols, cols, args[3], 0, n - 1);
+          assert.deepEqual(trace.velocitiesMps, new Array(n).fill(0), `baseline ${bf}, ${n} columns, ${noise}·U`);
+        }
+      }
+    }
+  });
+
+  it('keeps supported classical jets in short and out-of-window selections', () => {
+    for (const bf of [0.01, 0.05, 0.42, 0.95, 0.99]) {
+      for (const noise of [0.10, 0.22]) {
+        const { args, strip } = fixture(bf, noise);
+        for (const n of bf === 0.42 ? [2, 7] : [2, 7, 12]) {
+          const trace = autoTraceSpectralEnvelope(strip, cols, cols, args[3], 31, 30 + n);
+          assert.ok(trace.velocitiesMps.every(v => Math.abs(v) > 3.2 && Math.abs(v) < 4.3));
+        }
+      }
+    }
+  });
+});
 
 describe('Extracted G1/G2 pure modules: autoTraceSpectralEnvelope & buildChainedBeatTables', () => {
   it('traces dominant spectral flow envelope and rejects isolated single-column spikes', () => {

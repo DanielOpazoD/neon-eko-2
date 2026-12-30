@@ -65,7 +65,10 @@ import {
   type DopplerScaleControlId,
   type DopplerScaleHit,
 } from './display/dopplerScaleHandles';
-import { hitTestMeasurementVertex, recomputeEditedMeasurement } from './display/measurementEdit';
+import {
+  deleteAutoVtiKnot, hitTestMeasurementVertex, insertAutoVtiKnot, recomputeEditedMeasurement,
+  type MeasurementHandle, type RecomputeEditOptions,
+} from './display/measurementEdit';
 import { computeLivePreview } from './display/measurementPreview';
 import { disposeAiStrainOverlayIfLoaded, resetAiSegOverlayIfLoaded } from './display/aiOverlayBridge';
 import {
@@ -146,6 +149,23 @@ export function syncPendingMeasurementContext(
   }
 }
 
+type Handle = Pick<MeasurementHandle, 'measurementId' | 'vertexIndex'>;
+
+function canEditFrozen(st: SimStore, hud: SimOutput): boolean {
+  return st.frozen && hud.frozen && st.activeTool === 'none' && !st.teachingPointerOn &&
+    !st.ui.reviewMode && !examClosed(st);
+}
+
+function editOptions(st: SimStore, hud: SimOutput, shiftKey = false): RecomputeEditOptions {
+  return {
+    shiftKey,
+    phaseMarks: hud.acquisition?.phaseMarks ?? st.phaseMarks,
+    lvLengthCm: st.lvLengthCm,
+    mapseCm: st.truth?.lv.mapseCm,
+    color: hud.acquisition?.color ? resolveFrozenColorSettings(hud.acquisition.color, st.color) : st.color,
+  };
+}
+
 export function DisplayCanvas(props: { onSize: (s: { width: number; height: number }) => void }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLCanvasElement>(null);
@@ -155,7 +175,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   /** Pointer coordinates over the canvas while a measurement tool is armed (ref-only: zero React re-renders). */
   const hoverPtRef = useRef<{ x: number; y: number } | null>(null);
   /** Hovered or dragged measurement caliper vertex on a frozen frame (ref-only: zero React re-renders). */
-  const hoveredHandleRef = useRef<{ measurementId: string; vertexIndex: number } | null>(null);
+  const hoveredHandleRef = useRef<Handle | null>(null);
+  const selectedKnotRef = useRef<Handle | null>(null);
   /** Hovered or dragged Color Doppler ROI corner handle (ref-only: zero React re-renders). */
   const hoveredColorHandleRef = useRef<ColorBoxHandleId | 'move' | null>(null);
   /** Hovered or dragged Adjustable Anatomical M-Mode (AMM) handle (ref-only). */
@@ -225,6 +246,19 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   const segTipRef = useRef<HTMLDivElement>(null);
   const onSize = props.onSize;
   const { notice: colorNotice, inspect: inspectColorBox } = useColorBoxFeedback();
+
+  function removeKnot(handle: Handle | null): boolean {
+    const hud = lastOutRef.current;
+    const st = useSimStore.getState();
+    if (!handle || !hud || !canEditFrozen(st, hud) || dragRef.current.kind !== 'none') return false;
+    const ms = st.measurements.find(m => m.id === handle.measurementId);
+    if (!ms?.editKnots || ms.modality !== (hud.acquisition?.modality ?? st.modality)) return false;
+    const edit = deleteAutoVtiKnot(ms, handle.vertexIndex, hud, editOptions(st, hud));
+    if (!edit) return false;
+    selectedKnotRef.current = hoveredHandleRef.current = null;
+    st.updateMeasurement(ms.id, edit.patch, edit.linkedPeak);
+    return true;
+  }
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -335,12 +369,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         state.modality,
         state,
       );
-      const activeHandle =
-        out.frozen &&
-        state.activeTool === 'none' &&
-        !state.teachingPointerOn &&
-        !state.ui.reviewMode &&
-        !examClosed(state)
+      const focus = hoveredHandleRef.current ?? selectedKnotRef.current;
+      const activeHandle = canEditFrozen(state, out)
           ? dragRef.current.kind === 'measure-vertex' &&
             dragRef.current.measureId !== undefined &&
             dragRef.current.vertexIndex !== undefined
@@ -349,8 +379,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
                 vertexIndex: dragRef.current.vertexIndex,
                 dragging: true,
               }
-            : hoveredHandleRef.current
-              ? { ...hoveredHandleRef.current, dragging: false }
+            : focus
+              ? { ...focus, dragging: false }
               : null
           : null;
       const activeColorHover =
@@ -430,6 +460,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
     redrawOverlayRef.current = redrawOverlay;
     const unregisterRedraw = registerOverlayRedraw(redrawOverlay);
     pendingSession.register({
+      deleteKnot: () => removeKnot(hoveredHandleRef.current ?? selectedKnotRef.current),
       undo: () => {
         if (pendingRef.current.points.length > 0) {
           pendingRef.current.points.pop();
@@ -445,10 +476,17 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       },
     });
     const unsubStore = useSimStore.subscribe((next, prev) => {
+      if (next.frozen !== prev.frozen || next.modality !== prev.modality || next.activeTool !== prev.activeTool ||
+          next.examFinished !== prev.examFinished || next.sessionEpoch !== prev.sessionEpoch ||
+          next.ui.reviewMode !== prev.ui.reviewMode || next.teachingPointerOn !== prev.teachingPointerOn) {
+        selectedKnotRef.current = hoveredHandleRef.current = null;
+        if (dragRef.current.kind === 'measure-vertex') dragRef.current = { kind: 'none', startX: 0, startY: 0 };
+      }
       // a tool armed, the segment layer on or the map hidden: the map no longer names what the pointer is on
       if (!imageStructureHoverOn(next, false)) useStructureHover.getState().setHover(null, 'image');
       if (
         next.mode === prev.mode &&
+        next.examFinished === prev.examFinished &&
         next.caseId === prev.caseId &&
         next.modality === prev.modality &&
         next.frozen === prev.frozen &&
@@ -706,6 +744,10 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       }
       return;
     }
+    if (selectedKnotRef.current) {
+      selectedKnotRef.current = null;
+      redrawOverlayRef.current();
+    }
     // Clicking the × button on any saved measurement value chip deletes it immediately
     if (!st.ui.reviewMode && !examClosed(st) && pendingRef.current.points.length === 0) {
       const deleteId = hitTestMeasurementChipDelete(p, chipDeleteTargetsRef.current);
@@ -732,9 +774,21 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       return;
     }
     // frozen, dragging any caliper/velocity/time/manual-contour vertex edits the measurement live
-    if (hud.frozen && !examClosed(st)) {
+    if (canEditFrozen(st, hud)) {
       const handle = hitTestMeasurementVertex(p, st.measurements, hud, st.modality, hitRadiusPx);
+      if (detail === 2 && !handle && hud.strip.kind === 'spectral' && p.y >= hud.strip.y) {
+        for (let i = st.measurements.length - 1; i >= 0; i--) {
+          const ms = st.measurements[i]!;
+          if (!ms.editKnots || ms.modality !== (hud.acquisition?.modality ?? st.modality)) continue;
+          const edit = insertAutoVtiKnot(ms, p, hud, editOptions(st, hud));
+          if (!edit) continue;
+          selectedKnotRef.current = hoveredHandleRef.current = { measurementId: ms.id, vertexIndex: edit.vertexIndex };
+          st.updateMeasurement(ms.id, edit.patch, edit.linkedPeak);
+          return;
+        }
+      }
       if (handle) {
+        if (st.measurements.some(m => m.id === handle.measurementId && m.editKnots)) selectedKnotRef.current = handle;
         dragRef.current = {
           kind: 'measure-vertex',
           startX: p.x,
@@ -1169,22 +1223,19 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       dragRef.current.vertexIndex !== undefined
     ) {
       const ms = st.measurements.find((x) => x.id === dragRef.current.measureId);
-      if (ms) {
-        const edited = recomputeEditedMeasurement(ms, dragRef.current.vertexIndex, p, hud, {
-          phaseMarks: hud.acquisition?.phaseMarks ?? st.phaseMarks,
-          lvLengthCm: st.lvLengthCm,
-          mapseCm: st.truth?.lv.mapseCm,
-          color: hud.acquisition?.color
-            ? resolveFrozenColorSettings(hud.acquisition.color, st.color)
-            : st.color,
-        });
+      if (ms && canEditFrozen(st, hud)) {
+        const d = dragRef.current;
+        // A click selects the knot without re-integrating an untouched trace.
+        if (ms.editKnots && !d.moved && Math.hypot(p.x - d.startX, p.y - d.startY) < 1) return;
+        d.moved = true;
+        const edited = recomputeEditedMeasurement(ms, d.vertexIndex!, p, hud, editOptions(st, hud, e.shiftKey));
         if (edited) {
           dragRef.current.vertexIndex = edited.vertexIndex;
           hoveredHandleRef.current = {
             measurementId: ms.id,
             vertexIndex: edited.vertexIndex,
           };
-          st.updateMeasurement(ms.id, edited.patch);
+          st.updateMeasurement(ms.id, edited.patch, edited.linkedPeak);
         }
       }
       return;
@@ -1394,6 +1445,25 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         className={`overlay${reviewMode ? ' review' : ''}${reviewMode && reviewTool === 'lasso' ? ' lasso' : ''}${armed ? ' armed' : ''}${pointerOn ? ' pointer' : ''}`}
         style={{ width: '100%', height: '100%' }}
         onMouseDown={onMouseDown}
+        onContextMenu={e => {
+          const hud = lastOutRef.current;
+          const st = useSimStore.getState();
+          if (e.button !== 2 || !hud || !canEditFrozen(st, hud) || probeRef.current?.dragging) return;
+          const hit = hitTestMeasurementVertex(toLocal(e), st.measurements, hud, st.modality);
+          if (
+            hit &&
+            st.measurements.some(
+              m =>
+                m.id === hit.measurementId &&
+                m.editKnots &&
+                hit.vertexIndex > 0 &&
+                hit.vertexIndex < m.editKnots.length - 1,
+            )
+          ) {
+            e.preventDefault();
+            removeKnot(hit);
+          }
+        }}
         onMouseMove={(e) => {
           if (!probeRef.current?.dragging && !isCompatMouseEvent(performance.now(), lastTouchAtRef.current)) onMouseMove(e);
         }}

@@ -29,7 +29,8 @@ function sameStripBeat(a: Measurement, b: Measurement): boolean {
     Number.isFinite(a.beatIndex) &&
     typeof b.beatIndex === 'number' &&
     Number.isFinite(b.beatIndex);
-  if (bothFiniteBeats && a.beatIndex === b.beatIndex) return true;
+  // Several independently measurable beats can share a single frozen frame.
+  if (bothFiniteBeats) return a.beatIndex === b.beatIndex;
   if (
     a.captureStrip?.acquisitionId !== undefined &&
     b.captureStrip?.acquisitionId !== undefined &&
@@ -78,7 +79,7 @@ export function mergeAutoMeasurement(
   incoming: Measurement,
   isAfib: boolean,
 ): MergeMeasurementResult {
-  if (!incoming.userAssisted || !incoming.measurementId) {
+  if (!incoming.userAssisted || incoming.userEdited || !incoming.measurementId) {
     return {
       measurements: [...existing, incoming],
       replaced: false,
@@ -92,7 +93,7 @@ export function mergeAutoMeasurement(
     isAfib && Boolean(incoming.captureStrip) && !NON_BEAT_AVERAGED_IDS.has(id);
 
   const sameSlot = (m: Measurement): boolean => {
-    if (!m.userAssisted || m.measurementId !== id) return false;
+    if (!m.userAssisted || m.userEdited || m.measurementId !== id) return false;
     if (!sameAcquisitionStudy(m.acquisition, incoming.acquisition)) return false;
 
     if (VIEW_SCOPED_AUTO_IDS.has(id)) {
@@ -134,7 +135,7 @@ export function mergeAutoMeasurement(
     for (let i = 0; i < kept.length; i++) {
       const m = kept[i]!;
       if (
-        m.userAssisted &&
+        m.userAssisted && !m.userEdited &&
         m.measurementId === id &&
         sameAcquisitionStudy(m.acquisition, incoming.acquisition)
       ) {

@@ -99,11 +99,17 @@ export const createEducationSlice: SimSliceCreator<EducationSlice> = (set, get) 
       });
     }).catch(error => console.warn('No se pudo conservar la imagen de la medición', error));
   },
-  updateMeasurement: (id, patch) =>
+  updateMeasurement: (id, patch, linkedPeak) =>
     set((s) => {
       if (examClosed(s)) return s;
       let changed = false;
       const measurements = s.measurements.map((m) => {
+        // A linked CW peak and its contour must reach the worksheet together.
+        // A manual caliper, another acquisition or a verified TR series never follows.
+        if (linkedPeak && m.autoVtiId === id && m.userAssisted &&
+            (m.measurementId === 'av-vmax' || m.measurementId === 'mr-vmax')) {
+          return { ...m, ...linkedPeak };
+        }
         if (m.id !== id) return m;
         changed = true;
         return { ...m, ...patch };

@@ -35,7 +35,10 @@ export function reprojectStripGeometry(
   points: readonly Point[],
   from: StripInfo,
   to: StripInfo,
+  acquiredSamples = false,
 ): Point[] | null {
+  // A round trip at the exact sweep head can move a sample to the opposite edge.
+  if (acquiredSamples && STRIP_LAYOUT_KEYS.every(k => from[k] === to[k])) return [...points];
   const a = sweepOf(from);
   const b = sweepOf(to);
   const fromSpan = from.bottomValue - from.topValue;
@@ -50,12 +53,13 @@ export function reprojectStripGeometry(
     const age = b.headS - ecgTimeAtX(p.x, a);
     if (age < -SWEEP_EPS_S || age > b.spanS + SWEEP_EPS_S) return null;
   }
-  // one point on the strip is placed by its time; the others keep their distance in time to it, as the measurement's
-  // own value was read (pixels × seconds per column)
+  // Each acquired sample has its own time across a wrap. Extrapolated calipers
+  // instead keep their offset from an on-strip anchor, even outside the image.
   const x0 = ecgX(ecgTimeAtX(anchor.x, a), b);
-  const xPerX = from.secondsPerColumn / to.secondsPerColumn;
+  const xPerX = (from.secondsPerColumn * from.columns / from.width) /
+    (to.secondsPerColumn * to.columns / to.width);
   return points.map((p) => ({
-    x: x0 + (p.x - anchor.x) * xPerX,
+    x: acquiredSamples ? ecgX(ecgTimeAtX(p.x, a), b) : x0 + (p.x - anchor.x) * xPerX,
     y: to.y + ((from.topValue + ((p.y - from.y) / from.height) * fromSpan - to.topValue) / toSpan) * to.height,
   }));
 }
@@ -82,15 +86,15 @@ export function pendingStripPoints(points: readonly Point[], from: StripInfo, to
  * m/s or cm). Drawn on every later frame of the modality, they stood on another view or phase, or on a sweep that had
  * written other beats under them; a strip one kept its capture pixels whatever the strip's size.
  */
-export function measurementGeometryOn(ms: Measurement, hud: SimOutput): Point[] | null {
+export function measurementGeometryOn(ms: Measurement, hud: SimOutput, points = ms.geometry): Point[] | null {
   if (!hud.frozen || !sameAcquisitionStudy(ms.acquisition, hud.acquisition)) return null;
   if (ms.captureStrip) {
     const id = ms.captureStrip.acquisitionId;
     if (id === undefined || hud.strip.acquisitionId !== id) return null;
-    return reprojectStripGeometry(ms.geometry, ms.captureStrip, hud.strip);
+    return reprojectStripGeometry(points, ms.captureStrip, hud.strip, Boolean(ms.editKnots || ms.autoVtiId));
   }
   if (ms.frameId !== hud.frameId) return null;
-  return reprojectGeometry(ms.geometry, ms.captureSector, hud.sector);
+  return reprojectGeometry(points, ms.captureSector, hud.sector);
 }
 
 /**

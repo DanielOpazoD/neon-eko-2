@@ -18,7 +18,7 @@ import {
   scoreImpression,
   type FindingDomain,
 } from '@/education/impression';
-import { buildEducationalReport } from '@/education/report';
+import { blindReportMeasurement, buildEducationalReport } from '@/education/report';
 import { conclusionLine, reportHeadline, reportSections, sectionsText } from '@/education/reportSections';
 import { beatLabel, motionLabel, wallMotionStudy } from '@/education/wallMotionStudy';
 import { scoreAcquisition } from '@/education/scoring/scoring';
@@ -137,6 +137,7 @@ export function ReportScreen() {
     : undefined;
 
   const revealed = showsCaseIdentity(s.mode, s.examFinished);
+  const conclusionMeasurements = revealed ? s.measurements : s.measurements.map(blindReportMeasurement);
   const conclusionTruth = revealed
     ? s.truth
     : s.truth
@@ -221,7 +222,7 @@ export function ReportScreen() {
     if (s.impressionSelection.length) {
       lines.push('', 'Conclusión:');
       for (const id of s.impressionSelection)
-        lines.push(`- ${conclusionLine(id, report.derived, s.measurements, conclusionTruth)}`);
+        lines.push(`- ${conclusionLine(id, report.derived, conclusionMeasurements, conclusionTruth)}`);
     }
     try {
       await navigator.clipboard.writeText(lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd());
@@ -598,7 +599,7 @@ export function ReportScreen() {
             <h3>Conclusión</h3>
             <ol>
               {s.impressionSelection.map((id) => (
-                <li key={id}>{conclusionLine(id, report.derived, s.measurements, conclusionTruth)}</li>
+                <li key={id}>{conclusionLine(id, report.derived, conclusionMeasurements, conclusionTruth)}</li>
               ))}
             </ol>
           </section>
