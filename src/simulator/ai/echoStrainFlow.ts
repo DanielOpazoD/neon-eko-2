@@ -51,7 +51,6 @@ export {
 const S = FLOW_INPUT_SIZE;
 const S2 = S * S;
 const NUM_SEGMENTS = 6;
-const SUB_PER_SEG = 6;
 
 interface DecodedFlowLayer {
   w: Float32Array;
@@ -390,50 +389,7 @@ function sampleFlowBilinear(flow: Float32Array, x: number, y: number): [number, 
   return [vx, vy];
 }
 
-/** The inner edge of a thickening cap can move while its bright outer
- * interface stands still. Estimate that edge's shift from the brightness
- * integral over a short axial strip, normalized by wall-to-blood contrast. */
-function apicalResidual(
-  apex: KnotPt,
-  prev: Float32Array,
-  cur: Float32Array,
-  vy: number,
-): number {
-  const x = Math.round(apex.x), y = Math.round(apex.y);
-  if (x < 2 || x >= S - 2 || y < 0 || y + 8 >= S) return 0;
-  let change = 0, contrast = 0;
-  for (let col = x - 2; col <= x + 2; col++) {
-    const start = y * S + col, end = start + 8 * S;
-    for (let i = start; i < end; i += S) change += cur[i]! - prev[i]!;
-    contrast += (cur[start]! + prev[start]! - cur[end]! - prev[end]!) / 2;
-  }
-  if (contrast < 1) return 0; // mean contrast < 0.2, retain the optical estimate
-  return 0.75 * (Math.max(-1.5, Math.min(1.5, change / contrast)) - vy);
-}
-
-/** The flow net attenuates motion at thin boundaries. Look for a coherent
- * displacement along the local vector, leaving weak/noisy flow alone. */
-function supportedFlow(flow: Float32Array, p: KnotPt, radius: number): KnotPt {
-  const [vx, vy] = sampleFlowBilinear(flow, p.x, p.y);
-  const power = vx * vx + vy * vy;
-  let best = power, dx = vx, dy = vy;
-  for (let j = -Math.floor(radius); j <= radius; j++) {
-    for (let i = -Math.floor(radius); i <= radius; i++) {
-      if (i * i + j * j > radius * radius) continue;
-      const [x, y] = sampleFlowBilinear(flow, p.x + i, p.y + j);
-      const dot = x * vx + y * vy;
-      if (dot > best && dot * dot >= 0.65 * power * (x * x + y * y)) {
-        best = dot;
-        dx = x;
-        dy = y;
-      }
-    }
-  }
-  const confidence = power / (power + 0.05 ** 2);
-  return { x: vx + (dx - vx) * confidence, y: vy + (dy - vy) * confidence };
-}
-
-/** Advance the arch in the pixel-only EchoFlowNet field. Smooth displacements,
+/** Advance the arch in the pixel-only EchoFlowNet v3 field. Smooth displacements,
  * not absolute positions, so a stationary arch never shrinks with frame count. */
 export function advanceStrainKnots(
   prevKnots96: readonly KnotPt[],
@@ -441,25 +397,15 @@ export function advanceStrainKnots(
   curGray96: Float32Array,
 ): KnotPt[] {
   const flow = runEchoFlowNet96(prevGray96, curGray96);
-  const mid = (STRAIN_KNOTS - 1) / 2;
-  const apex = prevKnots96[mid]!, left = prevKnots96[0]!, right = prevKnots96[2 * mid]!;
-  const residual = apicalResidual(apex, prevGray96, curGray96, sampleFlowBilinear(flow, apex.x, apex.y)[1]);
-  const deltas = prevKnots96.map((p, k) => {
-    // A cut short of the hinge (LVOT/leaflet trim) has a wider base relative
-    // to its height. Widen support towards that base, never across the apex.
-    const height = (k <= mid ? left : right).y - apex.y;
-    const width = Math.abs(right.x - left.x);
-    const reach = Math.min(1, Math.max(0, (width / Math.max(1, height) - 0.4) / 0.15));
-    const span = Math.abs(k - mid);
-    const d = supportedFlow(flow, p, 2 + (1.5 + 5.5 * reach) * span / mid);
-    const taper = Math.cos(Math.min(1, span / (SUB_PER_SEG + 1)) * Math.PI / 2);
-    d.y += taper * taper * residual;
-    return d;
+  const last = prevKnots96.length - 1;
+  const deltas = prevKnots96.map((p) => {
+    const [vx, vy] = sampleFlowBilinear(flow, p.x, p.y);
+    return { x: vx, y: vy };
   });
   const motion = smoothArch(deltas, 2);
   return prevKnots96.map((p, k) => {
     const a = motion[k - 1] ?? motion[k]!, b = motion[k]!, c = motion[k + 1] ?? b;
-    const w = k === 0 || k === 2 * mid ? 0 : 0.25;
+    const w = k === 0 || k === last ? 0 : 0.25;
     const dx = b.x + w * (a.x + c.x - 2 * b.x);
     const dy = b.y + w * (a.y + c.y - 2 * b.y);
     return {

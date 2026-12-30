@@ -1,4 +1,3 @@
-import { ECHO_NAV_SWEEP } from './echoNavSweep';
 import { ECHO_NAV_NET_INT8 } from './echoNavWeights';
 
 export const NAV_INPUT_SIZE = ECHO_NAV_NET_INT8.inputSize; // 96
@@ -71,61 +70,6 @@ function decodeNavLayer(spec: Record<string, unknown>): DecodedNavLayer {
     for (let i = 0; i < perOut; i++) w[base + i] = q[base + i]! * sc;
   }
   return { w, b: Float32Array.from(bias), cOut, cIn, kind };
-}
-
-// The pixel-only network predates the current cardiac anatomy and receiver.
-// Compare coarse, gain-independent chamber patterns with independent low-res
-// sweeps. Keep the original prediction outside the calibrated windows, on
-// ambiguous matches and on low-contrast frames. No pose or case inputs.
-const sweepCache = new Map<string, Float32Array>();
-function normalizeBlocks(x: Float32Array) {
-  let mean = 0, energy = 0;
-  for (const v of x) mean += v / x.length;
-  for (let i = 0; i < x.length; i++) {
-    const v = x[i]! - mean;
-    x[i] = v;
-    energy += v * v;
-  }
-  const norm = Math.sqrt(energy) || 1;
-  for (let i = 0; i < x.length; i++) x[i] = x[i]! / norm;
-}
-
-function sweepMatch(gray: Float32Array, view: EchoNavViewId, flip: boolean) {
-  if (!(view in ECHO_NAV_SWEEP)) return;
-  let refs = sweepCache.get(view);
-  if (!refs) {
-    refs = Float32Array.from(decodeBase64Bytes(ECHO_NAV_SWEEP[view as keyof typeof ECHO_NAV_SWEEP]));
-    for (let j = 0; j < refs.length; j += 64) normalizeBlocks(refs.subarray(j, j + 64));
-    sweepCache.set(view, refs);
-  }
-  const cells = new Float32Array(64);
-  for (let y = 0; y < S; y++) {
-    for (let x = 0; x < S; x++) {
-      const i = Math.floor(y / 12) * 8 + Math.floor(x / 12);
-      const v = gray[y * S + (flip ? S - x - 1 : x)]!;
-      if (!Number.isFinite(v)) return;
-      cells[i] = cells[i]! + v;
-    }
-  }
-  normalizeBlocks(cells);
-  // One class per signed direction, plus the central image. Treat different
-  // phases and anatomy as alternative appearances of the same movement.
-  const scores = new Float32Array(11);
-  for (let j = 0; j < refs.length; j += 64) {
-    let dot = 0;
-    for (let k = 0; k < 64; k++) dot += cells[k]! * refs[j + k]!;
-    const i = (j / 64) % scores.length;
-    scores[i] = Math.max(scores[i]!, dot);
-  }
-  const peak = Math.max(...scores);
-  const move = scores.indexOf(peak) - 5;
-  const mass = scores.map(score => Math.exp((score - peak) / 0.005));
-  const sum = mass.reduce((a, b) => a + b, 0);
-  // Require a closer match before declaring a plane centred than before
-  // suggesting motion. Fade into the model at the edge of the neighbourhood.
-  const floor = move === 0 ? 0.96 : 0.93;
-  const weight = Math.min(1, Math.max(0, (peak - floor) / 0.03)) / sum;
-  return { move, weight, probability: mass[5]! / sum };
 }
 
 interface CompiledNavNet {
@@ -461,36 +405,21 @@ export function predictProbeNavigation(
     throw new RangeError(`EchoNavNet expected ${S2} floats, got ${gray96.length}`);
   }
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  // The frozen navigation model was trained on the earlier depth-compensated
-  // background. Restore its low-grey distribution on the model input only.
-  // The 96² crop has no geometry metadata, so use the nominal 80° fan aspect.
-  // Empirical 8-bit calibration. Keep true zero and bypass low-contrast frames
-  // so a uniform field cannot acquire a radial cue.
+  // EchoNavNet v8.1 is trained directly on post-PR-#168 raw [0, 1] pixels across
+  // all 13 views, 11 clinical cases, styles, gains, depths, and acoustic windows.
   const feed = getNavNet().mirrorBuf;
-  let sum = 0, energy = 0, finiteCount = 0;
-  for (let i = 0; i < S2; i++) {
-    const rawVal = gray96[i]!;
-    if (!Number.isFinite(rawVal)) continue;
-    const v = Math.max(0, Math.min(1, rawVal));
-    sum += v;
-    energy += v * v;
-    finiteCount++;
-  }
-  const mean = finiteCount > 0 ? sum / finiteCount : 0;
-  const contrast = finiteCount > 0 ? Math.sqrt(Math.max(0, energy / finiteCount - mean * mean)) : 0;
-  const strength = Math.max(0, Math.min(1, (contrast - 0.07) / 0.03));
+  let sum = 0;
+  let sumSq = 0;
   for (let y = 0; y < S; y++) {
-    const depth = (y + 0.5) / S;
     for (let x = 0; x < S; x++) {
       const rawVal = gray96[y * S + (invertLR ? S - 1 - x : x)]!;
-      const v01 = Number.isFinite(rawVal) ? Math.max(0, Math.min(1, rawVal)) : 0;
-      const v = 255 * v01;
-      const lateral = ((x + 0.5) / S - 0.5) * 1.29;
-      const lift = strength * (16 + 8 * (depth * depth + lateral * lateral));
-      const lifted = (v + lift * (1 - Math.exp(-v / 8)) * Math.exp(-v / 30)) / 255;
-      feed[y * S + x] = Math.max(0, Math.min(1, lifted));
+      const v = Number.isFinite(rawVal) ? Math.max(0, Math.min(1, rawVal)) : 0;
+      feed[y * S + x] = v;
+      sum += v;
+      sumSq += v * v;
     }
   }
+  const std = Math.sqrt(Math.max(0, sumSq / S2 - (sum / S2) ** 2));
 
   const initialIdx = targetView ? NAV_VIEWS.indexOf(targetView) : -1;
   const hasExplicitTarget = initialIdx >= 0;
@@ -529,45 +458,19 @@ export function predictProbeNavigation(
   }
 
   const norm = ECHO_NAV_NET_INT8.norm;
-  const d = raw.normDelta;
-  let onPlaneProb = sigmoid(raw.onPlaneLogit);
-  const match = strength > 0 && predictedView === resolvedView
-    ? sweepMatch(gray96, resolvedView, invertLR) : undefined;
-  if (match && match.weight > 0) {
-    // When the net is already confident in a centred image or a strong
-    // single-axis displacement, do not let an unfamiliar anatomy redirect it.
-    const confidence = Math.max(...d.map(Math.abs));
-    const trustCentre = Math.max(0, (onPlaneProb - 0.65) / 0.15);
-    // The frozen head calls for motion even on centred apex and arch scans.
-    // Fade its veto only for unambiguous central matches in these two sweeps.
-    const centreMatch = match.move === 0 && (resolvedView === 'psax-apex' || resolvedView === 'suprasternal-arch');
-    const motionWeight = centreMatch ? Math.min(1, (1 - match.weight) / 0.1) : 1;
-    const trustMotion = Math.max(0, (confidence - 0.4) / 0.2) * motionWeight;
-    const w = strength * match.weight * Math.max(0, 1 - Math.max(trustCentre, trustMotion));
-    // The regressor proposes a movement even for centred images. Weight
-    // that proposal by the odds of needing a correction when the on-plane
-    // head dominates. Off-plane deltas retain their full physical scale.
-    const correction = onPlaneProb > 0.5 ? (1 - onPlaneProb) / onPlaneProb : 1;
-    onPlaneProb += w * (match.probability - onPlaneProb);
-    // The sweep step is 5/8 of the normalized range for slide, tilt
-    // and rock, and 20° for rotation. Correct in the opposite direction.
-    for (let i = 0; i < d.length; i++) {
-      const step = i === 2 ? 20 / norm.rot : 0.625;
-      const target = Math.abs(match.move) === i + 1 ? -Math.sign(match.move) * step : 0;
-      d[i] = (1 - w) * correction * d[i]! + w * target;
-    }
-    // A positive tilt from the four-chamber plane enters the five-chamber
-    // plane. Preserve the requested target for the corrective instruction.
-    if (resolvedView === 'a4c' && match.move === 4 && w > 0.5) {
-      predictedView = 'a5c';
-      viewConfidence = w;
-    }
-  }
+  // Flat/uniform fields (blackout or whiteout) have zero acoustic contrast and must never claim on-plane.
+  const flatField = std < 0.015;
+  const d: [number, number, number, number, number] = flatField ? [0, 0, 0, 0, 0] : raw.normDelta;
+  const onPlaneProb = flatField ? 0 : sigmoid(raw.onPlaneLogit);
+  if (flatField) viewConfidence = 0;
   const classifierMismatch =
+    !flatField &&
     hasExplicitTarget &&
     navWindowFamily(predictedView) !== navWindowFamily(resolvedView) &&
     viewConfidence >= 0.78;
-  const cue = buildNavCue(d, onPlaneProb, null, { classifierMismatch });
+  const cue = flatField
+    ? buildNavCue([0, 0, 0, 0, 0], 0, null, { classifierMismatch: true })
+    : buildNavCue(d, onPlaneProb, null, { classifierMismatch });
 
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   return {
