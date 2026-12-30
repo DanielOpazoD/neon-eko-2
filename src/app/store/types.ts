@@ -251,7 +251,7 @@ export interface AcquisitionSlice {
   /** Preset view in progress: the probe is moved continuously to the canonical pose (never teleported). */
   presetAnim: PresetAnimationState | null;
   setProbe: (p: Partial<Omit<ProbeControl, 'grip'>>) => void;
-  nudgeProbe: (p: Partial<Omit<ProbeControl, 'grip'>>) => void;
+  nudgeProbe: (p: Partial<Omit<ProbeControl, 'grip'>>, options?: { keepColorBox: boolean }) => void;
   setPatient: (p: Partial<PatientState>) => void;
   setSettings: (s: Partial<AcquisitionSettings>) => void;
   setTgc: (band: number, db: number) => void;

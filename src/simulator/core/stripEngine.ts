@@ -112,6 +112,7 @@ import {
   probeKey,
   resolveFrozenColorSettings,
   stripAcquisitionKey,
+  stripSettingsKey,
 } from './acquisitionKeys';
 import { colorSignalPowerGain, dopplerSignalPowerGain } from './acousticOutputModes';
 
@@ -154,18 +155,19 @@ export interface StripCtx {
  */
 function stripCalibrationKey(inp: SimInput, acquired: AcquiredStripCalibration): string | null {
   const kind = MODALITIES[inp.modality].strip;
+  const fixed = stripSettingsKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0, anatomicalMmode: undefined });
   if (kind === 'm-mode') {
     const ammCal =
       inp.modality === 'm-mode' && inp.anatomicalMmode?.enabled
         ? `|amm:${acquired.depthCm.toFixed(2)}`
         : '';
-    return `${stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0, anatomicalMmode: undefined })}${ammCal}`;
+    return `${fixed}${ammCal}`;
   }
   if (kind !== 'spectral') return null;
   const eff = effectiveSpectralSettings(acquired);
   // CW signal power can vary with 2D depth under Track 3 / TI budgets at reduced power and depends on the real focus depth.
   const cwSignal = inp.modality === 'cw' ? dopplerSignalPowerGain(inp) : 1;
-  return `${stripAcquisitionKey({ ...inp, cursorThetaRad: 0, gateDepthCm: 0, anatomicalMmode: undefined })}|${eff.scaleMps}|${eff.baselineShiftMps}${cwSignal !== 1 ? `|signal${cwSignal}` : ''}`;
+  return `${fixed}|${eff.scaleMps}|${eff.baselineShiftMps}${cwSignal !== 1 ? `|signal${cwSignal}` : ''}`;
 }
 
 /**
@@ -354,7 +356,7 @@ export class StripEngine {
   /** Calibration belongs to the stored signal, never to pending console input. */
   private acquired: (AcquiredStripCalibration & { cursorThetaRad: number }) | null = null;
   private calibrationKey: string | null = null;
-  /** Strip time the cursor or gate took its position, when the strip kept columns from an earlier one (`StripInfo`). */
+  /** Strip time the probe, cursor or gate took its position, when older columns remain visible. */
   private positionSinceS: number | undefined;
   private positionMovePending = false;
   private displayCols = 0;
@@ -457,7 +459,7 @@ export class StripEngine {
   }
 
   /**
-   * Only the cursor or the gate moved, on the same velocity axis: the strip keeps its columns on screen and the sweep goes
+   * Only the probe, cursor or gate moved, on the same axis: the strip keeps its columns on screen and the sweep goes
    * on, as a console's does while the sample volume is walked through the LVOT. Each move used to clear it: walking the
    * gate 2 mm every 0.3 s for 2.4 s left 84 of 480 columns on screen (now 480 at 0.8 m/s). The earlier columns lose their
    * instants and beats, so beat spans, the auto-trace and the auto-measures read only the new position, and a new
@@ -476,7 +478,9 @@ export class StripEngine {
     this.positionSinceS = sinceS;
     this.positionMovePending = true;
     this.stripSampleTime.fill(0);
+    this.stripPhase.fill(NaN);
     this.stripBeatIndex.fill(0);
+    this.stripStructures?.fill(0);
     this.velocityRanges.fill(0);
     this.cwOrigins.fill(undefined);
     this.stripClickWeights?.fill(0);
@@ -544,6 +548,7 @@ export class StripEngine {
       const settings = effectiveSpectralSettings(this.acquired);
       const floor = 1.25 * envelopeNoiseCeiling(settings);
       for (let c = 0; c < Math.min(n, v.head); c++) {
+        if (!v.sampleTime[c]) continue;
         const off = c * SPECTRAL_BINS;
         const column = v.spectral.subarray(off, off + SPECTRAL_BINS);
         if (isClickColumn(column, settings, this.acquired.modality === 'cw')) continue;

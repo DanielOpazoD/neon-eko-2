@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './app/App';
+import { pwa } from './app/pwa';
 import { useHudStore, useSimStore } from './app/store';
 // the interface's own type, self-hosted (decision 198): Inter for text, JetBrains Mono for figures (latin + latin-ext only)
 import './app/fonts.css';
@@ -57,6 +58,10 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS === '1') {
     frameBus,
   };
 }
+
+// Pilot and test builds share loopback origins with the simulator.
+const swScript = import.meta.env.PROD && !import.meta.env.VITE_DISABLE_SW ? '/sw.js' : null;
+pwa.start(window, swScript).catch(() => {});
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

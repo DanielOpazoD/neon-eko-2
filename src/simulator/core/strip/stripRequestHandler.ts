@@ -299,7 +299,25 @@ export function handleStripRequest(
       req.x1,
       state.acquired.aliasing,
     );
-    if (!req.outflow) return trace;
+    if (!req.outflow) {
+      // Generic VTI has no outflow check: reject intervals containing any visible column
+      // from an earlier ray (`stripSampleTime === 0` yet spectral samples exist in the buffer),
+      // while still allowing full-strip traces over an initial sweep with blank trailing columns.
+      const start = Math.floor(trace.x0 / trace.pixelsPerColumn);
+      let hasValid = false;
+      for (let k = 0; k < trace.velocitiesMps.length; k++) {
+        const col = (start + k) % state.stripCols;
+        if (state.stripSampleTime[col]! > 0) {
+          hasValid = true;
+          continue;
+        }
+        const off = col * SPECTRAL_BINS;
+        for (let b = 0; b < SPECTRAL_BINS; b++) {
+          if (strip[off + b]! > 0) return null;
+        }
+      }
+      return hasValid ? trace : null;
+    }
     const failure = checkOutflowInterval(req.outflow, state, phaseMarks, trace, spectral);
     return failure ? { ...trace, failure, velocitiesMps: [] } : trace;
   }

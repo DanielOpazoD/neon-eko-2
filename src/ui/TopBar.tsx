@@ -3,9 +3,10 @@ import { isClassModeOn, nextClassModeUi, useSimStore } from '@/app/store';
 import { useShallow } from 'zustand/shallow';
 import { exportCaseTag, modePolicy, type ProductMode } from '@/app/modePolicy';
 import { exportDisplayPng, recordDisplayClip } from '@/app/exportImage';
+import { usePwaState } from '@/app/pwa';
 import { CaseQuickMenu } from './CaseQuickMenu';
 import { aiReportBlockCount } from '@/simulator/ai/aiReportTypes';
-import { modeSwitchPrompt } from './caseCatalogHelpers';
+import { modeSwitchPrompt, studyAtRisk } from './caseCatalogHelpers';
 import { Segmented } from './controls';
 import { IconMenu, IconMoon, IconPencil, IconPresent, IconReport, IconSun } from './icons';
 import { ActionItem, CheckItem, MenuCap, usePopover } from './menu';
@@ -34,6 +35,7 @@ export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
     })),
   );
   const isSim = s.screen === 'simulator';
+  const { online } = usePwaState();
   const classMode = isClassModeOn({ minimal: s.minimal, roomMode: s.roomMode });
   const policy = modePolicy(s.mode);
   const studyItems = s.measurementsCount + s.capturesCount + s.motionCount + s.aiBlocksCount;
@@ -64,6 +66,7 @@ export function TopBar({ onOpenConsole }: { onOpenConsole?: () => void } = {}) {
       <div className="topbar-center">
         <CaseQuickMenu surface="light" />
       </div>
+      {!online && <span className="topbar-offline-pill" role="status">Sin conexión</span>}
       {isSim && policy.devToolsAllowed && s.devMode && (
         <button
           className={`notes-btn${s.reviewMode ? ' active' : ''}`}
@@ -191,6 +194,7 @@ export function TopMenuContent({
     })),
   );
   const [pendingMode, setPendingMode] = useState<ProductMode | null>(null);
+  const { canInstall, installed, updateReady, promptInstall, applyUpdate } = usePwaState();
   const policy = modePolicy(s.mode);
   const devOn = policy.devToolsAllowed && s.ui.devMode;
   const activeOutside = s.ui.screen !== 'simulator';
@@ -364,6 +368,23 @@ export function TopMenuContent({
           close();
         }}
       />
+      {canInstall && !installed && (
+        <ActionItem
+          label="Instalar aplicación (offline)"
+          onClick={() => {
+            void promptInstall();
+            close();
+          }}
+        />
+      )}
+      {updateReady && (
+        <ActionItem
+          label="Actualizar aplicación"
+          onClick={() => {
+            if (applyUpdate(studyAtRisk(s))) close();
+          }}
+        />
+      )}
 
       {policy.devToolsAllowed && (
         <>

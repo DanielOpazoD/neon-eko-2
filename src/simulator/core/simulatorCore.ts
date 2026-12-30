@@ -617,9 +617,11 @@ export class SimulatorCore {
       ? this.frameAccumulator + 1e-9 >= frameInterval
       : this.frameAccumulator >= frameInterval * 0.85;
     const render2d = options?.render2d !== false || present || !isStrip || needAmmFrame;
-    // The strip can advance between B-mode ticks. Never composite its new ray over a prior sector.
+    // The strip can advance between B-mode ticks. A new ray needs a matching frame
+    // on its first presentation, or the compositor hides the sweep throughout a drag.
+    const stripChanged = present && isStrip && this.cine.newest?.acquisition.stripAcquisitionId !== this.strips.historyId;
     const sectorChanged = !this.frame || this.frame.spec.sectorRad !== spec.sectorRad || this.frame.spec.depthCm !== spec.depthCm;
-    if (!produced && render2d && (due || sectorChanged || (present && this.probeFramePending))) {
+    if (!produced && render2d && (due || sectorChanged || stripChanged || (present && this.probeFramePending))) {
       renderBmode();
     } else if (!produced && !render2d && due) {
       this.frameAccumulator = Math.min(

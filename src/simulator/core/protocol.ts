@@ -191,10 +191,7 @@ export interface StripInfo {
   aliasing?: boolean;
   /** True when PW strip is actively running in High-PRF mode (range-ambiguity ghost gates present). */
   hprfActive?: boolean;
-  /**
-   * Spectral: strip time from which the columns are at the cursor and gate in effect, when the strip kept columns acquired
-   * before the last move. Those stay on screen, as on a console, but are not measured: their gate is not the one judged.
-   */
+  /** First strip time at the current probe, cursor and gate. Earlier columns remain visible but cannot be measured. */
   positionSinceS?: number;
   /**
    * The strip is written as a sweep (decision 231): `headColumn` is the column the next sample goes into, where the

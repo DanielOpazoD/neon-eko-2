@@ -160,18 +160,22 @@ export function resolveFrozenColorSettings(
   };
 }
 
+type StripSettings = Pick<
+  SimInput,
+  'modality' | 'settings' | 'spectral' | 'color' | 'cursorThetaRad' | 'gateDepthCm' | 'anatomicalMmode'
+>;
+
+/** Probe motion changes which columns can be measured, even at identical strip settings. */
+export function stripAcquisitionKey(inp: StripSettings & Pick<SimInput, 'probe'>): string {
+  return `${stripSettingsKey(inp)}|${probeKey(inp.probe)}`;
+}
+
 /**
- * Strip history acquisition key: only controls that change the acquired strip signal reset the
- * strip buffer. Modality-irrelevant and pure-presentation controls (`palette`, `showVariance`,
+ * Strip settings independent of pose. Modality-irrelevant and pure-presentation controls (`palette`, `showVariance`,
  * `spectral.reject`, `spectral.gainDb`, the colour M-mode baseline and invert) do not wipe strip history. The spectral gain is applied when the
  * strip is painted, as on a raw-data scanner: a 2 dB step used to erase the strip, which took 2 s to refill at 50 mm/s.
  */
-export function stripAcquisitionKey(
-  inp: Pick<
-    SimInput,
-    'modality' | 'settings' | 'spectral' | 'color' | 'cursorThetaRad' | 'gateDepthCm' | 'anatomicalMmode'
-  >,
-): string {
+export function stripSettingsKey(inp: StripSettings): string {
   const isCw = inp.modality === 'cw';
   const depthKey = isCw ? Math.max(inp.settings.depthCm, CW_RECEIVE_RANGE_CM) : inp.settings.depthCm;
   const base = `${inp.modality}|${inp.spectral.sweepSpeedMmPerS}|${depthKey}|${inp.settings.frequencyMHz}|${inp.cursorThetaRad}`;

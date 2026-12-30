@@ -1141,7 +1141,8 @@ button.vci-sniff-btn.active:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent-strong);
 }
-.topbar-mode-pill {
+.topbar-mode-pill,
+.topbar-offline-pill {
   font-size: var(--fs-xs);
   font-weight: 650;
   padding: 3px 8px;

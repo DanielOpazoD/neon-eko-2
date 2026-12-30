@@ -107,7 +107,7 @@ try {
     order: shuffle(['pw', 'cw']), pw: randomInt(2), cw: randomInt(2),
   }));
   const dist = path.join(temp, 'dist');
-  await build({ root, configFile: path.join(root, 'vite.config.ts'),
+  await build({ root, mode: 'pilot', configFile: path.join(root, 'vite.config.ts'),
     define: { 'import.meta.env.VITE_TEST_HOOKS': 'undefined' },
     build: { outDir: dist, emptyOutDir: true, sourcemap: false }, plugins: [studyPlugin(models)] });
   await rename(path.join(dist, 'index.html'), path.join(dist, 'sesion.html'));
