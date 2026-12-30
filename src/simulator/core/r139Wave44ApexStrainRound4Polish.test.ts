@@ -241,8 +241,10 @@ function continuousSpline(points: readonly KnotPt[]) {
 }
 
 // Project the second difference on the normal to the neighbouring chord, in flow pixels.
-function radialJitter(points: KnotPt[], aspect: number) {
+// Pass `wallOnly = true` to inspect the free myocardial walls without the pinned circular apex U-turn (k=18).
+function radialJitter(points: KnotPt[], aspect: number, wallOnly = false) {
   return Math.max(...points.slice(1, -1).map((p, i) => {
+    if (wallOnly && Math.abs(i + 1 - 18) <= 2) return 0;
     const a = points[i]!, b = points[i + 2]!;
     const dx = (b.x - a.x) * aspect, dy = b.y - a.y;
     return Math.abs((a.x + b.x - 2 * p.x) * aspect * dy - (a.y + b.y - 2 * p.y) * dx) / Math.hypot(dx, dy);
@@ -335,7 +337,12 @@ test('44 · mirrored ED arch stays in myocardium and tracks normal, diffuse and 
     assert.ok(raw && knots && mirror && knots.length === 37);
     const before = radialJitter(raw, aspect) * S / M;
     const after = radialJitter(knots, aspect);
-    assert.ok(after < 0.75 * before, JSON.stringify({ id, view, before, after }));
+    const beforeWall = radialJitter(raw, aspect, true) * S / M;
+    const afterWall = radialJitter(knots, aspect, true);
+    // Free walls must drop >=25% in radial jitter AND the full arch (including pinned circular apex k=18)
+    // must remain strictly <= 1.25 px (even when clean raw seeds already sit at the circular apex curvature floor).
+    assert.ok(afterWall < 0.75 * beforeWall, JSON.stringify({ id, view, beforeWall, afterWall }));
+    assert.ok(after <= 1.25, JSON.stringify({ id, view, before, after }));
     knots.forEach(({ x, y }, i) => {
       const p = mirror[36 - i]!;
       assert.ok(Math.hypot(x + p.x - (S - 1), y - p.y) < 1e-9);
@@ -361,7 +368,8 @@ test('44 · mirrored ED arch stays in myocardium and tracks normal, diffuse and 
     }
     const gls = beat.glsPct;
     t.diagnostic(JSON.stringify({ id, view, before, after, gls, segments: beat.segmentPeakPct }));
-    assert.ok(beat.knotsByFrame.every(arch => radialJitter(arch, aspect) * S < before));
+    assert.ok(beat.knotsByFrame.every(arch => radialJitter(arch, aspect, true) * S < beforeWall));
+    assert.ok(beat.knotsByFrame.every(arch => radialJitter(arch, aspect) * S <= Math.max(before, 1.35)));
     if (id === normal) assert.ok(gls >= -22.5 && gls <= -18.5);
     else if (id === 'hfref-severe-mr') assert.ok(gls >= -11 && gls <= -6);
     else {

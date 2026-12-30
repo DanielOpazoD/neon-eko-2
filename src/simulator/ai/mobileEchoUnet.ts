@@ -929,7 +929,7 @@ export interface AiSegmentationResult {
   inferenceMs: number;
 }
 
-const clamp01 = (v: number): number => (v <= 0 ? 0 : v >= 1 ? 1 : v);
+const clamp01 = (v: number): number => (!(v > 0) ? 0 : v >= 1 ? 1 : v);
 const sigmoid = (v: number): number => 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, v))));
 
 /**
@@ -953,19 +953,21 @@ export function segmentGrayscale128(
   }
   const feed = invertLR ? (mirrorFloatGridX(input128, net.mirrorBuf), net.mirrorBuf) : input128;
 
-  // Peak, saturation, active brightness and chamber luminance use unmodified pixels.
-  let total = 0, energy = 0, finiteCount = 0;
+  // Peak, saturation, active brightness, contrast and neural input use unmodified raw [0, 1] pixels
+  // (MobileEchoUNet v5.4 was trained directly on post-PR-#168 jet-black THI outputs with zero radial grey-lift).
+  const modelInput = net.maxProb; // available until the segmentation softmax
+  let sum = 0;
+  let sumSq = 0;
   let activeCount = 0;
   let activeSum = 0;
   let brightCount = 0;
   let maxVal = 0;
   for (let i = 0; i < S2; i++) {
     const rawV = feed[i]!;
-    if (!Number.isFinite(rawV)) continue;
-    const v = Math.max(0, Math.min(1, rawV));
-    total += v;
-    energy += v * v;
-    finiteCount++;
+    const v = Number.isFinite(rawV) ? Math.max(0, Math.min(1, rawV)) : 0;
+    modelInput[i] = v;
+    sum += v;
+    sumSq += v * v;
     if (v > maxVal) maxVal = v;
     if (v > 0.03) {
       activeCount++;
@@ -973,47 +975,17 @@ export function segmentGrayscale128(
       if (v > 0.88) brightCount++;
     }
   }
-
-  // The frozen weights and their contrast calibration predate Wave 20. Approximate
-  // the earlier near/far noise profile only on the network's 128² input. The
-  // radial fit is empirical (8-bit greys, range normalized by crop height).
-  // A soft maximum preserves strong echoes. Zero stays zero, and a flat or
-  // very low-contrast image must never acquire an artificial radial gradient.
-  const modelInput = net.maxProb; // available until the segmentation softmax
-  const meanV = finiteCount > 0 ? total / finiteCount : 0;
-  const contrast = finiteCount > 0 ? Math.sqrt(Math.max(0, energy / finiteCount - meanV * meanV)) : 0;
-  const strength = clamp01((contrast - 0.07) / 0.03);
-  // Scale both the profile and its knee with measured frame variance.
-  // Bound this correction to keep dim echoes and strong returns distinguishable.
-  const profileScale = Math.min(1, Math.max(2 / 3, (contrast / 0.17) ** 2)) / 255;
-  const aspect = crop.sw / Math.max(1, crop.sh);
-  let sum = 0, sumSq = 0;
-  for (let y = 0; y < S; y++) {
-    const depth = (y + 0.5) / S;
-    for (let x = 0; x < S; x++) {
-      const i = y * S + x;
-      const rawV = feed[i]!;
-      const v = Number.isFinite(rawV) ? Math.max(0, Math.min(1, rawV)) : 0;
-      const lateral = ((x + 0.5) / S - 0.5) * aspect;
-      const r = Math.sqrt(depth * depth + lateral * lateral);
-      const background = strength * profileScale * (48 + 120 * (r - 0.4) ** 2);
-      const knee = profileScale * Math.max(4, 25 - 20 * r);
-      const residual = background * Math.min(1, v / knee);
-      modelInput[i] = Math.min(1, (v ** 8 + residual ** 8) ** (1 / 8));
-      sum += modelInput[i]!;
-      sumSq += modelInput[i]! ** 2;
-    }
-  }
   const { segLogits, viewLogits, qualLogits, u2, s2 } = runMobileEchoUnetForward(modelInput);
   const std = Math.sqrt(Math.max(0, sumSq / S2 - (sum / S2) ** 2));
   const activeMean = activeCount > 0 ? activeSum / activeCount : 0;
   const satFrac = activeCount > 0 ? brightCount / activeCount : 0;
   // Heavy HD zoom (>= 1.6x) that crops >28% of the sector fan truncates chamber landmarks; attenuate confidence honestly
-  const covQuality = sectorCoverage >= 0.72 ? 1 : clamp01((sectorCoverage - 0.42) / 0.3);
+  const safeCoverage = Number.isFinite(sectorCoverage) ? sectorCoverage : 0;
+  const covQuality = safeCoverage >= 0.72 ? 1 : clamp01((safeCoverage - 0.42) / 0.3);
   const signalQuality =
     covQuality *
-    clamp01((std - 0.04) / 0.08) *
-    clamp01((maxVal - 0.16) / 0.18) *
+    clamp01((std - 0.03) / 0.055) *
+    clamp01((maxVal - 0.25) / 0.28) *
     (1 - clamp01((activeMean - 0.72) / 0.18)) *
     (1 - clamp01((satFrac - 0.55) / 0.3));
 
@@ -1186,13 +1158,15 @@ export function segmentGrayscale128(
       if (c === primaryClass && (x <= 1 || x >= S - 2 || y <= 1 || y >= S - 2)) {
         primaryBorderTouch++;
       }
+      const rawLuma = feed[i]!;
+      const safeLuma = Number.isFinite(rawLuma) ? Math.max(0, Math.min(1, rawLuma)) : 0;
       if (c === AI_CLASS_LV) {
         lvSumX += (x + 0.5) * cmPerPxX;
         lvSumY += pyCm;
-        lvLumaSum += feed[i]!;
+        lvLumaSum += safeLuma;
       } else if (c === AI_CLASS_MYO) {
         myoPixels++;
-        myoLumaSum += feed[i]!;
+        myoLumaSum += safeLuma;
       } else if (c === AI_CLASS_LA) {
         laSumX += (x + 0.5) * cmPerPxX;
         laSumY += pyCm;
@@ -1207,7 +1181,7 @@ export function segmentGrayscale128(
           if (rCm >= arcDepthCutoffCm) laDepthTouch++;
         }
       } else if (c === AI_CLASS_RV) {
-        rvLumaSum += feed[i]!;
+        rvLumaSum += safeLuma;
       }
     }
   }
