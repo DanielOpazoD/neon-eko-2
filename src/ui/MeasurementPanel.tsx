@@ -3,6 +3,7 @@ import { examClosed, modePolicy, showsCaseIdentity } from '@/app/modePolicy';
 import { useShallow } from 'zustand/shallow';
 import { loadCaseById } from '@/cases';
 import { MEASUREMENT_SPECS, type MeasurementSpec } from '@/simulator/measurements/protocol';
+import { blindDopplerLabel } from '@/simulator/measurements/types';
 import { modalityLabel } from '@/simulator/renderer/modality';
 import { measurementValueText } from './format';
 import { phaseTag } from './console/measureContext';
@@ -47,16 +48,18 @@ export function MeasurementPanel({ section = 'all' }: { section?: 'all' | 'requi
   );
   const caseDef = loadCaseById(s.caseId);
   // the measurements a case requires name its diagnosis: during an exam they stay in their groups (decision 234)
-  const requiredIds = showsCaseIdentity(s.mode, s.examFinished)
+  const gradeTechnique = showsCaseIdentity(s.mode, s.examFinished);
+  const requiredIds = gradeTechnique
     ? caseDef.requiredMeasurements.map((r) => r.measurementId)
     : [];
   const latestOf = (id: string) => {
-    for (let i = s.measurements.length - 1; i >= 0; i--)
-      if (s.measurements[i]!.measurementId === id) return s.measurements[i]!;
+    for (let i = s.measurements.length - 1; i >= 0; i--) {
+      const m = s.measurements[i]!;
+      if (m.measurementId === id && (gradeTechnique || !blindDopplerLabel(m))) return m;
+    }
     return null;
   };
   // the technique grade names the view the image shows («Vista A2C: … se mide en A4C»): hidden while an exam runs, shown once finished (decision 154)
-  const gradeTechnique = showsCaseIdentity(s.mode, s.examFinished);
   const hints = modePolicy(s.mode).hintsEnabled;
   const closed = examClosed(s);
 

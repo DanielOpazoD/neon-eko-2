@@ -17,7 +17,7 @@ import type { Measurement } from '@/simulator/measurements/types';
 import { summarizeEnvelope } from '@/simulator/measurements/vti';
 import { computeSectorMapping } from '@/simulator/renderer/scanConvert';
 import { ChamberPhaseBar } from './ChamberPhaseBar';
-import { MeasureTab, OneClickAutoHub } from './console/MeasureTab';
+import { classifyAutoActionNotice, MeasureTab, OneClickAutoHub } from './console/MeasureTab';
 import { matchingAutoMeasurements, matchingManualMeasurements } from './console/autoMeasurementSearch';
 import { frozenImageSpecs } from './console/measureContext';
 import {
@@ -25,6 +25,7 @@ import {
   imageHoverAt, labelObstacles, nearestSampleLut, placeLabels, sectionStructures,
 } from './cutMap';
 import { cancelGuidedAutoMeasure, runGuidedAutoMeasure } from './display/autoMeasureOrchestrator';
+import { CaptureBar } from './display/CaptureBar';
 import { FrozenMeasureStrip, frozenAutoActionFor } from './display/FrozenMeasureStrip';
 import { ImageQuickBarView } from './ImageQuickBar';
 import { armManualMeasurement } from './MeasurementPanel';
@@ -386,6 +387,75 @@ test('r140 · blind CW offers the same controls and neutral refusal even on an u
     /capture-hint|A4C|PISA|Sístole/);
   assert.deepEqual(useSimStore.getState().measurements, []);
   assert.equal(render(FrozenMeasureStrip, h, { mode: 'exam' }), '');
+});
+
+test('blind Auto-VTI preserves the frozen strip and keeps progress, notices and saved traces neutral until debrief', async () => {
+  const blind = { mode: 'exam', examFinished: false } as const;
+  const hints = /\bA[2345]C\b|mitral|aórtic|\bVAo\b|\bTSVI\b|\bIM(?!\p{L})|ángulo|técnica|muestra|esperada/iu;
+  for (const actionId of ['lvot-vti', 'av-vti', 'mr-cw', 'mitral-mean-gradient'] as const) {
+    const hud = frame('a4c', actionId === 'lvot-vti' ? 'pw' : 'cw', Structure.TricuspidValve);
+    displayFrame(hud);
+    useSimStore.setState(blind);
+    const velocitiesMps = [0, -0.4, -0.75, -1, -0.88, -0.6, -0.3, 0];
+    const secondsPerColumn = 8 * hud.strip.secondsPerColumn;
+    const result = {
+      ok: true, velocitiesMps, secondsPerColumn, x0: 40, pixelsPerColumn: 8, beatIndex: 2,
+      ...summarizeEnvelope(velocitiesMps, secondsPerColumn),
+    } as const;
+    frameBus.request = async req => {
+      if (req.kind === 'autoTraceBeat') return { kind: req.kind, result };
+      if (req.kind === 'autoMeasureStrip' && req.target === 'mitral-mean-gradient') return {
+        kind: req.kind, result: { ...result, target: req.target, fillingTimeS: 7 * result.secondsPerColumn, rrS: hud.rrS },
+      };
+      if (req.kind === 'autoMeasureStrip' && req.target === 'mitral-pht') return {
+        kind: req.kind, result: {
+          ok: true, target: req.target, beatIndex: 2, e: { xPx: 50, velocityMps: 2 }, meanGradientMmHg: 10,
+          pht: { peakXPx: 50, peakVelocityMps: 2, slopeXPx: 130, slopeVelocityMps: 1, dtMs: 667, phtMs: 193, mvaCm2: 1.14 },
+        },
+      };
+      return measure(req); // The scale recommendation differs greatly from the displayed scale.
+    };
+    const start = useSimStore.getState();
+    const bars: string[] = [];
+    const run = await runGuidedAutoMeasure(actionId, p => {
+      if (p) bars.push(render(CaptureBar, hud, blind));
+    });
+    assert.ok(run.ok, run.message);
+    const state = useSimStore.getState();
+    for (const key of ['frozen', 'probe', 'settings', 'spectral', 'modality', 'cursorThetaRad', 'gateDepthCm'] as const)
+      assert.equal(state[key], start[key], key);
+    assert.match(bars.join(''), /VTI auto/);
+    assert.doesNotMatch(bars.join(''), hints);
+    for (const ok of [true, false]) {
+      const response = { ok, message: 'Vista A4C, velocidad esperada 2 m/s.' };
+      const notice = classifyAutoActionNotice(response, { level: 'invalid', detail: 'Ángulo mitral' }, { actionId, showIdentity: false });
+      assert.equal(notice.kind, ok ? 'ok' : 'err');
+      assert.doesNotMatch(notice.text, hints);
+      assert.equal(classifyAutoActionNotice(response, null, { actionId, showIdentity: true }).text, response.message);
+    }
+    const measurements = state.measurements;
+    const saved = measurements.find(m => m.kind === 'vti')!;
+    assert.ok(saved?.userAssisted);
+    if (actionId === 'mitral-mean-gradient') {
+      assert.deepEqual(measurements.map(m => m.measurementId), ['mitral-vti', 'mitral-e', 'mitral-pht']);
+      assert.equal(measurements.at(-1)!.derived?.meanGradientMmHg, undefined);
+    }
+    const list = (examFinished: boolean) => render(MeasureTab, hud, { ...blind, examFinished, measurements }).split('class="measure-list"')[1]!;
+    assert.match(list(false), />VTI</);
+    assert.doesNotMatch(list(false), hints);
+    assert.ok(list(true).includes(saved.label));
+    const armed = { ...blind, activeTool: 'auto-vti', activeMeasurementId: saved.measurementId } as const;
+    assert.doesNotMatch(render(CaptureBar, hud, armed), /inicio del flujo|fin del flujo/);
+    assert.doesNotMatch(render(CaptureBar, hud, armed) + render(MeasureTab, hud, armed), hints);
+    if (actionId === 'av-vti') {
+      const worksheet = (examFinished: boolean) => render(MeasureTab, hud, {
+        ...blind, examFinished, ui: { ...state.ui, measureSection: 'capturas' },
+        measurements: measurements.map(m => ({ ...m, technique: null })),
+      });
+      assert.doesNotMatch(worksheet(false), hints);
+      assert.match(worksheet(true), /Gradiente medio aórtico/);
+    }
+  }
 });
 
 test('r140 · VCS stays hoverable on apical four-chamber cuts and labelled in both subcostal views', () => {

@@ -4,6 +4,7 @@ import {
   ENVELOPE_EXPONENT,
   cwEnvelopeThreshold,
   cwJetEnvelopeThreshold,
+  envelopeNoiseCeiling,
   envelopeThreshold,
   isClickColumn,
   PW_MODAL_EDGE_FRAC,
@@ -29,88 +30,119 @@ export const STRIP_MM_WIDTH = 100; // physical width represented by the strip (m
 const SPIKE_MPS = 0.5;
 
 /**
- * Auto-trace the spectral velocity envelope between two display x coordinates, bridging valve
- * clicks and suppressing single-column click-tail spikes.
- *
- * Per ASE 2019 / Quiñones et al. (JASE 2002):
- * - PW/TDI (`modal = true`): traces the outer edge of the dense modal velocity ridge (-3 dB half-power
- *   threshold `PW_MODAL_EDGE_FRAC * peak`), excluding low-intensity spectral broadening fringes.
- * - CW (`modal = false`): traces the outer edge of the filled spectral jet (`0.35 * columnMax`).
+ * Estimate the quieter side's p90 and flag bilateral snow. A null level keeps
+ * the exact classical trace. A raised floor (p10) catches dense snow. Uniform 0.22·U snow
+ * has nearly the same p10 as clean receiver noise, but produces many isolated
+ * peaks above its calibrated ceiling. Require bilateral evidence to switch
+ * to neural inference, including a threshold crossing on each side.
  */
-/**
- * Estimate off-jet thermal background floor using the 10th percentile of the quieter side of the
- * baseline (outside the wall filter). Clean `presentSpectralColumn` background is bounded by
- * `(0.05 * U)^0.7 <= 0.123` (10th percentile ~0.025 even on full holosystolic CW jets), whereas
- * degraded thermal snow pushes BOTH sides >= 0.14. If massive thermal noise saturates `isClickColumn`
- * across almost every column (`< 6` clean columns), re-evaluates over all columns so severe snow
- * still triggers `EchoDopplerNet-Int8 v3`.
- */
-function estimateOffJetNoiseFloor(
+function spectralSnowLevel(
   strip: Float32Array,
   colAt: (k: number) => number,
   colCount: number,
   click: readonly boolean[],
   vMax: number,
   span: number,
-  wallFilterMps: number,
-): number {
-  if (colCount < 8 || !(span > 1e-4)) return 0;
-  const evalPass = (skipClicks: boolean): { floor: number; colsUsed: number } => {
-    const histPos = new Uint32Array(101);
-    const histNeg = new Uint32Array(101);
-    let totPos = 0;
-    let totNeg = 0;
+  spectral: SpectralSettings,
+  detectionThreshold: number,
+) {
+  const ceiling = envelopeNoiseCeiling(spectral);
+  const baseBin = Math.max(0, Math.min(SPECTRAL_BINS, (vMax / span) * SPECTRAL_BINS));
+  const evalPass = (skipClicks: boolean) => {
+    const side = () => ({ hist: new Uint32Array(101), total: 0, peaks: 0, detectable: false });
+    const pos = side();
+    const neg = side();
+    const sample = (s: typeof pos, base: number, from: number, to: number) => {
+      const stride = colCount < 8 || to - from < 36 ? 1 : 4;
+      for (let b = from; b < to; b += stride) {
+        const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
+        if (Math.abs(vBin) <= spectral.wallFilterMps) continue;
+        const level = strip[base + b] ?? 0;
+        const idx = Number.isFinite(level) ? Math.max(0, Math.min(100, Math.floor(level * 100))) : 0;
+        s.hist[idx] = s.hist[idx]! + 1;
+        s.total++;
+        if (level > detectionThreshold) s.detectable = true;
+        if (level > ceiling && b > from && b + 1 < to) {
+          const neighbor = Math.max(strip[base + b - 1]!, strip[base + b + 1]!);
+          if (level - neighbor > ceiling / 8) s.peaks++;
+        }
+      }
+    };
     let colsUsed = 0;
     const strideCol = Math.max(1, Math.floor(colCount / 24));
-    const baseBin = Math.max(0, Math.min(SPECTRAL_BINS, (vMax / span) * SPECTRAL_BINS));
-    const posBins = Math.floor(baseBin);
-    const negBins = SPECTRAL_BINS - Math.ceil(baseBin);
-    // Use dense stride=1 on narrow sides (extreme baseline shift [0.12..0.88]) so quiet-side p10 stays calibrated
-    const stridePos = posBins < 36 ? 1 : 4;
-    const strideNeg = negBins < 36 ? 1 : 4;
     for (let i = 0; i < colCount; i += strideCol) {
       if (skipClicks && click[i]) continue;
       colsUsed++;
       const base = colAt(i) * SPECTRAL_BINS;
-      for (let b = 0; b < posBins; b += stridePos) {
-        const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
-        if (vBin <= wallFilterMps) continue;
-        const raw = strip[base + b] ?? 0;
-        const clamped = !Number.isFinite(raw) || raw <= 0 ? 0 : raw >= 1 ? 1 : raw;
-        const idx = Math.min(100, Math.floor(clamped * 100));
-        histPos[idx] = histPos[idx]! + 1;
-        totPos++;
-      }
-      for (let b = Math.ceil(baseBin); b < SPECTRAL_BINS; b += strideNeg) {
-        const vBin = vMax - ((b + 0.5) / SPECTRAL_BINS) * span;
-        if (-vBin <= wallFilterMps) continue;
-        const raw = strip[base + b] ?? 0;
-        const clamped = !Number.isFinite(raw) || raw <= 0 ? 0 : raw >= 1 ? 1 : raw;
-        const idx = Math.min(100, Math.floor(clamped * 100));
-        histNeg[idx] = histNeg[idx]! + 1;
-        totNeg++;
-      }
+      sample(pos, base, 0, Math.floor(baseBin));
+      sample(neg, base, Math.ceil(baseBin), SPECTRAL_BINS);
     }
-    const p10 = (hist: Uint32Array, total: number): number | null => {
-      if (total < 12) return null;
-      const target = Math.floor(total * 0.1);
+    const quantile = (s: typeof pos, fraction: number) => {
+      const target = Math.ceil(s.total * fraction);
       let acc = 0;
-      for (let h = 0; h < 101; h++) {
-        acc += hist[h]!;
+      for (let h = 0; h < s.hist.length; h++) {
+        acc += s.hist[h]!;
         if (acc >= target) return h / 100;
       }
       return 1;
     };
-    const pPos = p10(histPos, totPos);
-    const pNeg = p10(histNeg, totNeg);
-    // Require sufficient off-jet evidence on BOTH half-planes before firing neural fallback
-    if (pPos === null || pNeg === null) return { floor: 0, colsUsed };
-    return { floor: Math.min(pPos, pNeg), colsUsed };
+    const noisy = (s: typeof pos) =>
+      s.total >= 12 && s.detectable && (quantile(s, 0.1) >= 0.10 || s.peaks >= 0.05 * s.total);
+    const bilateral = noisy(pos) && noisy(neg);
+    // A very short or heavily shifted strip can have few samples on one side.
+    // Strong broadband snow on the wider side warrants a contrast check only.
+    const wide = pos.total >= neg.total ? pos : neg;
+    const narrow = wide === pos ? neg : pos;
+    const limited = narrow.total < 128 && wide.detectable && wide.peaks >= 0.10 * wide.total;
+    // If the entire opposite side lies inside the wall filter, a real jet can
+    // dominate the wide side's p90. Bound it by the uniform snow estimate 4·p25.
+    const level = bilateral || limited
+      ? Math.min(quantile(wide, 0.9), narrow.total ? quantile(narrow, 0.9) : 4 * quantile(wide, 0.25))
+      : null;
+    return { level, bilateral, colsUsed };
   };
+  // Under severe snow the click detector can mask the entire selection.
+  const first = evalPass(true);
+  return first.colsUsed >= 6 ? first : evalPass(false);
+}
 
-  const pass1 = evalPass(true);
-  if (pass1.colsUsed >= 6) return pass1.floor;
-  return evalPass(false).floor;
+/**
+ * EchoDopplerNet predicts velocities without a confidence channel. Verify
+ * sustained contrast in the measured bins under its signed contour before
+ * accepting a trace. Require three adjacent bright bins in four consecutive
+ * columns (all columns for shorter classical traces) since even pure thermal
+ * snow can produce isolated bright pairs.
+ */
+function hasJetSupport(
+  strip: Float32Array,
+  colAt: (k: number) => number,
+  candidate: readonly number[],
+  vMax: number,
+  binWidth: number,
+  spectral: SpectralSettings,
+  snowLevel: number,
+): boolean {
+  const threshold = snowLevel + envelopeNoiseCeiling(spectral);
+  let run = 0;
+  for (let i = 0; i < candidate.length; i++) {
+    const v = candidate[i]!;
+    if (Math.abs(v) <= spectral.wallFilterMps) {
+      run = 0;
+      continue;
+    }
+    const wall = Math.sign(v) * spectral.wallFilterMps;
+    const from = Math.max(0, Math.floor((vMax - Math.max(v, wall)) / binWidth));
+    const to = Math.min(SPECTRAL_BINS, Math.ceil((vMax - Math.min(v, wall)) / binWidth));
+    const base = colAt(i) * SPECTRAL_BINS;
+    let brightBins = 0;
+    for (let b = from; b < to; b++) {
+      brightBins = strip[base + b]! > threshold ? brightBins + 1 : 0;
+      if (brightBins >= 3) break;
+    }
+    run = brightBins >= 3 ? run + 1 : 0;
+    if (run >= Math.min(4, candidate.length)) return true;
+  }
+  return false;
 }
 
 /**
@@ -164,6 +196,15 @@ export function autoTraceSpectralEnvelopeNeural(
   };
 }
 
+/**
+ * Auto-trace the spectral velocity envelope between two display x coordinates, bridging valve
+ * clicks and suppressing single-column click-tail spikes.
+ *
+ * Per ASE 2019 / Quiñones et al. (JASE 2002):
+ * - PW/TDI (`modal = true`): traces the outer edge of the dense modal velocity ridge (-3 dB half-power
+ *   threshold `PW_MODAL_EDGE_FRAC * peak`), excluding low-intensity spectral broadening fringes.
+ * - CW (`modal = false`): traces the outer edge of the filled spectral jet.
+ */
 export function autoTraceSpectralEnvelope(
   strip: Float32Array,
   cols: number,
@@ -523,20 +564,13 @@ export function autoTraceSpectralEnvelope(
     i = b - 1;
   }
 
-  // Automatic EchoDopplerNet-Int8 v3.1 fallback when elevated thermal background noise degrades threshold tracing
-  // across the full calibrated baseline window [0.12..0.88] (clean presentSpectralColumn strips are
-  // bounded by 0.05^0.7 = 0.123 with quiet-side p10 <= 0.05, remaining 100% bit-identical).
-  const offJetFloor = estimateOffJetNoiseFloor(
-    strip,
-    colAt,
-    colCount,
-    click,
-    vMax,
-    span,
-    spectral.wallFilterMps,
-  );
-  const baseFrac = span > 1e-4 ? vMax / span : 0.5;
-  if (colCount >= 8 && offJetFloor >= 0.10 && baseFrac >= 0.12 && baseFrac <= 0.88) {
+  const baseFrac = vMax / span;
+  const inWindow = baseFrac >= 0.06 - Number.EPSILON && baseFrac <= 0.94 + Number.EPSILON;
+  const detectionThreshold = useOuterEdge ? cwEnvelopeThreshold(0, spectral) : envelopeThreshold(0, spectral);
+  const snow = span > 1e-4
+    ? spectralSnowLevel(strip, colAt, colCount, click, vMax, span, spectral, detectionThreshold)
+    : null;
+  if (snow?.bilateral && colCount >= 8 && inWindow) {
     const neural = inferNeuralSpectralEnvelope(strip, cols, c0, colCount, wrapped, spectral);
     // Unify polarity selection with classic path: skip isolated valve-click columns unless severe snow saturates clicks
     let nonClickCols = 0;
@@ -552,13 +586,11 @@ export function autoTraceSpectralEnvelope(
       sumNeg -= neural.negMps[i]!;
     }
     const chosen = sumPos >= sumNeg ? neural.posMps : neural.negMps;
-    return {
-      kind: 'autoTrace',
-      velocitiesMps: Array.from(chosen),
-      secondsPerColumn: spc,
-      x0: (c0 + 0.5) * pixelsPerColumn,
-      pixelsPerColumn,
-    };
+    for (let i = 0; i < colCount; i++) velocitiesMps[i] = chosen[i]!;
+  }
+  // Verify either candidate in snow, even where neural inference is unsafe.
+  if (snow?.level != null && !hasJetSupport(strip, colAt, velocitiesMps, vMax, binWidthMps, spectral, snow.level)) {
+    velocitiesMps.fill(0);
   }
 
   return {

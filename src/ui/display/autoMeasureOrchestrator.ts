@@ -17,7 +17,7 @@ import { formatAtrialSize } from '../format';
 import { cwPhaseSignalCompatible, cwRayCompatible } from '../console/measureContext';
 import { acquireGuidedPlaxSweep, recoverGuidedPlaxRoot } from './guidedPlaxSweep';
 import { placeAppProbe } from './appProbe';
-import { examClosed, modePolicy } from '@/app/modePolicy';
+import { examClosed, modePolicy, showsExamNotice } from '@/app/modePolicy';
 import { A5C_2D_FRAMING_TILT_DEG, a4cCwValveCursor } from '@/app/store/acquisitionSlice';
 import { useHudStore, useSimStore, type SimStore } from '@/app/store';
 import type { GuidedPlacement } from '@/app/store/types';
@@ -405,6 +405,11 @@ const STRIP_TARGET_SPEC_ID: Partial<Record<AutoMeasureActionId, string>> = {
   tapse: 'tapse',
   'rv-s-prime': 'rv-s-prime',
 };
+
+/** Includes MR and transmitral filling, whose action IDs differ from the saved VTI. */
+export function isAutoVtiAction(actionId: AutoMeasureActionId): boolean {
+  return specFor(STRIP_TARGET_SPEC_ID[actionId] ?? null)?.kind === 'vti';
+}
 
 /**
  * Whether the learner's frozen image already is what an automatic measurement acquires (its modality and view, including
@@ -2299,7 +2304,10 @@ export async function runGuidedAutoMeasure(
   const presetsEnabled = modePolicy(st0.mode).presetsEnabled;
   const hud0 = useHudStore.getState().hud;
   const reuseLive = presetsEnabled && source === 'preset' && readyLiveStrip(spec, hud0, st0);
-  const frozenInPlace = source === 'frozen-in-place' || reuseLive;
+  const blindVti = showsExamNotice(st0) && isAutoVtiAction(actionId);
+  // ExamAutoRow operates on the learner's strip. Keep its sweep and scale even if
+  // auto-scale recommends a different one, without matching any recognised view.
+  const frozenInPlace = source === 'frozen-in-place' || reuseLive || (blindVti && st0.frozen);
   if (source === 'frozen-in-place' &&
       (!presetsEnabled || !st0.frozen || !acquiredForStudy(hud0, st0) || !hud0.frozen ||
        !matchesAcquisition(spec, hud0, true))) {
@@ -2310,7 +2318,7 @@ export async function runGuidedAutoMeasure(
   const token = active.signal;
   const emit = (phaseLabel: string) => {
     if (!isCancelled(token)) {
-      const next: OrchestratorProgress = { actionId, phaseLabel };
+      const next: OrchestratorProgress = { actionId, phaseLabel: blindVti ? 'Analizando la tira…' : phaseLabel };
       emitProgress(next);
       onProgress?.(next);
     }

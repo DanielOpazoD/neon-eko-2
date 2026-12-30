@@ -35,14 +35,14 @@ import {
   stripVelocityAtY,
   summarizeManualVti,
   toolActsAt,
-  wrapStripX,
   type StripSweep,
 } from './measurementGeometry';
 
+import { autoVtiGeometry } from './autoVti';
 import { outflowWarning } from './autoMeasurementRunners';
 import { measuredOnImage, nextChainSpecId } from '../console/measureContext';
 import { pendingStripPoints, reprojectStripGeometry } from './measurementPlacement';
-import { modePolicy } from '@/app/modePolicy';
+import { examClosed, modePolicy } from '@/app/modePolicy';
 import type { ImagingModality } from '@/simulator/renderer/types';
 
 export {
@@ -295,6 +295,7 @@ export function handleMeasurementToolClick(
     >,
     extras: CaptureExtras = {},
     as: MeasurementSpec | undefined = spec,
+    replaceId?: string,
   ) => {
     // pending points go before the store update: the store subscription redraws the overlay synchronously, and
     // with the points still pending their cyan crosses covered the measurement's yellow ones until the next frozen
@@ -302,7 +303,8 @@ export function handleMeasurementToolClick(
     pend.points = [];
     pend.captureSector = undefined;
     pend.captureStrip = undefined;
-    st.addMeasurement({
+    const id = replaceId ?? `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+    const saved: Measurement = {
       ...ms,
       captureSector: sectorTool ? { ...m } : undefined,
       captureStrip: sectorTool ? undefined : { ...strip },
@@ -323,7 +325,7 @@ export function handleMeasurementToolClick(
         hud.acquisition?.phaseMarks ?? st.phaseMarks,
         extras,
       ),
-      id: `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`,
+      id,
       createdAt: new Date().toISOString(),
       frameId: hud.frameId,
       phase: extras.phase ?? hud.phase,
@@ -333,7 +335,10 @@ export function handleMeasurementToolClick(
       imageQualityScore: hud.view ? Math.round(hud.view.components.gain * 100) : null,
       userAssisted: extras.userAssisted ?? false,
       referenceGuidelineIds: as ? as.referenceIds : ['ase-tte-2019'],
-    });
+    };
+    if (replaceId) st.updateMeasurement(replaceId, saved);
+    else st.addMeasurement(saved);
+    return id;
   };
   const commit = (ms: Parameters<typeof record>[0], extras: CaptureExtras = {}) => {
     record(ms, extras);
@@ -526,7 +531,8 @@ export function handleMeasurementToolClick(
             now.activeMeasurementId !== st.activeMeasurementId ||
             now.activeTool !== st.activeTool ||
             !now.frozen ||
-            now.mode !== st.mode ||
+            now.mode !== st.mode || examClosed(now) ||
+            hud.strip.headTimeS !== useHudStore.getState().hud?.strip.headTimeS ||
             hud.acquisition?.stripAcquisitionId !==
               useHudStore.getState().hud?.acquisition?.stripAcquisitionId
           )
@@ -535,21 +541,18 @@ export function handleMeasurementToolClick(
             useSimStore.getState().setError(outflowWarning(res.failure, st.mode === 'exam'));
             return;
           }
-          if (res.velocitiesMps.length < 2) return;
+          const trace = autoVtiGeometry(res, strip);
+          if (!trace) return;
           const s = summarizeEnvelope(res.velocitiesMps, res.secondsPerColumn);
-          const geometry = res.velocitiesMps.map((v, i) => ({
-            x: wrapStripX(strip.x + res.x0 + i * res.pixelsPerColumn, strip),
-            y: strip.y + ((v - strip.topValue) / (strip.bottomValue - strip.topValue)) * strip.height,
-          }));
-          const beatIndex = estimateStripBeatIndex(hud, geometry, 'vti');
-          record(
+          const beatIndex = estimateStripBeatIndex(hud, trace.geometry, 'vti');
+          const autoVtiId = record(
             {
               kind: 'vti',
               label: 'VTI auto',
               value: s.vtiCm,
               units: 'cm',
               modality,
-              geometry,
+              ...trace,
               beatIndex,
               derived: {
                 vmaxMps: s.vmaxMps,
@@ -559,23 +562,29 @@ export function handleMeasurementToolClick(
             },
             { userAssisted: true },
           );
-          // the AV VTI trace also gives AV Vmax at its peak, as the one-click runner does: the sequence then armed
-          // «Vmáx VAo» for another click on the peak just traced (strip clicks 3 -> 2). Not over a Vmax the learner
-          // already took on this beat
-          const vmaxSpec = specFor('av-vmax');
-          const vmaxOnBeat = useSimStore
-            .getState()
-            .measurements.some((ms) => ms.measurementId === 'av-vmax' && ms.beatIndex === beatIndex && measuredOnImage(ms, hud));
-          if (spec?.id === 'av-vti' && modality === 'cw' && vmaxSpec && !vmaxOnBeat) {
-            record(
-              { kind: 'velocity', label: vmaxSpec.label, value: s.vmaxMps * velocityScale, units: velocityUnits, modality,
-                geometry: [geometry[envelopePeakIndex(res.velocitiesMps)]!], beatIndex,
-                derived: { gradientMmHg: s.peakGradientMmHg } },
-              { userAssisted: true },
-              vmaxSpec,
-            );
+          // Repair an orphaned automatic peak after re-tracing the same frozen beat.
+          // Never rebind a caliper the learner placed or adjusted independently.
+          const peakId = spec?.id === 'av-vti' ? 'av-vmax' : spec?.id === 'mr-vti' ? 'mr-vmax' : null;
+          const vmaxSpec = specFor(peakId);
+          if (modality === 'cw' && vmaxSpec) {
+            const { measurements } = useSimStore.getState();
+            const prior = measurements.find(ms => ms.measurementId === peakId &&
+              ms.beatIndex === beatIndex && measuredOnImage(ms, hud));
+            if (!prior || (prior.userAssisted && !prior.userEdited && prior.autoVtiId &&
+                prior.frameId === hud.frameId && prior.captureStrip?.headTimeS === strip.headTimeS &&
+                !measurements.some(m => m.id === prior.autoVtiId))) {
+              record(
+                { kind: 'velocity', label: vmaxSpec.label, value: s.vmaxMps * velocityScale, units: velocityUnits, modality,
+                  geometry: [trace.geometry[envelopePeakIndex(res.velocitiesMps)]!], beatIndex, autoVtiId,
+                  derived: { gradientMmHg: s.peakGradientMmHg } },
+                { userAssisted: true },
+                vmaxSpec, prior?.id,
+              );
+            }
           }
+          // Return the frozen canvas to direct manipulation, including after free Auto.
           if (armedSpec) advanceMeasureChain(armedSpec.id, modality, hud);
+          else now.setActiveTool('none');
           redraw();
         })
         .catch((e: unknown) => {

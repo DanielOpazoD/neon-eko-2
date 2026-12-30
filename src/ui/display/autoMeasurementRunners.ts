@@ -15,7 +15,8 @@ import { evaluateTechnique } from '@/education/technique';
 import { frameBus } from '@/app/frameBus';
 import { evaluateCapture, phaseFlowAngleDeg, specFor } from '@/app/measurementCapture';
 import { useHudStore, useSimStore } from '@/app/store';
-import { modePolicy } from '@/app/modePolicy';
+import { autoVtiGeometry } from './autoVti';
+import { examClosed, modePolicy } from '@/app/modePolicy';
 import type { AutoTraceBeatFailure, AutoTraceBeatResult } from '@/simulator/core/strip/autoTrace';
 import type {
   AutoStripMeasureResult,
@@ -47,7 +48,6 @@ import {
   envelopePeakIndex,
   OBLIQUE_BLIND_MESSAGE,
   stripYForValue,
-  wrapStripX,
 } from './measurementGeometry';
 
 /** The worker and throttled HUD may take several animation frames to acknowledge freezing. */
@@ -676,16 +676,8 @@ export async function runAutoDopplerTarget(
   return res.result;
 }
 
-export function outflowWarning(failure: AutoTraceBeatFailure, exam: boolean, measurementId?: string) {
-  if (exam && (measurementId === 'mr-vti' || failure.reason === 'unconfirmed-mitral-regurgitation')) {
-    if (failure.reason === 'clipped-envelope') return 'La señal está recortada. Ajusta la escala y registra otro latido.';
-    if (failure.reason === 'incomplete-beat') return 'Registra un latido completo y repite la medición.';
-    return 'La tira no permite identificar una envolvente medible. Revisa la adquisición.';
-  }
-  if (exam && ['mixed-jet', 'subvalvular-flow', 'unconfirmed-aortic-flow'].includes(failure.reason)) {
-    return 'La tira no permite identificar un espectro transaórtico medible. Revisa la adquisición.';
-  }
-  return failure.message;
+export function outflowWarning(failure: AutoTraceBeatFailure, exam: boolean) {
+  return exam ? 'La tira no permite medir la envolvente.' : failure.message;
 }
 
 /**
@@ -704,7 +696,7 @@ export async function runAutoSpectralVti(
     return {
       ok: false,
       reason: 'wrong-modality',
-      message:
+      message: st.mode === 'exam' ? 'La tira no permite medir la envolvente.' :
         measurementId === 'lvot-vti'
           ? 'Activa Doppler pulsado (PW) sobre el TSVI para calcular el VTI automático.'
           : measurementId === 'mr-vti'
@@ -744,7 +736,7 @@ export async function runAutoSpectralVti(
     !current() ||
     live.sessionEpoch !== st.sessionEpoch ||
     live.caseId !== st.caseId ||
-    live.mode !== st.mode ||
+    live.mode !== st.mode || examClosed(live) ||
     !live.frozen ||
     !hud?.frozen || capture.frameId !== hud.frameId || capture.strip.acquisitionId !== hud.strip.acquisitionId ||
     capture.strip.headTimeS !== hud.strip.headTimeS || capture.strip.width !== hud.strip.width
@@ -757,10 +749,10 @@ export async function runAutoSpectralVti(
   }
   if (measurementId === 'lvot-vti' && hud.gate?.pwEjection?.samSite === 'accelerating') {
     return { ok: false, reason: 'accelerating-lvot',
-      message: st.mode === 'exam' ? 'Revisa la posición de la muestra del VTI del TSVI.' :
+      message: st.mode === 'exam' ? 'La tira no permite medir la envolvente.' :
         'La muestra incluye aceleración subaórtica. Retírala hacia el VI hasta obtener una envolvente de flujo laminar.' };
   }
-  if (!res.result.ok) return { ...res.result, message: outflowWarning(res.result, st.mode === 'exam', measurementId) };
+  if (!res.result.ok) return { ...res.result, message: outflowWarning(res.result, st.mode === 'exam') };
   const traced = res.result;
   const view = res.pwEjectionView ?? hud.view;
 
@@ -773,15 +765,15 @@ export async function runAutoSpectralVti(
   }
   const strip = hud.strip;
   const modeNow = hud.acquisition?.modality ?? useSimStore.getState().modality;
-  const geometry = traced.velocitiesMps.map((v, i) => ({
-    x: wrapStripX(strip.x + traced.x0 + i * traced.pixelsPerColumn, strip),
-    y: stripYForValue(v, strip),
-  }));
+  const trace = autoVtiGeometry(traced, strip);
+  if (!trace) return { ok: false, reason: 'no-flow', message: 'Sin señal medible.' };
+  const { geometry } = trace;
   const stateNow = useSimStore.getState();
   const baseId = Date.now().toString(36);
   const nowIso = new Date().toISOString();
+  const autoVtiId = `m${baseId}${Math.floor(Math.random() * 1e4)}`;
   stateNow.addMeasurement({
-    id: `m${baseId}${Math.floor(Math.random() * 1e4)}`,
+    id: autoVtiId,
     kind: 'vti',
     label: spec ? spec.label : 'VTI auto',
     measurementId: spec ? spec.id : null,
@@ -795,7 +787,7 @@ export async function runAutoSpectralVti(
     value: traced.vtiCm,
     units: 'cm',
     modality: modeNow,
-    geometry,
+    ...trace,
     captureStrip: { ...strip },
     acquisition: hud.acquisition,
     beatIndex: traced.beatIndex,
@@ -835,6 +827,7 @@ export async function runAutoSpectralVti(
       value: traced.vmaxMps,
       units: 'm/s',
       modality: modeNow,
+      autoVtiId,
       geometry: [peakPt],
       captureStrip: { ...strip },
       acquisition: hud.acquisition,
@@ -935,6 +928,7 @@ export async function runAutoStripMeasure(
     };
   }
   if (!res.result.ok) {
+    if (blindExam && target === 'mitral-mean-gradient') return { ...res.result, message: 'La tira no permite medir la envolvente.' };
     if (blindExam && res.result.reason === 'aortic-regurgitation') {
       return {
         ...res.result,
@@ -951,7 +945,7 @@ export async function runAutoStripMeasure(
   }
   const hud = useHudStore.getState().hud;
   const live = useSimStore.getState();
-  if (live.sessionEpoch !== st.sessionEpoch || live.caseId !== st.caseId || live.mode !== st.mode ||
+  if (live.sessionEpoch !== st.sessionEpoch || live.caseId !== st.caseId || live.mode !== st.mode || examClosed(live) ||
       !live.frozen || !hud?.frozen || hud.frameId !== capture.frameId ||
       hud.strip.acquisitionId !== capture.strip.acquisitionId || hud.strip.headTimeS !== capture.strip.headTimeS ||
       (opts?.current && !opts.current()) ||
@@ -985,6 +979,7 @@ export async function runAutoStripMeasure(
     geometry: { x: number; y: number }[],
     beatIndex: number,
     derived?: Record<string, number>,
+    trace?: Pick<Measurement, 'editKnots' | 'originalEnvelope'>,
   ) => {
     const spec = specFor(specId);
     stateNow.addMeasurement({
@@ -997,6 +992,7 @@ export async function runAutoStripMeasure(
       units,
       modality: modeNow,
       geometry,
+      ...trace,
       captureStrip: { ...strip },
       acquisition: hud.acquisition,
       beatIndex,
@@ -1133,12 +1129,12 @@ export async function runAutoStripMeasure(
   }
 
   if (out.target === 'mitral-mean-gradient') {
-    const points = out.velocitiesMps.map((v, i) => ({
-      x: wrapStripX(strip.x + out.x0 + i * out.pixelsPerColumn, strip),
-      y: stripYForValue(v, strip),
-    }));
-    pushRecord('mv', 'mitral-vti', 'vti', out.vtiCm, 'cm', points, out.beatIndex,
-      {meanGradientMmHg: out.meanGradientMmHg, fillingTimeS: out.fillingTimeS});
+    const trace = autoVtiGeometry(out, strip, true);
+    if (!trace) return { ok: false, target, reason: 'no-signal', message: 'Sin señal medible.' };
+    const vmaxMps = Math.abs(out.velocitiesMps[envelopePeakIndex(out.velocitiesMps)]!);
+    pushRecord('mv', 'mitral-vti', 'vti', out.vtiCm, 'cm', trace.geometry, out.beatIndex,
+      {meanGradientMmHg: out.meanGradientMmHg, fillingTimeS: out.fillingTimeS, vmaxMps,
+        peakGradientMmHg: 4 * vmaxMps ** 2}, trace);
     return out;
   }
 
@@ -1162,6 +1158,11 @@ export async function runAutoStripMeasure(
       pushRecord('e', 'mitral-e', 'velocity', eAbs, 'm/s', [ePt], out.beatIndex, { gradientMmHg: 4 * eAbs * eAbs });
     }
     if (line && dtCalc) {
+      // When the editable trace owns this beat's gradient, don't cache a
+      // second copy on its PHT slope that could disagree after a knot edit.
+      const hasTrace = stateNow.measurements.some(m => m.measurementId === 'mitral-vti' &&
+        m.editKnots && m.beatIndex === out.beatIndex && m.captureStrip?.acquisitionId === strip.acquisitionId &&
+        m.frameId === hud.frameId);
       pushRecord(
         'mp',
         'mitral-pht',
@@ -1173,7 +1174,7 @@ export async function runAutoStripMeasure(
         {
           dtMs: dtCalc.dtMs,
           mvaCm2: 220 / Math.max(1, phtMs),
-          ...(out.meanGradientMmHg !== undefined ? {meanGradientMmHg: out.meanGradientMmHg} : {}),
+          ...(!hasTrace && out.meanGradientMmHg !== undefined ? {meanGradientMmHg: out.meanGradientMmHg} : {}),
         },
       );
     }

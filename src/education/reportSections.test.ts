@@ -261,6 +261,31 @@ describe('report sections', () => {
       '',
     ]);
   });
+
+  it('keeps Auto VTI and peak values in the blind report and clipboard without identifying their targets', () => {
+    const truth = computeGroundTruth(loadCaseById('normal-excellent-window'));
+    const traces = ['lvot-vti', 'av-vti', 'mr-vti', 'mitral-vti', 'av-vmax', 'mr-vmax'].map(id =>
+      meas(id, id.endsWith('vti') ? 80 : 4, {
+        modality: id === 'lvot-vti' ? 'pw' : 'cw', userEdited: true, rrS: 0.8, mitralCwRhythm: 'sinus',
+        derived: { meanGradientMmHg: 42 }, sourceViewId: 'a5c',
+      }));
+    const blind = buildEducationalReport(traces, truth, true);
+    const labels = ['VTI', 'VTI', 'VTI', 'VTI', 'Vmáx', 'Vmáx'];
+    assert.deepEqual(blind.rows.map(m => m.label), labels);
+    assert.ok(blind.rows.every(m => !m.range && !m.rangeFlag && !m.technique && !m.view && !m.viewScore));
+    assert.deepEqual(blind.derived, []);
+    const sections = reportSections(traces, blind.derived, truth, true);
+    assert.deepEqual(sections.map(s => s.id), ['other']);
+    assert.deepEqual(sections[0]!.lines.map(m => m.label), labels);
+    assert.ok(sections[0]!.lines.every(m => !m.range && !m.flag && !m.view && !m.technique && !m.note && !m.tip));
+    const text = sectionsText(sections).join('\n');
+    assert.match(text, /Vmáx: 4,00 m\/s/);
+    assert.doesNotMatch(text, /a[óo]rt|mitral|TSVI|A5C|gradiente/i);
+    const revealed = buildEducationalReport(traces, truth, false);
+    assert.ok(revealed.derived.some(m => m.id === 'av-mean-gradient' && m.num === 42));
+    assert.equal(revealed.rows[0]!.view, 'a5c');
+    assert.equal(traces[0]!.measurementId, 'lvot-vti');
+  });
 });
 
 /** Every protocol measurement at its model value, each with the case's RR, as a perfect learner would take them. */

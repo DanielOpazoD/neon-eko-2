@@ -180,6 +180,22 @@ test('legacy RV contours show their measured areas in the catalogue, captured wo
   }
 });
 
+test('blind Auto review keeps the signal value while hiding the target even in the image caption', () => {
+  const measurement: Measurement = {
+    ...makeSimpson('trace', 'lv-edv-simpson', 'a5c', 3), measurementId: 'lvot-vti',
+    label: 'VTI del TSVI', kind: 'vti', value: 20, units: 'cm', modality: 'pw', userEdited: true,
+  };
+  const review = (examFinished: boolean) => renderWithStore(
+    createElement(MeasurementReview, { measurement, onClose: () => {} }),
+    { measurements: [measurement], mode: 'exam', examFinished },
+  );
+  const active = review(false);
+  assert.match(active, /Imagen adquirida · VTI"/);
+  assert.match(active, /20\.0 cm/);
+  assert.doesNotMatch(active, /TSVI|A5C/);
+  assert.match(review(true), /VTI del TSVI · A5C/);
+});
+
 test('MeasurementReview, MeasurementPanel and Capturas keep view & technique hidden during an active exam and reveal them once finished', () => {
   const badViewTrace: Measurement = {
     ...makeSimpson('bad-1', 'lv-edv-simpson', 'a2c', 1, true),

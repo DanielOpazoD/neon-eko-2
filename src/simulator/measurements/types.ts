@@ -47,6 +47,16 @@ export interface Measurement {
   phase: number;
   timeS: number;
   geometry: { x: number; y: number }[]; // display pixels at capture
+  /** Controls in acquisition order, in the same strip coordinates as geometry. */
+  editKnots?: { x: number; y: number }[];
+  /** Immutable receiver samples, independent of both the handles and the edited curve. */
+  originalEnvelope?: {
+    readonly velocitiesMps: readonly number[];
+    readonly secondsPerColumn: number;
+    readonly startTimeS: number | null;
+  };
+  /** Only an automatically paired peak follows this trace. A direct peak edit detaches it. */
+  autoVtiId?: string;
   captureSector?: SectorMapping;
   /** Historical provenance; absent only on measurements saved by earlier versions. */
   captureStrip?: StripInfo;
@@ -79,8 +89,20 @@ export interface Measurement {
   lvotSurvey?: LvotSurvey;
   imageQualityScore: number | null;
   userAssisted: boolean;
+  userEdited?: boolean;
   referenceGuidelineIds: string[];
   createdAt: string;
+}
+
+/** Neutral names for signal-derived results while the exam is running. */
+export function blindDopplerLabel(m: Measurement): string | null {
+  if (!m.userAssisted) return null;
+  if (m.kind === 'vti') return 'VTI';
+  if (m.measurementId === 'av-vmax' || m.measurementId === 'mr-vmax') return 'Vmáx';
+  // The CW filling action can also record E and a slope on this same strip.
+  if (m.modality === 'cw' && m.measurementId === 'mitral-e') return 'Velocidad';
+  if (m.modality === 'cw' && m.measurementId === 'mitral-pht') return 'Tiempo';
+  return null;
 }
 
 /** Earlier automatic traces could be saved even when the acquisition cut the chamber. */

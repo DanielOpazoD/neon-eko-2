@@ -15,7 +15,7 @@ import { getFinding } from './impression';
 import { aggregateProtocolMeasurement, aggregateValidProtocolMeasurement, currentStudy } from './multiBeat';
 import { diastolicExclusions } from './modelInterpretation';
 import { clinicalMeasurements } from './rvVolumeStudy';
-import type { DerivedRow } from './report';
+import { blindReportMeasurement, type DerivedRow } from './report';
 
 /**
  * The report as an echocardiographer writes it (presentation only): one value per parameter, grouped in the usual
@@ -267,7 +267,8 @@ export function reportSections(
     const i = MEASUREMENT_SPECS.findIndex((s) => s.id === id);
     return i < 0 ? MEASUREMENT_SPECS.length : i;
   };
-  const studyMs = clinicalMeasurements(currentStudy(measurements));
+  const clinical = clinicalMeasurements(currentStudy(measurements));
+  const studyMs = hideTruth ? clinical.map(blindReportMeasurement) : clinical;
   const protocolIds = [...new Set(studyMs.flatMap((m) => (m.measurementId ? [m.measurementId] : [])))]
     .sort((a, b) => protocolOrder(a) - protocolOrder(b));
   for (const id of protocolIds) {
