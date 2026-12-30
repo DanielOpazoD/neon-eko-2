@@ -6,7 +6,7 @@ import { CHORD_SEGMENTS, CHORD_STRIDE, PAP_AXIS_COUNT, PAP_AXIS_STRIDE } from '@
 import { AORTIC_EXTENSION_SEGMENTS } from '@/simulator/anatomy/aorticExtension';
 import type { HeartModel, HeartPose } from '@/simulator/anatomy/heartModel';
 import { heartAnchors } from '@/simulator/anatomy/heartModel';
-import { LV_PROF_BINS } from '@/simulator/anatomy/lvShape';
+import { G_TAB, LV_PROF_BINS } from '@/simulator/anatomy/lvShape';
 import { MV_BINS } from '@/simulator/anatomy/mitralValve';
 import { TV_BUMP_N } from '@/simulator/anatomy/valveSkirt';
 import { PARIETAL_AZ_BINS, PARIETAL_POLAR_BINS } from '@/simulator/anatomy/classify/pericardium';
@@ -127,6 +127,7 @@ const SCALARS = [
   'EFFUSION',
   'MV_CALC',
   'MV_CALC_BASAL',
+  'MV_CHORD_BOOST',
   'AV_CALC',
   'RV_FW',
   'RV_COLLAPSE',
@@ -363,6 +364,7 @@ const ARRAYS: [string, number][] = [
   ['LV_PROF_S', LV_PROF_BINS],
   ['PAPS', PAP_AXIS_COUNT * PAP_AXIS_STRIDE],
   ['RVPAP', 8],
+  ['RV_REST', 8],
   ['PV_SEGS', 36],
   ['PV_W', 9],
   ['CHORDAE', CHORD_SEGMENTS * CHORD_STRIDE],
@@ -382,6 +384,8 @@ const ARRAYS: [string, number][] = [
   ['LINE_TRIG', MAX_GPU_LINES * 2],
   ['LINE_SCREEN', MAX_GPU_LINES * 2],
   ['MV_JUNCTION', MITRAL_JUNCTION_SAMPLES],
+  ['RV_PROFILE_G', G_TAB + 1],
+  ['RV_PROFILE_DG', G_TAB + 1],
 ];
 
 export const PARAM_OFFSET: Record<string, number> = {};
@@ -531,6 +535,9 @@ export function packScene(
   d.set(hp.prof.S, PARAM_OFFSET['LV_PROF_S']);
   d.set(hp.paps, PARAM_OFFSET['PAPS']);
   d.set(hp.rvPap, PARAM_OFFSET['RVPAP']);
+  d.set(hp.rvRest, PARAM_OFFSET['RV_REST']);
+  d.set(lv.shape.gTab, PARAM_OFFSET['RV_PROFILE_G']);
+  d.set(lv.shape.dgTab, PARAM_OFFSET['RV_PROFILE_DG']);
   set('RADIAL_SCALE', hp.radialScale);
   set('LONG_SCALE', hp.longScale);
   set('CONTRACTION', hp.state.contraction);
@@ -546,6 +553,7 @@ export function packScene(
   set('EFFUSION', hp.effusion);
   set('MV_CALC', heart.anatomy.mitral.calcification);
   set('MV_CALC_BASAL', Number(heart.anatomy.mitral.calcificationPattern === 'degenerative-basal'));
+  set('MV_CHORD_BOOST', hp.valves.mitralChordBoost);
   set('AV_CALC', heart.anatomy.aorticValve.calcification);
   set('RV_FW', heart.anatomy.rv.freeWallThicknessCm);
   set('RV_COLLAPSE', hp.rvCollapse);

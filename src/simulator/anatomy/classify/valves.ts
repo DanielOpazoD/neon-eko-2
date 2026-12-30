@@ -1,5 +1,5 @@
 import type { HeartPose } from '../heartPose';
-import { CHORD_STRIDE, CHORD_SUPPORT_CM } from '../chordae';
+import { chordExtraReflect, CHORD_STRIDE, CHORD_SUPPORT_CM } from '../chordae';
 import { Structure, Tissue } from '../tissue';
 import { sdCapsule, sdSegmentChain, sdTorusZ, type ChainHit } from '../sdf';
 import {
@@ -442,7 +442,7 @@ export function classifyValves(c: ClassifyCtx): boolean {
         x,
         y,
         z,
-        0,
+        chordExtraReflect(o / CHORD_STRIDE, V.mitralChordBoost),
         Structure.Chordae,
       );
     }

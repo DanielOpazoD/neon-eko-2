@@ -1,3 +1,4 @@
+import { rvBandRadiiGradient } from './rvBandRadii';
 import { setSurfaceNormal } from './surfaceGradient';
 import { fastAtan2 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
@@ -190,6 +191,159 @@ function setRvRidgeNormal(c: ClassifyCtx, fw: number): void {
   }
 }
 
+// The two wall radii depend on azimuth and height, even across the thin band.
+// Differentiate the same fastAtan2 polynomial that indexes the crescent.
+export function rvBandAzSlope(x: number, y: number): number {
+  const hi = Math.max(Math.abs(x), Math.abs(y)) + 1e-12;
+  const a = Math.min(Math.abs(x), Math.abs(y)) / hi;
+  const s = a * a;
+  return (((-7 * 0.0464964749 * s + 5 * 0.15931422) * s - 3 * 0.327622764) * s + 1) / (hi * hi);
+}
+
+const radiusSlopes = new Float64Array(4);
+
+/**
+ * Acoustic union within the occupied myocardium. The masks keep their calibrated
+ * volumes and label priority. The acoustic distance and its normal extend through
+ * the insertion on BOTH sides, so there is no reflecting face inside the muscle.
+ * Extend the muscle chart through the attachment, fading to the native wall
+ * chart within 1.2 mm. The free span never samples the wall cylinder.
+ */
+function rvMuscles(c: ClassifyCtx, endo: number, wall: boolean): void {
+  const { x, y, z, hp, A, out, rvSdf } = c;
+  if (x >= 0 || (wall && endo >= 0.12)) return;
+  const P = hp.rvPap, rest = hp.rvRest;
+  const L = c.m.lv.lengthCm;
+  const rIn = rvSdf[1]!, rOut = rvSdf[2]!;
+  const span = Math.max(0.1, rOut - rIn);
+  const r = Math.hypot(x, y);
+  // A hard clamp at the bare septum would drop du/dr to zero on the
+  // wall side. Continue the end tangent briefly inside the socket only.
+  const fraction = (r - rIn) / span;
+  const station = Math.min(1, Math.max(0, fraction));
+  const extension = fraction - station;
+  const falloff = 1 / (1 + 8 * Math.abs(extension));
+  const u = station + extension * falloff;
+  const sn = Math.sin(A.rvPapAz);
+  const y0 = -0.06 + u * (0.06 + rOut * sn);
+  const arch = 4 * u * (1 - u);
+  const level = 0.64 + 0.07 * u + 0.022 * arch;
+  const z0 = hp.zAnn + (L - hp.zAnn) * level;
+  const fan = Math.max(0, A.tvR - 1.7);
+  const spread = fan * (1.2 + 0.4 * u);
+  const w = 0.39 + 0.26 * u;
+  const height = 0.195 + 0.025 * u - 0.024 * arch;
+  const thin = 1 + 0.75 * spread / w;
+  const t = (y - y0 - spread) / (w + spread);
+  const h = (z - z0) / height * thin;
+  const rho = Math.hypot(t, h);
+  const band = 0.18 * (rho - 1);
+  const pap = sdRoundCone(x, y, z, P[0]!, P[1]!, P[2]!, P[3]!, P[4]!, P[5]!, P[6]!, P[7]!);
+  if (!wall && Math.min(band, pap) >= 0) return;
+  const muscle = smin(band, pap, 0.06);
+  const mural = wall ? out.sdf : -endo;
+  if (wall && muscle >= 0.08) return;
+  // Keep each material label stable on its own side of the insertion.
+  const bandShare = 1 - smoothstep(0, 0.06, band);
+  const papShare = (1 - bandShare) * (1 - smoothstep(0, 0.08, pap));
+  const bandWeight = Math.min(1, Math.max(0, 0.5 + (pap - band) / 0.12));
+  let nx = 0, ny = 0, nz = 0, mx = 0, my = 0, mz = 0;
+  if (bandWeight > 0 || bandShare > 0) {
+    // Chain rule for .18 (||(t,h)|| - 1). Include both taper derivatives,
+    // the bow, the annular fan and the motion of the chart's two faces.
+    const dt = -(0.06 + rOut * sn + 0.4 * fan + t * (0.26 + 0.4 * fan)) / (w + spread);
+    const dArch = 4 - 8 * u;
+    const dThin = 0.75 * (0.4 * fan * w - 0.26 * spread) / (w * w);
+    const dh = -(L - hp.zAnn) * (0.07 + 0.022 * dArch) * thin / height
+      + h * (dThin / thin - (0.025 - 0.024 * dArch) / height);
+    const du = (t * dt + h * dh) * falloff * falloff / span;
+    const widthTerm = rOut - rIn > 0.1 ? fraction * du : 0;
+    const inner = widthTerm - du;
+    const outer = -widthTerm - t * u * sn / (w + spread);
+    rvBandRadiiGradient(c, radiusSlopes);
+    const da = (inner * radiusSlopes[0]! + outer * radiusSlopes[2]!) * rvBandAzSlope(x, y);
+    const dr = du / Math.max(1e-6, r);
+    const k = 0.18 / Math.max(1e-6, rho);
+    nx = k * (dr * x - da * y);
+    ny = k * (dr * y + da * x + t / (w + spread));
+    nz = k * (inner * radiusSlopes[1]! + outer * radiusSlopes[3]! + h * thin / height);
+    // Reconstruct the same station at rest. Both elliptical radii already
+    // have their ED values because they depend only on station and case.
+    const radial = rest[0]! + u * (rest[1]! - rest[0]!);
+    const sy = -0.06 + u * (0.06 + rest[1]! * sn) + spread + t * (w + spread);
+    mx = -bandShare * Math.sqrt(Math.max(0, radial * radial - sy * sy));
+    my = bandShare * sy;
+    mz = bandShare * (L * level + h * height / thin);
+  }
+  if (bandWeight < 1 || papShare > 0) {
+    const ax = P[3]! - P[0]!, ay = P[4]! - P[1]!, az = P[5]! - P[2]!;
+    const px = x - P[0]!, py = y - P[1]!, pz = z - P[2]!;
+    const len2 = Math.max(1e-12, ax * ax + ay * ay + az * az);
+    const f = (px * ax + py * ay + pz * az) / len2;
+    const rx = px - ax * f, ry = py - ay * f, rz = pz - az * f;
+    const radius = Math.sqrt(rx * rx + ry * ry + rz * rz);
+    const taper = P[6]! - P[7]!;
+    // Tangency point on the generator of sdRoundCone, including its two
+    // spherical caps. The centre of the tangent sphere lags the axial foot.
+    const foot = Math.min(1, Math.max(0, f - radius * taper /
+      Math.sqrt(Math.max(1e-12, len2 * (len2 - taper * taper)))));
+    const gx = px - ax * foot, gy = py - ay * foot, gz = pz - az * foot;
+    const len = Math.sqrt(gx * gx + gy * gy + gz * gz);
+    const k = len > 1e-6 ? (1 - bandWeight) / len : 0;
+    nx = nx * bandWeight + k * gx;
+    ny = ny * bandWeight + k * gy;
+    nz = nz * bandWeight + k * gz;
+    if (papShare > 0) {
+      // Rotate each transverse section back to the ED axis. Use projected
+      // +X and its orthogonal in both frames (the axis always points basally).
+      const bx = rest[5]! - rest[2]!, by = rest[6]! - rest[3]!, bz = rest[7]! - rest[4]!;
+      const al = Math.sqrt(len2), bl = Math.sqrt(bx * bx + by * by + bz * bz);
+      const ar = Math.sqrt(ay * ay + az * az), br = Math.sqrt(by * by + bz * bz);
+      const scale = (0.42 * 0.9) / P[6]!;
+      const side = scale * (ay * pz - az * py) / ar;
+      const forward = scale * rx * al / ar;
+      const station = Math.min(1, Math.max(0, f));
+      const along = station + (f - station) * scale * al / bl;
+      mx += papShare * (rest[2]! + along * bx + forward * br / bl);
+      my += papShare * (rest[3]! + along * by - side * bz / br - forward * bx * by / (br * bl));
+      mz += papShare * (rest[4]! + along * bz + side * by / br - forward * bx * bz / (br * bl));
+    }
+  }
+  const keep = wall ? 1 - smoothstep(0.02, 0.12, endo) : 1;
+  const weight = keep * Math.min(1, Math.max(0, 0.5 + (mural - muscle) / 0.16));
+  if (weight < 1) {
+    if (!wall) {
+      // Match the wall's own normal probe on each side of the insertion.
+      if (endo === rvSdf[0]) setSurfaceNormal(c, rvSurface, -1);
+      else setRvRidgeNormal(c, rvFreeWallNow(c.m.anatomy.rv.freeWallThicknessCm, hp.state.contraction));
+    }
+    nx = nx * weight + out.nx * (1 - weight);
+    ny = ny * weight + out.ny * (1 - weight);
+    nz = nz * weight + out.nz * (1 - weight);
+  }
+  const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (len <= 1e-6) { nx = 0; ny = 1; nz = 0; }
+  const d = smin(muscle, mural, 0.08);
+  if (wall) {
+    // Wall scatterers read myo.m, while other modes read the sample directly.
+    const wWall = 1 - keep * (bandShare + papShare);
+    const m = out.myo!.m;
+    m[0] = wWall * m[0] + keep * mx;
+    m[1] = wWall * m[1] + keep * my;
+    m[2] = wWall * m[2] + keep * mz;
+    out.mx = wWall * out.mx + keep * mx;
+    out.my = wWall * out.my + keep * my;
+    out.mz = wWall * out.mz + keep * mz;
+    out.sdf += keep * (d - out.sdf);
+    out.nx = nx / (len > 1e-6 ? len : 1);
+    out.ny = ny / (len > 1e-6 ? len : 1);
+    out.nz = nz / (len > 1e-6 ? len : 1);
+  } else {
+    setSample(out, Tissue.Myocardium, d, nx, ny, nz, mx, my, mz, 0,
+      band < 0 ? Structure.ModeratorBand : Structure.RvPapillary);
+  }
+}
+
 /**
  * RV: crescent around the septum, infundibulum, outflow, pulmonary trunk and branches. Leaves c.rvSdf[0] as the
  * distance to the RV cavity united with the tricuspid inflow and the outflow tract, the cavity its wall is drawn around,
@@ -238,46 +392,23 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
   // tricuspid inflow: the RV cavity and its wall reach the whole annulus. The crescent is closed at the tricuspid
   // plane, so its wall ran as a floor 0.5-1.5 cm thick across the orifice, and in systole its free wall pulled in
   // while the annulus stayed put: the lateral hinge sat outside the heart in 6-10 of 10 frames of eleven cases.
+  const fine = !m.atrialVolumeReference && !m.calibratingChambers;
+  let endo = dCavRv;
   if (dCavRv < 0) {
     const sc3 = 1 - 0.3 * s;
     let rvTrab = false;
-    let endo = dCavRv;
-    const fine = !m.atrialVolumeReference && !m.calibratingChambers;
     // The smooth union can extend beyond the unblended crescent. Carry the
     // same endocardial surface all the way to the tricuspid inlet.
     if (fine) {
       endo = rvEndocardium(c);
       rvTrab = endo > 0;
     }
-    if (dRv < 0 && !rvTrab) {
-      // Follow the two moving radial faces. The septomarginal bundle is
-      // narrow axially and fans anteriorly into the papillary insertion.
-      // The old capsule only touched the septum in long-axis sections.
-      const L = m.lv.lengthCm;
-      const rIn = rvTmp[1]!;
-      const rOut = rvTmp[2]!;
-      let dBand = 1e3;
-      if (fine) {
-        if (x < 0) {
-          const u = Math.min(1, Math.max(0, (Math.hypot(x, y) - rIn) / Math.max(0.1, rOut - rIn)));
-          const y0 = -0.06 + u * (0.06 + rOut * Math.sin(A.rvPapAz));
-          // Bow toward the apex between the two moving attachments.
-          // The free span narrows before flaring into the papillary base.
-          const arch = 4 * u * (1 - u);
-          const z0 = hp.zAnn + (L - hp.zAnn) * (0.64 + 0.07 * u + 0.022 * arch);
-          // As the tricuspid annulus dilates the bundle fans anteriorly.
-          // Preserve its posterior edge and thin the expanded sheet.
-          const spread = Math.max(0, A.tvR - 1.7) * (1.2 + 0.4 * u);
-          const w = 0.39 + 0.26 * u;
-          const t = (y - y0 - spread) / (w + spread);
-          const h = (z - z0) / (0.195 + 0.025 * u - 0.024 * arch) * (1 + 0.75 * spread / w);
-          dBand = 0.18 * (Math.hypot(t, h) - 1);
-        }
-      } else {
-        const rB = rOut - fw * 1.2;
-        dBand = sdCapsule(x, y, z, -(rIn + 0.12), -0.2, L * 0.6,
-          rB * Math.cos(A.rvPapAz), rB * Math.sin(A.rvPapAz), L * 0.68, 0.31);
-      }
+    if (!fine && dRv < 0) {
+      // Keep the registered capsule, cone and their original acoustic samples.
+      const L = m.lv.lengthCm, rIn = rvTmp[1]!, rOut = rvTmp[2]!;
+      const rB = rOut - fw * 1.2;
+      const dBand = sdCapsule(x, y, z, -(rIn + 0.12), -0.2, L * 0.6,
+        rB * Math.cos(A.rvPapAz), rB * Math.sin(A.rvPapAz), L * 0.68, 0.31);
       if (dBand < 0) {
         setSample(out, Tissue.Myocardium, dBand, 0, 0, 1, x, y, z, 0, Structure.ModeratorBand);
         return true;
@@ -289,10 +420,8 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
         return true;
       }
       // coarse RV endocardial trabecular meshwork along the free wall and RV apex (clear of septal gap)
-      if (!fine) {
-        const trabDepth = rvReferenceTrabecularDepth(z, L, az);
-        rvTrab = trabDepth > 0 && Math.hypot(x, y) > rIn + 0.12 && dRv + trabDepth > 0;
-      }
+      const trabDepth = rvReferenceTrabecularDepth(z, L, az);
+      rvTrab = trabDepth > 0 && Math.hypot(x, y) > rIn + 0.12 && dRv + trabDepth > 0;
     }
     const rr = Math.hypot(x, y) || 1;
     // the supraventricular crest (decision 334): above the annulus the inflow column is atrium, and between it and the
@@ -338,13 +467,8 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
             ? Structure.RaCavity
             : Structure.RvCavity,
     );
-    if (rvTrab) {
-      if (fine) setRvRidgeNormal(c, fw);
-      rvMaterialFrame(out, m, hp, A, x, y, z, out.mz, dCavRv, fw);
-    }
-    return true;
-  }
-  if (dCavRv < fw) {
+    if (rvTrab && fine) setRvRidgeNormal(c, fw);
+  } else if (dCavRv < fw) {
     // the free wall ends at its tricuspid hinge (decision 367), as the left ventricle's ends at its mitral one (decision
     // 327): above the annulus, around the ring and clear of the outflow tract, the atrium and the groove take its place
     const zHingeT = A.tvCenter.z + hp.tvZ + skirtOffsetAt(V.tv, x, y, !m.atrialVolumeReference) - LV_WALL_BASAL_OVERHANG_CM;
@@ -358,7 +482,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
     )
       return false;
     const rr = Math.hypot(x, y) || 1;
-    const endo = rvEndocardium(c);
+    endo = rvEndocardium(c);
     setSample(
       out,
       Tissue.Myocardium,
@@ -373,8 +497,9 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
       Structure.RvWall,
     );
     setSurfaceNormal(c, rvSurface, endo < fw - dCavRv ? -1 : 1);
-    rvMaterialFrame(out, m, hp, A, x, y, z, out.mz, dCavRv, fw);
-    return true;
-  }
-  return false;
+  } else return false;
+  const wall = out.structure === Structure.RvWall;
+  if (wall) rvMaterialFrame(out, m, hp, A, x, y, z, out.mz, dCavRv, fw);
+  if (fine && (wall || dRv < 0)) rvMuscles(c, endo, wall);
+  return true;
 }

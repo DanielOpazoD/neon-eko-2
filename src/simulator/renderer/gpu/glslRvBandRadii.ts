@@ -1,0 +1,114 @@
+import { WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '@/simulator/anatomy/lvGeometry';
+import { SCAR_WALL_THIN_FRAC, WALL_MODULATION_GAIN } from '@/simulator/anatomy/lvWall';
+
+// Analytic mid-apical Jacobian in classify/rvBandRadii.ts. Each vec2
+// stores the first derivatives with respect to (azimuth, z).
+export const GLSL_RV_BAND_RADII = /* glsl */ `
+float bandRingSlope(float deg, float n, float first) {
+  float span = 360.0 / n, b = floor(deg / span + 0.5);
+  float border = 2.0 * ${WALL_MOTION_BORDER_DEG.toFixed(8)};
+  float t = 0.5 + (deg - b * span) / border;
+  if (t <= 0.0 || t >= 1.0) return 0.0;
+  float a0 = wallMotionSegment(first + mod(b + n - 2.0, n));
+  float a1 = wallMotionSegment(first + mod(b + n - 1.0, n));
+  return (a1 - a0) * 6.0 * t * (1.0 - t) * 180.0 / (border * PI);
+}
+
+vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
+  float level = (z - ZANN) / LENGTH_NOW;
+  float sn = sin(az), cs = cos(az), e = ellipseFactor(LV_RATIO, az);
+  float eLogA = sn * cs * (1.0 - 1.0 / (LV_RATIO * LV_RATIO)) * e * e;
+  vec4 profile = rvBodyProfile(level);
+  float g = profile.x, dg = profile.y, gz = profile.z, dgz = profile.w;
+  float slope = LV_RMAX * dg * e / LENGTH_NOW;
+  float radial = sqrt(1.0 + min(9.0, slope * slope));
+  float k = abs(slope) < 3.0 ? slope / (radial * radial) : 0.0;
+  vec2 radialD = k * vec2(slope * eLogA, LV_RMAX * dgz * e / LENGTH_NOW);
+
+  float azN = az < 0.0 ? az + TWO_PI : az;
+  float off = azN - (RV_AZA + RV_AZP) * 0.5;
+  float motion = 1.0;
+  vec2 motionD = vec2(0.0);
+  if (P(SEG_AMP_BASE) > 0.0) {
+    float deg = off * 180.0 / PI + 180.0;
+    float border = 2.0 * ${WALL_MOTION_BORDER_LEVEL.toFixed(8)};
+    float t = clamp(0.5 + (level - 2.0 / 3.0) / border, 0.0, 1.0);
+    float mid = wallMotionRing(deg, 6.0, 0.0, 7.0), apical = wallMotionRing(deg, 4.0, 45.0, 13.0);
+    float midA = bandRingSlope(deg, 6.0, 7.0), apicalA = bandRingSlope(deg + 45.0, 4.0, 13.0);
+    motion = mid + (apical - mid) * t * t * (3.0 - 2.0 * t);
+    motionD.x = midA + (apicalA - midA) * t * t * (3.0 - 2.0 * t);
+    motionD.y = (apical - mid) * 6.0 * t * (1.0 - t) / (border * LENGTH_NOW);
+  }
+  float withheld = (LV_RMAX_ED - LV_RMAX) * radial;
+  float amplitude = (LV_RMAX + (1.0 - motion) * withheld) * e;
+  float cav = amplitude * g;
+  vec2 cavD = vec2(cav * eLogA, amplitude * gz) + g * e * withheld * ((1.0 - motion) * radialD - motionD);
+
+  vec3 pt = vec3(cs * 1.6 + 7.3, sn * 1.6 + 2.1, level * 2.4);
+  vec3 f = fract(pt), u = f * f * (3.0 - 2.0 * f);
+  vec3 du = vec3(-1.6 * sn, 1.6 * cs, 2.4 / LENGTH_NOW) * 6.0 * f * (1.0 - f);
+  float noise = -0.5;
+  vec2 noiseD = vec2(0.0);
+  for (int j = 0; j < 8; j++) {
+    ivec3 corner = ivec3(j & 1, (j >> 1) & 1, j >> 2);
+    float v = texelFetch(uNoise, ivec3(floor(pt)) + corner, 0)[3];
+    vec3 weight = mix(1.0 - u, u, vec3(corner));
+    vec3 dw = (2.0 * vec3(corner) - 1.0) * du;
+    noise += v * weight.x * weight.y * weight.z;
+    noiseD.x += v * (dw.x * weight.y + weight.x * dw.y) * weight.z;
+    noiseD.y += v * weight.x * weight.y * dw.z;
+  }
+  float gain = ${WALL_MODULATION_GAIN.toFixed(8)} * (1.0 - level * level);
+  float modulation = 1.0 + gain * noise;
+  float stretch = 1.0 + (LV_THICK_K - 1.0) * motion;
+  float scar = SCAR_IB_DB > 0.0 ? (0.5 - motion) / 0.4 : 0.0;
+  float thin = ${SCAR_WALL_THIN_FRAC.toFixed(8)};
+  float motionLog = (stretch > 0.6 ? (LV_THICK_K - 1.0) / stretch : 0.0)
+    + (scar > 0.0 && scar < 1.0 ? thin / (0.4 * (1.0 - thin * scar)) : 0.0);
+  float span = RV_AZP - RV_AZA;
+  float border = clamp((span * 0.5 + 0.2 - abs(off)) / 0.4, 0.0, 1.0);
+  float base = LV_LVPWD + (LV_IVSD - LV_LVPWD) * border * border * (3.0 - 2.0 * border);
+  float baseA = -(LV_IVSD - LV_LVPWD) * 6.0 * border * (1.0 - border) * sign(off) / 0.4;
+  float taper = 2.0 * level - 1.0, ed = base + (APEX_T - base) * taper * taper;
+  float shift = septalShiftAt(SEPTAL_SHIFT, az, level);
+  float wall = ri - 0.05 - cav + shift + septalShoulder(shift, az);
+  vec2 modulationD = gain * noiseD - vec2(0.0, 2.0 * ${WALL_MODULATION_GAIN.toFixed(8)} * level * noise / LENGTH_NOW);
+  vec2 edD = vec2(baseA * (1.0 - taper * taper), 4.0 * taper * (APEX_T - base) / LENGTH_NOW);
+  vec2 innerD = cavD + wall * (radialD + motionLog * motionD + modulationD / modulation + edD / ed);
+  if (shift > 0.0) {
+    float blend = clamp((SEPTAL_SHIFT - 0.55) / 0.3, 0.0, 1.0);
+    float axial = (level - 0.45) / 0.45, q = -cs;
+    float s = clamp((shift - 0.55) / 0.39, 0.0, 1.0), shoulder = 0.47 * (1.0 - q) - 0.036;
+    float ds = 1.0 + 6.0 * s * (1.0 - s) * q * q * shoulder / 0.39;
+    innerD.x -= ds * shift * sn * (2.0 / q - blend / (1.0 + blend * (1.0 - q)))
+      + smoothstep(0.55, 0.94, shift) * sn * q * (2.0 * shoulder - 0.47 * q);
+    innerD.y += ds * shift * 2.0 * axial / (0.45 * LENGTH_NOW * (1.0 - axial * axial));
+  }
+  if (ro <= ri) return vec4(innerD, innerD);
+  float groove = (azN - RV_AZA) / span;
+  float sine = sin(PI * groove), cosine = cos(PI * groove);
+  float delta = groove - (PI + 0.04 - RV_AZA) / span;
+  float inflow = 0.15 * exp(-delta * delta / (2.0 * 0.18 * 0.18));
+  float shapeA = ((sine < 0.75 ? 0.7 * PI * cosine / sine : 0.0)
+    - delta * inflow / (0.18 * 0.18 * (0.85 + inflow))) / span;
+  float contraction = rvRadialState(TVZ, RV_TAPSE, CONTRACTION) * RV_RADIAL_SCALE;
+  float radialScale = 1.0 - rvRadialContraction(groove) * contraction;
+  float r = min(1.0, 2.0 * groove);
+  float scaleA = -12.0 * (RV_BODY_RADIAL_CONTRACTION - RV_INFUNDIBULAR_RADIAL_CONTRACTION) * r * (1.0 - r) * contraction / span;
+  float plane = TV_CZ + TVZ, apex = RV_APEX_FRAC * LV_LEN, height = max(0.5, apex - plane);
+  float a = max(0.0, ((z - plane) / height - 0.25) / 0.75), a4 = a * a * a * a;
+  float width = RV_T * rvAzProfile(RV_AZA, RV_AZP, groove) * rvAxialTaper(plane, apex, z) * radialScale;
+  vec2 widthD = vec2(width * (shapeA + scaleA / radialScale),
+    -width * (0.55 / (1.0 - 0.55 * a) + 2.5 * a4 / (1.0 - a4 * a)) / (0.75 * height));
+  float den = ri + width, kArea = 0.5 * (1.0 - LENGTH_NOW / (LV_LEN - ZANN)) / den;
+  float area = 1.0 - kArea * cav;
+  vec2 d = area * widthD - width * kArea * (cavD - cav * (innerD + widthD) / den);
+  float h = (z - plane - 0.22 * LV_LEN) / (0.38 * LV_LEN);
+  if (RV_COLLAPSE > 0.0 && abs(h) < 1.0) {
+    float factor = 0.64 * RV_COLLAPSE, remaining = 1.0 - factor * sine * (1.0 - h * h);
+    d.x = d.x * remaining - width * area * factor * PI * cosine * (1.0 - h * h) / span;
+    d.y = d.y * remaining + width * area * factor * sine * 2.0 * h / (0.38 * LV_LEN);
+  }
+  return vec4(innerD, innerD + d);
+}
+`;

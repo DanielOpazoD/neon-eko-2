@@ -2,8 +2,17 @@ import { smoothstep } from '@/core/vec3';
 import { mitralClosedArchCm, mitralLeafletPoint, MV_BINS, type MitralValve } from './mitralValve';
 import { skirtTip, type SkirtDesc } from './valveSkirt';
 
-export const REGISTERED_SEGMENTS = 19;
+/** Four primary mitral fans (a fork and one strut each), then the three
+ * anterior tricuspid segments. All secondary fans after these are mitral. */
+export const TRICUSPID_CHORD_START = 4 * 4;
+export const REGISTERED_SEGMENTS = TRICUSPID_CHORD_START + 3;
 export const CHORD_SEGMENTS = REGISTERED_SEGMENTS + 13; // one bit per segment, including the sign bit
+
+/** Fractional increase in echo pressure for this fibre, before beam integration. */
+export function chordExtraReflect(segment: number, mitralBoost: number): number {
+  return segment >= TRICUSPID_CHORD_START && segment < REGISTERED_SEGMENTS ? 0 : mitralBoost;
+}
+
 /** Main columns followed by their five tapering secondary heads. */
 export const PAP_AXIS_COUNT = 7;
 export const PAP_AXIS_STRIDE = 8;

@@ -133,11 +133,11 @@ import {
 import { wallThicknessAt } from '@/simulator/anatomy/lvWall';
 import { rvCrescent, rvRadii } from '@/simulator/anatomy/rv';
 import { makeSample, Structure, type TissueSample } from '@/simulator/anatomy/tissue';
-import { skirtOffsetAt, skirtWarpScale, tvInflowSdf } from '@/simulator/anatomy/valveSkirt';
+import { skirtOffsetAt, tvInflowSdf } from '@/simulator/anatomy/valveSkirt';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { baseInput } from '@/simulator/core/baseInput';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
-import { speckleLattices } from '@/simulator/renderer/procedural/sliceRenderer';
+import { cordMaskPower, speckleLattices } from '@/simulator/renderer/procedural/sliceRenderer';
 import { scenePhysicsFor } from '@/simulator/renderer/scenePhysics';
 import { polarSpecFor } from '@/simulator/renderer/types';
 import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
@@ -160,10 +160,8 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
  * - Those that read the frame's textures run on FRAME_SAMPLES arguments in each frame, their texelFetch bound to the data
  *   the CPU uploads (`Frame.bindings`): P(i) to the array packScene packs for the case and the phase, the noise lattice
  *   to noiseLatticeTexels' bytes, through which `lat` and its smoothstep weights are translated and compared with
- *   latticeNoise3. Their TypeScript is called with the models the scene was packed from (FRAME_ORIGINALS). tvOffsetAt
- *   and tvInflowSdf read the tricuspid annulus's azimuth with atan where valveSkirt.ts reads it with fastAtan2 (0.005 rad
- *   apart at most): each is compared with its atan bound to fastAtan2 (FRAME_MIRROR_BINDINGS), and the other mirrors and
- *   runs are given the CPU's. Measured when written: 16 mirrors over 9 frames, within 3.1e-10 (rvRadii).
+ *   latticeNoise3. Their TypeScript is called with the models the scene was packed from (FRAME_ORIGINALS). The analytic RV uses the same fastAtan2 for
+ *   the tricuspid inlet and packed mid-apical profile as the CPU. Measured when written: 16 mirrors over 9 frames, within 3.1e-10 (rvRadii).
  * - The classifier, classifyHeart, block by block in its order (CLASSIFY_HEART_BLOCKS, which the first test holds to
  *   classify.ts's blocks and glslHeart.ts's sections):
  *   - the aortic extension: in the browser only (its arch reads boolean vectors); the runs are given the CPU's distance
@@ -210,7 +208,7 @@ import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets
  * (window.__echotwin.compareBackends, npm run test:gpu):
  * - the shader functions with an original that no annotation names: ahaSegment (lvGeometry.ts), skinZ, leftLungBorderX,
  *   ribCenterY (thoraxModel.ts); rootRadiusAt, mvHingeHeight, mvInflowTaper and tvWarpScale (valveSkirt.ts
- *   skirtWarpScale, which tvInflowSdf's mirror binds) run inside the classifier's runs;
+ *   skirtWarpScale) run inside the classifier's runs;
  * - the classifier's aortic extension (above).
  * Pass D1 of the Doppler programs holds the mirrors of the console's power on the colour (colorDoppler.ts
  * colorDepthSnrFactor, colorPowerRefDepthCm, colorPowerHeadroom, colorSignalPowerAt; decision 361), annotated and evaluated
@@ -397,9 +395,8 @@ interface Frame extends CaseModels {
    *   profile are compared on their own formula; the table's own error is the CPU's approximation, outside this
    *   comparison (when written, up to 0.03 of g at the top of the dome and in the last bin before the apex and 7e-4 in
    *   the body, and 0.75 of g′ at the annulus, where g′ steps from the dome's 0 to the slope of the neck);
-   * - the tricuspid annulus's offset and inflow column at the azimuth the CPU reads with fastAtan2 (valveSkirt.ts
-   *   skirtOffsetAt, tvInflowSdf), which the shader's tvOffsetAt and tvInflowSdf read with atan: each is a mirror of its
-   *   own, compared with the CPU's at the CPU's azimuth (FRAME_MIRROR_BINDINGS).
+   * - the analytic RV's mid-apical profile is itself packed and evaluated in GLSL. The tricuspid inlet and its
+   *   annular warp also run directly in the shader translation.
    */
   bindings: GlslBindings;
 }
@@ -459,7 +456,6 @@ function frames(): Frame[] {
       const packed: PackedScene = { data: new Float64Array(PARAM_TEXELS * 4) as unknown as Float32Array };
       packScene({ heart, heartPose: pose, thorax, physics }, beam, polarSpecFor(settings, 'low'), packed);
       const data = packed.data as unknown as Float64Array;
-      const tv = pose.valves.tv;
       out.push({
         ...models,
         label: `${caseId} at phase ${phase.toFixed(3)}`,
@@ -473,8 +469,6 @@ function frames(): Frame[] {
           uNoise,
           lvProfileG: (zeta) => lvProfileG(heart.lv.shape, zeta as number),
           lvProfileDG: (zeta) => lvProfileDG(heart.lv.shape, zeta as number),
-          tvOffsetAt: (q) => skirtOffsetAt(tv, (q as number[])[0]!, (q as number[])[1]!, !heart.atrialVolumeReference),
-          tvInflowSdf: (p) => tvInflowSdf((p as number[])[0]!, (p as number[])[1]!, (p as number[])[2]!, tv, pose.tvZ),
         },
       });
     }
@@ -493,6 +487,9 @@ type Original = (...a: never[]) => GlslValue;
  * structure, as no sac without an effusion).
  */
 const FRAME_ORIGINALS: Record<string, (f: Frame) => Original | null> = {
+  cordMaskPower: ({ pose }) => (
+    mask: number, p: number[], d: number[], l: number[], n: number[], dr: number, dl: number, lens: number, k: number,
+  ) => cordMaskPower(pose, mask, p[0]!, p[1]!, p[2]!, d[0]!, d[1]!, d[2]!, l[0]!, l[1]!, l[2]!, n[0]!, n[1]!, n[2]!, dr, dl, lens, k),
   myoLaminarNoise: ({ seed }) => {
     const { latC } = speckleLattices(seed);
     return (m: number[], f0: number[], s0: number[]) => myoLaminarNoise(m, f0, s0, latC);
@@ -537,18 +534,6 @@ const FRAME_ORIGINALS: Record<string, (f: Frame) => Original | null> = {
   tvOffsetAt: ({ heart, pose }) => ([x, y]: number[]) => skirtOffsetAt(pose.valves.tv, x!, y!, !heart.atrialVolumeReference),
   tvInflowSdf: ({ pose }) => ([x, y, z]: number[]) => tvInflowSdf(x!, y!, z!, pose.valves.tv, pose.tvZ),
 };
-/**
- * What a mirror of the frame reads as the CPU computes it, besides Frame.bindings: the tricuspid annulus's azimuth, which
- * valveSkirt.ts reads with fastAtan2 and the shader with atan (bound for the mirror's whole translation), and the warp of
- * the annulus's extension, which the CPU reads exactly (skirtWarpScale, Math.atan2) where that binding would not.
- */
-const FRAME_MIRROR_BINDINGS: Record<string, (f: Frame) => GlslBindings> = {
-  tvOffsetAt: () => ({ atan: cpuAtan }),
-  tvInflowSdf: ({ pose }) => ({
-    atan: cpuAtan,
-    tvWarpScale: (d) => skirtWarpScale(pose.valves.tv, (d as number[])[0]!, (d as number[])[1]!),
-  }),
-};
 
 test('GLSL mirrors that read the packed scene evaluate as their originals in four cases over the beat', async (t) => {
   const mirrors = glslMirrors(await shaderSources()).filter((m) => m.kind === 'function' && m.bind && !m.glsl);
@@ -562,7 +547,7 @@ test('GLSL mirrors that read the packed scene evaluate as their originals in fou
       // the mirror's own GLSL, the functions it calls bound as the CPU computes them
       const { [m.glslName]: _own, ...bindings } = f.bindings;
       const samples = mirrorSamples(m, FRAME_SAMPLES, m.parameterReads.map((i) => f.data[i]!));
-      const glsl = m.bind!({ ...bindings, ...FRAME_MIRROR_BINDINGS[m.glslName]?.(f) });
+      const glsl = m.bind!(bindings);
       const d = divergence(samples, original as (...a: GlslValue[]) => GlslValue, glsl);
       runs++;
       if (d.problem) problems.push(`${label(m)} in ${f.label}: ${d.problem}`);

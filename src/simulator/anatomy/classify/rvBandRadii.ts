@@ -1,0 +1,140 @@
+import { smoothstep } from '@/core/vec3';
+import { lvRegionalMotion, WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '../lvGeometry';
+import { ellipseFactor, lvProfileDG, lvProfileG } from '../lvShape';
+import { SCAR_WALL_THIN_FRAC, septalShiftAt, septalShoulder, WALL_MODULATION_GAIN } from '../lvWall';
+import {
+  RV_BODY_RADIAL_CONTRACTION, RV_INFUNDIBULAR_RADIAL_CONTRACTION, rvAxialTaper,
+  rvAzProfile, rvRadialContraction, rvRadialState,
+} from '../rv';
+import type { ClassifyCtx } from './context';
+
+// Slope of the AHA smoothstep at the closest border of the mid or apical ring.
+function ringSlope(amp: Float32Array, deg: number, n: number, first: number): number {
+  const span = 360 / n;
+  const b = Math.round(deg / span);
+  const t = 0.5 + (deg - b * span) / (2 * WALL_MOTION_BORDER_DEG);
+  if (t <= 0 || t >= 1) return 0;
+  const a0 = Math.min(1, amp[first + (b + n - 2) % n]!);
+  const a1 = Math.min(1, amp[first + (b + n - 1) % n]!);
+  return (a1 - a0) * 6 * t * (1 - t) * 180 / (2 * WALL_MOTION_BORDER_DEG * Math.PI);
+}
+
+/**
+ * Jacobian of the two radii returned by rvCrescent, in (azimuth, z) order.
+ * Only for analytic band hits, between the tricuspid collar and apical cap.
+ * The basal neck, crest and hinge are inactive here. Differentiate the actual
+ * interpolants, including the noise weights, without probing nearby walls.
+ */
+export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
+  const { m, hp, A, az, z, rvSdf } = c;
+  const { lv } = m, sh = lv.shape, L = lv.lengthCm, len = hp.lengthNow;
+  const ri = rvSdf[1]!, level = (z - hp.zAnn) / len;
+  const sn = Math.sin(az), cs = Math.cos(az), e = ellipseFactor(sh.ratio, az);
+  const eLogA = sn * cs * (1 - 1 / (sh.ratio * sh.ratio)) * e * e;
+  // g and dg are independent, piecewise-linear tables, so use each segment's slope.
+  const bins = sh.gTab.length - 1, i = Math.floor((level - sh.zetaTop) / (1 - sh.zetaTop) * bins);
+  const scale = bins / ((1 - sh.zetaTop) * len);
+  const g = lvProfileG(sh, level), dg = lvProfileDG(sh, level);
+  const gz = (sh.gTab[i + 1]! - sh.gTab[i]!) * scale;
+  const dgz = (sh.dgTab[i + 1]! - sh.dgTab[i]!) * scale;
+  const slope = hp.prof.rMax * dg * e / len;
+  const radial = Math.sqrt(1 + Math.min(9, slope * slope));
+  const k = Math.abs(slope) < 3 ? slope / (radial * radial) : 0;
+  const radialA = k * slope * eLogA, radialZ = k * hp.prof.rMax * dgz * e / len;
+
+  let motion = 1, motionA = 0, motionZ = 0;
+  if (m.regionalMeanFrac > 0) {
+    const deg = ((az < 0 ? az + 2 * Math.PI : az) - (A.rvAzA + A.rvAzP) * 0.5) * 180 / Math.PI + 180;
+    const h = WALL_MOTION_BORDER_LEVEL, t = Math.min(1, Math.max(0, 0.5 + (level - 2 / 3) / (2 * h)));
+    const mid = lvRegionalMotion(m.segAmp, az, 0.5), apical = lvRegionalMotion(m.segAmp, az, 0.8);
+    const midA = ringSlope(m.segAmp, deg, 6, 7), apicalA = ringSlope(m.segAmp, deg + 45, 4, 13);
+    motion = mid + (apical - mid) * t * t * (3 - 2 * t);
+    motionA = midA + (apicalA - midA) * t * t * (3 - 2 * t);
+    motionZ = (apical - mid) * 6 * t * (1 - t) / (2 * h * len);
+  }
+  const withheld = (lv.rMax - hp.prof.rMax) * radial;
+  const amplitude = (hp.prof.rMax + (1 - motion) * withheld) * e;
+  const cav = amplitude * g;
+  const cavA = cav * eLogA + g * e * withheld * ((1 - motion) * radialA - motionA);
+  const cavZ = amplitude * gz + g * e * withheld * ((1 - motion) * radialZ - motionZ);
+
+  // Trilinear wall noise. All eight corners lie inside the first 128³ tile.
+  const x = cs * 1.6 + 7.3, y = sn * 1.6 + 2.1, w = level * 2.4;
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(w);
+  const fx = x - ix, fy = y - iy, fz = w - iz;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy), uz = fz * fz * (3 - 2 * fz);
+  const dx = -1.6 * sn * 6 * fx * (1 - fx), dy = 1.6 * cs * 6 * fy * (1 - fy);
+  const dz = 2.4 * 6 * fz * (1 - fz) / len;
+  let noise = -0.5, noiseA = 0, noiseZ = 0;
+  for (let j = 0; j < 8; j++) {
+    const a = j & 1, b = (j >> 1) & 1, d = j >> 2;
+    const v = m.wallNoise[((iz + d) * 128 + iy + b) * 128 + ix + a]! / 255;
+    const wx = a ? ux : 1 - ux, wy = b ? uy : 1 - uy, wz = d ? uz : 1 - uz;
+    noise += v * wx * wy * wz;
+    noiseA += v * ((a ? dx : -dx) * wy + wx * (b ? dy : -dy)) * wz;
+    noiseZ += v * wx * wy * (d ? dz : -dz);
+  }
+  const gain = WALL_MODULATION_GAIN * (1 - level * level);
+  const mod = 1 + gain * noise;
+  const stretch = 1 + (hp.thickK - 1) * motion;
+  const scar = m.anatomy.lv.scarBackscatterDb > 0 ? (0.5 - motion) / 0.4 : 0;
+  const motionLog = (stretch > 0.6 ? (hp.thickK - 1) / stretch : 0)
+    + (scar > 0 && scar < 1 ? SCAR_WALL_THIN_FRAC / (0.4 * (1 - SCAR_WALL_THIN_FRAC * scar)) : 0);
+  const azN = az < 0 ? az + 2 * Math.PI : az;
+  const off = azN - (A.rvAzA + A.rvAzP) * 0.5;
+  const border = Math.max(0, Math.min(1, ((A.rvAzP - A.rvAzA) * 0.5 + 0.2 - Math.abs(off)) / 0.4));
+  const base = lv.lvpwd + (lv.ivsd - lv.lvpwd) * border * border * (3 - 2 * border);
+  const baseA = -(lv.ivsd - lv.lvpwd) * 6 * border * (1 - border) * Math.sign(off) / 0.4;
+  const taper = 2 * level - 1, ed = base + (lv.apexT - base) * taper * taper;
+  const shift = septalShiftAt(hp.septalShiftCm, az, level);
+  const wall = ri - 0.05 - cav + shift + septalShoulder(shift, az);
+  let innerA = cavA + wall * (radialA + motionLog * motionA + gain * noiseA / mod + baseA * (1 - taper * taper) / ed);
+  let innerZ = cavZ + wall * (radialZ + motionLog * motionZ + (gain * noiseZ - 2 * WALL_MODULATION_GAIN * level * noise / len) / mod
+    + 4 * taper * (lv.apexT - base) / (len * ed));
+  if (shift > 0) {
+    const blend = Math.min(1, Math.max(0, (hp.septalShiftCm - 0.55) / 0.3));
+    const f = (level - 0.45) / 0.45, q = -cs;
+    const s = Math.max(0, Math.min(1, (shift - 0.55) / 0.39)), shoulder = 0.47 * (1 - q) - 0.036;
+    const ds = 1 + 6 * s * (1 - s) * q * q * shoulder / 0.39;
+    innerA -= ds * shift * sn * (2 / q - blend / (1 + blend * (1 - q)))
+      + smoothstep(0.55, 0.94, shift) * sn * q * (2 * shoulder - 0.47 * q);
+    innerZ += ds * shift * 2 * f / (0.45 * len * (1 - f * f));
+  }
+  out[0] = innerA;
+  out[1] = innerZ;
+  if (rvSdf[2]! <= ri) {
+    out[2] = innerA;
+    out[3] = innerZ;
+    return;
+  }
+
+  // Free wall. Differentiate the angular profile, axial taper, systolic
+  // area compensation and any early-diastolic anterior collapse.
+  const span = A.rvAzP - A.rvAzA, u = (azN - A.rvAzA) / span;
+  const sine = Math.sin(Math.PI * u), cosine = Math.cos(Math.PI * u);
+  const delta = u - (Math.PI + 0.04 - A.rvAzA) / span;
+  const inflow = 0.15 * Math.exp(-delta * delta / (2 * 0.18 * 0.18));
+  const shapeA = ((sine < 0.75 ? 0.7 * Math.PI * cosine / sine : 0)
+    - delta * inflow / (0.18 * 0.18 * (0.85 + inflow))) / span;
+  const contraction = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, hp.state.contraction) * A.rvRadialScale;
+  const radialScale = 1 - rvRadialContraction(u) * contraction;
+  const r = Math.min(1, 2 * u);
+  const scaleA = -12 * (RV_BODY_RADIAL_CONTRACTION - RV_INFUNDIBULAR_RADIAL_CONTRACTION) * r * (1 - r) * contraction / span;
+  const plane = A.tvCenter.z + hp.tvZ, apex = A.rvApexFrac * L, height = Math.max(0.5, apex - plane);
+  const a = Math.max(0, ((z - plane) / height - 0.25) / 0.75), a4 = a * a * a * a;
+  const width = A.rvT * rvAzProfile(A.rvAzA, A.rvAzP, u) * rvAxialTaper(plane, apex, z) * radialScale;
+  const widthA = width * (shapeA + scaleA / radialScale);
+  const widthZ = -width * (0.55 / (1 - 0.55 * a) + 2.5 * a4 / (1 - a4 * a)) / (0.75 * height);
+  const den = ri + width, kArea = 0.5 * (1 - len / (L - hp.zAnn)) / den;
+  const area = 1 - kArea * cav;
+  let dA = area * widthA - width * kArea * (cavA - cav * (innerA + widthA) / den);
+  let dZ = area * widthZ - width * kArea * (cavZ - cav * (innerZ + widthZ) / den);
+  const h = (z - plane - 0.22 * L) / (0.38 * L);
+  if (hp.rvCollapse > 0 && Math.abs(h) < 1) {
+    const factor = 0.64 * hp.rvCollapse, remaining = 1 - factor * sine * (1 - h * h);
+    dA = dA * remaining - width * area * factor * Math.PI * cosine * (1 - h * h) / span;
+    dZ = dZ * remaining + width * area * factor * sine * 2 * h / (0.38 * L);
+  }
+  out[2] = innerA + dA;
+  out[3] = innerZ + dZ;
+}

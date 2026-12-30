@@ -13,6 +13,7 @@ import { ROOT_TUBE_END_T } from '@/simulator/anatomy/classify/root';
 import { PA_BIFURCATION_BLEND_CM, PA_WALL_CM, RPA_DISTAL_SCALE } from '@/simulator/anatomy/greatVessels';
 import { SCAR_WALL_THIN_FRAC, WALL_MODULATION_GAIN } from '@/simulator/anatomy/lvWall';
 import { WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '@/simulator/anatomy/lvGeometry';
+import { G_TAB } from '@/simulator/anatomy/lvShape';
 import { MYO_COS_SERIES, MYO_SINC_SERIES } from '@/simulator/anatomy/myoFrame';
 import { PV_LEFT_SUP_Y_ANALYTIC, PV_RIGHT_SUP_X_ANALYTIC } from '@/simulator/anatomy/pulmonaryVeins';
 
@@ -331,6 +332,17 @@ void lvMaterialFrame(inout Sample s, float d, vec3 uv, float rs, float ls, float
                     ls * arc / arc0, radius * twistPerCm / arc0, slope, slope0);
 }
 
+// The mid-apical RV field and its Jacobian must use the same piecewise
+// linear profile as rv.ts. Return g, dg and their two axial derivatives.
+vec4 rvBodyProfile(float level) {
+  float bins = ${G_TAB}.0;
+  float f = (level - LV_ZETATOP) / (1.0 - LV_ZETATOP) * bins;
+  int i = int(min(bins - 1.0, floor(f)));
+  vec2 v = vec2(P(RV_PROFILE_G_BASE + i), P(RV_PROFILE_DG_BASE + i));
+  vec2 delta = vec2(P(RV_PROFILE_G_BASE + i + 1), P(RV_PROFILE_DG_BASE + i + 1)) - v;
+  return vec4(v + delta * (f - float(i)), delta * (bins / ((1.0 - LV_ZETATOP) * LENGTH_NOW)));
+}
+
 // [rIn, u, rOut, t] without trabecular noise
 // src/simulator/anatomy/rv.ts: rvRadii
 vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) {
@@ -340,8 +352,18 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
   float levelFrac = clamp((z - ZANN) / max(LENGTH_NOW, 1.0), 0.0, 1.0);
   // the LV epicardium as the classifier draws it, regional offset of the endocardium included (rv.ts)
   float motion = lvMotionAt(az, levelFrac);
-  float radialFactor = lvRadialOffsetFactor(az, LA_FREE_WALL_CURVE < 0.5 ? z : max(z, ZANN - 0.09 * LENGTH_NOW));
-  float rCav = lvCavityRadius(az, z) + regionalCavityOffset(az, levelFrac, motion) * radialFactor;
+  float radialFactor, rCav;
+  if (FINE_ANATOMY > 0.5 && levelFrac >= LV_NECK_ZETA && levelFrac < 1.0) {
+    vec4 profile = rvBodyProfile(levelFrac);
+    float e = ellipseFactor(LV_RATIO, az);
+    float drdz = LV_RMAX * profile.y * e / LENGTH_NOW;
+    radialFactor = sqrt(1.0 + min(9.0, drdz * drdz));
+    float offset = (1.0 - motion) * (LV_RMAX_ED - LV_RMAX) * profile.x * e;
+    rCav = LV_RMAX * profile.x * e + offset * radialFactor;
+  } else {
+    radialFactor = lvRadialOffsetFactor(az, LA_FREE_WALL_CURVE < 0.5 ? z : max(z, ZANN - 0.09 * LENGTH_NOW));
+    rCav = lvCavityRadius(az, z) + regionalCavityOffset(az, levelFrac, motion) * radialFactor;
+  }
   // decision 223: the crest's lost thickness goes to the cavity below the tricuspid plane, the free wall stays
   float wFull = wallThicknessAt(az, levelFrac, motion) * radialFactor;
   float below = clamp((z - (TV_CZ + tvZ - 0.6)) / 0.3, 0.0, 1.0);
@@ -394,7 +416,7 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
 float tvOffsetAt(vec2 q) {
   vec2 d = q - vec2(TVS_CX, TVS_CY);
   float rho = length(d);
-  float phi = rho > 1e-6 ? atan(d.y, d.x) : 0.0;
+  float phi = FINE_ANATOMY > 0.5 ? fastAtan2(d.y, d.x) : (rho > 1e-6 ? atan(d.y, d.x) : 0.0);
   float off = annulusOffset(phi, TVS_SADDLE_PHI, TVS_SADDLE, TVS_TILTC, TVS_TILTS, TVS_LIFT);
   return LA_FREE_WALL_CURVE < 0.5 ? off : off * min(1.0, rho / max(0.1, 0.35 * TVS_R));
 }
@@ -405,7 +427,7 @@ float tvInflowSdf(vec3 p) {
   d *= tvWarpScale(d);
   float r2 = dot(d, d);
   float rho = sqrt(r2);
-  float phi = r2 > 1e-12 ? atan(d.y, d.x) : 0.0;
+  float phi = FINE_ANATOMY > 0.5 ? fastAtan2(d.y, d.x) : (r2 > 1e-12 ? atan(d.y, d.x) : 0.0);
   float h = p.z - (TVS_CZ + annulusOffset(phi, TVS_SADDLE_PHI, TVS_SADDLE, TVS_TILTC, TVS_TILTS, TVS_LIFT));
   float bulge = TV_INFLOW_BULGE_CM * 0.5 * (1.0 - cos(phi - P(TVS_ZONES_BASE + 6)));
   return rho - TVS_R + 0.04 + tvInflowTaper(h, 0.25 + 0.3 * TVZ, bulge);

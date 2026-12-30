@@ -201,6 +201,7 @@ import {
   membraneFaceGain,
   cordAngularGain,
   cordBeamPower,
+  cordScatterPower,
   cordOccupancy,
   HARMONIC_ELEVATION_WIDTH_SCALE,
   CUSP_REFERENCE_CM,
@@ -263,6 +264,34 @@ const [CAL_X, CAL_Y, CAL_Z] = CALCIUM_OFFSET;
 const [CRB_X, CRB_Y] = CLUTTER_RE_B;
 const [CIA_X, CIA_Y, CIA_Z] = CLUTTER_IM_A;
 const [CIB_X, CIB_Y, CIB_Z] = CLUTTER_IM_B;
+
+/** Project each candidate into the beam before summing incoherent powers.
+ * Visit in ascending order, including bit 31, as in pass A. The beam
+ * frame stays scalar to avoid per-sample allocations in the scan loop. */
+export function cordMaskPower(
+  hp: Scene['heartPose'], mask: number, hx: number, hy: number, hz: number,
+  dhx: number, dhy: number, dhz: number, pxH: number, pyH: number, pzH: number,
+  nx: number, ny: number, nz: number, dr: number, dl: number, lens: number, rxK: number,
+): number {
+  const { chordae: ch, mitralChordBoost } = hp.valves;
+  let power = 0;
+  for (; mask; mask &= mask - 1) {
+    const i = 31 - Math.clz32(mask & -mask);
+    const o = i * CHORD_STRIDE;
+    const x = hx - hp.swingX - ch[o]!;
+    const y = hy - ch[o + 1]!;
+    const z = hz - ch[o + 2]!;
+    const vx = ch[o + 3]! - ch[o]!, vy = ch[o + 4]! - ch[o + 1]!, vz = ch[o + 5]! - ch[o + 2]!;
+    const fibre = cordBeamPower(
+      x * dhx + y * dhy + z * dhz, x * pxH + y * pyH + z * pzH, x * nx + y * ny + z * nz,
+      vx * dhx + vy * dhy + vz * dhz, vx * pxH + vy * pyH + vz * pzH, vx * nx + vy * ny + vz * nz,
+      2 * ch[o + 6]!, dr, dl, lens, rxK, hp.state.contraction,
+    );
+    power += cordScatterPower(fibre, i, mitralChordBoost);
+  }
+  return power;
+}
+
 /** One steered look. The circumferential grazing correction uses the current
  * azimuth while diffuse power sees the transported fibre, including torsion. */
 function wallLook(q: TissueSample, dx: number, dy: number, dz: number, lv: boolean, ib: number, scarDb: number): number {
@@ -1063,7 +1092,10 @@ export class ProceduralSliceRenderer implements RendererBackend {
           s.structure === Structure.LvWallSeptal ? 1 : 0,
         );
       }
-      if (s.extraReflect > 0) {
+      if (tissue === Tissue.Chordae) {
+        sigma *= 1 + s.extraReflect;
+        reflection *= 1 + s.extraReflect;
+      } else if (s.extraReflect > 0) {
         sigma +=
           s.extraReflect *
           CALCIUM_GAIN *
@@ -1842,7 +1874,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
           q.structure === Structure.LvWallSeptal ? 1 : 0,
         );
       }
-      if (q.extraReflect > 0) {
+      if (q.tissue === Tissue.Chordae) {
+        // Fibrotic collagen strengthens both returns without painting cusp nodules.
+        sigma *= 1 + q.extraReflect;
+        reflection *= 1 + q.extraReflect;
+      } else if (q.extraReflect > 0) {
         const calcRamp =
           line && q.structure === Structure.AorticValve
             ? smoothstep(0.15, 0.35, q.extraReflect)
@@ -1970,25 +2006,14 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
         // A chord replaces the elevation sum on direct hits. In adjacent
         // blood keep the blood motion and add the unresolved fibre power.
-        let mask = q.cordMask ?? 0;
+        const mask = q.cordMask ?? 0;
         if (centralPlane && mask && (cord || q.structure === Structure.LvCavity || q.structure === Structure.RvCavity)) {
-          const hp = ctx.scene.heartPose;
-          const ch = hp.valves.chordae;
-          // Independent fibres contribute incoherent power. Bound the sum by
-          // a fully occupied cell and count a direct capsule only once.
-          let power = 0;
-          for (; mask; mask &= mask - 1) {
-            const o = (31 - Math.clz32(mask & -mask)) * CHORD_STRIDE;
-            const x = emitter.x + range * dhx - hp.swingX - ch[o]!;
-            const y = emitter.y + range * dhy - ch[o + 1]!;
-            const z = emitter.z + range * dhz - ch[o + 2]!;
-            const vx = ch[o + 3]! - ch[o]!, vy = ch[o + 4]! - ch[o + 1]!, vz = ch[o + 5]! - ch[o + 2]!;
-            power += cordBeamPower(
-              x * dhx + y * dhy + z * dhz, x * pxH + y * pyH + z * pzH, x * nrmH.x + y * nrmH.y + z * nrmH.z,
-              vx * dhx + vy * dhy + vz * dhz, vx * pxH + vy * pyH + vz * pzH, vx * nrmH.x + vy * nrmH.y + vz * nrmH.z,
-              2 * ch[o + 6]!, dr, range * dTheta, sliceHalfWidthCm(range) * lensSigmaRatio, rxK, hp.state.contraction,
-            );
-          }
+          const power = cordMaskPower(
+            ctx.scene.heartPose, mask, emitter.x + range * dhx, emitter.y + range * dhy, emitter.z + range * dhz,
+            dhx, dhy, dhz, pxH, pyH, pzH, nrmH.x, nrmH.y, nrmH.z,
+            dr, range * dTheta, sliceHalfWidthCm(range) * lensSigmaRatio, rxK,
+          );
+          // Bound by a full cell and count a direct capsule only once.
           const scatter = TISSUE_PROPS[Tissue.Chordae]!.reflect;
           const partial = Math.min(1, power) * scatter * scatter;
           sigma = Math.sqrt(cord ? Math.max(sigma * sigma, partial) : sigma * sigma + partial);

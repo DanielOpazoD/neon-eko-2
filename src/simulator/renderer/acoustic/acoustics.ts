@@ -1,3 +1,4 @@
+import { chordExtraReflect } from '@/simulator/anatomy/chordae';
 import { MITRAL_ANNULUS_CALCIUM_SHARE, MITRAL_ANNULUS_RADIUS_CM } from '@/simulator/anatomy/mitralValve';
 import { MYO_HELIX_ENDO_DEG, MYO_HELIX_EPI_DEG } from '@/simulator/anatomy/myoFrame';
 import { IAS_FOSSA_EDGE_FROM, IAS_FOSSA_EDGE_TO } from '@/simulator/anatomy/laGeometry';
@@ -1482,6 +1483,13 @@ export function cordAngularGain(nb: number, diameter: number, k: number): number
   const along = Math.min(1, Math.abs(nb));
   const phase = Math.min(1.5707963267948966, 0.5 * Math.abs(k * diameter)) * along;
   return (1 - along * along) * Math.exp(-2 * phase * phase);
+}
+
+/** Square the same pressure gain as a direct hit, per fibre before summing
+ * the mask. A neighbouring chord may belong to the other valve. */
+export function cordScatterPower(power: number, segment: number, mitralBoost: number): number {
+  const gain = 1 + chordExtraReflect(segment, mitralBoost);
+  return power * gain * gain;
 }
 
 /** Unresolved collagen power. P is the sample relative to the papillary
