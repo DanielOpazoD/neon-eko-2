@@ -4,6 +4,7 @@ import { loadCaseById } from '@/cases';
 import { baseInput } from './baseInput';
 import type { SimInput, SimOutput } from './protocol';
 import { SimulatorCore } from './simulatorCore';
+import { nudgedControl } from '@/simulator/probe/pose';
 import { spectralDefaultsFor } from '@/simulator/doppler/spectral/spectrum';
 import { stripTimeAtX } from '@/ui/display/measurementGeometry';
 import { reprojectStripGeometry } from '@/ui/display/measurementPlacement';
@@ -33,6 +34,59 @@ function frozenCore(modality: SimInput['modality'], viewId: string) {
   set(inp);
   return { core, tick, set, show, input: () => inp };
 }
+
+describe('Live probe movement keeps the sweep but changes its measurement history', () => {
+  for (const modality of ['pw', 'cw', 'tdi', 'm-mode', 'cmm'] as const) {
+    it(`${modality} rejects pre-move samples even between 2D ticks`, () => {
+      const c = frozenCore(modality, 'a4c');
+      const { core } = c;
+      try {
+        if (modality === 'pw') {
+          c.tick(5);
+          const aim = core.request({ kind: 'autoDopplerTarget', target: 'mitral-inflow' });
+          assert.ok(aim?.kind === 'autoDopplerTarget' && aim.result.ok);
+          c.set({ ...c.input(), cursorThetaRad: aim.result.thetaRad, gateDepthCm: aim.result.rCm });
+        }
+        for (let k = 0; k < 20; k++) core.step(0.1, false, { render2d: false });
+        const before = core.step(1 / 30)!;
+        assert.ok(before.strip.hasCompleteBeat);
+        const measure = () => core.request({ kind: 'autoMeasureStrip', target: 'mitral-inflow' });
+        if (modality === 'pw') {
+          const result = measure();
+          assert.ok(result?.kind === 'autoMeasureStrip' && result.result.ok);
+        }
+        const { head, cols } = core.spectralStrip;
+        const old = (head + cols - 16) % cols;
+        const column = (frame: SimOutput) => {
+          const rgba = new Uint32Array(frame.rgba);
+          return Array.from({ length: frame.strip.height }, (_, y) => rgba[(frame.strip.y + y) * frame.width + old]);
+        };
+        assert.ok(core.spectralStrip.sampleTimeS[old]! > 0);
+        c.set({ ...c.input(), probe: nudgedControl(c.input().probe, 0.22, 3) });
+        const moved = core.step(0.01)!;
+        assert.equal(moved.strip.kind, before.strip.kind);
+        assert.ok(moved.strip.acquisitionId! > before.strip.acquisitionId!);
+        assert.equal(moved.acquisition?.stripAcquisitionId, moved.strip.acquisitionId);
+        assert.deepEqual(column(moved), column(before));
+        assert.ok(core.spectralStrip.head > head);
+        assert.equal(moved.strip.hasCompleteBeat, false);
+        assert.equal(core.spectralStrip.sampleTimeS[old], 0);
+        assert.ok(moved.strip.positionSinceS! > before.strip.headTimeS!);
+        const frozen = c.show(0);
+        assert.equal(frozen.cineFirst, 0);
+        assert.ok(Number.isNaN(frozen.stripEvidence!.phase[old]));
+        if (modality === 'pw') {
+          const result = measure();
+          assert.ok(result?.kind === 'autoMeasureStrip' && !result.result.ok);
+          assert.equal(result.result.reason, 'incomplete-beat');
+          assert.equal(core.request({ kind: 'autoTrace', x0: old, x1: old + 5 }), null);
+        }
+      } finally {
+        core.dispose();
+      }
+    });
+  }
+});
 
 describe('A frozen strip bounds the cine it is reviewed on (cineFirst)', () => {
   it('M-mode after an M-line move: every reviewable frame draws the strip, and TD/TS and the loop stay on it', () => {

@@ -126,7 +126,7 @@ function plaxColorPatch(s: SimStore, probe: ProbeControl, settings = s.settings)
 }
 
 /** The probe moved by hand, as the hand now holds it (`manipulateProbe`, `stepProbe`). */
-function placeProbe(s: SimStore, probe: ProbeControl) {
+function placeProbe(s: SimStore, probe: ProbeControl, keepColorBox = false) {
   cancelPendingPresets();
   probe = clearResidualSteering(probe, s.probe);
   const prevWin = windowFromSkin(s.probe.u, s.probe.v);
@@ -162,7 +162,9 @@ function placeProbe(s: SimStore, probe: ProbeControl) {
   }
   return {
     probe, presetAnim: null, a5cFramedPreset: null, trCwPreset: null, pwAlignPreset: null,
-    ...patientPatch, ...(releaseFrequency ? restorePresetFrequency(s) : plaxColorPatch(s, probe)),
+    ...patientPatch,
+    // On-image alignment keeps even the automatic PLAX box fixed under the pointer.
+    ...(releaseFrequency ? restorePresetFrequency(s) : keepColorBox ? {} : plaxColorPatch(s, probe)),
     ...(prevWin === 'subcostal' && nextWin !== prevWin ? presetSweep(s, null) : {}),
   };
 }
@@ -586,7 +588,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         : s.probe;
       return placeProbe(s, stepProbe(moved, turn));
     }),
-  nudgeProbe: (p) =>
+  nudgeProbe: (p, options) =>
     set((s) => {
       if (s.frozen || examClosed(s)) return s;
       const { rotationDeg, tiltDeg, rockDeg, ...slide } = p;
@@ -595,7 +597,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       // Release residual electronic steering before stepping angles if the slide crossed >1.5 cm or changed window.
       const slid = clearResidualSteering(clampProbe(n, s.probe), s.probe);
       // the angles turn the probe as held: a dial limit holds the real angle, not a drifted dial sum
-      return placeProbe(s, stepProbe(slid, { rotationDeg, tiltDeg, rockDeg }));
+      return placeProbe(s, stepProbe(slid, { rotationDeg, tiltDeg, rockDeg }), options?.keepColorBox);
     }),
   setPatient: (p) =>
     set((s) => {

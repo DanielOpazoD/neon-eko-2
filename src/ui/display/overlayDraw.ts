@@ -38,6 +38,7 @@ import { cwFocusDiamond, orientationMarker, polarToPixel, type SectorMapping } f
 import { canvasFont } from '../canvasFonts';
 import { ecgLayoutOf, ecgTracePoints, ecgX, respirationTracePoints } from '../ecgTrace';
 import { computeColorBarGeometry, drawColorBar, drawTransientPill } from './colorBarOverlay';
+import type { ProbePill } from './canvasProbeControl';
 import {
   COLOR_BAR_LABEL_LEFT_PX,
   formatDopplerDragChip,
@@ -73,6 +74,7 @@ export function chipLabel(ms: { label: string; measurementId?: string | null }):
 
 let overlayRedraw: (() => void) | null = null;
 let composingForExport = false;
+let probePillVisible = false;
 
 /** The display registers how to redraw its overlay, so a saved image can be composed from a redrawn one. */
 export function registerOverlayRedraw(redraw: () => void): () => void {
@@ -91,7 +93,9 @@ export function requestOverlayRedraw(): void {
  * Run `compose` over the overlay as a saved or exported image shows it, then redraw it for the screen. The technique
  * dots are feedback for the moment of measuring: in the study's images and the printed report they had no legend.
  */
-export function withExportOverlay<T>(compose: () => T): T {
+export function withExportOverlay<T>(compose: () => T, clipFrame = false): T {
+  // Keep the direct, single-copy video path unless transient probe feedback needs removing.
+  if (clipFrame && !probePillVisible) return compose();
   composingForExport = true;
   try {
     overlayRedraw?.();
@@ -724,6 +728,7 @@ export function drawOverlay(
   ammHover: AmmHandleId | null = null,
   activeDopplerControl: ActiveDopplerControl | null = null,
   sourceCanvas: HTMLCanvasElement | null = null,
+  probePill: ProbePill | null = null,
 ): void {
   if (outDeleteTargets) outDeleteTargets.length = 0;
   const dopplerControl = composingForExport ? null : activeDopplerControl;
@@ -1894,6 +1899,15 @@ export function drawOverlay(
       ctx.fillText(label, q.x + 16, q.y);
     }
     ctx.lineWidth = 1;
+  }
+  const remaining = probePill ? probePill.expires - performance.now() : 0;
+  probePillVisible = !composingForExport && !hud.frozen && remaining > 0;
+  if (probePillVisible && probePill) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, remaining / 120);
+    const bottom = (ui.showEcg ? Math.min(sectorH, ecgLayoutOf(hud, modality).y) : sectorH) - 8;
+    drawTransientPill(ctx, probePill.text, W / 2, bottom - 10, 'center', W, 4, bottom);
+    ctx.restore();
   }
 }
 

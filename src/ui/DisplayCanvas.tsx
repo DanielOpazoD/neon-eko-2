@@ -76,6 +76,7 @@ import {
   type MeasurementChipDeleteTarget,
 } from './display/overlayDraw';
 import { frameSizeForBox } from './display/frameSize';
+import { bindCanvasProbe } from './display/bindCanvasProbe';
 import { pendingAcquisitionKey, pendingStripPoints } from './display/measurementPlacement';
 import { pendingSession } from './display/pendingSession';
 import { isCompatMouseEvent, isTouchLikePointer, tapCount, touchHitRadiusPx } from './display/pointerInput';
@@ -170,6 +171,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   /** Ephemeral teaching arrow currently being dragged on a frozen frame (ref-only). */
   const arrowDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const lastOutRef = useRef<SimOutput | null>(null);
+  const probeRef = useRef<ReturnType<typeof bindCanvasProbe> | null>(null);
   /** the overlay redraw of the drawing effect, so tool clicks refresh the overlay without waiting for a frame */
   const redrawOverlayRef = useRef<() => void>(() => {});
   const dragRef = useRef<{
@@ -401,8 +403,17 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         activeAmmHover,
         activeDopplerControl,
         imgRef.current,
+        probeRef.current?.pill,
       );
     };
+    if (ovRef.current) {
+      probeRef.current = bindCanvasProbe(
+        ovRef.current,
+        () => !lastOutRef.current || touchPointerRef.current !== null || dragRef.current.kind !== 'none',
+        () => pendingRef.current.points.length,
+        redrawOverlay,
+      );
+    }
     const unsubFrame = frameBus.subscribe((out) => {
       const t0 = performance.now();
       drawImage(out);
@@ -476,6 +487,8 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       if (outlinedStructure(next) !== outlinedStructure(prev)) redrawOverlay();
     });
     return () => {
+      probeRef.current?.dispose();
+      probeRef.current = null;
       cleanupWindowDragRef.current?.();
       cleanupWindowDragRef.current = null;
       disposeBottomLeftOverlayCache(hostEl);
@@ -877,18 +890,16 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
       dragRef.current = { kind: 'cursor', startX: p.x, startY: p.y };
       return;
     }
-    // 1-click LV segment selection on the 2D canvas when the segment overlay is active
-    if (
-      st.modality === '2d' &&
-      inSector &&
-      imageSegmentsOn(st) &&
-      hud.segment.length === hud.polar.lines * hud.polar.samples
-    ) {
+    // A live mouse click is resolved on release, against the segment on the frame that was pressed.
+    if (st.modality === '2d' && inSector) {
       const k = sampleIndexAt(hud.polar, m, p.x, p.y);
-      const segId = k >= 0 ? segmentIdOf(hud.segment[k] ?? 0, st.ui.segmentModel) : 0;
-      if (segId > 0) {
-        st.setUi({ selectedSegment: segId });
-      }
+      if (k < 0) return;
+      const segment = !imageSegmentsOn(st) ? null :
+        hud.segment.length === hud.polar.lines * hud.polar.samples
+          ? segmentIdOf(hud.segment[k] ?? 0, st.ui.segmentModel) : 0;
+      if (!st.frozen && touchPointerRef.current === null) {
+        if (!hud.frozen && probeRef.current?.press(e.nativeEvent, true, segment)) clearHover();
+      } else if (segment) st.setUi({ selectedSegment: segment });
     }
   };
 
@@ -952,7 +963,14 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
 
   const onMouseDown = (e: React.MouseEvent) => {
     if (isCompatMouseEvent(performance.now(), lastTouchAtRef.current)) return;
-    onPress(e, e.detail);
+    if (probeRef.current?.dragging || touchPointerRef.current !== null) return;
+    if (e.button === 0) return onPress(e, e.detail);
+    const hud = lastOutRef.current;
+    if (e.button !== 2 || !hud || hud.frozen) return;
+    // The secondary button never goes through ROI, gate, scale or measurement hit tests.
+    const p = toLocal(e);
+    const inSector = p.y < hud.sector.height && sampleIndexAt(hud.polar, hud.sector, p.x, p.y) >= 0;
+    if (probeRef.current?.press(e.nativeEvent, inSector, null)) clearHover();
   };
 
   const onMouseMove = (e: React.MouseEvent) => {
@@ -1334,6 +1352,7 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isTouchLikePointer(e.pointerType) || !e.isPrimary) return;
     e.preventDefault(); // no compatibility mousedown for the same press
+    if (probeRef.current?.dragging || touchPointerRef.current !== null) return;
     // the capture fails for a pointer already lifted (a very short tap): the press still counts
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1375,11 +1394,14 @@ export function DisplayCanvas(props: { onSize: (s: { width: number; height: numb
         style={{ width: '100%', height: '100%' }}
         onMouseDown={onMouseDown}
         onMouseMove={(e) => {
-          if (!isCompatMouseEvent(performance.now(), lastTouchAtRef.current)) onMouseMove(e);
+          if (!probeRef.current?.dragging && !isCompatMouseEvent(performance.now(), lastTouchAtRef.current)) onMouseMove(e);
         }}
-        onMouseUp={onMouseUp}
+        onMouseUp={(e) => {
+          if (e.button !== 0 || probeRef.current?.dragging || touchPointerRef.current !== null) return;
+          if (!isCompatMouseEvent(performance.now(), lastTouchAtRef.current)) onMouseUp();
+        }}
         onMouseLeave={() => {
-          if (cleanupWindowDragRef.current !== null) return;
+          if (cleanupWindowDragRef.current !== null || probeRef.current?.dragging) return;
           onMouseUp();
           clearHover();
         }}

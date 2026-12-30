@@ -386,6 +386,7 @@ describe('frozen overlay live display settings sync', () => {
       setLineDash() {},
       rect() {},
       arc() {},
+      quadraticCurveTo() {},
       roundRect() {},
       closePath() {},
       strokeRect() {},
@@ -426,6 +427,40 @@ describe('frozen overlay live display settings sync', () => {
     Object.assign(ctx, { canvas });
     return { canvas, log };
   }
+
+  it('keeps the live probe pill out of stills and clips and removes it at expiry', () => {
+    const base = useSimStore.getInitialState();
+    const st = { ...base, mode: 'exam' as const, ui: { ...base.ui, showEcg: false } };
+    const sector = computeSectorMapping(polarSpecFor(st.settings, 'medium'), 640, 480, false);
+    const hud = {
+      width: 640, height: 480, frozen: false, sector, strip: { kind: null }, stats: {},
+    } as SimOutput;
+    const { canvas, log } = makeMockCanvas();
+    const pill = { text: 'Rot 45°', expires: performance.now() + 450 };
+    const redraw = () => {
+      log.texts.length = 0;
+      drawOverlay(canvas, hud, st, [], [], null, null, null, null, null, undefined, null, null, null, pill);
+    };
+    const visible = () => log.texts.some(t => t.text === pill.text);
+    const unregister = registerOverlayRedraw(redraw);
+    const previous = globalThis.window;
+    Object.assign(globalThis, { window: { devicePixelRatio: 1 } });
+    try {
+      redraw();
+      assert.ok(visible());
+      assert.equal(withExportOverlay(visible), false);
+      assert.ok(visible());
+      assert.equal(withExportOverlay(visible, true), false);
+      assert.ok(visible());
+      pill.expires = 0;
+      redraw();
+      assert.equal(visible(), false);
+    } finally {
+      unregister();
+      if (previous === undefined) Reflect.deleteProperty(globalThis, 'window');
+      else Object.assign(globalThis, { window: previous });
+    }
+  });
 
   function runFrozenOverlay(
     acquiredPatch: Partial<typeof DEFAULT_ACQUISITION>,

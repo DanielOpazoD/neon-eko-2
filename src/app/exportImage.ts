@@ -127,7 +127,7 @@ export function recordDisplayClip(caseId: string, durationMs = 3000): Promise<bo
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, out.width, out.height);
       ctx.drawImage(img, 0, 0, out.width, out.height);
-      if (ov) ctx.drawImage(ov, 0, 0, out.width, out.height);
+      if (ov) withExportOverlay(() => ctx.drawImage(ov, 0, 0, out.width, out.height), true);
       ctx.font = 'bold 14px system-ui, sans-serif';
       ctx.fillStyle = 'rgba(255,200,87,0.9)';
       ctx.fillText('SYNTHETIC TRAINING — EchoTwin TTE — no diagnóstico', 10, out.height - 10);

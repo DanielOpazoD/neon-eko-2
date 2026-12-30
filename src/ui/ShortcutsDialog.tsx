@@ -3,6 +3,17 @@ import { useSimStore } from '@/app/store';
 import { TORSO_GESTURES, visibleShortcuts } from '@/app/shortcuts';
 import { modePolicy } from '@/app/modePolicy';
 
+const IMAGE_GESTURES = [
+  { keys: 'Arrastrar en 2D', action: 'Tilt ↕ y rock ↔' },
+  { keys: 'Botón derecho + arrastrar', action: 'Lo mismo en todos los modos, sin mover los controles' },
+  { keys: 'Shift + arrastrar', action: 'Deslizar la sonda' },
+  { keys: 'Alt + arrastrar', action: 'Rotar la sonda ↔' },
+  { keys: 'Rueda', action: 'Rotar 3° (10° con Shift)' },
+  { keys: 'Alt + rueda', action: 'Ajustar la presión' },
+  { keys: 'Ctrl/⌘ + rueda · pellizcar', action: 'Cambiar la profundidad' },
+  { keys: 'Rueda en pausa', action: 'Recorrer el cine cuadro a cuadro' },
+];
+
 /**
  * The keyboard shortcuts as a sheet over the simulator (decision 185): opened with «?» or from the ⋯ menu, closed with
  * Escape, the backdrop or its button. Decision 188 adds the pointer gestures on the 3D navigator. The same table lives in the References screen; here it is one key away while the
@@ -52,21 +63,30 @@ export function ShortcutsDialog() {
             </table>
           </section>
           <section>
-            <h4 className="sheet-sub">Ratón sobre el torso</h4>
-            <table>
-              <tbody>
-                {TORSO_GESTURES.map((g) => (
-                  <tr key={g.keys}>
-                    <td>{chips(g.keys.split(/ ([·+]) /), 'kbd gesture')}</td>
-                    <td>{g.action}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <GestureTable title="Sobre la imagen" rows={IMAGE_GESTURES} />
+            <GestureTable title="Ratón sobre el torso" rows={TORSO_GESTURES} />
           </section>
         </div>
       </div>
     </div>
+  );
+}
+
+function GestureTable({ title, rows }: { title: string; rows: typeof IMAGE_GESTURES }) {
+  return (
+    <>
+      <h4 className="sheet-sub">{title}</h4>
+      <table>
+        <tbody>
+          {rows.map((g) => (
+            <tr key={g.keys}>
+              <td>{chips(g.keys.split(/ ([·+]) /), 'kbd gesture')}</td>
+              <td>{g.action}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
   );
 }
 

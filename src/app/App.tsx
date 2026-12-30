@@ -24,6 +24,7 @@ import { IconChevronRight } from '@/ui/icons';
 import { TooltipLayer } from '@/ui/Tooltip';
 import { Splash } from '@/ui/Splash';
 import { studyAtRisk } from '@/ui/caseCatalogHelpers';
+import { pwa } from './pwa';
 import type { SimOutput } from '@/simulator/core/protocol';
 import type { DopplerAudio } from '@/simulator/doppler/audio/dopplerAudio';
 import { frameBus } from './frameBus';
@@ -117,6 +118,7 @@ export function App() {
   useEffect(() => {
     if (import.meta.env.DEV) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (pwa.takeReloadConfirmation()) return;
       const st = useSimStore.getState();
       const atRisk = studyAtRisk({
         mode: st.mode,

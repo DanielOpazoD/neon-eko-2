@@ -511,7 +511,6 @@ function settledStrip(h: SimOutput | null, requested: SimStore): h is AcquiredHu
   return frameOfSession(a, requested) && a.modality === requested.modality &&
     a.stripAcquisitionId != null && h.strip.acquisitionId === a.stripAcquisitionId &&
     patientKey(a.patient) === patientKey(requested.patient) &&
-    probeKey(a.probe) === probeKey(requested.probe) &&
     a.settings.depthCm === requested.settings.depthCm && a.settings.sectorDeg === requested.settings.sectorDeg &&
     a.gateDepthCm === requested.gateDepthCm && stripAcquisitionKey(a) === stripAcquisitionKey(requested);
 }
