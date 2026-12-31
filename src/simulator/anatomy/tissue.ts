@@ -38,7 +38,7 @@ export interface TissueProps {
 
 export const TISSUE_PROPS: Record<number, TissueProps> = {
   [Tissue.None]: { reflect: 0.0, specular: 0, attenuation: 0.5, grain: 2, name: 'none' },
-  [Tissue.Blood]: { reflect: 0.0086, specular: 0, attenuation: 0.18, grain: 7, name: 'blood' },
+  [Tissue.Blood]: { reflect: 0.0082, specular: 0, attenuation: 0.18, grain: 7, name: 'blood' },
   [Tissue.Myocardium]: {
     reflect: 0.21,
     // Closer to physical blood–myocardium impedance contrast (echoOverLung ≈ 0.022), eliminating
@@ -48,7 +48,7 @@ export const TISSUE_PROPS: Record<number, TissueProps> = {
     grain: 6.5,
     name: 'myocardium',
   },
-  [Tissue.Valve]: { reflect: 0.5, specular: 0.7, attenuation: 0.8, grain: 5, name: 'valve' },
+  [Tissue.Valve]: { reflect: 0.5, specular: 0.75, attenuation: 0.8, grain: 5, name: 'valve' },
   // The interface echo of the sac is that of collagen against fat, which lies on both sides of it in the model (the
   // epicardial fat inside, the pericardial fat pad between it and the lung outside, PERICARDIAL_FAT_CM): the
   // pressure reflection coefficient with fat over the one with lung, the interface the specular scale of 1.0 stands
@@ -95,7 +95,7 @@ export const TISSUE_PROPS: Record<number, TissueProps> = {
   [Tissue.Spine]: { reflect: 1.0, specular: 1.0, attenuation: 20, grain: 3, name: 'spine' },
   [Tissue.Fibrous]: {
     reflect: 0.65,
-    specular: 0.62,
+    specular: 0.72,
     attenuation: 1.0,
     grain: 4,
     name: 'fibrous annulus',
