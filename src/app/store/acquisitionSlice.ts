@@ -1,7 +1,7 @@
 import { PISA, PISA_TARGETS, pisaDirection, pisaEligible, pisaTargetFor, type PisaTarget } from '@/clinical/pisa';
 /**
- * Anatomical 2D A5C framing tilt offset (degrees from canonical +8.5° outflow A5C): opens a wide,
- * continuous LVOT -> aortic valve -> sinuses corridor while preserving a clear left atrium and 0 LAA.
+ * Anatomical 2D A5C framing tilt offset (degrees from canonical +9.5°/+11° outflow A5C): keeps a wide,
+ * continuous LVOT -> aortic valve -> proximal ascending aorta corridor while framing RA, RV, and LA cleanly.
  */
 export const A5C_2D_FRAMING_TILT_DEG = -3.0;
 /** A short anterior fan from canonical keeps the accelerating LVOT and proximal ascending aorta together. */
@@ -1550,8 +1550,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const overview = viewId === 'a4c' && (s.modality === '2d' || s.modality === 'color') && !s.activeMeasurementId &&
           (s.settings.sectorDeg === DEFAULT_ACQUISITION.sectorDeg || s.settings.sectorDeg === 100) &&
           s.settings.zoom === 1;
-        // Widening alone can still clip the RV free wall in A4C, while A3C frames the right-edge RV wall
-        // inside the sector; steering -6° in-plane frames A4C RV and clears A3C's right margin with 0° plane error.
+        // Steering -6° frames the A4C RV free wall; +3.5° opens the A3C ascending aorta on the right;
+        // +12° in Subcostal-4C closes the LV apex inside the sector with 0° plane error.
         let to = canonical;
         const a3cClean =
           viewId === 'a3c' &&
@@ -1559,7 +1559,15 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           !s.activeMeasurementId &&
           s.settings.zoom === 1 &&
           s.anatomy === 'analytic';
-        if (overview || a3cClean) to = steerSectorInPlane(canonical, -6);
+        const sc4cClean =
+          viewId === 'subcostal-4c' &&
+          s.modality === '2d' &&
+          !s.activeMeasurementId &&
+          s.settings.zoom === 1 &&
+          s.anatomy === 'analytic';
+        if (overview) to = steerSectorInPlane(canonical, -6);
+        else if (a3cClean) to = steerSectorInPlane(canonical, 3.5);
+        else if (sc4cClean) to = steerSectorInPlane(canonical, 12);
         // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
         const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
           !s.activeMeasurementId && s.settings.zoom === 1 &&
@@ -1595,7 +1603,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === 'pw' &&
           Boolean(pwAligned);
         const framedA5cPose = pairA5c
-          ? nudgedControl(canonical, A5C_2D_FRAMING_TILT_DEG, 0)
+          ? steerSectorInPlane(nudgedControl(canonical, A5C_2D_FRAMING_TILT_DEG + 1.25, 6.5), -4)
           : baseTo;
         const colorA5cPose = pairA5c && s.anatomy === 'analytic'
           ? nudgedControl(canonical, A5C_COLOR_FRAMING_TILT_DEG, 0)

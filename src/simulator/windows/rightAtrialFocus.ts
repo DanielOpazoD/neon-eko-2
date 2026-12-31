@@ -28,6 +28,7 @@ import {
   controlAimingAt,
   nudgedControl,
   poseFromControl,
+  steerSectorInPlane,
   type ProbeControl,
 } from '@/simulator/probe/pose';
 
@@ -409,9 +410,10 @@ export function focusRightVentricle(
       }
       const candidate = plane(tilt);
       const foreshortening = apicalForeshorteningDeg(heart, thorax, candidate);
-      // Among similarly full sections prefer the more elongated apical cut,
-      // even when both candidates are below the hard foreshortening limit.
-      score -= 0.035 * (Math.abs(tilt) + Math.abs(turn) + (analytic ? foreshortening : 0));
+      // Among similarly full sections prefer the more elongated apical cut and discourage extreme
+      // out-of-plane tilts (> 7.5°) that push dilated-LA (MS) or thick-septum (HOCM) hearts off RV axis.
+      const excessTilt = Math.max(0, Math.abs(tilt) - 7.5);
+      score -= 0.035 * (Math.abs(tilt) + Math.abs(turn) + (analytic ? foreshortening : 0)) + 0.25 * excessTilt;
       if (foreshortening > MAX_FOCUS_FORESHORTENING_DEG) {
         if (
           foreshortening < fallbackForeshortening - 1e-6 ||
@@ -426,7 +428,31 @@ export function focusRightVentricle(
       if (score > bestScore) { best = candidate; bestScore = score; }
     }
   }
-  const chosen = best ?? fallback ?? base;
+  let chosen = best ?? fallback ?? base;
+  if (analytic) {
+    // Center the RV cavity & free wall cleanly inside the sector (0° plane error) so dilated PH/HFrEF
+    // and displaced MS/HOCM right ventricles never clip their free wall against the left sector border.
+    const edLabels = scan(chosen, ed);
+    let minLine = spec.lines, maxLine = -1;
+    for (let l = 0; l < spec.lines; l++) {
+      for (let j = 0; j < spec.samples; j++) {
+        const s = edLabels[l * spec.samples + j];
+        if (s === Structure.RvCavity || s === Structure.RvWall) {
+          if (l < minLine) minLine = l;
+          if (l > maxLine) maxLine = l;
+          break;
+        }
+      }
+    }
+    if (maxLine >= minLine && minLine <= 4) {
+      const rvMidLine = 0.5 * (minLine + maxLine);
+      // Center clipped/edge-hugging RV free walls cleanly inside the left third (~34% across sector)
+      // while leaving already-unclipped hearts untouched so moderator band span stays maximal.
+      const desiredLine = 0.34 * (spec.lines - 1);
+      const steerDeg = Math.max(-6.5, Math.min(2, ((rvMidLine - desiredLine) / spec.lines) * radToDeg(spec.sectorRad)));
+      if (Math.abs(steerDeg) > 0.5) chosen = steerSectorInPlane(chosen, steerDeg);
+    }
+  }
   rvCache.set(anatomy, { thorax, control: chosen });
   return chosen;
 }
