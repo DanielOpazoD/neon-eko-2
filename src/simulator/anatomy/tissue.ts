@@ -48,7 +48,7 @@ export const TISSUE_PROPS: Record<number, TissueProps> = {
     grain: 6.5,
     name: 'myocardium',
   },
-  [Tissue.Valve]: { reflect: 0.5, specular: 0.75, attenuation: 0.8, grain: 5, name: 'valve' },
+  [Tissue.Valve]: { reflect: 0.5, specular: 0.7, attenuation: 0.8, grain: 5, name: 'valve' },
   // The interface echo of the sac is that of collagen against fat, which lies on both sides of it in the model (the
   // epicardial fat inside, the pericardial fat pad between it and the lung outside, PERICARDIAL_FAT_CM): the
   // pressure reflection coefficient with fat over the one with lung, the interface the specular scale of 1.0 stands
