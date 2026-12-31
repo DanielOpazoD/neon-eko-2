@@ -121,7 +121,7 @@ export function wallThicknessAt(
   // so the pole stays independent of azimuth and of isolated septal bulk.
   const cap = m.atrialVolumeReference || m.calibratingChambers
     ? 0
-    : 0.15 * Math.max(0, Math.min(lv.ivsd, lv.lvpwd) - 1) * smoothstep(0.85, 1, levelFrac);
+    : 0.06 * Math.max(0, Math.min(lv.ivsd, lv.lvpwd) - 1) * smoothstep(0.85, 1, levelFrac);
   const tED = tBase * axialWallFactor(levelFrac, lv.apexT / tBase) + cap;
   // low-frequency thickness modulation (at most ±4 % at the base, fading to none at the apical cap)
   const wallMod =

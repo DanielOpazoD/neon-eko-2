@@ -773,8 +773,11 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
     const fan = Math.abs(q);
     const pull = mv.fanTension * (1 - smoothstep(0.69, 0.95, fan));
     const lateral = smoothstep(0.20, 0.72, fan);
-    poly[2] = poly[2]! + pull * (leaflet === 0 ? 0.08 - 0.10 * lateral : 0.015 - 0.08 * lateral);
-    poly[4] = poly[4]! + pull * (leaflet === 0 ? 0.26 * lateral : 0.09 + 0.10 * lateral);
+    const flank = mv.fanTension * smoothstep(0.15, 0.42, fan) * (1 - smoothstep(0.58, 0.84, fan));
+    poly[2] = poly[2]! + pull * (leaflet === 0 ? 0.08 - 0.10 * lateral : 0.015 - 0.08 * lateral)
+      + flank * (leaflet === 0 ? 0.05 : 0.04);
+    poly[4] = poly[4]! + pull * (leaflet === 0 ? 0.26 * lateral : 0.09 + 0.10 * lateral)
+      + flank * (leaflet === 0 ? 0.06 : 0.05);
   }
   // In rheumatic disease the restricted posterior scallop follows the
   // anterior dome towards the outflow. The handles have opposite local

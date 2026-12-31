@@ -299,8 +299,8 @@ export function aorticBellyOffsetCm(bow: number, phi: number): number {
 export function aorticCoaptationBand(av: AorticValve, rn: number): [number, number] {
   const r = Math.max(0, Math.min(1, rn));
   const margin = av.count === 3 ? r * r * r : Math.pow(r, 1.5);
-  const top = av.eH + (av.hComm - av.eH) * margin;
-  if (av.count !== 3) return [top - (av.cH * (1 - r) + 0.1 * r), top];
+  const topBase = av.eH + (av.hComm - av.eH) * margin;
+  if (av.count !== 3) return [topBase - (av.cH * (1 - r) + 0.1 * r), topBase];
   const inner = r <= AV_LATERAL_PROFILE_RADIUS;
   const u = inner
     ? r / AV_LATERAL_PROFILE_RADIUS
@@ -309,7 +309,13 @@ export function aorticCoaptationBand(av: AorticValve, rn: number): [number, numb
   const height = inner
     ? av.cH + (AV_LATERAL_COAPTATION_HEIGHT - av.cH) * blend
     : AV_LATERAL_COAPTATION_HEIGHT + (0.1 - AV_LATERAL_COAPTATION_HEIGHT) * blend;
-  return [top - height, top];
+  const bottom = topBase - height;
+  // Keep bottom identical for cusp-belly & stenotic planimetry invariance, and gate the taller closed
+  // coaptation ceiling on pliable valves (1 - stiff) so severe calcific AS keeps full far-field shadowing
+  // while non-AS valves retain closed Y-arms at end-systole in PSAX-AV.
+  const topClosed = 1.18 + (av.hComm - 1.18) * Math.pow(r, 1.25);
+  const top = topBase + (Math.max(topBase, topClosed) - topBase) * (1 - aorticStiffness(av.thickness));
+  return [bottom, top];
 }
 
 export function aorticContactBand(
@@ -462,10 +468,11 @@ export function aorticOpenCuspRadius(
   const wallLimit = wallR + AV_OPEN_WALL_GAP * 0.75 * a * a;
   const chordAngle = a * (Math.PI / 3) * 0.94;
   const rChord = hangR / Math.cos(chordAngle);
-  const k = 0.08;
+  const k = 0.08 + 0.22 * a * a;
   const diff = rChord - wallLimit;
   const roTri = 0.5 * (rChord + wallLimit - Math.sqrt(diff * diff + k * k));
-  return roTri + (roArch - roTri) * stiff;
+  const roCurved = roTri + (wallLimit - roTri) * (0.04 + 0.16 * a * a * (1 - a * a));
+  return roCurved + (roArch - roCurved) * stiff;
 }
 
 /**

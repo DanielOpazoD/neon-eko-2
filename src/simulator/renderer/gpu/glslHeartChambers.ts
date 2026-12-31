@@ -282,7 +282,7 @@ float regionalCavityOffset(float az, float levelFrac, float motion) {
 float wallThicknessAt(float az, float levelFrac, float motion) {
   float tBase = LV_LVPWD + (LV_IVSD - LV_LVPWD) * septalShare(az, RV_AZA, RV_AZP);
   float cap = FINE_ANATOMY > 0.5 ?
-    0.15 * max(0.0, min(LV_IVSD, LV_LVPWD) - 1.0) * smoothstep(0.85, 1.0, levelFrac) : 0.0;
+    0.06 * max(0.0, min(LV_IVSD, LV_LVPWD) - 1.0) * smoothstep(0.85, 1.0, levelFrac) : 0.0;
   float tED = tBase * axialWallFactor(levelFrac, APEX_T / tBase) + cap;
   float wallMod = 1.0 + ${WALL_MODULATION_GAIN.toFixed(8)} * (lat(vec3(cos(az) * 1.6 + 7.3, sin(az) * 1.6 + 2.1, levelFrac * 2.4), 3) - 0.5) * (1.0 - levelFrac * levelFrac);
   float scar = (LA_FREE_WALL_CURVE >= 0.5 && SCAR_IB_DB > 0.0) ? clamp((0.5 - motion) / 0.4, 0.0, 1.0) : 0.0;

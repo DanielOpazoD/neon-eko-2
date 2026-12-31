@@ -673,8 +673,9 @@ function solveSuprasternalPlane(heart: HeartModel, thorax: ThoraxModel) {
 
 function turnFromApicalFour(viewId: 'a2c' | 'a5c', apical: ProbeControl, onAxis = true): ProbeControl {
   // Clear the bifid posteromedial head by rotating about the A4C shaft.
-  // A tilt or counter-rock here moves the inferior wall out of the strain plane.
-  return viewId === 'a2c' ? nudgedControl(apical, 0, -62.125) : nudgedControl(apical, onAxis ? 8.5 : 10.25, 0);
+  return viewId === 'a2c'
+    ? nudgedControl(apical, 0, -62.125)
+    : nudgedControl(apical, onAxis ? 8.5 : 10.25, 0);
 }
 
 function centrePlax(control: ProbeControl, heart: HeartModel, thorax: ThoraxModel, maxRock: number): ProbeControl {

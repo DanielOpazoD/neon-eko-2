@@ -248,8 +248,11 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
     float fan = abs(q);
     float pull = MVL_FAN_TENSION * (1.0 - smoothstep(0.69, 0.95, fan));
     float lateral = smoothstep(0.20, 0.72, fan);
-    p2.x += pull * (anterior ? 0.08 - 0.10 * lateral : 0.015 - 0.08 * lateral);
-    p3.x += pull * (anterior ? 0.26 * lateral : 0.09 + 0.10 * lateral);
+    float flank = MVL_FAN_TENSION * smoothstep(0.15, 0.42, fan) * (1.0 - smoothstep(0.58, 0.84, fan));
+    p2.x += pull * (anterior ? 0.08 - 0.10 * lateral : 0.015 - 0.08 * lateral)
+      + flank * (anterior ? 0.05 : 0.04);
+    p3.x += pull * (anterior ? 0.26 * lateral : 0.09 + 0.10 * lateral)
+      + flank * (anterior ? 0.06 : 0.05);
   }
   if (MVL_DOME_TENSION > 0.0) {
     float fan = abs(q);
@@ -488,10 +491,11 @@ float aorticOpenCuspRadius(float wallR, float hangR, float aq, float count, floa
   float wallLimit = wallR + AV_OPEN_WALL_GAP * 0.75 * a * a;
   float chordAngle = a * (PI / 3.0) * 0.94;
   float rChord = hangR / cos(chordAngle);
-  float k = 0.08;
+  float k = 0.08 + 0.22 * a * a;
   float diff = rChord - wallLimit;
   float roTri = 0.5 * (rChord + wallLimit - sqrt(diff * diff + k * k));
-  return roTri + (roArch - roTri) * stiff;
+  float roCurved = roTri + (wallLimit - roTri) * (0.04 + 0.16 * a * a * (1.0 - a * a));
+  return roCurved + (roArch - roCurved) * stiff;
 }
 
 // src/simulator/anatomy/aorticValve.ts: aorticPlaqueMottle
@@ -570,13 +574,16 @@ float aorticWallOffsetCm(float avR, float sinusR, float count, float t, float ph
 vec2 aorticBand(float rn) {
   float r = clamp(rn, 0.0, 1.0);
   float margin = CUSP_COUNT == 3.0 ? r * r * r : pow(r, 1.5);
-  float top = AVC_EH + (AVC_HCOMM - AVC_EH) * margin;
-  if (CUSP_COUNT != 3.0) return vec2(top - (AVC_CH * (1.0 - r) + 0.1 * r), top);
+  float topBase = AVC_EH + (AVC_HCOMM - AVC_EH) * margin;
+  if (CUSP_COUNT != 3.0) return vec2(topBase - (AVC_CH * (1.0 - r) + 0.1 * r), topBase);
   bool inner = r <= AV_LATERAL_PROFILE_RADIUS;
   float u = inner ? r / AV_LATERAL_PROFILE_RADIUS : (r - AV_LATERAL_PROFILE_RADIUS) / (1.0 - AV_LATERAL_PROFILE_RADIUS);
   float blend = u * u * (3.0 - 2.0 * u);
   float height = inner ? AVC_CH + (AV_LATERAL_COAPTATION_HEIGHT - AVC_CH) * blend : AV_LATERAL_COAPTATION_HEIGHT + (0.1 - AV_LATERAL_COAPTATION_HEIGHT) * blend;
-  return vec2(top - height, top);
+  float bottom = topBase - height;
+  float topClosed = 1.18 + (AVC_HCOMM - 1.18) * pow(r, 1.25);
+  float top = topBase + (max(topBase, topClosed) - topBase) * (1.0 - aorticStiffness(CUSP_T));
+  return vec2(bottom, top);
 }
 bool aorticContactBand(float t, float r, float phi, out vec2 band, out vec2 rest, out float overlapOut) {
   float closed = 1.0 - AVC_OPEN;
