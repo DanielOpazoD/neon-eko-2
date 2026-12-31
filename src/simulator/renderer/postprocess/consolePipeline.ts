@@ -25,7 +25,13 @@ import {
 } from '../acoustic/acoustics';
 import { bmodeEchoGain } from '../acoustic/acousticOutput';
 import { applySriPolar } from './sriFilter';
-import { applyNeuralRefinerPolar } from './neuralRefiner';
+import {
+  applyNeuralRefinerPolar,
+  commitRefinerHistory,
+  createRefinerHistory,
+  peekRefinerHistory,
+  type RefinerHistory,
+} from './neuralRefiner';
 import {
   CLINICAL_GREY_CURVE,
   HIGH_CONTRAST_GAMMA,
@@ -57,10 +63,14 @@ export {
  */
 export interface ConsoleState {
   prev: Float32Array | null; // persistence buffer of the CPU console (0..1)
-  /** Previous frame's pre-refiner (post-SRI/log) polar intensity for EchoRealNet-GL v10 temporal coherence. */
-  prevPreRef?: Float32Array | null;
+  /** Decoupled 4-frame pre-refiner (post-SRI/log) history ring for EchoRealNet-GL v11 temporal coherence. */
+  refinerHistory?: RefinerHistory;
   /** True while the GPU console's history texture holds the previous output of this state (decision 54). */
   gpuHistory: boolean;
+  /** True while the GPU 4-slot pre-refiner ring holds the authoritative temporal history of this state. */
+  gpuRefinerHistory?: boolean;
+  /** Optional QA capture buffer populated with the FP32 post-refiner polar output when matching `lines * samples`. */
+  refinerOutCapture?: Float32Array | null;
   frameIndex: number;
   seed: number;
 }
@@ -444,7 +454,14 @@ export function persistenceOverTime(
 }
 
 export function createConsoleState(seed: number): ConsoleState {
-  return { prev: null, prevPreRef: null, gpuHistory: false, frameIndex: 0, seed };
+  return {
+    prev: null,
+    refinerHistory: createRefinerHistory(),
+    gpuHistory: false,
+    gpuRefinerHistory: false,
+    frameIndex: 0,
+    seed,
+  };
 }
 
 const scratchA = { buf: new Float32Array(0) };
@@ -971,44 +988,40 @@ export function applyConsole(
     cur = b;
     tmp = a;
   }
-  // 4b) polar-domain EchoRealNet-GL v10 multiscale temporal micro-refiner (2D frames only; skipped on M-mode/AMM lines)
+  // 4b) polar-domain EchoRealNet-GL v11 16-ch 4-frame polar U-Net (decoupled from persistence; skipped on M-mode/AMM)
   const neuralRefiner = !line ? (settings.neuralRefiner ?? 0) : 0;
-  const useRefPrev =
-    !line &&
-    settings.persistence > 0 &&
-    state.prevPreRef !== null &&
-    state.prevPreRef !== undefined &&
-    state.prevPreRef.length === n;
-  if (neuralRefiner > 0 && lines >= 3 && samples >= 3) {
-    applyNeuralRefinerPolar(
-      cur,
-      tmp,
-      lines,
-      samples,
-      neuralRefiner,
-      useRefPrev ? state.prevPreRef : null,
-      settings.neuralStyle ?? 'vivid',
-    );
-    // Keep the raw network and its recurrent input unchanged. This display
-    // composition is fused into the output write of R6 on WebGL2.
-    if (settings.harmonics) {
-      for (let i = 0; i < n; i++) tmp[i] = harmonicDetail(cur[i]!, tmp[i]!);
-    }
-    // Preserve current pre-refiner buffer for the next consecutive frame BEFORE swapping `cur` with refined `tmp`.
-    if (state.prevPreRef && state.prevPreRef.length === n) {
-      state.prevPreRef.set(cur.subarray(0, n));
+  if (!line) {
+    if (!state.refinerHistory) state.refinerHistory = createRefinerHistory();
+    const refHist = state.refinerHistory;
+    if (neuralRefiner > 0 && lines >= 3 && samples >= 3) {
+      const temporal = peekRefinerHistory(refHist, n);
+      applyNeuralRefinerPolar(
+        cur,
+        tmp,
+        lines,
+        samples,
+        neuralRefiner,
+        temporal,
+        settings.neuralStyle ?? 'vivid',
+        {
+          harmonics: settings.harmonics,
+          frequencyMHz: settings.frequencyMHz,
+          depthCm: frame.spec.depthCm,
+          focusCm: settings.focusCm,
+        },
+      );
+      // Commit pre-refiner post-SRI buffer AFTER inference succeeds and BEFORE swapping `cur` with refined `tmp`.
+      commitRefinerHistory(refHist, cur, n, state.frameIndex, frame.timeS ?? NaN);
+      if (state.refinerOutCapture && state.refinerOutCapture.length >= n) {
+        state.refinerOutCapture.set(tmp.subarray(0, n));
+      }
+      const swap = cur;
+      cur = tmp;
+      tmp = swap;
     } else {
-      state.prevPreRef = new Float32Array(cur.subarray(0, n));
+      commitRefinerHistory(refHist, cur, n, state.frameIndex, frame.timeS ?? NaN);
     }
-    const swap = cur;
-    cur = tmp;
-    tmp = swap;
-  } else if (!line) {
-    if (state.prevPreRef && state.prevPreRef.length === n) {
-      state.prevPreRef.set(cur.subarray(0, n));
-    } else {
-      state.prevPreRef = new Float32Array(cur.subarray(0, n));
-    }
+    state.gpuRefinerHistory = false;
   }
   // 5) edge enhancement (noise-gated mild 2D 4-neighbor unsharp on 2D frames; 1D axial on M-mode columns)
   const hasFluid = !line && frame.tissue.includes(Tissue.Fluid);
@@ -1101,15 +1114,4 @@ export function applyConsole(
   }
   state.gpuHistory = false;
   state.frameIndex++;
-}
-
-/**
- * Preserve angular contrast in the midtones of the THI log image. The optional
- * refiner predates harmonic formation and can lift a dim wall by >10 grey levels.
- * Use a bounded blend in log space, independent of labels, case and view. This
- * smooth window preserves the toe and shoulder of the display curve. Both inputs are in [0,1].
- */
-export function harmonicDetail(physical: number, refined: number): number {
-  const mid = 4 * physical * (1 - physical);
-  return physical + (refined - physical) * (1 - 0.8 * mid * mid * mid);
 }

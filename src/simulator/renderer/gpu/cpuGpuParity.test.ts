@@ -37,12 +37,12 @@ import { GLSL_CONSOLE_FRAG, GLSL_PRESENT_FRAG, GLSL_SRI_FRAG } from './glslImage
 import { edgeLateralWeight, grayMapByte } from '../postprocess/consolePipeline';
 import {
   GLSL_REFINER_C1_FRAG,
-  GLSL_REFINER_CONV8_FRAG,
+  GLSL_REFINER_CONV16_FRAG,
   GLSL_REFINER_DOWN_FRAG,
   GLSL_REFINER_FUSE_FRAG,
   GLSL_REFINER_HEAD_FRAG,
   REFINER_C1_UNIFORMS,
-  REFINER_CONV8_UNIFORMS,
+  REFINER_CONV16_UNIFORMS,
   REFINER_DOWN_UNIFORMS,
   REFINER_FUSE_UNIFORMS,
   REFINER_HEAD_UNIFORMS,
@@ -1489,7 +1489,7 @@ test('EchoRealNet-GL fragment shader uniform declarations stay locked to REFINER
   const uniformsOf = (src: string) =>
     [...src.matchAll(/^uniform\s+\w+\s+(\w+)\s*;/gm)].map((m) => m[1]!).sort();
   assert.deepEqual(uniformsOf(GLSL_REFINER_C1_FRAG), [...REFINER_C1_UNIFORMS].sort());
-  assert.deepEqual(uniformsOf(GLSL_REFINER_CONV8_FRAG), [...REFINER_CONV8_UNIFORMS].sort());
+  assert.deepEqual(uniformsOf(GLSL_REFINER_CONV16_FRAG), [...REFINER_CONV16_UNIFORMS].sort());
   assert.deepEqual(uniformsOf(GLSL_REFINER_DOWN_FRAG), [...REFINER_DOWN_UNIFORMS].sort());
   assert.deepEqual(uniformsOf(GLSL_REFINER_FUSE_FRAG), [...REFINER_FUSE_UNIFORMS].sort());
   assert.deepEqual(uniformsOf(GLSL_REFINER_HEAD_FRAG), [...REFINER_HEAD_UNIFORMS].sort());
