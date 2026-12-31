@@ -123,8 +123,8 @@ export function papillaryFibreGain(dz: number): number {
 /** Backscatter heterogeneity: spatial frequency (cycles/cm) and peak-to-peak depth (dB) per tissue. */
 export const HETERO_FREQ = 1.6;
 export const HETERO_DB_MYO = 6;
-/** Compact LV myocardium laminar fiber-sheet heterogeneity (GPU-calibrated vs. 1,200 CAMUS frames). */
-export const HETERO_DB_LV_MYO = 8.4;
+/** Compact LV myocardium laminar fiber-sheet heterogeneity (A100 GPU-calibrated vs. CAMUS + Vivid real scans). */
+export const HETERO_DB_LV_MYO = 8.5;
 export const HETERO_DB_LIVER = 6.5;
 export const HETERO_DB_MUSCLE = 4;
 /** Lobular adipose heterogeneity (dB) on subcutaneous, epicardial, pericardial, and mediastinal fat. */
@@ -155,8 +155,8 @@ export const LIVER_FINE_OFFSET: readonly [number, number, number] = [19.3, 7.1, 
  * raises myocardial granular contrast (myo_std / Nakagami) toward 1,200 real CAMUS frames without shifting median
  * brightness, and tapers to 0 under hypertrophic/infiltrative disarray (`lvMyoFineDb`) so HOCM never double-stacks.
  */
-export const MYO_FINE_FREQ = 4.2;
-export const MYO_FINE_DB = 3.6;
+export const MYO_FINE_FREQ = 3.45;
+export const MYO_FINE_DB = 5.0;
 export const MYO_FINE_OFFSET: readonly [number, number, number] = [11.7, 23.1, 5.9];
 /**
  * Macro-scale myocardial fascicle domain heterogeneity (zero-mean, sheet-warped coordinates, cycles/cm & dB):
@@ -164,7 +164,7 @@ export const MYO_FINE_OFFSET: readonly [number, number, number] = [11.7, 23.1, 5
  * CAMUS scans without altering cavity blood), tapering smoothly to 0 under myofiber disarray so HOCM never stacks.
  */
 export const MYO_MACRO_FREQ = 0.65;
-export const MYO_MACRO_DB = 5.6;
+export const MYO_MACRO_DB = 4.6;
 export const MYO_MACRO_OFFSET: readonly [number, number, number] = [29.7, 13.3, 41.9];
 /**
  * Subendocardial trabeculae carneae micro-roughness (strictly inside compact LV myocardium `0 <= transmural < 0.30`,
@@ -176,7 +176,7 @@ export const MYO_TRABEC_FREQ = 3.2;
 export const MYO_TRABEC_DB = 6.0;
 export const MYO_TRABEC_OFFSET: readonly [number, number, number] = [37.1, 14.9, 28.3];
 /** Laminar coherent fiber-bundle glint multiplier on compact LV myocardium (tapering under HOCM disarray). */
-export const MYO_GRAIN_SCALE = 1.32;
+export const MYO_GRAIN_SCALE = 1.33;
 export const MYO_GRAIN_DISARRAY_SCALE = 1.05;
 /**
  * Fallback for legacy samples without a material frame: elongates heterogeneity and coherent grains along the local
@@ -336,8 +336,8 @@ export function septalDisarrayDb(myoIb: number, wallIb: number, u: number, domai
   return asymmetry * disorder * layer * 23 * (domain - 0.52);
 }
 /**
- * LV compact myocardial heterogeneity (dB): full laminar fiber-sheet grain (`HETERO_DB_LV_MYO = 8.4 dB`) on normal
- * and concentric-LVH hearts, smoothly tapering back to `HETERO_DB_MYO` (`6 dB`) as hypertrophic/infiltrative
+ * LV compact myocardial heterogeneity (dB): full laminar fiber-sheet grain (`HETERO_DB_LV_MYO`) on normal
+ * and concentric-LVH hearts, smoothly tapering back to `HETERO_DB_MYO` as hypertrophic/infiltrative
  * myofiber disarray (`myoDisarrayGain`, which reads the same material noise patch) blends in so both never stack in phase.
  */
 export function lvMyoHeteroDb(myoIb: number): number {
@@ -734,7 +734,7 @@ export function pleuraFarAberration(rCm: number): number {
 }
 
 /** Relative diffuse blood amplitude in the calibrated harmonic receive band, before SEC. */
-export const BLOOD_HARMONIC_SIGMA = 0.43;
+export const BLOOD_HARMONIC_SIGMA = 0.446;
 /**
  * Spontaneous echo contrast ("smoke" / SEC) in low-flow stasis chambers (severe mitral stenosis LA/LAA,
  * fibrillating dilated LA, severely hypokinetic dilated LV apex). Purely hemodynamic (no case-ID branches):

@@ -38,7 +38,7 @@ export interface TissueProps {
 
 export const TISSUE_PROPS: Record<number, TissueProps> = {
   [Tissue.None]: { reflect: 0.0, specular: 0, attenuation: 0.5, grain: 2, name: 'none' },
-  [Tissue.Blood]: { reflect: 0.0086, specular: 0, attenuation: 0.18, grain: 7, name: 'blood' },
+  [Tissue.Blood]: { reflect: 0.0082, specular: 0, attenuation: 0.18, grain: 7, name: 'blood' },
   [Tissue.Myocardium]: {
     reflect: 0.21,
     // Closer to physical blood–myocardium impedance contrast (echoOverLung ≈ 0.022), eliminating
@@ -95,7 +95,7 @@ export const TISSUE_PROPS: Record<number, TissueProps> = {
   [Tissue.Spine]: { reflect: 1.0, specular: 1.0, attenuation: 20, grain: 3, name: 'spine' },
   [Tissue.Fibrous]: {
     reflect: 0.65,
-    specular: 0.62,
+    specular: 0.72,
     attenuation: 1.0,
     grain: 4,
     name: 'fibrous annulus',
