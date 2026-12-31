@@ -29,8 +29,8 @@ import {
 } from './gpu/glslPasses';
 import { packScene, PARAM_TEXELS, allocPacked, PARAM_OFFSET } from './gpu/paramLayout';
 import { glslMirrors } from './gpu/shaderMirrors';
-import { GLSL_REFINER_HEAD_FRAG } from './postprocess/neuralRefiner';
-import { applyConsole, createConsoleState, harmonicDetail } from './postprocess/consolePipeline';
+import { GLSL_REFINER_HEAD_FRAG, NEURAL_SCANNER_STYLES } from './postprocess/neuralRefiner';
+import { applyConsole, createConsoleState } from './postprocess/consolePipeline';
 import { beamMarch } from './procedural/beamMarch';
 import { ProceduralSliceRenderer } from './procedural/sliceRenderer';
 import { scenePhysicsFor } from './scenePhysics';
@@ -374,16 +374,110 @@ test('22D · canonical IAS contrast reverses with incidence across ED and ES', t
   }
 });
 
-test('22D · optional HD compositing preserves THI midtones after inference, identically in R6', () => {
-  const blend = glslMirrors([GLSL_REFINER_HEAD_FRAG]).find(m => m.tsName === 'harmonicDetail')?.glsl;
-  assert.ok(blend);
-  for (let i = 0; i <= 100; i++) {
-    const y = i / 100;
-    for (const v of [0, 0.1, 0.45, 0.82, 1, y]) {
-      const value = harmonicDetail(y, v);
-      assert.equal(value, blend(y, v));
-      assert.ok(value >= Math.min(v, y) - 1e-8 && value <= Math.max(v, y) + 1e-8);
+test('22D · EchoRealNet-GL v11 preserves native THI angular pericardial & IAS contrast without harmonicDetail across styles and valid=0..3', t => {
+  assert.ok(
+    !GLSL_REFINER_HEAD_FRAG.includes('harmonicDetail'),
+    'v11 head shader must use native THI radiometry without legacy harmonicDetail',
+  );
+  const c = loadCaseById('normal-excellent-window');
+  const { heart, thorax, tables } = buildCaseModels(c, REST_PATIENT);
+  const baseAcq = { ...DEFAULT_ACQUISITION, persistence: 0, harmonics: true, neuralRefiner: 1 };
+  const spec = polarSpecFor(baseAcq, 'high');
+  const renderer = new ProceduralSliceRenderer();
+  const median = (a: number[]) => a.sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)]!;
+  const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
+
+  for (const style of NEURAL_SCANNER_STYLES) {
+    const acq = { ...baseAcq, neuralStyle: style };
+    for (const basePhase of [tables.timings.mvcS / tables.rrS, 0.36] as const) {
+      const acquireSteady = (view: 'plax' | 'a4c' | 'subcostal-4c') => {
+        const beam = canonicalBeam(getViewTarget(view), heart, thorax);
+        const state = createConsoleState(c.seed);
+        const frame = allocPolarFrame(spec);
+        const u8 = new Uint8ClampedArray(spec.lines * spec.samples);
+        let lastScene = {
+          heart,
+          thorax,
+          heartPose: computeHeartPose(heart, cycleStateAt(tables, basePhase)),
+          physics: scenePhysicsFor(c, acq),
+        };
+        const measureMetrics = (scn: typeof lastScene) => {
+          const classify = sceneClassifier(scn);
+          const septum: number[] = [], blood: number[] = [], normal: number[] = [], grazing: number[] = [];
+          const s = makeSample();
+          for (let i = 0; i < u8.length; i++) {
+            const st = frame.structure[i]!, gray = u8[i]!;
+            if (st === Structure.LaCavity || st === Structure.RaCavity) blood.push(gray);
+            if (st === Structure.InteratrialSeptum) septum.push(gray);
+            else if (frame.tissue[i] !== Tissue.Pericardium) continue;
+            const angle = ((Math.floor(i / spec.samples) + 0.5) / spec.lines - 0.5) * spec.sectorRad;
+            const r = (i % spec.samples + 0.5) * spec.depthCm / spec.samples;
+            const dx = beam.forward.x * Math.cos(angle) + beam.lateral.x * Math.sin(angle);
+            const dy = beam.forward.y * Math.cos(angle) + beam.lateral.y * Math.sin(angle);
+            const dz = beam.forward.z * Math.cos(angle) + beam.lateral.z * Math.sin(angle);
+            const x = beam.origin.x + r * dx, y = beam.origin.y + r * dy, z = beam.origin.z + r * dz;
+            const d = (px: number, py: number, pz: number) =>
+              classify(px, py, pz, s) && s.structure === st ? s.sdf : NaN;
+            const h = 0.001;
+            const gx = d(x + h, y, z) - d(x - h, y, z);
+            const gy = d(x, y + h, z) - d(x, y - h, z);
+            const gz = d(x, y, z + h) - d(x, y, z - h);
+            const mu = Math.abs(dx * gx + dy * gy + dz * gz) / Math.hypot(gx, gy, gz);
+            if (!Number.isFinite(mu)) continue;
+            if (st !== Structure.InteratrialSeptum) {
+              if (mu > 0.75) normal.push(gray);
+              else if (mu < 0.35) grazing.push(gray);
+            }
+          }
+          return {
+            iasContrast: septum.length && blood.length ? median(septum) - median(blood) : 0,
+            periGap: normal.length > 50 && grazing.length >= 15 ? mean(normal) - mean(grazing) : 0,
+          };
+        };
+        // Measure cold (valid=0) at the exact target basePhase, then steady (valid=3) ending at basePhase.
+        const coldScene = {
+          heart,
+          thorax,
+          heartPose: computeHeartPose(heart, cycleStateAt(tables, basePhase)),
+          physics: scenePhysicsFor(c, acq),
+        };
+        renderer.render(coldScene, beam, spec, basePhase, frame);
+        applyConsole(frame, acq, createConsoleState(c.seed), u8);
+        const coldMetrics = measureMetrics(coldScene);
+
+        // Step 4 consecutive frames ending at basePhase so valid progresses 0 -> 1 -> 2 -> 3
+        for (let step = 3; step >= 0; step--) {
+          const ph = (basePhase - step * 0.015 + 1) % 1;
+          lastScene = {
+            heart,
+            thorax,
+            heartPose: computeHeartPose(heart, cycleStateAt(tables, ph)),
+            physics: scenePhysicsFor(c, acq),
+          };
+          renderer.render(lastScene, beam, spec, ph, frame);
+          applyConsole(frame, acq, state, u8);
+        }
+        assert.equal(state.refinerHistory?.valid, 3);
+        const steady = measureMetrics(lastScene);
+        return { ...steady, coldIas: coldMetrics.iasContrast, coldPeriGap: coldMetrics.periGap };
+      };
+      if (basePhase < 0.2) {
+        const plax = acquireSteady('plax');
+        assert.ok(plax.periGap > 25 && plax.coldPeriGap > 25, `${style} PLAX periGap=${plax.periGap.toFixed(1)} cold=${plax.coldPeriGap.toFixed(1)}`);
+      }
+      const a4c = acquireSteady('a4c');
+      const sub4c = acquireSteady('subcostal-4c');
+      t.diagnostic(
+        `${style} φ=${basePhase.toFixed(2)} · A4C periGap=${a4c.periGap.toFixed(1)} (cold ${a4c.coldPeriGap.toFixed(1)}) IAS=${a4c.iasContrast.toFixed(1)} (cold ${a4c.coldIas.toFixed(1)}) | Sub4C IAS=${sub4c.iasContrast.toFixed(1)} (cold ${sub4c.coldIas.toFixed(1)})`,
+      );
+      assert.ok(a4c.periGap > 35 && a4c.coldPeriGap > 35, `${style} φ=${basePhase} A4C periGap=${a4c.periGap.toFixed(1)} cold=${a4c.coldPeriGap.toFixed(1)}`);
+      assert.ok(
+        sub4c.iasContrast >= a4c.iasContrast + 15 &&
+          sub4c.iasContrast > 75 &&
+          sub4c.coldIas >= a4c.coldIas + 15 &&
+          sub4c.coldIas > 75,
+        `${style} φ=${basePhase} IAS contrast sub4c=${sub4c.iasContrast} (cold ${sub4c.coldIas}) vs a4c=${a4c.iasContrast} (cold ${a4c.coldIas})`,
+      );
     }
   }
-  assert.ok(Math.abs(harmonicDetail(0.5, 0.6) - 0.52) < 1e-7);
 });

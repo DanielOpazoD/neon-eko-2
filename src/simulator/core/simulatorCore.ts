@@ -39,6 +39,7 @@ import {
   type ArtifactSettings,
   type ConsoleState,
 } from '@/simulator/renderer/postprocess/consolePipeline';
+import { resetRefinerHistory } from '@/simulator/renderer/postprocess/neuralRefiner';
 import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRenderer';
 import type { SectorMapping } from '@/simulator/renderer/scanConvert';
 import {
@@ -67,6 +68,7 @@ import {
   patientModelKey,
   persistenceSettingsKey,
   probeKey,
+  refinerHistoryKey,
 } from './acquisitionKeys';
 import { buildChainedBeatTables, computePhaseMarks } from './beatChaining';
 import { BeatHistory } from './beatHistory';
@@ -178,6 +180,7 @@ export class SimulatorCore {
   private lastFrameTimeS = NaN;
   private lastPersistence = 0;
   private prevPersistenceKey = '';
+  private prevRefinerKey = '';
   private prevArtifactKey = '';
   private lastAnalysis: ViewAnalysis | null = null;
   private analysisCounter = 0;
@@ -247,6 +250,7 @@ export class SimulatorCore {
       if (this.disposed) return;
       this.assetVersion++;
       this.atlas.invalidate();
+      this.resetRefinerHistoryState();
       this.restartStrips(this.input.frozen);
     });
     this.input = constrainAcquisition(input);
@@ -424,7 +428,9 @@ export class SimulatorCore {
         this.analysisSettling = false;
         this.analysisCounter = 0;
         this.prevPersistenceKey = '';
+        this.prevRefinerKey = '';
         this.prevArtifactKey = '';
+        this.resetRefinerHistoryState();
       }
       this.patientKey = key;
       this.modelVersion++;
@@ -432,8 +438,10 @@ export class SimulatorCore {
     if (input.rendererBackend !== this.input.rendererBackend) {
       this.backend = this.pickBackend(input.rendererBackend);
     }
-    if ((input.imageFormation ?? 'lattice') !== (this.input.imageFormation ?? 'lattice'))
+    if ((input.imageFormation ?? 'lattice') !== (this.input.imageFormation ?? 'lattice')) {
       this.atlas.invalidate();
+      this.resetRefinerHistoryState();
+    }
     const nextArtifactKey = artifactOverridesKey(input.artifactOverrides);
     if (nextArtifactKey !== this.artifactKey) {
       this.artifactKey = nextArtifactKey;
@@ -453,18 +461,25 @@ export class SimulatorCore {
       this.analysisSettling = false;
       this.analysisCounter = 0;
       this.prevPersistenceKey = '';
+      this.prevRefinerKey = '';
       this.prevArtifactKey = '';
+      this.resetRefinerHistoryState();
       this.cine.clear();
       this.displayedFrame = undefined;
       // no preset was pressed in the new session (an exam has none): its views are scored against the canonical planes
       this.presetReferences.clear();
       this.measurementAims.clear();
     }
+    if (this.input.frozen && !input.frozen && this.input.cineOffset !== 0) {
+      // Unfreezing after scrubbing away from the newest cine frame breaks temporal continuity for v11's 4-frame ring.
+      this.resetRefinerHistoryState();
+    }
     if (newSession || windowChanged || (!input.frozen && input.modality !== this.acquisitionModality)) {
       this.strips.reset();
       this.colorDriver.resetHistory();
       this.gpu?.resetDopplerHistory();
       this.dopplerOnGpu = false;
+      this.resetRefinerHistoryState();
       this.acquisitionModality = input.modality;
     }
     this.input = constrainAcquisition(input);
@@ -743,10 +758,18 @@ export class SimulatorCore {
    * once replaced or given up. Before, it was only dropped: never disposed (its listener stayed on the canvas) and never
    * rebuilt, so the session kept the CPU tracer, at medium quality, until the case was reloaded.
    */
+  /** Invalidate EchoRealNet-GL v11's 4-frame pre-refiner temporal ring across both CPU and GPU paths. */
+  private resetRefinerHistoryState(): void {
+    if (this.consoleState.refinerHistory) resetRefinerHistory(this.consoleState.refinerHistory);
+    this.consoleState.gpuRefinerHistory = false;
+    this.prevRefinerKey = '';
+  }
+
   private dropGpu(): void {
     if (this.gpu) this.gpuRecovery.lost(this.gpu);
     this.gpu = null;
     this.gpuReason = GPU_LOST;
+    this.resetRefinerHistoryState();
     this.switchBackendSource(this.procedural);
   }
 
@@ -831,6 +854,7 @@ export class SimulatorCore {
       this.colorDriver.resize(spec.lines * spec.samples);
       this.lastFrameTimeS = NaN;
       this.prevPersistenceKey = '';
+      this.prevRefinerKey = '';
       this.prevArtifactKey = '';
     }
     this.frame.spec = spec;
@@ -855,20 +879,35 @@ export class SimulatorCore {
         ? { ...inp.settings, neuralRefiner: effectiveRefiner, neuralStyle: effectiveNeuralStyle }
         : inp.settings,
     );
+    const rKey = refinerHistoryKey(inp.settings);
+    const poseFits = Boolean(
+      previous &&
+        previous.acquisition.modelVersion === this.modelVersion &&
+        previous.scene.imageFormation === scene.imageFormation &&
+        this.artifactKey === this.prevArtifactKey &&
+        distance(previous.beam.origin, beam.origin) <= PERSISTENCE_JUMP_CM &&
+        dot(previous.beam.forward, beam.forward) >= PERSISTENCE_JUMP_COS &&
+        dot(previous.beam.lateral, beam.lateral) >= PERSISTENCE_JUMP_COS,
+    );
     // An abrupt move between windows/presets or a pre-grayMap console/artifact edit must not mix echoes from different planes or calibrations.
-    const historyFits = previous && previous.acquisition.modelVersion === this.modelVersion
-      && previous.scene.imageFormation === scene.imageFormation
-      && pKey === this.prevPersistenceKey
-      && this.artifactKey === this.prevArtifactKey
-      && distance(previous.beam.origin, beam.origin) <= PERSISTENCE_JUMP_CM
-      && dot(previous.beam.forward, beam.forward) >= PERSISTENCE_JUMP_COS
-      && dot(previous.beam.lateral, beam.lateral) >= PERSISTENCE_JUMP_COS;
+    const historyFits = poseFits && pKey === this.prevPersistenceKey;
+    const acquiredIntervalS =
+      this.lastAcquisitionFps > 0 ? 1 / this.lastAcquisitionFps : this.frameIntervalS;
+    // Allow an ordinary unfreeze tick from the 80 ms frozen worker timer (step clamps dt <= 100 ms)
+    // without breaking temporal continuity, while resetting on genuine multi-frame B-mode gaps (> 120 ms)
+    // or non-positive elapsed time.
+    const maxRefinerGapS = Math.max(0.12, 2.5 * Math.max(this.frameIntervalS, acquiredIntervalS));
+    const refinerFits =
+      poseFits && rKey === this.prevRefinerKey && elapsed > 0 && elapsed <= maxRefinerGapS;
+    if (!refinerFits) {
+      if (this.consoleState.refinerHistory) resetRefinerHistory(this.consoleState.refinerHistory);
+      this.consoleState.gpuRefinerHistory = false;
+    }
     this.prevPersistenceKey = pKey;
+    this.prevRefinerKey = rKey;
     this.prevArtifactKey = this.artifactKey;
     // The setting weighs the history per acquired frame, not per formed one: at the 27.3 Hz high-tier cadence the history
     // lasted 35 ms instead of the scanner's 14 (68.6 Hz), and leaflets left +14 grey afterimages in the cavity (now +3).
-    const acquiredIntervalS =
-      this.lastAcquisitionFps > 0 ? 1 / this.lastAcquisitionFps : this.frameIntervalS;
     this.lastPersistence = historyFits
       ? persistenceOverTime(inp.settings.persistence, elapsed, acquiredIntervalS)
       : 0;
@@ -1140,10 +1179,18 @@ export class SimulatorCore {
       this.timing.consoleMs = 0;
       return true;
     }
+    // If WebGL2 context was lost mid-frame inside renderDisplay, bail out BEFORE falling through
+    // to backend.render/applyConsole so renderFrame drops GPU and retries cleanly ONCE on CPU
+    // without double-advancing frameIndex or committing stale amplitude into refinerHistory.
+    if (this.gpu?.contextLost) return false;
     this.backend.render(scene, beam, spec, phase, frame, hints);
+    if (this.gpu?.contextLost) return false;
     frame.amplitudeAvailable = true;
     const tc = performance.now();
-    if (this.consoleState.gpuHistory) this.gpu?.restoreCpuHistory(this.consoleState, spec);
+    if (this.consoleState.gpuHistory || this.consoleState.gpuRefinerHistory) {
+      this.gpu?.restoreCpuHistory(this.consoleState, spec);
+      if (this.gpu?.contextLost) return false;
+    }
     // If GPU formation fell back to CPU (e.g. AtlasRenderer cache mode or mid-frame context loss),
     // skip the implicit UI preference so CPU fallback never stalls at ~150 ms/frame.
     const cpuSettings =
@@ -1374,6 +1421,14 @@ export class SimulatorCore {
   }
   get spectralStrip(): StripEngine['spectralStrip'] {
     return this.strips.spectralStrip;
+  }
+  get refinerHistoryStatus(): { valid: number; epoch: number; gpu: boolean } {
+    const h = this.consoleState.refinerHistory;
+    return {
+      valid: h?.valid ?? 0,
+      epoch: h?.epoch ?? 0,
+      gpu: Boolean(this.consoleState.gpuRefinerHistory),
+    };
   }
   heartPoseNow(): HeartPose {
     return computeHeartPose(

@@ -370,6 +370,10 @@ export interface ImageChainComparison {
   presentColourFlips: number;
   gpuDisplayMs: number;
   cpuConsoleMs: number;
+  /** Direct FP32 readback max abs diff vs CPU applyNeuralRefinerPolar on each GPU frame when neuralRefiner > 0. */
+  refinerFp32MaxDiff: number[];
+  /** Warm WebGL2 GPU execution delta (ms, gl.finish synchronized) attributed to EchoRealNet-GL v11 when enabled. */
+  gpuRefinerWarmMs: number;
 }
 
 /**
@@ -406,18 +410,25 @@ export function compareImageChain(
     presentColourFlips: 0,
     gpuDisplayMs: 0,
     cpuConsoleMs: 0,
+    refinerFp32MaxDiff: [],
+    gpuRefinerWarmMs: 0,
   };
   const { gpu, reason } = acquireSharedGpu();
   if (!gpu) return { ...result, error: reason };
   const caseArt = consoleArtifacts(caseArtifactLevels(c));
   const refState = createConsoleState(c.seed);
   const mixState = createConsoleState(c.seed);
+  const trackRefinerFp32 = Boolean(settings.neuralRefiner && settings.neuralRefiner > 0);
+  const cpuRefCapture = trackRefinerFp32 ? new Float32Array(n) : null;
+  const gpuRefCapture = trackRefinerFp32 ? new Float32Array(n) : null;
+  if (cpuRefCapture) refState.refinerOutCapture = cpuRefCapture;
   const fFloat = allocPolarFrame(spec);
   const fGpu = allocPolarFrame(spec);
   const dispRef = new Uint8ClampedArray(n);
   const dispMix = new Uint8ClampedArray(n);
   const dispGpu = new Uint8ClampedArray(n); // last display formed on the GPU (input of the present comparison)
-  for (const [k, path] of (['gpu', 'gpu', 'cpu', 'gpu'] as const).entries()) {
+  // 6-frame chain exercises GPU valid=0,1,2 -> CPU valid=3 (GPU->CPU restore) -> GPU valid=3 (CPU->GPU upload + ring wraparound).
+  for (const [k, path] of (['gpu', 'gpu', 'gpu', 'cpu', 'gpu', 'gpu'] as const).entries()) {
     const ph = (phase + 0.05 * k) % 1;
     const scene = sceneAt(ph);
     gpu.render(scene, beam, spec, ph, fFloat); // the float envelope both CPU consoles read
@@ -438,8 +449,24 @@ export function compareImageChain(
       );
       result.gpuDisplayMs = performance.now() - tg;
       dispGpu.set(dispMix);
+      if (trackRefinerFp32 && cpuRefCapture && gpuRefCapture) {
+        if (!gpu.readLastRefinerOutput(gpuRefCapture)) {
+          return { ...result, error: 'GPU refiner failed to run or read back FP32 output' };
+        }
+        let refMax = 0;
+        for (let i = 0; i < n; i++) {
+          const cv = cpuRefCapture[i]!;
+          const gv = gpuRefCapture[i]!;
+          if (!Number.isFinite(cv) || !Number.isFinite(gv)) {
+            return { ...result, error: `non-finite refiner FP32 output at idx=${i} (cpu=${cv}, gpu=${gv})` };
+          }
+          const d = Math.abs(cv - gv);
+          if (d > refMax) refMax = d;
+        }
+        result.refinerFp32MaxDiff.push(refMax);
+      }
     } else {
-      if (mixState.gpuHistory) gpu.restoreCpuHistory(mixState, spec);
+      if (mixState.gpuHistory || mixState.gpuRefinerHistory) gpu.restoreCpuHistory(mixState, spec);
       applyConsole(fFloat, settings, mixState, dispMix, caseArt);
     }
     result.framePaths.push(path);
@@ -528,6 +555,56 @@ export function compareImageChain(
   result.presentFracOver1 = pOver / Math.max(1, inside);
   result.presentColorPixels = colored;
   result.presentColourFlips = flips;
+  if (trackRefinerFp32) {
+    // Measure warm GPU refiner delta (ON vs OFF, median over 5 frames, gl.finish synchronized)
+    const benchScene = sceneAt(phase);
+    const benchOffSettings: AcquisitionSettings = { ...settings, neuralRefiner: 0 };
+    const benchOn: number[] = [];
+    const benchOff: number[] = [];
+    // Warm up both paths once
+    gpu.renderDisplay(
+      benchScene,
+      beam,
+      spec,
+      phase,
+      fGpu,
+      undefined,
+      { settings, state: mixState, mirror: caseArt.mirror },
+      dispMix,
+    );
+    gpu.finishGpu();
+    for (let rep = 0; rep < 5; rep++) {
+      const tOff0 = performance.now();
+      gpu.renderDisplay(
+        benchScene,
+        beam,
+        spec,
+        phase,
+        fGpu,
+        undefined,
+        { settings: benchOffSettings, state: mixState, mirror: caseArt.mirror },
+        dispMix,
+      );
+      gpu.finishGpu();
+      benchOff.push(performance.now() - tOff0);
+      const tOn0 = performance.now();
+      gpu.renderDisplay(
+        benchScene,
+        beam,
+        spec,
+        phase,
+        fGpu,
+        undefined,
+        { settings, state: mixState, mirror: caseArt.mirror },
+        dispMix,
+      );
+      gpu.finishGpu();
+      benchOn.push(performance.now() - tOn0);
+    }
+    benchOn.sort((a, b) => a - b);
+    benchOff.sort((a, b) => a - b);
+    result.gpuRefinerWarmMs = Math.max(0, benchOn[2]! - benchOff[2]!);
+  }
   return result;
 }
 

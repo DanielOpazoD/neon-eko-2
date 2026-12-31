@@ -10,9 +10,13 @@ playwright-cli open "$URL" >/dev/null
 sleep 2
 
 RAW=$(playwright-cli eval "async () => {
+  const gl = document.createElement('canvas').getContext('webgl2');
+  const dbg = gl?.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER);
   const b = await window.__echotwin.compareBackends('plax', 0.25, 'normal-excellent-window', 'low');
   const img = await window.__echotwin.compareImageChain('plax', 0.25, 'normal-excellent-window', 'low');
   const imgSriEdge = await window.__echotwin.compareImageChain('plax', 0.25, 'normal-excellent-window', 'low', { sri: 0.85, edgeEnhance: 0.6 });
+  const imgRefV11 = await window.__echotwin.compareImageChain('a4c', 0.0, 'normal-excellent-window', 'low', { neuralRefiner: 1, neuralStyle: 'vivid', persistence: 0 });
   const dop = await window.__echotwin.compareDeferredDoppler('plax', 0.22, 'normal-excellent-window', 'low');
   const dopMr = await window.__echotwin.compareDeferredDoppler('a4c', 0.22, 'mvp-primary-mr', 'low', { gainDb: 6, baselineShiftMps: 0.2 });
   // the GPU wiring of the pericardium, the regional wall motion and the aortic opening, each at the phase of the beat
@@ -58,7 +62,7 @@ RAW=$(playwright-cli eval "async () => {
     const r = await window.__echotwin.compareBackends(view, phase, caseId, 'low');
     wiring.push({ caseId, view, at, phase, error: r.error, structureAgreement: r.structureAgreement, perStructure: r.perStructure });
   }
-  return JSON.stringify({ b, img, imgSriEdge, dop, dopMr, wiring });
+  return JSON.stringify({ renderer, b, img, imgSriEdge, imgRefV11, dop, dopMr, wiring });
 }")
 
 CONSOLE_ERR=$(playwright-cli console error)
@@ -73,9 +77,11 @@ if (start < 0 || end < 0) {
   process.exit(1);
 }
 const data = JSON.parse(JSON.parse(raw.slice(start, end + 2)));
-const { b, img, imgSriEdge, dop, dopMr, wiring } = data;
+const { renderer, b, img, imgSriEdge, imgRefV11, dop, dopMr, wiring } = data;
 const failures = [];
 const check = (cond, msg) => { if (!cond) failures.push(msg); };
+console.log("WebGL2 Renderer:", renderer);
+check(typeof renderer === "string" && renderer.length > 0, "WebGL2 renderer unavailable");
 
 // 1. B-mode raymarching CPU <-> GPU parity
 check(!b.error, `compareBackends error: ${b.error}`);
@@ -84,12 +90,17 @@ check(b.tissueAgreement >= 0.99, `tissueAgreement ${b.tissueAgreement} < 0.99`);
 check(b.ampRelDiff <= 0.015, `ampRelDiff ${b.ampRelDiff} > 0.015`);
 check(b.transDiff <= 0.005, `transDiff ${b.transDiff} > 0.005`);
 
-// 2. Console + ScanConvert + Present parity (default and high SRI + Edge)
-for (const [label, r] of [["default", img], ["sri+edge", imgSriEdge]]) {
+// 2. Console + ScanConvert + Present parity (default, high SRI + Edge, and EchoRealNet-GL v11 HD)
+for (const [label, r] of [["default", img], ["sri+edge", imgSriEdge], ["v11-hd", imgRefV11]]) {
   check(!r.error, `compareImageChain(${label}) error: ${r.error}`);
   check(r.idsAgreement >= 0.995, `${label} idsAgreement ${r.idsAgreement} < 0.995`);
   check(Math.max(...r.displayMaxDiff) <= 2, `${label} displayMaxDiff ${r.displayMaxDiff} > 2`);
   check(r.presentFracOver1 <= 0.005, `${label} presentFracOver1 ${r.presentFracOver1} > 0.005`);
+  if (label === "v11-hd") {
+    const vals = r.refinerFp32MaxDiff ?? [];
+    check(vals.length === 5 && vals.every((v) => Number.isFinite(v)), `${label} expected 5 finite GPU refiner FP32 readbacks`);
+    check(vals.length === 5 && Math.max(...vals) <= 1e-5, `${label} refinerFp32MaxDiff ${r.refinerFp32MaxDiff}`);
+  }
 }
 
 // 3. Deferred Color Doppler (PLAX normal: deterministic + Kasai 3-basis Legendre, default wall filter vs the lowest the packet allows; no apostrophe in this single-quoted program)

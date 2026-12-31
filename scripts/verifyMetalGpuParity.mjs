@@ -73,10 +73,13 @@ const res = await page.evaluate(async () => {
   const img = await window.__echotwin.compareImageChain('plax', 0.25, 'normal-excellent-window', 'low');
   const imgHi = await window.__echotwin.compareImageChain('a4c', 0.95, 'normal-excellent-window', 'high');
   const imgSri = await window.__echotwin.compareImageChain('plax', 0.25, 'normal-excellent-window', 'low', { sri: 0.85, edgeEnhance: 0.6 });
+  const imgRefVivid = await window.__echotwin.compareImageChain('a4c', 0.0, 'normal-excellent-window', 'high', { neuralRefiner: 1, neuralStyle: 'vivid', persistence: 0 });
+  const imgRefEpiq = await window.__echotwin.compareImageChain('plax', 0.25, 'normal-excellent-window', 'high', { neuralRefiner: 1, neuralStyle: 'epiq', persistence: 0.35 });
+  const imgRefPocus = await window.__echotwin.compareImageChain('subcostal-4c', 0.35, 'normal-excellent-window', 'medium', { neuralRefiner: 1, neuralStyle: 'pocus', harmonics: false, persistence: 0 });
   const dop = await window.__echotwin.compareDeferredDoppler('plax', 0.22, 'normal-excellent-window', 'low');
   const dopMr = await window.__echotwin.compareDeferredDoppler('a4c', 0.22, 'mvp-primary-mr', 'low', { gainDb: 6, baselineShiftMps: 0.2 });
 
-  return { renderer, bPlax, bPlaxHi, bA4cHi, bTampHi, bAsHi, bRvEd, bRvEs, bMsHi, img, imgHi, imgSri, dop, dopMr };
+  return { renderer, bPlax, bPlaxHi, bA4cHi, bTampHi, bAsHi, bRvEd, bRvEs, bMsHi, img, imgHi, imgSri, imgRefVivid, imgRefEpiq, imgRefPocus, dop, dopMr };
 });
 
 await browser.close();
@@ -84,6 +87,7 @@ await browser.close();
 console.log(`GPU Renderer: ${res.renderer}`);
 const failures = [];
 const check = (cond, msg) => { if (!cond) failures.push(msg); };
+check(typeof res.renderer === 'string' && /metal/i.test(res.renderer), `expected hardware Metal renderer, got ${res.renderer}`);
 
 for (const [label, b] of [
   ['PLAX-low', res.bPlax],
@@ -103,12 +107,29 @@ for (const [label, b] of [
   check(b.transDiff <= 0.005, `${label} transDiff ${b.transDiff} > 0.005`);
 }
 
-for (const [label, r] of [['img-plax-low', res.img], ['img-a4c-high', res.imgHi], ['img-sri-edge', res.imgSri]]) {
-  console.log(`  ImageChain ${label}: ids=${r.idsAgreement?.toFixed(4)} maxDiff=${JSON.stringify(r.displayMaxDiff)} fracOver1=${r.presentFracOver1?.toFixed(5)} err=${r.error ?? 'none'}`);
+for (const [label, r] of [
+  ['img-plax-low', res.img],
+  ['img-a4c-high', res.imgHi],
+  ['img-sri-edge', res.imgSri],
+  ['img-v11-vivid-hi', res.imgRefVivid],
+  ['img-v11-epiq-hi', res.imgRefEpiq],
+  ['img-v11-pocus-fund', res.imgRefPocus],
+]) {
+  const refInfo = r.refinerFp32MaxDiff?.length
+    ? ` fp32Max=${Math.max(...r.refinerFp32MaxDiff).toExponential(2)} warmMs=${r.gpuRefinerWarmMs?.toFixed(2)}`
+    : '';
+  console.log(`  ImageChain ${label}: ids=${r.idsAgreement?.toFixed(4)} maxDiff=${JSON.stringify(r.displayMaxDiff)} fracOver1=${r.presentFracOver1?.toFixed(5)}${refInfo} err=${r.error ?? 'none'}`);
   check(!r.error, `${label} error: ${r.error}`);
   check(r.idsAgreement >= 0.995, `${label} ids ${r.idsAgreement} < 0.995`);
   check(Math.max(...r.displayMaxDiff) <= 2, `${label} maxDiff ${r.displayMaxDiff} > 2`);
   check(r.presentFracOver1 <= 0.005, `${label} fracOver1 ${r.presentFracOver1} > 0.005`);
+  if (label.startsWith('img-v11-')) {
+    check(r.refinerFp32MaxDiff?.length === 5, `${label} expected 5 GPU refiner FP32 readbacks (valid=0,1,2,3+wrap), got ${r.refinerFp32MaxDiff?.length}`);
+    const fp32Vals = r.refinerFp32MaxDiff ?? [];
+    check(fp32Vals.length === 5 && fp32Vals.every((v) => Number.isFinite(v)), `${label} non-finite refiner FP32 readback`);
+    const fp32Max = Math.max(...fp32Vals);
+    check(Number.isFinite(fp32Max) && fp32Max <= 1e-5, `${label} refiner FP32 maxDiff ${fp32Max} > 1e-5`);
+  }
 }
 
 for (const [label, d] of [['dop-plax', res.dop], ['dop-mr', res.dopMr]]) {

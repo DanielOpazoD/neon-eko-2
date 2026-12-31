@@ -26,7 +26,24 @@ const BUDGETS = [
     maxRawBytes: 160 * KB,
     maxGzipBytes: 100 * KB,
   },
+  {
+    label: 'Sim worker',
+    pattern: /^sim\.worker-.*\.js$/,
+    maxRawBytes: 1550 * KB,
+    maxGzipBytes: 600 * KB,
+  },
 ];
+
+const REFINER_WEIGHTS_PATH = path.join(
+  ROOT,
+  'src',
+  'simulator',
+  'renderer',
+  'postprocess',
+  'neuralRefinerWeights.ts',
+);
+const MAX_REFINER_FILE_BYTES = 45 * KB;
+const MAX_REFINER_B64_CHARS = 38 * KB;
 
 function fmtKb(bytes) {
   return `${(bytes / KB).toFixed(1)} kB`;
@@ -131,6 +148,50 @@ console.log('-'.repeat(88));
 console.log(
   `Total (${jsFiles.length} JS chunks): raw ${fmtKb(totalRaw)}, gzip ${fmtKb(totalGzip)}`,
 );
+
+if (!fs.existsSync(REFINER_WEIGHTS_PATH)) {
+  failures.push(`Missing required refiner weights artifact: ${REFINER_WEIGHTS_PATH}`);
+} else {
+  const refSrc = fs.readFileSync(REFINER_WEIGHTS_PATH, 'utf8');
+  const refBytes = Buffer.byteLength(refSrc, 'utf8');
+  const b64Match = /REFINER_WEIGHTS_FP16_B64\s*=\s*'([^']*)'/.exec(refSrc);
+  const b64Chars = b64Match ? b64Match[1].length : -1;
+  const refOk =
+    b64Match !== null &&
+    b64Chars >= 30 * KB &&
+    b64Chars <= MAX_REFINER_B64_CHARS &&
+    refBytes <= MAX_REFINER_FILE_BYTES;
+  console.log(
+    `Refiner weights artifact: file ${fmtKb(refBytes)} (limit ${fmtKb(MAX_REFINER_FILE_BYTES)}), FP16 Base64 ${b64Chars >= 0 ? fmtKb(b64Chars) : 'MISSING'} (limit ${fmtKb(MAX_REFINER_B64_CHARS)}) ${refOk ? 'PASS' : 'FAIL'}`,
+  );
+  if (!b64Match || b64Chars < 30 * KB) {
+    failures.push(`REFINER_WEIGHTS_FP16_B64 missing or unpopulated (${b64Chars} chars)`);
+  }
+  if (refBytes > MAX_REFINER_FILE_BYTES) {
+    failures.push(`neuralRefinerWeights.ts (${fmtKb(refBytes)}) exceeds ${fmtKb(MAX_REFINER_FILE_BYTES)}`);
+  }
+  if (b64Chars > MAX_REFINER_B64_CHARS) {
+    failures.push(`REFINER_WEIGHTS_FP16_B64 (${fmtKb(b64Chars)}) exceeds ${fmtKb(MAX_REFINER_B64_CHARS)}`);
+  }
+}
+
+// Enforce zero leakage of test-only parity probe fixtures (including minified string keys) into production JS chunks.
+const FORBIDDEN_PROBE_MARKERS = [
+  'REFINER_V11_PARITY_PROBES',
+  'neuralRefinerParityProbes',
+  'vivid_thi_v0',
+  'epiq_fund_v3',
+  'pocus_thi_v3',
+];
+for (const chunk of jsFiles) {
+  const text = fs.readFileSync(path.join(ASSETS_DIR, chunk.name), 'utf8');
+  for (const marker of FORBIDDEN_PROBE_MARKERS) {
+    if (text.includes(marker)) {
+      failures.push(`Production chunk ${chunk.name} leaked test-only refiner parity probes (${marker})`);
+      break;
+    }
+  }
+}
 
 if (failures.length > 0) {
   console.error('\nBUNDLE BUDGET FAILED:');

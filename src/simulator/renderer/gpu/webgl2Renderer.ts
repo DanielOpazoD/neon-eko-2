@@ -10,20 +10,29 @@ import {
 } from '../acoustic/psf';
 import { receiverNoisePosition, type ConsoleState } from '../postprocess/consolePipeline';
 import {
+  computeRefinerFilm,
+  createRefinerFilmParams,
+  createRefinerHistory,
+  ensureRefinerHistorySize,
   getRefinerWeightsTexels,
   GLSL_REFINER_C1_FRAG,
-  GLSL_REFINER_CONV8_FRAG,
+  GLSL_REFINER_CONV16_FRAG,
   GLSL_REFINER_DOWN_FRAG,
   GLSL_REFINER_FUSE_FRAG,
   GLSL_REFINER_HEAD_FRAG,
-  neuralStyleIndex,
   REFINER_C1_UNIFORMS,
-  REFINER_CONV8_UNIFORMS,
+  REFINER_CONV16_UNIFORMS,
   REFINER_DOWN_UNIFORMS,
   REFINER_FUSE_UNIFORMS,
   REFINER_HEAD_UNIFORMS,
+  REFINER_ROW_BOT1,
+  REFINER_ROW_BOT2,
+  REFINER_ROW_BOT3,
+  REFINER_ROW_BOT4,
   REFINER_WEIGHT_TEX_H,
   REFINER_WEIGHT_TEX_W,
+  resetRefinerHistory,
+  type RefinerHistory,
 } from '../postprocess/neuralRefiner';
 import { colorPaletteIndex } from '../postprocess/colorMap';
 import { tintMapIndex } from '../postprocess/tintMap';
@@ -158,7 +167,7 @@ export class Webgl2Renderer implements RendererBackend {
   private refinerReady = false;
   private refinerFailed = false;
   private progRefC1: WebGLProgram | null = null;
-  private progRefConv8: WebGLProgram | null = null;
+  private progRefConv16: WebGLProgram | null = null;
   private progRefDown: WebGLProgram | null = null;
   private progRefFuse: WebGLProgram | null = null;
   private progRefHead: WebGLProgram | null = null;
@@ -171,13 +180,14 @@ export class Webgl2Renderer implements RendererBackend {
   private ul: Locations<typeof LOG_UNIFORMS>;
   private us: Locations<typeof SRI_UNIFORMS>;
   private ur1: Locations<typeof REFINER_C1_UNIFORMS> | null = null;
-  private ur8: Locations<typeof REFINER_CONV8_UNIFORMS> | null = null;
+  private ur16: Locations<typeof REFINER_CONV16_UNIFORMS> | null = null;
   private urd: Locations<typeof REFINER_DOWN_UNIFORMS> | null = null;
   private urf: Locations<typeof REFINER_FUSE_UNIFORMS> | null = null;
   private urh: Locations<typeof REFINER_HEAD_UNIFORMS> | null = null;
   private uc: Locations<typeof CONSOLE_UNIFORMS>;
   private up: Locations<typeof PRESENT_UNIFORMS>;
   private refWeightsTex: WebGLTexture | null = null;
+  private refFilm = createRefinerFilmParams();
   private noiseKernelTex: WebGLTexture;
   private noiseKernelKey = '';
   private paramsTex: WebGLTexture;
@@ -192,9 +202,11 @@ export class Webgl2Renderer implements RendererBackend {
   private gbufferVersion = 0;
   private histCurrent: 0 | 1 = 0;
   private histUpload = new Float32Array(0);
-  private preRefCurrent: 0 | 1 = 0;
-  private preRefValid = false;
+  private preRefCursor: 0 | 1 | 2 | 3 = 0;
+  private preRefValidCount: 0 | 1 | 2 | 3 = 0;
+  private preRefEpoch = -1;
   private preRefUpload = new Float32Array(0);
+  private lastRefinerRan = false;
   private disposed = false;
   private lostByEvent = false;
   private restoredByEvent = false;
@@ -433,11 +445,39 @@ export class Webgl2Renderer implements RendererBackend {
   /** Reset transient history/present state so a shared QA renderer starts each parity check cleanly. */
   resetSessionState(): void {
     this.histValid = false;
-    this.preRefValid = false;
+    this.preRefCursor = 0;
+    this.preRefValidCount = 0;
+    this.preRefEpoch = -1;
+    this.lastRefinerRan = false;
     this.packedFresh = false;
     this.gbufferReady = false;
     this.doppler.onGBufferResize();
     this.doppler.clearCine();
+  }
+
+  /** Synchronize the WebGL2 command queue for accurate hardware GPU timing in QA benchmarks. */
+  finishGpu(): void {
+    if (!this.disposed && !this.contextLost) this.gl.finish();
+  }
+
+  /**
+   * Direct FP32 readback of the last EchoRealNet-GL v11 output (`fbRefOut`, R32F) for hardware parity QA.
+   * Returns false if the refiner did not execute on the last frame or context is unavailable.
+   */
+  readLastRefinerOutput(out: Float32Array): boolean {
+    const gl = this.gl;
+    const t = this.targets;
+    if (this.disposed || this.contextLost || !this.lastRefinerRan || !t.fbRefOut) return false;
+    const n = t.w * t.h;
+    if (out.length < n) return false;
+    if (this.histUpload.length !== n * 4) this.histUpload = new Float32Array(n * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefOut);
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.FLOAT, this.histUpload);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (gl.isContextLost()) return false;
+    for (let i = 0; i < n; i++) out[i] = this.histUpload[i * 4]!;
+    return true;
   }
 
   captureDopplerCine(frameId: number): void {
@@ -480,7 +520,10 @@ export class Webgl2Renderer implements RendererBackend {
     this.onContextLost = this.onContextRestored = null;
     this.gbufferReady = false;
     this.histValid = false;
-    this.preRefValid = false;
+    this.preRefCursor = 0;
+    this.preRefValidCount = 0;
+    this.preRefEpoch = -1;
+    this.lastRefinerRan = false;
     this.packedFresh = false;
     if (this.lostByEvent || gl.isContextLost()) {
       if (!keepContext) giveBackLostContext(gl);
@@ -499,7 +542,7 @@ export class Webgl2Renderer implements RendererBackend {
       this.progLog,
       this.progSri,
       this.progRefC1,
-      this.progRefConv8,
+      this.progRefConv16,
       this.progRefDown,
       this.progRefFuse,
       this.progRefHead,
@@ -521,12 +564,12 @@ export class Webgl2Renderer implements RendererBackend {
       this.refWeightsTex = null;
     }
     this.progRefC1 =
-      this.progRefConv8 =
+      this.progRefConv16 =
       this.progRefDown =
       this.progRefFuse =
       this.progRefHead =
         null;
-    this.ur1 = this.ur8 = this.urd = this.urf = this.urh = null;
+    this.ur1 = this.ur16 = this.urd = this.urf = this.urh = null;
     this.refinerReady = false;
     this.refinerFailed = false;
     this.targets.dispose();
@@ -535,80 +578,135 @@ export class Webgl2Renderer implements RendererBackend {
     (gl.getExtension('WEBGL_lose_context') as { loseContext: () => void } | null)?.loseContext();
   }
 
+  private clearGlErrors(): void {
+    const gl = this.gl as WebGL2RenderingContext & { getError?: () => number; NO_ERROR?: number };
+    if (typeof gl.getError !== 'function') return;
+    const noErr = gl.NO_ERROR ?? 0;
+    for (let i = 0; i < 8 && gl.getError() !== noErr; i++) {
+      // drain queued errors before transactional readback / upload
+    }
+  }
+
+  private glHasError(): boolean {
+    const gl = this.gl as WebGL2RenderingContext & { getError?: () => number; NO_ERROR?: number };
+    if (typeof gl.getError !== 'function') return false;
+    return gl.getError() !== (gl.NO_ERROR ?? 0);
+  }
+
   /**
-   * Lazily compiles the 5 EchoRealNet-GL v10 programs and uploads the 19×56 RGBA32F weights texture
-   * on the first frame where neuralRealism is active (`strength > 0`).
-   * Safe against mid-frame WebGL context loss or shader compile failures (returns `false` instead of throwing).
+   * Lazily checks 4-MRT + texture unit limits, allocates the 4-MRT RGBA32F feature banks, compiles the 5
+   * EchoRealNet-GL v11 programs, and uploads the 37x97 RGBA32F conv weights texture on the first HD frame.
+   * Cleanly falls back to physical B-mode (`false`) on capability shortfalls or mid-frame context loss.
    */
   private ensureRefinerInitialized(): boolean {
-    if (this.refinerReady) return true;
+    if (this.refinerReady && this.targets.refinerAllocated) return true;
     if (this.refinerFailed || this.contextLost) return false;
     const gl = this.gl;
     try {
-      if (!this.progRefC1) this.progRefC1 = buildProgram(gl, GLSL_VERT, GLSL_REFINER_C1_FRAG);
-      if (!this.progRefConv8) this.progRefConv8 = buildProgram(gl, GLSL_VERT, GLSL_REFINER_CONV8_FRAG);
-      if (!this.progRefDown) this.progRefDown = buildProgram(gl, GLSL_VERT, GLSL_REFINER_DOWN_FRAG);
-      if (!this.progRefFuse) this.progRefFuse = buildProgram(gl, GLSL_VERT, GLSL_REFINER_FUSE_FRAG);
-      if (!this.progRefHead) this.progRefHead = buildProgram(gl, GLSL_VERT, GLSL_REFINER_HEAD_FRAG);
-      const ur1 = uniformLocations(gl, this.progRefC1, REFINER_C1_UNIFORMS);
-      const ur8 = uniformLocations(gl, this.progRefConv8, REFINER_CONV8_UNIFORMS);
-      const urd = uniformLocations(gl, this.progRefDown, REFINER_DOWN_UNIFORMS);
-      const urf = uniformLocations(gl, this.progRefFuse, REFINER_FUSE_UNIFORMS);
-      const urh = uniformLocations(gl, this.progRefHead, REFINER_HEAD_UNIFORMS);
-      this.ur1 = ur1;
-      this.ur8 = ur8;
-      this.urd = urd;
-      this.urf = urf;
-      this.urh = urh;
-
-      if (!this.refWeightsTex) {
-        gl.activeTexture(gl.TEXTURE0 + UPLOAD_UNIT);
-        const weightsTex = makeTexture2D(gl);
-        gl.texImage2D(
-          gl.TEXTURE_2D,
-          0,
-          gl.RGBA32F,
-          REFINER_WEIGHT_TEX_W,
-          REFINER_WEIGHT_TEX_H,
-          0,
-          gl.RGBA,
-          gl.FLOAT,
-          getRefinerWeightsTexels(),
-        );
-        gl.bindTexture(gl.TEXTURE_2D, null);
-        this.refWeightsTex = weightsTex;
+      const maxDrawBuffers = gl.getParameter(gl.MAX_DRAW_BUFFERS) as number;
+      const maxColorAttachments = gl.getParameter(gl.MAX_COLOR_ATTACHMENTS) as number;
+      const maxTexUnits = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) as number;
+      if (maxDrawBuffers < 4 || maxColorAttachments < 4 || maxTexUnits < 12) {
+        this.refinerFailed = true;
+        return false;
       }
+      if (!this.targets.ensureRefiner()) {
+        // Transient feature-bank allocation failure falls back cleanly for this frame without
+        // permanently disabling HD if resources become available later.
+        return false;
+      }
+      if (!this.refinerReady) {
+        if (!this.progRefC1) this.progRefC1 = buildProgram(gl, GLSL_VERT, GLSL_REFINER_C1_FRAG);
+        if (!this.progRefConv16)
+          this.progRefConv16 = buildProgram(gl, GLSL_VERT, GLSL_REFINER_CONV16_FRAG);
+        if (!this.progRefDown) this.progRefDown = buildProgram(gl, GLSL_VERT, GLSL_REFINER_DOWN_FRAG);
+        if (!this.progRefFuse) this.progRefFuse = buildProgram(gl, GLSL_VERT, GLSL_REFINER_FUSE_FRAG);
+        if (!this.progRefHead) this.progRefHead = buildProgram(gl, GLSL_VERT, GLSL_REFINER_HEAD_FRAG);
+        const ur1 = uniformLocations(gl, this.progRefC1, REFINER_C1_UNIFORMS);
+        const ur16 = uniformLocations(gl, this.progRefConv16, REFINER_CONV16_UNIFORMS);
+        const urd = uniformLocations(gl, this.progRefDown, REFINER_DOWN_UNIFORMS);
+        const urf = uniformLocations(gl, this.progRefFuse, REFINER_FUSE_UNIFORMS);
+        const urh = uniformLocations(gl, this.progRefHead, REFINER_HEAD_UNIFORMS);
+        this.ur1 = ur1;
+        this.ur16 = ur16;
+        this.urd = urd;
+        this.urf = urf;
+        this.urh = urh;
 
-      gl.useProgram(this.progRefC1);
-      gl.uniform1i(ur1.uLog, 2);
-      gl.uniform1i(ur1.uPrevLog, 3);
-      gl.uniform1i(ur1.uWeights, 4);
-      gl.useProgram(this.progRefConv8);
-      gl.uniform1i(ur8.uH0, 2);
-      gl.uniform1i(ur8.uH1, 3);
-      gl.uniform1i(ur8.uWeights, 4);
-      gl.useProgram(this.progRefDown);
-      gl.uniform1i(urd.uH0, 2);
-      gl.uniform1i(urd.uH1, 3);
-      gl.useProgram(this.progRefFuse);
-      gl.uniform1i(urf.uSkip0, 2);
-      gl.uniform1i(urf.uSkip1, 3);
-      gl.uniform1i(urf.uCoarse0, 4);
-      gl.uniform1i(urf.uCoarse1, 5);
-      gl.uniform1i(urf.uWeights, 6);
-      gl.useProgram(this.progRefHead);
-      gl.uniform1i(urh.uLog, 2);
-      gl.uniform1i(urh.uH0, 3);
-      gl.uniform1i(urh.uH1, 4);
-      gl.uniform1i(urh.uWeights, 5);
-      this.refinerReady = true;
+        if (!this.refWeightsTex) {
+          this.clearGlErrors();
+          gl.activeTexture(gl.TEXTURE0 + UPLOAD_UNIT);
+          const weightsTex = makeTexture2D(gl);
+          if (!weightsTex) throw new Error('failed to create refiner weights texture');
+          gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            gl.RGBA32F,
+            REFINER_WEIGHT_TEX_W,
+            REFINER_WEIGHT_TEX_H,
+            0,
+            gl.RGBA,
+            gl.FLOAT,
+            getRefinerWeightsTexels(),
+          );
+          gl.bindTexture(gl.TEXTURE_2D, null);
+          if (this.contextLost || this.glHasError()) {
+            gl.deleteTexture(weightsTex);
+            return false;
+          }
+          this.refWeightsTex = weightsTex;
+        }
+        if (this.contextLost || !this.refWeightsTex) return false;
+
+        // Texture unit ownership strictly avoids units 0 (uParams), 1 (uNoise), and UPLOAD_UNIT (9).
+        gl.useProgram(this.progRefC1);
+        gl.uniform1i(ur1.uLog, 2);
+        gl.uniform1i(ur1.uPrev1, 3);
+        gl.uniform1i(ur1.uPrev2, 4);
+        gl.uniform1i(ur1.uPrev3, 5);
+        gl.uniform1i(ur1.uWeights, 6);
+
+        gl.useProgram(this.progRefConv16);
+        gl.uniform1i(ur16.uH0, 2);
+        gl.uniform1i(ur16.uH1, 3);
+        gl.uniform1i(ur16.uH2, 4);
+        gl.uniform1i(ur16.uH3, 5);
+        gl.uniform1i(ur16.uWeights, 6);
+
+        gl.useProgram(this.progRefDown);
+        gl.uniform1i(urd.uH0, 2);
+        gl.uniform1i(urd.uH1, 3);
+        gl.uniform1i(urd.uH2, 4);
+        gl.uniform1i(urd.uH3, 5);
+
+        gl.useProgram(this.progRefFuse);
+        gl.uniform1i(urf.uSkip0, 2);
+        gl.uniform1i(urf.uSkip1, 3);
+        gl.uniform1i(urf.uSkip2, 4);
+        gl.uniform1i(urf.uSkip3, 5);
+        gl.uniform1i(urf.uCoarse0, 6);
+        gl.uniform1i(urf.uCoarse1, 7);
+        gl.uniform1i(urf.uCoarse2, 8);
+        gl.uniform1i(urf.uCoarse3, 10);
+        gl.uniform1i(urf.uWeights, 11);
+
+        gl.useProgram(this.progRefHead);
+        gl.uniform1i(urh.uLog, 2);
+        gl.uniform1i(urh.uH0, 3);
+        gl.uniform1i(urh.uH1, 4);
+        gl.uniform1i(urh.uH2, 5);
+        gl.uniform1i(urh.uH3, 6);
+        gl.uniform1i(urh.uWeights, 7);
+        this.refinerReady = true;
+      }
       return true;
     } catch {
       if (this.contextLost) return false;
       this.refinerFailed = true;
+      this.targets.disposeRefiner();
       for (const p of [
         this.progRefC1,
-        this.progRefConv8,
+        this.progRefConv16,
         this.progRefDown,
         this.progRefFuse,
         this.progRefHead,
@@ -620,14 +718,41 @@ export class Webgl2Renderer implements RendererBackend {
         this.refWeightsTex = null;
       }
       this.progRefC1 =
-        this.progRefConv8 =
+        this.progRefConv16 =
         this.progRefDown =
         this.progRefFuse =
         this.progRefHead =
           null;
-      this.ur1 = this.ur8 = this.urd = this.urf = this.urh = null;
+      this.ur1 = this.ur16 = this.urd = this.urf = this.urh = null;
       return false;
     }
+  }
+
+  private setFilmUniforms(
+    u: {
+      uFilmG0: WebGLUniformLocation | null;
+      uFilmG1: WebGLUniformLocation | null;
+      uFilmG2: WebGLUniformLocation | null;
+      uFilmG3: WebGLUniformLocation | null;
+      uFilmB0: WebGLUniformLocation | null;
+      uFilmB1: WebGLUniformLocation | null;
+      uFilmB2: WebGLUniformLocation | null;
+      uFilmB3: WebGLUniformLocation | null;
+    },
+    layerIdx: number,
+  ): void {
+    const gl = this.gl;
+    const g = this.refFilm.gamma;
+    const b = this.refFilm.beta;
+    const o = layerIdx * 16;
+    gl.uniform4f(u.uFilmG0, g[o]!, g[o + 1]!, g[o + 2]!, g[o + 3]!);
+    gl.uniform4f(u.uFilmG1, g[o + 4]!, g[o + 5]!, g[o + 6]!, g[o + 7]!);
+    gl.uniform4f(u.uFilmG2, g[o + 8]!, g[o + 9]!, g[o + 10]!, g[o + 11]!);
+    gl.uniform4f(u.uFilmG3, g[o + 12]!, g[o + 13]!, g[o + 14]!, g[o + 15]!);
+    gl.uniform4f(u.uFilmB0, b[o]!, b[o + 1]!, b[o + 2]!, b[o + 3]!);
+    gl.uniform4f(u.uFilmB1, b[o + 4]!, b[o + 5]!, b[o + 6]!, b[o + 7]!);
+    gl.uniform4f(u.uFilmB2, b[o + 8]!, b[o + 9]!, b[o + 10]!, b[o + 11]!);
+    gl.uniform4f(u.uFilmB3, b[o + 12]!, b[o + 13]!, b[o + 14]!, b[o + 15]!);
   }
 
   private ensureNoise(seed: number): void {
@@ -697,11 +822,15 @@ export class Webgl2Renderer implements RendererBackend {
     this.ensureNoise(scene.physics.seed);
     if (t.ensure(w, h)) {
       this.histValid = false;
-      this.preRefValid = false;
+      this.preRefCursor = 0;
+      this.preRefValidCount = 0;
+      this.preRefEpoch = -1;
+      this.lastRefinerRan = false;
       this.packedFresh = false;
       this.gbufferReady = false;
       this.doppler.onGBufferResize();
     }
+    if (this.contextLost || !t.fbA) return;
     this.ensurePsf(scene, spec);
     const progSide = spec.elevationSamples > 1 ? this.progASide : null;
     const progA = this.passAFor(scene);
@@ -813,6 +942,7 @@ export class Webgl2Renderer implements RendererBackend {
     const w = spec.samples,
       h = spec.lines;
     this.formEnvelope(scene, beam, spec);
+    if (this.contextLost || !t.fbA) return;
     out.timeS = scene.physics.timeS;
     gl.readBuffer(gl.COLOR_ATTACHMENT0);
     const tRead = performance.now();
@@ -865,6 +995,7 @@ export class Webgl2Renderer implements RendererBackend {
     const w = spec.samples,
       h = spec.lines;
     this.formEnvelope(scene, beam, spec);
+    if (this.contextLost || !t.fbA) return false;
     out.timeS = scene.physics.timeS;
     const s = con.settings;
     this.uploads.ensureCompensation(s, spec);
@@ -873,10 +1004,25 @@ export class Webgl2Renderer implements RendererBackend {
       this.uploadHistory(con.state.prev, w, h);
       useHistory = true;
     }
-    let useRefPrev = con.state.gpuHistory && this.preRefValid && s.persistence > 0;
-    if (!con.state.gpuHistory && s.persistence > 0 && con.state.prevPreRef?.length === w * h) {
-      this.uploadPreRefHistory(con.state.prevPreRef, w, h);
-      useRefPrev = true;
+    // Synchronize the decoupled 4-frame pre-refiner history ring independently of persistence.
+    if (!con.state.refinerHistory) con.state.refinerHistory = createRefinerHistory();
+    const refHist = con.state.refinerHistory;
+    if (!con.state.gpuRefinerHistory) {
+      if (refHist.valid > 0 && refHist.length === w * h) {
+        this.uploadPreRefRing(refHist, w, h);
+      } else {
+        this.preRefCursor = 0;
+        this.preRefValidCount = 0;
+        this.preRefEpoch = refHist.epoch;
+      }
+    } else if (refHist.epoch !== this.preRefEpoch || refHist.length !== w * h) {
+      // GPU held authoritative ownership, but GPU ring was reset/resized (e.g. resetSessionState or
+      // equal-area geometry change): never upload stale/empty CPU slots; start clean with valid=0.
+      resetRefinerHistory(refHist);
+      con.state.gpuRefinerHistory = false;
+      this.preRefCursor = 0;
+      this.preRefValidCount = 0;
+      this.preRefEpoch = refHist.epoch;
     }
     // Receiver noise: axial + lateral passes
     this.ensureNoiseKernels(spec, s);
@@ -897,13 +1043,12 @@ export class Webgl2Renderer implements RendererBackend {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     // Console pass 1 + 1b: mirror echo, local SNR and I/Q detection, log compression, optional SRI.
-    // Unit 3 supplies both the net compensation and the inverse automatic ramp for receiver noise.
-    // Writes the post-SRI (or post-log when SRI=0) polar intensity into ping-pong `fbPreRef[preRefNext]` so
-    // the previous frame's pre-refiner intensity remains resident in `texPreRef[preRefCurrent]` with zero copy!
+    // Writes the post-SRI (or post-log when SRI=0) polar intensity into the 4-slot ring `fbPreRef[writeSlot]`
+    // so up to 3 predecessors stay resident in `texPreRef[(writeSlot + 3/2/1) & 3]` with zero copy!
     const sri = s.sri && s.sri > 0 ? Math.min(1, s.sri) : 0;
     const runSri = sri > 0 && h >= 3 && w >= 3;
-    const preRefNext: 0 | 1 = this.preRefCurrent === 0 ? 1 : 0;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, runSri ? t.fbLog : t.fbPreRef[preRefNext]);
+    const writeSlot = this.preRefCursor;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, runSri ? t.fbLog : t.fbPreRef[writeSlot]);
     gl.useProgram(this.progLog);
     gl.uniform1i(this.ul.uSamples, w);
     gl.uniform1f(this.ul.uDepthCm, spec.depthCm);
@@ -919,7 +1064,7 @@ export class Webgl2Renderer implements RendererBackend {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     if (runSri) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbPreRef[preRefNext]);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbPreRef[writeSlot]);
       gl.useProgram(this.progSri);
       gl.uniform1i(this.us.uSamples, w);
       gl.uniform1i(this.us.uLines, h);
@@ -928,14 +1073,13 @@ export class Webgl2Renderer implements RendererBackend {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    // Console pass 1c: EchoRealNet-GL v10 2-level polar U-Net + temporal coherence + 3-scanner FiLM (<1.2 ms)
+    // Console pass 1c: EchoRealNet-GL v11 16-ch 4-MRT 8-pass polar U-Net + 4-frame ring + Beam FiLM
     const refStrength =
       s.neuralRefiner !== undefined && Number.isFinite(s.neuralRefiner) && s.neuralRefiner > 0
         ? Math.min(1, s.neuralRefiner)
         : 0;
     const runRefiner = refStrength > 0 && h >= 3 && w >= 3;
-    const preRefTex = t.texPreRef[preRefNext];
-    const prevPreRefTex = t.texPreRef[this.preRefCurrent];
+    const preRefTex = t.texPreRef[writeSlot];
     let refinerRan = false;
     if (runRefiner) {
       if (!this.ensureRefinerInitialized()) {
@@ -943,118 +1087,139 @@ export class Webgl2Renderer implements RendererBackend {
       } else {
         refinerRan = true;
         const ur1 = this.ur1!;
-        const ur8 = this.ur8!;
+        const ur16 = this.ur16!;
         const urd = this.urd!;
         const urf = this.urf!;
         const urh = this.urh!;
         const refWeightsTex = this.refWeightsTex!;
-        const styleId = neuralStyleIndex(s.neuralStyle);
         const cw = t.cw;
         const ch = t.ch;
+        const validCnt = this.preRefValidCount;
+        const prev1Tex = validCnt >= 1 ? t.texPreRef[(writeSlot + 3) & 3]! : preRefTex;
+        const prev2Tex = validCnt >= 2 ? t.texPreRef[(writeSlot + 2) & 3]! : preRefTex;
+        const prev3Tex = validCnt >= 3 ? t.texPreRef[(writeSlot + 1) & 3]! : preRefTex;
 
-        // R1 (enc1): 5 physics-only polar channels (+ temporal delta) -> 8ch MRT + FiLM(0) (fbRefA)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefA);
+        computeRefinerFilm(
+          s.neuralStyle,
+          {
+            harmonics: s.harmonics,
+            frequencyMHz: s.frequencyMHz,
+            depthCm: spec.depthCm,
+            focusCm: s.focusCm,
+          },
+          this.refFilm,
+        );
+
+        // Pass 1 (enc1): 8 physics-only polar channels -> 16ch 4-MRT + FiLM(0) -> fbRefSkip
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefSkip);
         gl.useProgram(this.progRefC1!);
         gl.uniform1i(ur1.uSamples, w);
         gl.uniform1i(ur1.uLines, h);
-        gl.uniform1i(ur1.uHasPrev, useRefPrev ? 1 : 0);
-        gl.uniform1i(ur1.uStyle, styleId);
+        gl.uniform1i(ur1.uValidCount, validCnt);
+        this.setFilmUniforms(ur1, 0);
         this.bindAt(2, preRefTex);
-        this.bindAt(3, useRefPrev ? prevPreRefTex : preRefTex);
-        this.bindAt(4, refWeightsTex);
-        this.bindAt(5, null);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+        this.bindAt(3, prev1Tex);
+        this.bindAt(4, prev2Tex);
+        this.bindAt(5, prev3Tex);
+        this.bindAt(6, refWeightsTex);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // R2 (enc2): full-res 8->8 d=2 + FiLM(1) -> skip target (fbRefSkip)
-      gl.useProgram(this.progRefConv8!);
-      gl.uniform1i(ur8.uSamples, w);
-      gl.uniform1i(ur8.uLines, h);
-      gl.uniform1i(ur8.uStyle, styleId);
-      this.bindAt(4, refWeightsTex);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefSkip);
-      gl.uniform1i(ur8.uLayerRow, 8);
-      gl.uniform1i(ur8.uDilation, 2);
-      gl.uniform1i(ur8.uFilmLayer, 1);
-      this.bindAt(2, t.texRefA0);
-      this.bindAt(3, t.texRefA1);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+        // Pass 2 (down): exact 2x2 avg-pool at half-res (cw x ch) -> fbRefCoarseA
+        gl.viewport(0, 0, cw, ch);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseA);
+        gl.useProgram(this.progRefDown!);
+        gl.uniform1i(urd.uSrcSamples, w);
+        gl.uniform1i(urd.uSrcLines, h);
+        this.bindAt(2, t.texRefSkip[0]);
+        this.bindAt(3, t.texRefSkip[1]);
+        this.bindAt(4, t.texRefSkip[2]);
+        this.bindAt(5, t.texRefSkip[3]);
+        this.bindAt(6, null);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // R3a (down): exact 2x2 avg-pool at half-res (cw x ch) -> fbRefCoarseA
-      gl.viewport(0, 0, cw, ch);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseA);
-      gl.useProgram(this.progRefDown!);
-      gl.uniform1i(urd.uSrcSamples, w);
-      gl.uniform1i(urd.uSrcLines, h);
-      this.bindAt(2, t.texRefSkip0);
-      this.bindAt(3, t.texRefSkip1);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+        // Passes 3..6 (bot1 d=1, bot2 d=2, bot3 d=4, bot4 d=1): half-res 16->16 4-MRT bottleneck
+        gl.useProgram(this.progRefConv16!);
+        gl.uniform1i(ur16.uSamples, cw);
+        gl.uniform1i(ur16.uLines, ch);
+        this.bindAt(6, refWeightsTex);
 
-      // R3b/R3c (bot1 d=2, bot2 d=4): coarse half-res 8->8 bottleneck with FiLM(2, 3)
-      gl.useProgram(this.progRefConv8!);
-      gl.uniform1i(ur8.uSamples, cw);
-      gl.uniform1i(ur8.uLines, ch);
-      gl.uniform1i(ur8.uStyle, styleId);
-      this.bindAt(4, refWeightsTex);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseB);
+        gl.uniform1i(ur16.uLayerRow, REFINER_ROW_BOT1);
+        gl.uniform1i(ur16.uDilation, 1);
+        this.setFilmUniforms(ur16, 1);
+        this.bindAt(2, t.texRefCoarseA[0]);
+        this.bindAt(3, t.texRefCoarseA[1]);
+        this.bindAt(4, t.texRefCoarseA[2]);
+        this.bindAt(5, t.texRefCoarseA[3]);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseB);
-      gl.uniform1i(ur8.uLayerRow, 16);
-      gl.uniform1i(ur8.uDilation, 2);
-      gl.uniform1i(ur8.uFilmLayer, 2);
-      this.bindAt(2, t.texRefCoarseA0);
-      this.bindAt(3, t.texRefCoarseA1);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseA);
+        gl.uniform1i(ur16.uLayerRow, REFINER_ROW_BOT2);
+        gl.uniform1i(ur16.uDilation, 2);
+        this.setFilmUniforms(ur16, 2);
+        this.bindAt(2, t.texRefCoarseB[0]);
+        this.bindAt(3, t.texRefCoarseB[1]);
+        this.bindAt(4, t.texRefCoarseB[2]);
+        this.bindAt(5, t.texRefCoarseB[3]);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseA);
-      gl.uniform1i(ur8.uLayerRow, 24);
-      gl.uniform1i(ur8.uDilation, 4);
-      gl.uniform1i(ur8.uFilmLayer, 3);
-      this.bindAt(2, t.texRefCoarseB0);
-      this.bindAt(3, t.texRefCoarseB1);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseB);
+        gl.uniform1i(ur16.uLayerRow, REFINER_ROW_BOT3);
+        gl.uniform1i(ur16.uDilation, 4);
+        this.setFilmUniforms(ur16, 3);
+        this.bindAt(2, t.texRefCoarseA[0]);
+        this.bindAt(3, t.texRefCoarseA[1]);
+        this.bindAt(4, t.texRefCoarseA[2]);
+        this.bindAt(5, t.texRefCoarseA[3]);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // R4 (fuse): restore full-res viewport, 4-tap bilinear up + 1x1 16->8 fusion + FiLM(4) -> fbRefA
-      gl.viewport(0, 0, w, h);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefA);
-      gl.useProgram(this.progRefFuse!);
-      gl.uniform1i(urf.uSamples, w);
-      gl.uniform1i(urf.uLines, h);
-      gl.uniform1i(urf.uCoarseSamples, cw);
-      gl.uniform1i(urf.uCoarseLines, ch);
-      gl.uniform1i(urf.uStyle, styleId);
-      this.bindAt(2, t.texRefSkip0);
-      this.bindAt(3, t.texRefSkip1);
-      this.bindAt(4, t.texRefCoarseA0);
-      this.bindAt(5, t.texRefCoarseA1);
-      this.bindAt(6, refWeightsTex);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      this.bindAt(6, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefCoarseA);
+        gl.uniform1i(ur16.uLayerRow, REFINER_ROW_BOT4);
+        gl.uniform1i(ur16.uDilation, 1);
+        this.setFilmUniforms(ur16, 4);
+        this.bindAt(2, t.texRefCoarseB[0]);
+        this.bindAt(3, t.texRefCoarseB[1]);
+        this.bindAt(4, t.texRefCoarseB[2]);
+        this.bindAt(5, t.texRefCoarseB[3]);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // R5 (dec2): full-res 8->8 d=1 + FiLM(5) -> fbRefB
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefB);
-      gl.useProgram(this.progRefConv8!);
-      gl.uniform1i(ur8.uSamples, w);
-      gl.uniform1i(ur8.uLines, h);
-      gl.uniform1i(ur8.uLayerRow, 40);
-      gl.uniform1i(ur8.uDilation, 1);
-      gl.uniform1i(ur8.uFilmLayer, 5);
-      gl.uniform1i(ur8.uStyle, styleId);
-      this.bindAt(2, t.texRefA0);
-      this.bindAt(3, t.texRefA1);
-      this.bindAt(4, refWeightsTex);
-      this.bindAt(5, null);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+        // Pass 7 (fuse): restore full-res viewport, 4-tap bilinear up + 32->16 1x1 + FiLM(5) -> fbRefFuse
+        gl.viewport(0, 0, w, h);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefFuse);
+        gl.useProgram(this.progRefFuse!);
+        gl.uniform1i(urf.uSamples, w);
+        gl.uniform1i(urf.uLines, h);
+        gl.uniform1i(urf.uCoarseSamples, cw);
+        gl.uniform1i(urf.uCoarseLines, ch);
+        this.setFilmUniforms(urf, 5);
+        this.bindAt(2, t.texRefSkip[0]);
+        this.bindAt(3, t.texRefSkip[1]);
+        this.bindAt(4, t.texRefSkip[2]);
+        this.bindAt(5, t.texRefSkip[3]);
+        this.bindAt(6, t.texRefCoarseA[0]);
+        this.bindAt(7, t.texRefCoarseA[1]);
+        this.bindAt(8, t.texRefCoarseA[2]);
+        this.bindAt(10, t.texRefCoarseA[3]);
+        this.bindAt(11, refWeightsTex);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        this.bindAt(8, null);
+        this.bindAt(10, null);
+        this.bindAt(11, null);
 
-      // R6 (head): 1x1 8->1 + per-style FiLM + softsign bounded residual -> R32F (fbRefOut)
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefOut);
-      gl.useProgram(this.progRefHead!);
-      gl.uniform1f(urh.uStrength, refStrength);
-      gl.uniform1f(urh.uHarm, s.harmonics ? 1 : 0);
-      gl.uniform1i(urh.uStyle, styleId);
-      this.bindAt(2, preRefTex);
-      this.bindAt(3, t.texRefB0);
-      this.bindAt(4, t.texRefB1);
-      this.bindAt(5, refWeightsTex);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+        // Pass 8 (head): 16->1 1x1 + per-style scale/bias + softsign bounded residual -> R32F (fbRefOut)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbRefOut);
+        gl.useProgram(this.progRefHead!);
+        gl.uniform1f(urh.uStrength, refStrength);
+        gl.uniform1f(urh.uHeadScale, this.refFilm.headScale);
+        gl.uniform1f(urh.uHeadBias, this.refFilm.headBias);
+        this.bindAt(2, preRefTex);
+        this.bindAt(3, t.texRefFuse[0]);
+        this.bindAt(4, t.texRefFuse[1]);
+        this.bindAt(5, t.texRefFuse[2]);
+        this.bindAt(6, t.texRefFuse[3]);
+        this.bindAt(7, refWeightsTex);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        this.bindAt(7, null);
       }
     }
 
@@ -1106,16 +1271,7 @@ export class Webgl2Renderer implements RendererBackend {
     const tDone = performance.now();
     this.lastGpuMs = tRead - t0;
     this.lastReadMs = tDone - tRead;
-    if (gl.isContextLost()) return false;
-    this.histCurrent = next;
-    this.histValid = true;
-    this.preRefCurrent = preRefNext;
-    this.preRefValid = true;
-    this.packedFresh = true;
-    con.state.gpuHistory = true;
-    con.state.prev = null;
-    con.state.prevPreRef = null;
-    con.state.frameIndex++;
+    if (this.contextLost) return false;
     const n = w * h;
     const rp = t.readPacked;
     out.amplitudeAvailable = !!con.needAmplitude;
@@ -1143,7 +1299,7 @@ export class Webgl2Renderer implements RendererBackend {
           gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, t.readIds);
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
           this.lastReadMs += performance.now() - start;
-          if (gl.isContextLost()) return false;
+          if (this.contextLost) return false;
           haveIds = true;
         }
         txCode = t.readIds[o + 2]!;
@@ -1151,6 +1307,22 @@ export class Webgl2Renderer implements RendererBackend {
       doppler[i] = TRANS_DECODE[txCode]!;
       sg[i] = readSeg ? t.readIds[o + 3]! : 0;
     }
+    // Commit console and ring state atomically ONLY after every GPU readback succeeds cleanly.
+    this.histCurrent = next;
+    this.histValid = true;
+    this.preRefCursor = ((writeSlot + 1) & 3) as 0 | 1 | 2 | 3;
+    this.preRefValidCount = (this.preRefValidCount < 3 ? this.preRefValidCount + 1 : 3) as 0 | 1 | 2 | 3;
+    this.lastRefinerRan = refinerRan;
+    this.packedFresh = true;
+    con.state.gpuHistory = true;
+    con.state.gpuRefinerHistory = true;
+    con.state.prev = null;
+    refHist.cursor = this.preRefCursor;
+    refHist.valid = this.preRefValidCount;
+    refHist.length = n;
+    refHist.lastFrameId = con.state.frameIndex;
+    refHist.lastTimeS = out.timeS ?? NaN;
+    con.state.frameIndex++;
     this.lastSegRead = readSeg;
     this.lastOutput = 'display';
     this.lastMs = performance.now() - t0;
@@ -1219,46 +1391,92 @@ export class Webgl2Renderer implements RendererBackend {
   }
 
   restoreCpuHistory(state: ConsoleState, spec: PolarFrameSpec): void {
-    if (!state.gpuHistory) return;
-    state.gpuHistory = false;
+    const needPersist = state.gpuHistory;
+    const needRef = Boolean(state.gpuRefinerHistory);
+    if (!needPersist && !needRef) return;
     const gl = this.gl;
     const t = this.targets;
     const w = spec.samples,
       h = spec.lines;
-    if (this.disposed || gl.isContextLost() || !this.histValid || t.w !== w || t.h !== h) return;
+    const failAll = (): void => {
+      state.gpuHistory = false;
+      state.gpuRefinerHistory = false;
+      state.prev = null;
+      if (state.refinerHistory) resetRefinerHistory(state.refinerHistory);
+    };
+    if (this.contextLost || t.w !== w || t.h !== h) {
+      failAll();
+      return;
+    }
     const n = w * h;
     if (this.histUpload.length !== n * 4) this.histUpload = new Float32Array(n * 4);
     const buf = this.histUpload;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbConsole[this.histCurrent]);
-    gl.readBuffer(gl.COLOR_ATTACHMENT0);
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, buf);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (gl.isContextLost()) return;
-    const prev = new Float32Array(n);
-    for (let i = 0; i < n; i++) prev[i] = buf[i * 4]!;
-    state.prev = prev;
-    if (this.preRefValid) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbPreRef[this.preRefCurrent]);
+    let nextPrev: Float32Array | null = state.prev;
+    if (needPersist && this.histValid) {
+      this.clearGlErrors();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbConsole[this.histCurrent]);
       gl.readBuffer(gl.COLOR_ATTACHMENT0);
       gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, buf);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      if (!gl.isContextLost()) {
-        const prevPre = new Float32Array(n);
-        for (let i = 0; i < n; i++) prevPre[i] = buf[i * 4]!;
-        state.prevPreRef = prevPre;
+      if (this.contextLost || this.glHasError()) {
+        failAll();
+        return;
+      }
+      const prev = new Float32Array(n);
+      for (let i = 0; i < n; i++) prev[i] = buf[i * 4]!;
+      nextPrev = prev;
+    }
+    if (needRef) {
+      if (!state.refinerHistory) state.refinerHistory = createRefinerHistory();
+      const rh = state.refinerHistory;
+      if (rh.epoch !== this.preRefEpoch || this.preRefValidCount <= 0) {
+        rh.valid = 0;
+      } else {
+        ensureRefinerHistorySize(rh, n);
+        for (let k = 1; k <= this.preRefValidCount; k++) {
+          const slot = (this.preRefCursor - k + 4) & 3;
+          this.clearGlErrors();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbPreRef[slot]!);
+          gl.readBuffer(gl.COLOR_ATTACHMENT0);
+          gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, buf);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          if (this.contextLost || this.glHasError()) {
+            failAll();
+            return;
+          }
+          const dstSlot = rh.frames[slot]!;
+          for (let i = 0; i < n; i++) dstSlot[i] = buf[i * 4]!;
+        }
+        rh.cursor = this.preRefCursor;
+        rh.valid = this.preRefValidCount;
+        rh.epoch = this.preRefEpoch;
       }
     }
+    if (needPersist) state.prev = nextPrev;
+    state.gpuHistory = false;
+    state.gpuRefinerHistory = false;
   }
 
-  private uploadPreRefHistory(prevPre: Float32Array, w: number, h: number): void {
+  private uploadPreRefRing(hist: RefinerHistory, w: number, h: number): void {
     const n = w * h;
     if (this.preRefUpload.length !== n) this.preRefUpload = new Float32Array(n);
-    this.preRefUpload.set(prevPre.subarray(0, n));
     const gl = this.gl;
-    this.bindAt(UPLOAD_UNIT, this.targets.texPreRef[this.preRefCurrent]);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.FLOAT, this.preRefUpload);
+    let uploaded = 0;
+    for (let k = 1; k <= hist.valid; k++) {
+      const slot = (hist.cursor - k + 4) & 3;
+      const src = hist.frames[slot];
+      if (!src || src.length !== n) break;
+      this.preRefUpload.set(src);
+      this.clearGlErrors();
+      this.bindAt(UPLOAD_UNIT, this.targets.texPreRef[slot]!);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.FLOAT, this.preRefUpload);
+      if (this.contextLost || this.glHasError()) break;
+      uploaded++;
+    }
     this.bindAt(UPLOAD_UNIT, null);
-    this.preRefValid = true;
+    this.preRefCursor = hist.cursor;
+    this.preRefValidCount = uploaded as 0 | 1 | 2 | 3;
+    this.preRefEpoch = hist.epoch;
   }
 
   private uploadHistory(prev: Float32Array, w: number, h: number): void {
