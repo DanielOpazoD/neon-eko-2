@@ -247,13 +247,26 @@ export function sampleIvcHepaticFlow(
   if (inIvc || inRa) {
     // 1. Intrahepatic IVC segment: distal ivcC → ivcB (antegrade toward RA)
     if (inIvc) {
+      let cx = A.ivcB.x + IVC_HEPATIC_SEGMENT_CM[0],
+        cy = A.ivcB.y + IVC_HEPATIC_SEGMENT_CM[1],
+        cz = A.ivcB.z + IVC_HEPATIC_SEGMENT_CM[2];
+      if (!p.heart.atrialVolumeReference && !p.heart.calibratingChambers) {
+        const dx = A.ivcB.x - A.ivcA.x,
+          dy = A.ivcB.y - A.ivcA.y,
+          dz = A.ivcB.z - A.ivcA.z;
+        const len = Math.max(1e-4, Math.hypot(dx, dy, dz));
+        const s = 4.1 / len;
+        cx = A.ivcB.x + dx * s;
+        cy = A.ivcB.y + dy * s;
+        cz = A.ivcB.z + dz * s;
+      }
       accumulateVeinSegment(
         x,
         y,
         z,
-        A.ivcB.x + IVC_HEPATIC_SEGMENT_CM[0],
-        A.ivcB.y + IVC_HEPATIC_SEGMENT_CM[1],
-        A.ivcB.z + IVC_HEPATIC_SEGMENT_CM[2],
+        cx,
+        cy,
+        cz,
         A.ivcB.x,
         A.ivcB.y,
         A.ivcB.z,

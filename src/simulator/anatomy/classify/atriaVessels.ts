@@ -229,21 +229,17 @@ export function ivcDistance(
   const first = useRef || calibrating
     ? sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, rI)
     : venousSegmentDistance(A, rI, false, x, y, z);
-  return Math.min(
-    first,
-    sdCapsule(
-      x,
-      y,
-      z,
-      b.x,
-      b.y,
-      b.z,
-      b.x + IVC_HEPATIC_SEGMENT_CM[0],
-      b.y + IVC_HEPATIC_SEGMENT_CM[1],
-      b.z + IVC_HEPATIC_SEGMENT_CM[2],
-      rI,
-    ),
-  );
+  const liveIvc = !useRef && !calibrating;
+  let bx2 = b.x + IVC_HEPATIC_SEGMENT_CM[0],
+    by2 = b.y + IVC_HEPATIC_SEGMENT_CM[1],
+    bz2 = b.z + IVC_HEPATIC_SEGMENT_CM[2];
+  if (liveIvc) {
+    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+    const len = Math.max(1e-4, Math.hypot(dx, dy, dz));
+    const s = 4.1 / len;
+    bx2 = b.x + dx * s; by2 = b.y + dy * s; bz2 = b.z + dz * s;
+  }
+  return Math.min(first, sdCapsule(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, rI));
 }
 
 /** Blend the pulmonary venous sleeve into the LA. Limit the flare to the rim
@@ -817,7 +813,7 @@ export function classifyAtrialVessels(
 /** Both faces must turn at the branch. Rounding the lumen alone leaves a
  * straight caval wall crossing the first few millimetres of the tributary. */
 export function hepaticConfluence(ivc: number, hv: number): number {
-  return smin(ivc, hv, 0.28);
+  return smin(ivc, hv, 0.39);
 }
 
 /** Shared intrahepatic lumen, hepatic confluence and thin walls for both anatomies. */
@@ -838,14 +834,14 @@ export function classifyInferiorCava(
     : sdRoundCone(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.45, 0.35);
   const dCavaJoin = fine ? hepaticConfluence(dIvc, dHv)
     : useRef ? Math.min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
-  if (fine && dCavaJoin >= 0 && Math.abs(dIvc - dHv) < 0.37) {
+  if (fine && dCavaJoin >= 0 && Math.abs(dIvc - dHv) < 0.48) {
     const outer = hepaticConfluence(dIvc - 0.12, dHv - 0.03);
     if (outer >= 0) return false;
     // Differentiate the nearer face of the smooth union. The confluence
     // is on the first caval segment, 2.4 cm from its atrial endpoint.
     const inner = dCavaJoin < -outer;
     const delta = dIvc - dHv - (inner ? 0 : 0.09);
-    const w = Math.min(1, Math.max(0, 0.5 + delta / 0.56));
+    const w = Math.min(1, Math.max(0, 0.5 + delta / 0.78));
     const n = CAPSULE_N;
     venousSegmentDistance(A, rIvc, false, x, y, z, n);
     const fi = (1 - w) / Math.hypot(n[0]!, n[1]!, n[2]!);
@@ -870,9 +866,15 @@ export function classifyInferiorCava(
     }
     const a = useRef && A.ivcRefA ? A.ivcRefA : A.ivcA;
     const b = useRef && A.ivcRefB ? A.ivcRefB : A.ivcB;
-    const bx2 = b.x + IVC_HEPATIC_SEGMENT_CM[0],
+    let bx2 = b.x + IVC_HEPATIC_SEGMENT_CM[0],
       by2 = b.y + IVC_HEPATIC_SEGMENT_CM[1],
       bz2 = b.z + IVC_HEPATIC_SEGMENT_CM[2];
+    if (fine) {
+      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+      const len = Math.max(1e-4, Math.hypot(dx, dy, dz));
+      const s = 4.1 / len;
+      bx2 = b.x + dx * s; by2 = b.y + dy * s; bz2 = b.z + dz * s;
+    }
     const d1 = sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, 0);
     const d2 = sdCapsule(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, 0);
     const nIvc =
