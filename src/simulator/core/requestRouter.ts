@@ -16,7 +16,7 @@ import type { ProbeControl } from '@/simulator/probe/pose';
 import { dot } from '@/core/vec3';
 import { focusMitralRegurgitation } from '@/simulator/windows/mitralRegurgitationFocus';
 import type { FlowFieldParams } from '@/simulator/doppler/flow-primitives/flowField';
-import { focusAnalyticRightVentricle, focusAnalyticSubcostalFourChamber, focusRightAtrium, rvTapsePresetCursor } from '@/simulator/windows/rightAtrialFocus';
+import { focusAnalyticApicalFiveChamber, focusAnalyticRightVentricle, focusAnalyticSubcostalFourChamber, focusRightAtrium, rvTapsePresetCursor } from '@/simulator/windows/rightAtrialFocus';
 import { focusLeftAtrium } from '@/simulator/windows/leftAtrialFocus';
 import { beamFrameFromPose, contactQuality, poseFromControl, type BeamFrame } from '@/simulator/probe/pose';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
@@ -404,6 +404,10 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     }
     if (view.id === 'subcostal-4c' && !req.focus) {
       control = focusAnalyticSubcostalFourChamber(control, ctx.heart, ctx.thorax, ctx.tables);
+    }
+    if (view.id === 'a5c' && !req.focus) {
+      const a5c2d = focusAnalyticApicalFiveChamber(control, ctx.heart, ctx.thorax, ctx.tables);
+      return { kind: 'canonicalControl', control, a5c2d };
     }
     if (req.focus === 'tr-cw' && (view.id === 'a4c' || view.id === 'rv-focused')) {
       const frame = ctx.displayedFrame ?? ctx.cine.newest;

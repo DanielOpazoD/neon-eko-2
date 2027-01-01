@@ -476,6 +476,7 @@ export type SimResponse =
       gateLengthCm?: number;
       trCw?: { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
       mitralCw?: { control: ProbeControl; cursorThetaRad: number; gateDepthCm: number };
+      a5c2d?: ProbeControl;
       rvTdi?: { cursorThetaRad: number; gateDepthCm: number };
       a4cTdi?: {
         septal?: { cursorThetaRad: number; gateDepthCm: number };

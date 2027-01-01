@@ -328,8 +328,11 @@ bool classifyThorax(vec3 p, vec3 pH, out Sample s, float heartDist, float recess
     (1.0 - smoothstep(3.0, 4.2, y));
   bool aroundHeart = depth > corridorEnd &&
     heartDist > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade + basalPad) * (1.0 - recess);
+  bool preAorticFat =
+    y > 3.12 && y < 4.5 && z - TH_COL_SHIFT > -6.75 && z - TH_COL_SHIFT < -3.6 &&
+    x > -0.85 && x < 2.1 && heartDist < 1.2;
   bool airway = superiorMd < 0.0 && y > 2.2 && z - TH_COL_SHIFT < -9.0 && airwayDistance(x, y, z - TH_COL_SHIFT) < 0.0;
-  if (airway || ((medialMargin < 0.0 || aroundHeart) && outsideMediastinum &&
+  if (airway || (!preAorticFat && (medialMargin < 0.0 || aroundHeart) && outsideMediastinum &&
       !isUnderHeart(x, y, z, recess, medialMargin, depth - T))) { s.tissue = T_LUNG; s.structure = S_LUNG; s.sdf = -1.0; s.n = vec3(0.0, 0.0, 1.0); return true; }
   // the soft tissue left, named by region (thoraxModel.ts): the mediastinum proper, or the pericardial fat
   s.tissue = T_FAT; s.structure = outsideMediastinum ? S_PERI_FAT : (superiorMd < posteriorMd ? S_SUP_MEDIAST : S_POST_MEDIAST); s.sdf = -1.0;

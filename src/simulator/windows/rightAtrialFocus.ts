@@ -14,6 +14,7 @@ import {
   clampToIntercostal,
   classifyThorax,
   isAnteriorLung,
+  isInRib,
   type DiaphragmMap,
   type ThoraxModel,
 } from '@/simulator/anatomy/thoraxModel';
@@ -342,24 +343,210 @@ function septalSupport(
   return visible / Math.max(1, last - first + 1);
 }
 
+const a5cCache = new WeakMap<object, { thorax: ThoraxModel; control: ProbeControl }>();
+const sub4cCache = new WeakMap<object, { thorax: ThoraxModel; control: ProbeControl }>();
+
+/**
+ * Tight micro-refinement of the canonical analytic subcostal four-chamber plane (≤ 4°).
+ * Preserves the 0° canonical four-chamber plane on dilated hearts (preventing 16–24° off-plane
+ * swings into shadow) while allowing a bounded 2–4° nudge only when it strictly improves
+ * four-chamber + AV-valve + IAS + apex coverage without adding lung shadowing or aortic intrusion.
+ */
 export function focusAnalyticSubcostalFourChamber(
   base: ProbeControl, heart: HeartModel, thorax: ThoraxModel, tables: BeatTables,
 ): ProbeControl {
+  const saved = sub4cCache.get(heart);
+  if (saved?.thorax === thorax) return saved.control;
   const section = (phase: number): HeartSectionClassifier => {
     const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
     return (x, y, z, q) => classifyHeart(heart, pose, x, y, z, q);
   };
-  const esPhase = tables.timings.ejectionEndS / tables.rrS;
-  return focusRightAtrium(
-    base,
-    heart,
-    thorax,
-    heart,
-    () => section(esPhase),
-    'subcostal',
-    undefined,
-    () => [section(0)],
-  );
+  const ed = section(0);
+  const es = section(tables.timings.ejectionEndS / tables.rrS);
+  const { spec, scan } = heartSectionSampler(heart, thorax, 'subcostal');
+  const dr = spec.depthCm / spec.samples;
+  const da = spec.sectorRad / spec.lines;
+  const evalPlane = (ctrl: ProbeControl) => {
+    const scoreOne = (sec: HeartSectionClassifier) => {
+      const labels = scan(ctrl, sec);
+      const areas = new Float64Array(64);
+      let blockedLines = 0;
+      let rightClip = 0;
+      for (let l = 0; l < spec.lines; l++) {
+        let nonZero = 0;
+        for (let j = 0; j < spec.samples; j++) {
+          const s = labels[l * spec.samples + j]!;
+          if (s) {
+            nonZero++;
+            areas[s]! += (j + 0.5) * dr * dr * da;
+            if (l >= spec.lines - 2 && (s === Structure.LvCavity || s === Structure.LvWallLateral || s === Structure.LvApex)) {
+              rightClip++;
+            }
+          }
+        }
+        if (l >= spec.lines * 0.15 && l <= spec.lines * 0.85 && nonZero === 0) blockedLines++;
+      }
+      const ra = areas[Structure.RaCavity]!;
+      const la = areas[Structure.LaCavity]!;
+      const rv = areas[Structure.RvCavity]!;
+      const lv = areas[Structure.LvCavity]!;
+      const mitral = areas[Structure.MitralAnterior]! + areas[Structure.MitralPosterior]!;
+      const tricuspid = areas[Structure.TricuspidValve]!;
+      const ias = areas[Structure.InteratrialSeptum]!;
+      const ao = areas[Structure.AorticRoot]! + areas[Structure.Lvot]!;
+      const apex = areas[Structure.LvApex]!;
+      const lvInf = areas[Structure.LvWallInferior]!;
+      const chambers = Math.min(1, ra / 5.0, la / 4.5, rv / 5.5, lv / 7.0);
+      const junctions =
+        Math.min(1, mitral / 0.22) +
+        Math.min(1, tricuspid / 0.22) +
+        1.2 * Math.min(1, ias / 0.28);
+      const score =
+        chambers * (
+          0.8 * Math.min(14, ra) +
+          0.8 * Math.min(14, rv) +
+          0.65 * Math.min(14, la) +
+          0.9 * Math.min(18, lv) +
+          4.2 * junctions +
+          2.0 * Math.min(2.5, apex)
+        ) -
+        0.35 * Math.max(0, lvInf - 4.0) -
+        5.0 * ao -
+        0.12 * rightClip -
+        0.35 * blockedLines;
+      return { score, ias, ao, blockedLines };
+    };
+    const rEd = scoreOne(ed);
+    const rEs = scoreOne(es);
+    return {
+      score: Math.min(rEd.score, rEs.score) + 0.25 * Math.max(rEd.score, rEs.score),
+      minIas: Math.min(rEd.ias, rEs.ias),
+      maxAo: Math.max(rEd.ao, rEs.ao),
+      maxBlocked: Math.max(rEd.blockedLines, rEs.blockedLines),
+    };
+  };
+  const baseEval = evalPlane(base);
+  let best = base;
+  let bestScore = baseEval.score + 1.2;
+  for (const rot of [0, -2, 2, -4, 4]) {
+    for (const tilt of [0, -2, 2, -4, 4]) {
+      if (!rot && !tilt) continue;
+      const cand = nudgedControl(base, tilt, rot);
+      const ev = evalPlane(cand);
+      if (ev.minIas < Math.min(0.25, baseEval.minIas * 0.9)) continue;
+      if (ev.maxAo > baseEval.maxAo + 0.15) continue;
+      if (ev.maxBlocked > baseEval.maxBlocked + 1) continue;
+      const penalized = ev.score - 0.18 * (Math.abs(tilt) + Math.abs(rot));
+      if (penalized > bestScore) {
+        best = cand;
+        bestScore = penalized;
+      }
+    }
+  }
+  sub4cCache.set(heart, { thorax, control: best });
+  return best;
+}
+
+/**
+ * Analytic 2D apical five-chamber (A5C) plane optimizer.
+ * Searches a bounded neighbourhood around `canonicalControl('a5c')` across peak systole and early
+ * filling to capture a continuous tubular LVOT → aortic valve → proximal ascending aorta together
+ * with a connected left atrium, mitral apparatus, right atrium, and tricuspid valve. Leaves CW,
+ * PW, Color, and canonical A5C Doppler axes untouched.
+ */
+export function focusAnalyticApicalFiveChamber(
+  base: ProbeControl, heart: HeartModel, thorax: ThoraxModel, tables: BeatTables,
+): ProbeControl {
+  const saved = a5cCache.get(heart);
+  if (saved?.thorax === thorax) return saved.control;
+  const t = tables.timings;
+  const msPhase = (t.ejectionStartS + 0.5 * (t.ejectionEndS - t.ejectionStartS)) / tables.rrS;
+  const epPhase = Math.min(0.92, (t.mitralOpenS + 0.085) / tables.rrS);
+  const section = (phase: number): HeartSectionClassifier => {
+    const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+    return (x, y, z, q) => classifyHeart(heart, pose, x, y, z, q);
+  };
+  const secMs = section(msPhase);
+  const secEp = section(epPhase);
+  const { spec, scan } = heartSectionSampler(heart, thorax, 'apical');
+  const dr = spec.depthCm / spec.samples;
+  const da = spec.sectorRad / spec.lines;
+  const areas = new Float64Array(64);
+  const areaOf = (labels: Uint8Array) => {
+    areas.fill(0);
+    for (let i = 0; i < labels.length; i++) {
+      areas[labels[i]!]! += ((i % spec.samples) + 0.5) * dr * dr * da;
+    }
+    return {
+      lvot: areas[Structure.Lvot]!,
+      root: areas[Structure.AorticRoot]!,
+      asc: areas[Structure.AscendingAorta]!,
+      av: areas[Structure.AorticValve]!,
+      la: areas[Structure.LaCavity]!,
+      ra: areas[Structure.RaCavity]!,
+      rv: areas[Structure.RvCavity]!,
+      mv: areas[Structure.MitralAnterior]! + areas[Structure.MitralPosterior]!,
+      tv: areas[Structure.TricuspidValve]!,
+    };
+  };
+  const nearBlocked = (ctrl: ProbeControl) => {
+    const beam = beamFrameFromPose(poseFromControl(thorax, ctrl), 1);
+    let blocked = 0;
+    const rays = 17;
+    for (let i = 0; i < rays; i++) {
+      const a = (i / (rays - 1) - 0.5) * ((80 * Math.PI) / 180);
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const dx = beam.forward.x * ca + beam.lateral.x * sa;
+      const dy = beam.forward.y * ca + beam.lateral.y * sa;
+      const dz = beam.forward.z * ca + beam.lateral.z * sa;
+      for (let r = 0.2; r < 4.0; r += 0.2) {
+        const px = beam.origin.x + dx * r;
+        const py = beam.origin.y + dy * r;
+        const pz = beam.origin.z + dz * r;
+        if (isInRib(thorax, px, py, pz) || isAnteriorLung(thorax, px, py, pz)) {
+          blocked++;
+          break;
+        }
+      }
+    }
+    return blocked / rays;
+  };
+  let best = steerSectorInPlane(nudgedControl(base, -2.0, 8.0), -2.5);
+  let bestScore = -Infinity;
+  for (const dt of [-3.5, -3.0, -2.5, -2.0, -1.5]) {
+    for (const drDeg of [4, 6, 8, 10, 12]) {
+      const cand = nudgedControl(base, dt, drDeg);
+      const fsh = apicalForeshorteningDeg(heart, thorax, cand);
+      if (fsh > MAX_FOCUS_FORESHORTENING_DEG) continue;
+      const m = areaOf(scan(cand, secMs));
+      const e = areaOf(scan(cand, secEp));
+      const la = Math.min(m.la, e.la);
+      const nf = nearBlocked(cand);
+      const score =
+        3.5 * Math.min(2.2, m.lvot) +
+        2.5 * Math.min(5.5, m.root) +
+        5.8 * Math.min(4.6, m.asc) +
+        5.5 * Math.min(0.45, m.av) +
+        2.0 * Math.min(6.5, la) +
+        1.1 * Math.min(6.5, m.ra) +
+        0.5 * Math.min(12, m.rv) +
+        4.5 * Math.min(0.75, e.mv) +
+        2.5 * Math.min(0.6, e.tv) -
+        18 * Math.max(0, 4.0 - la) -
+        18 * Math.max(0, 1.8 - m.asc) -
+        16 * Math.max(0, 3.2 - m.ra) -
+        10 * Math.max(0, 0.20 - e.mv) -
+        30 * nf -
+        0.10 * Math.abs(dt + 2.0) -
+        0.04 * Math.abs(drDeg - 8);
+      if (score > bestScore) {
+        bestScore = score;
+        best = steerSectorInPlane(cand, -2.5);
+      }
+    }
+  }
+  a5cCache.set(heart, { thorax, control: best });
+  return best;
 }
 
 export function focusAnalyticRightVentricle(

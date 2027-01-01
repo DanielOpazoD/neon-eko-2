@@ -782,7 +782,7 @@ export function secFilaments(x: number, y: number, z: number, bend: number, cham
   const eddy = (lv ? 0.72 : 0.68) * z - 1.1 * acousticSin(roll) + 0.45 * acousticCos(y - 0.46 * z) + 6.1 * bend;
   const stream = roll + (lv ? 1.25 : 1.45) * acousticSin(eddy) + 1.5 * bend;
   const shear = acousticCos(y - x + 1.16 * z);
-  const coarse = lv ? 0.43 - 0.27 * acousticCos(stream) : 0.53 + 0.37 * acousticSin(stream);
+  const coarse = lv ? 0.43 - 0.27 * acousticCos(stream) : 0.47 + 0.32 * acousticSin(stream);
   const middle = acousticCos(3 * stream + 2 * y - 1.42 * z - 1.25 * shear);
   const fine = acousticSin(7 * stream - 3 * y + 1.57 * z + 2.1 * shear);
   const density = Math.max(0, Math.min(1, coarse + 0.075 * middle + 0.055 * fine + 0.22 * bend));
