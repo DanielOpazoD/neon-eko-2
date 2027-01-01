@@ -94,10 +94,14 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
   if (shift > 0) {
     const blend = Math.min(1, Math.max(0, (hp.septalShiftCm - 0.55) / 0.3));
     const f = (level - 0.45) / 0.45, q = -cs;
+    const uSep = Math.max(0, (Math.cos(az - 2.30) - 0.72) / 0.28);
     const s = Math.max(0, Math.min(1, (shift - 0.55) / 0.39)), shoulder = 0.47 * (1 - q) - 0.036;
-    const ds = 1 + 6 * s * (1 - s) * q * q * shoulder / 0.39;
+    const s2 = Math.max(0, Math.min(1, (shift - 0.36) / 0.18));
+    const ds = 1 + 6 * s * (1 - s) * q * q * shoulder / 0.39
+      + 6 * s2 * (1 - s2) * 0.30 * uSep * uSep * uSep / 0.18;
     innerA -= ds * shift * sn * (2 / q - blend / (1 + blend * (1 - q)))
-      + smoothstep(0.55, 0.94, shift) * sn * q * (2 * shoulder - 0.47 * q);
+      + smoothstep(0.55, 0.94, shift) * sn * q * (2 * shoulder - 0.47 * q)
+      - smoothstep(0.36, 0.54, shift) * (0.90 / 0.28) * uSep * uSep * Math.sin(az - 2.30);
     innerZ += ds * shift * 2 * f / (0.45 * len * (1 - f * f));
   }
   out[0] = innerA;

@@ -45,6 +45,7 @@ export function buildAorticExtension(
     hp,
     (heart.atrialVolumeReference || heart.calibratingChambers ? 1 : DESC_AORTA_R) * descAortaScale(heart, hp.state.aorticPressure),
     anchorsCached(heart),
+    true,
   );
   return compileAorticExtension(geometry, anchorsCached(heart).avAxis,
     !heart.atrialVolumeReference && !heart.calibratingChambers);

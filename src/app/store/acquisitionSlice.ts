@@ -1551,7 +1551,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           (s.settings.sectorDeg === DEFAULT_ACQUISITION.sectorDeg || s.settings.sectorDeg === 100) &&
           s.settings.zoom === 1;
         // Steering -6° frames the A4C RV free wall; +3.5° opens the A3C ascending aorta on the right;
-        // +12° in Subcostal-4C closes the LV apex inside the sector with 0° plane error.
+        // +3° turn / +12° steer in Subcostal-4C frames TV/MV + fuller RV + closed LV apex.
         let to = canonical;
         const a3cClean =
           viewId === 'a3c' &&
@@ -1567,7 +1567,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.anatomy === 'analytic';
         if (overview) to = steerSectorInPlane(canonical, -6);
         else if (a3cClean) to = steerSectorInPlane(canonical, 3.5);
-        else if (sc4cClean) to = steerSectorInPlane(canonical, 12);
+        else if (sc4cClean) to = steerSectorInPlane(nudgedControl(canonical, 0, 3.0), 12);
         // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
         const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
           !s.activeMeasurementId && s.settings.zoom === 1 &&
@@ -1603,7 +1603,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === 'pw' &&
           Boolean(pwAligned);
         const framedA5cPose = pairA5c
-          ? steerSectorInPlane(nudgedControl(canonical, A5C_2D_FRAMING_TILT_DEG + 1.25, 6.5), -4)
+          ? steerSectorInPlane(nudgedControl(canonical, A5C_2D_FRAMING_TILT_DEG - 0.5, 4.0), -3)
           : baseTo;
         const colorA5cPose = pairA5c && s.anatomy === 'analytic'
           ? nudgedControl(canonical, A5C_COLOR_FRAMING_TILT_DEG, 0)

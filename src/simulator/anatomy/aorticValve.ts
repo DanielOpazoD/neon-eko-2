@@ -466,12 +466,12 @@ export function aorticOpenCuspRadius(
   const roArch = Math.min(wallR, wallR + (hangR - wallR) * centreWeight);
   if (count !== 3) return roArch;
   const wallLimit = wallR + AV_OPEN_WALL_GAP * 0.75 * a * a;
-  const chordAngle = a * (Math.PI / 3) * 0.94;
+  const chordAngle = a * (Math.PI / 3) * 0.93;
   const rChord = hangR / Math.cos(chordAngle);
-  const k = 0.08 + 0.22 * a * a;
+  const k = 0.09 + 0.23 * a * a;
   const diff = rChord - wallLimit;
   const roTri = 0.5 * (rChord + wallLimit - Math.sqrt(diff * diff + k * k));
-  const roCurved = roTri + (wallLimit - roTri) * (0.04 + 0.16 * a * a * (1 - a * a));
+  const roCurved = roTri + (wallLimit - roTri) * (0.06 + 0.18 * a * a * (1 - a * a));
   return roCurved + (roArch - roCurved) * stiff;
 }
 

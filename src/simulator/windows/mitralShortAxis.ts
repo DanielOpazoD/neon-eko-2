@@ -142,6 +142,21 @@ export function mitralShortAxisControl(
   const openMobility = 1 - stenotic;
   const [anteriorPeak, posteriorPeak] = surfaces[1]!;
   const midSurface = stenotic > 0 && surfaces.length > 4 ? surfaces[4]! : null;
+  // Closed end-systolic mitral coaptation surface: rewards planes that retain the systolic
+  // closure line in PSAX-MV FIN SIST without admitting posterior LA cavity intrusion.
+  const esPose = computeHeartPose(heart, cycleStateAt(beat, Math.min(t.ejectionEndS / beat.rrS, 0.99)));
+  const esSurface: Leaflets = [[], []];
+  for (const side of [0, 1] as const) {
+    for (const span of [-0.6, -0.3, 0, 0.3, 0.6]) {
+      const fibre = [1 / 3, 2 / 3, 1].map((along) => {
+        const p: [number, number, number] = [0, 0, 0];
+        mitralLeafletPoint(esPose.valves.mitral, side, span, along, p);
+        p[0] += esPose.swingX;
+        return sub(heartToTorso(heart.frame, v3(...p)), origin);
+      });
+      esSurface[side].push(fibre);
+    }
+  }
 
   let best = base;
   let bestScore = -Infinity;
@@ -177,6 +192,10 @@ export function mitralShortAxisControl(
             coverage(midSurface[1], normal, 1, leafletMarginCm),
           )
         : 0;
+      const esCoapt = Math.min(
+        coverage(esSurface[0], normal, 0, Math.max(0.16, leafletMarginCm)),
+        coverage(esSurface[1], normal, 0, Math.max(0.16, leafletMarginCm)),
+      );
       const score =
         // Prefer sustained two-leaflet coverage to a single favourable
         // frame. A small change in atrial timing can otherwise move the
@@ -185,6 +204,7 @@ export function mitralShortAxisControl(
         0.6 * earlyFilling -
         2 * Math.max(0, 0.46 - widths[1]!) +
         0.14 * tips +
+        (stenotic <= 0 ? 0.10 * esCoapt : 0) +
         0.48 * stenotic * midTips -
         (0.32 + 5.68 * openMobility * openMobility) * maxLaIntrusionCm -
         ((3.0 + 4.0 * openMobility) * meanLaIntrusionCm + (1160.0 - 160.0 * openMobility) * meanLaIntrusionCm * meanLaIntrusionCm) -

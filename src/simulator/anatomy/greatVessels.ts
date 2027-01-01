@@ -10,8 +10,8 @@ import { Structure, Tissue, type TissueSample } from './tissue';
 export const PA_WALL_CM = 0.18;
 /** Modest distal taper inside the cylindrical envelope reserved by vascularPlacement. */
 export const RPA_DISTAL_SCALE = 0.92;
-/** Fillet at the bifurcation, at most 0.4 mm of extra radius. */
-export const PA_BIFURCATION_BLEND_CM = 0.16;
+/** Fillet at the bifurcation, yielding a smooth flared pulmonary bifurcation in PSAX-AV. */
+export const PA_BIFURCATION_BLEND_CM = 0.34;
 
 /**
  * Signed distance (cm) to the lumen of the pulmonary trunk and its branches: from the valve plane to the sinotubular

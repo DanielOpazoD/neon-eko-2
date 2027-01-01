@@ -1016,8 +1016,8 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // Round the inner corner where the inferior caval wall enters the atrium.
   // The fillet belongs to the vein, keeping the annular trace and RA volume
   // independent of the caval diameter and respiratory collapse.
-  if (fine && !query && !inSeptum && dR >= 0 && dIvc >= 0 && dIvc < 0.32 && dRaa >= 0 && c.laCav > raLaMin) {
-    const mouth = smin(dR, dIvc, 0.32);
+  if (fine && !query && !inSeptum && dR >= 0 && dIvc >= 0 && dIvc < 0.38 && dRaa >= 0 && c.laCav > raLaMin) {
+    const mouth = smin(dR, dIvc, 0.38);
     if (mouth < 0) {
       setSample(out, Tissue.Blood, mouth, (x - ra.x) / rr.x, (y - ra.y) / rr.y, (z - czR) / rzR,
         x, y, z, 0, Structure.Ivc);
@@ -1104,7 +1104,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // Reflect the visceral sac over both caval mouths and around the
   // septal tricuspid vestibule using the same fillets as the lumen.
   if (fine) {
-    c.raBody = Math.max(c.raBody - 0.16, smin(c.raBody, dIvc, 0.32));
+    c.raBody = Math.max(c.raBody - 0.16, smin(c.raBody, dIvc, 0.38));
     c.raBody = smin(c.raBody, c.raColumn, vestibuleBlend);
     c.raBody = Math.max(c.raBody - 0.16, smin(c.raBody, svc, 0.32));
   }
@@ -1119,7 +1119,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // Follow both caval ostial fillets with the muscular sleeve, limited so
   // each distal vein keeps its own thin vessel wall.
   const dRaWallIvc = fine
-    ? Math.max(dRaAppendageWall - 0.16, smin(dRaAppendageWall, dIvc, 0.32))
+    ? Math.max(dRaAppendageWall - 0.16, smin(dRaAppendageWall, dIvc, 0.38))
     : dRaAppendageWall;
   const dSvc = fine ? Math.max(svc, smin(cavalRim, raWallHere - dRaWallIvc, 0.08)) : svc;
   const dSvcRoof = Math.max(dSvc, PV_SVC_CLEARANCE_CM - rVeinDist);

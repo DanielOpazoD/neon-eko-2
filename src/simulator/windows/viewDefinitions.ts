@@ -225,8 +225,8 @@ export function buildViewTargets(): ViewTarget[] {
       id: 'psax-apex',
       name: 'PSAX nivel apical',
       window: 'parasternal',
-      // True orthogonal apical short axis (~80% LV length, below the papillary muscles) avoiding the
-      // 18-21° oblique grazing cut through the solid apical dome that created false apical hypertrophy.
+      // True orthogonal apical short axis (~88% LV length, below the papillary muscles) avoiding the
+      // oblique grazing cut through the solid apical dome that created false apical hypertrophy.
       planeRight: R(v3(0.866, 0.5, 0.25)),
       planeDown: R(v3(0.5, -0.866, 0)),
       target: v3(0, 0, 7.72),

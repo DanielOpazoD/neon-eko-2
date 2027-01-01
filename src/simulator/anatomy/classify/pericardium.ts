@@ -308,7 +308,23 @@ export function obliqueSinusWeight(x0: number, y: number, z: number, A: AnchorsC
         (OBLIQUE_SINUS_FOOTPRINT_TO - OBLIQUE_SINUS_FOOTPRINT_FROM),
     ),
   );
-  return tb * tb * (3 - 2 * tb) * (1 - tf * tf * (3 - 2 * tf));
+  const wOblique = tb * tb * (3 - 2 * tb) * (1 - tf * tf * (3 - 2 * tf));
+  // Arterial pericardial reflection onto the distal pulmonary trunk/bifurcation: the fibrous pericardium
+  // blends smoothly onto the adventitia of the pulmonary trunk rather than floating it inside a wide fluid
+  // halo (eliminates the detached C-hook PA in tamponade A2C while preserving the oblique sinus shoulder).
+  const paAx = A.paEnd.x - A.paStj.x;
+  const paAy = A.paEnd.y - A.paStj.y;
+  const paAz = A.paEnd.z - A.paStj.z;
+  const paLen2 = paAx * paAx + paAy * paAy + paAz * paAz;
+  const paT = paLen2 > 1e-6 ? Math.max(0, Math.min(1.4, ((x0 - A.paStj.x) * paAx + (y - A.paStj.y) * paAy + (z - A.paStj.z) * paAz) / paLen2)) : 0;
+  const qx = x0 - (A.paStj.x + paT * paAx);
+  const qy = y - (A.paStj.y + paT * paAy);
+  const qz = z - (A.paStj.z + paT * paAz);
+  const paDist = Math.hypot(qx, qy, qz) - (A.paR + 0.2);
+  const paAxialW = Math.min(1, Math.max(0, (paT - 0.1) / 0.5));
+  const paRadW = 1 - Math.min(1, Math.max(0, (paDist - 0.4) / 1.4));
+  const wArterial = paAxialW * paAxialW * (3 - 2 * paAxialW) * paRadW * paRadW * (3 - 2 * paRadW) * 0.92;
+  return Math.max(wOblique, wArterial);
 }
 
 /**

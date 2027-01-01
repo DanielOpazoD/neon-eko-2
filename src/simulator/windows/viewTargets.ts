@@ -758,16 +758,34 @@ function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean): Prob
   // try the next higher interspace at the left sternal edge before beginning the manoeuvre
   // (the long axis only: `climb` is off for the papillary short axis turned from it).
   if (climb && edge > 41) {
-    const u = 2.2;
     const ribAbove = Math.floor(ribIndexAt(thorax, control.u, control.v));
-    const v = (ribCenterY(thorax, ribAbove, u) + ribCenterY(thorax, ribAbove - 1, u)) / 2;
     const plane = canonicalPlane(view, heart);
-    const upper = centrePlax(controlAimingAt(thorax, u, v, plane.target, plane.right, control.pressure),
-      heart, thorax, 16);
-    const upperEdge = sinusEdgeAngle(upper, heart, thorax);
-    if (upperEdge < edge) {
-      control = upper;
-      edge = upperEdge;
+    let bestUpper: ProbeControl | null = null;
+    let bestUpperBlock = Infinity;
+    let bestUpperEdge = edge;
+    for (const u of [2.2, 2.6, 3.0, 3.4]) {
+      const v = (ribCenterY(thorax, ribAbove, u) + ribCenterY(thorax, ribAbove - 1, u)) / 2;
+      const upper = centrePlax(
+        controlAimingAt(thorax, u, v, plane.target, plane.right, control.pressure),
+        heart,
+        thorax,
+        16,
+      );
+      const upperEdge = sinusEdgeAngle(upper, heart, thorax);
+      if (upperEdge >= edge) continue;
+      const blocked = nearFieldBlockedShare(thorax, upper);
+      if (
+        blocked < bestUpperBlock - 1e-6 ||
+        (Math.abs(blocked - bestUpperBlock) <= 1e-6 && upperEdge < bestUpperEdge)
+      ) {
+        bestUpper = upper;
+        bestUpperBlock = blocked;
+        bestUpperEdge = upperEdge;
+      }
+    }
+    if (bestUpper) {
+      control = bestUpper;
+      edge = bestUpperEdge;
     }
   }
   // Centre the physical axis of the probe in the part of the mid LV shared by ED
