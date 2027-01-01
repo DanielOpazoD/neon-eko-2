@@ -158,10 +158,11 @@ float venousSegmentDistance(vec3 p, float r, bool hepatic, out vec3 n) {
   return len - r - dr * flare;
 }
 bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
-      vec3 nHepatic;
-      float dHv = FINE_ANATOMY > 0.5 ? venousSegmentDistance(p, 0.35, true, nHepatic) : LA_FREE_WALL_CURVE < 0.5
-        ? sdCapsule(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.4)
-        : sdRoundCone(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.45, 0.35);
+    float rHv = min(0.35, max(0.20, 0.92 * IVC_R));
+    vec3 nHepatic;
+    float dHv = FINE_ANATOMY > 0.5 ? venousSegmentDistance(p, rHv, true, nHepatic) : LA_FREE_WALL_CURVE < 0.5
+      ? sdCapsule(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.4)
+      : sdRoundCone(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.45, 0.35);
       float dCavaJoin = FINE_ANATOMY > 0.5 ? hepaticConfluence(dIvc, dHv)
         : LA_FREE_WALL_CURVE < 0.5 ? min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
       if (FINE_ANATOMY > 0.5 && dCavaJoin >= 0.0 && abs(dIvc - dHv) < 0.48) {
@@ -697,8 +698,10 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float posterior = clamp((0.4 - uDome.y) / 0.6, 0.0, 1.0);
     float shoulderShare = fineAtria ? posterior * posterior * (3.0 - 2.0 * posterior) : 0.0;
     float effArch = fineAtria && compression <= 0.0 ? domeFreedom : 0.0;
+    float postUyArch = min(0.0, uDome.y);
     float arch = dot(vec2(LA_DOME_TRANSVERSE + 0.10 * effArch * posterior, LA_DOME_AP - 0.02 * reshape), uDome*uDome)
-      - shoulderShare * laRoofShoulder(uDome.x, uDome.y);
+      + 0.14 * effArch * postUyArch * postUyArch
+      - 0.45 * shoulderShare * laRoofShoulder(uDome.x, uDome.y);
     float roofTop = zTop + 0.10 * rzL * compression * (arch - 0.17);
     float roofBlend = (compression > 0.0 ? 0.39 : 0.44) * (0.12 + 0.88 * domeFreedom) + 0.055 * (1.0 - dilation) * reshape * (0.12 + 0.88 * domeFreedom);
     float rootOuter = rootRr - rootR - AORTIC_ROOT_WALL_CM;
@@ -883,7 +886,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float antBlend = fineAtria && !effAnalytic ? 0.34 : 0.14;
     float dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, antBlend) : dLaBodyBase;
     float laaBlend = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : (fineAtria ? 0.38 : LAA_OSTIUM_BLEND_CM);
-    float dLaBodyApp = laaBlend > 0.0 ? smin(dLaBodyBase, dAppSmooth, laaBlend) : dLaBodyBase;
+    float dLaBodyApp = laaBlend > 0.0 ? smin(dLaBody, dAppSmooth, laaBlend) : dLaBody;
     float hRoofG = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : max(0.0, 1.0 - abs(dLaPreRoof - dome) / max(1e-4, roofBlend));
     float wRoofG = 0.5 * hRoofG;
     float gRoof = sqrt((1.0 - wRoofG) * (1.0 - wRoofG) + wRoofG * wRoofG);
@@ -901,7 +904,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float dLaSepClip = postClipK > 0.0 ? smax(dLaSepRoof, tPost, postClipK) : max(dLaSepRoof, tPost);
     float dBase = max(max(dLaSepClip, frontClear), faceKeep);
     float d = antNeed > 0.05 ? smin(dBase, dAntLaClear, antBlend) : dBase;
-    float dLaApp = laaBlend > 0.0 ? smin(dBase, dAppSmooth, laaBlend) : dBase;
+    float dLaApp = laaBlend > 0.0 ? smin(d, dAppSmooth, laaBlend) : d;
     // decision 335: and wherever the body with its fills comes within LA_TOUCH_CM of its face beside the point
     bool nearRoot = atSinuses && rootOuter < LA_ROOT_NEAR_CM;
     bool nearLaBody = nearLa || (nearRoot && x <= xFace && d < tIas + LA_TOUCH_CM);
@@ -1027,7 +1030,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     vec3 ivcVec = vec3(IVC_BX - IVC_AX, IVC_BY - IVC_AY, IVC_BZ - IVC_AZ);
     float ivcLen = max(1e-4, length(ivcVec));
     vec3 ivcEnd = FINE_ANATOMY > 0.5 ? vec3(IVC_BX, IVC_BY, IVC_BZ) + ivcVec * (4.1 / ivcLen) : vec3(IVC_BX + IVC_HEPATIC_X, IVC_BY + IVC_HEPATIC_Y, IVC_BZ + IVC_HEPATIC_Z);
-    float dIvc = min(FINE_ANATOMY > 0.5 ? venousSegmentDistance(p, IVC_R, false, cavalNormal) : sdCapsule(p, vec3(IVC_AX, IVC_AY, IVC_AZ), vec3(IVC_BX, IVC_BY, IVC_BZ), IVC_R), sdCapsule(p, vec3(IVC_BX, IVC_BY, IVC_BZ), ivcEnd, IVC_R));
+    float dIvc = min(FINE_ANATOMY > 0.5 ? venousSegmentDistance(p, IVC_R, false, cavalNormal) : sdCapsule(p, vec3(IVC_AX, IVC_AY, IVC_AZ), vec3(IVC_BX, IVC_BY, IVC_BZ), IVC_R), FINE_ANATOMY > 0.5 ? sdRoundCone(p, vec3(IVC_BX, IVC_BY, IVC_BZ), ivcEnd, IVC_R, IVC_R * 0.88) : sdCapsule(p, vec3(IVC_BX, IVC_BY, IVC_BZ), ivcEnd, IVC_R));
     // decision 223
     if (crestLoss > 0.0) {
       float dEpiC = dEllR - wallT;

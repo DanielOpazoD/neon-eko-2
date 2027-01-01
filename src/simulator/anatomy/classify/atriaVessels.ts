@@ -239,7 +239,10 @@ export function ivcDistance(
     const s = 4.1 / len;
     bx2 = b.x + dx * s; by2 = b.y + dy * s; bz2 = b.z + dz * s;
   }
-  return Math.min(first, sdCapsule(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, rI));
+  const second = liveIvc
+    ? sdRoundCone(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, rI, rI * 0.88)
+    : sdCapsule(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, rI);
+  return Math.min(first, second);
 }
 
 /** Blend the pulmonary venous sleeve into the LA. Limit the flare to the rim
@@ -829,7 +832,8 @@ export function classifyInferiorCava(
   calibratingChambers = false,
 ): boolean {
   const fine = !useRef && !calibratingChambers;
-  const dHv = fine ? venousSegmentDistance(A, 0.35, true, x, y, z) : useRef
+  const rHv = Math.min(0.35, Math.max(0.20, 0.92 * rIvc));
+  const dHv = fine ? venousSegmentDistance(A, rHv, true, x, y, z) : useRef
     ? sdCapsule(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.4)
     : sdRoundCone(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.45, 0.35);
   const dCavaJoin = fine ? hepaticConfluence(dIvc, dHv)
@@ -846,7 +850,7 @@ export function classifyInferiorCava(
     venousSegmentDistance(A, rIvc, false, x, y, z, n);
     const fi = (1 - w) / Math.hypot(n[0]!, n[1]!, n[2]!);
     const ix = n[0]! * fi, iy = n[1]! * fi, iz = n[2]! * fi;
-    venousSegmentDistance(A, 0.35, true, x, y, z, n);
+    venousSegmentDistance(A, rHv, true, x, y, z, n);
     const fh = w / Math.hypot(n[0]!, n[1]!, n[2]!);
     const side = inner ? -1 : 1;
     setSample(out, delta <= 0 ? Tissue.VesselWall : Tissue.Liver, Math.max(-dCavaJoin, outer),
@@ -904,7 +908,7 @@ export function classifyInferiorCava(
   }
   if (dHv < 0.03 || inHvConfluence) {
     const nHv = capsuleNormal(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0, 0, 1);
-    if (fine) venousSegmentDistance(A, 0.35, true, x, y, z, nHv);
+    if (fine) venousSegmentDistance(A, rHv, true, x, y, z, nHv);
     if (dHv < 0 || inHvConfluence) {
       setSample(out, Tissue.Blood, Math.min(dHv, dCavaJoin), nHv[0]!, nHv[1]!, nHv[2]!, x, y, z, 0, Structure.HepaticVein);
       return true;

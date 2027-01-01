@@ -420,7 +420,7 @@ export const IAS_LOBE_WIDTH = 0.3;
 export function fossaEchoGain(dy: number, dz: number, incidence: number): number {
   const y = dy / 0.6, z = dz / 0.7;
   const membrane = 1 - smoothstep(IAS_FOSSA_EDGE_FROM, IAS_FOSSA_EDGE_TO, Math.sqrt(y * y + z * z));
-  return 1 - 0.775 * membrane * (1 - smoothstep(0.04, 0.15, incidence));
+  return 1 - 0.768 * membrane * (1 - smoothstep(0.04, 0.15, incidence));
 }
 
 /** The coherent reflection of the sac already has a narrow two-way lobe.

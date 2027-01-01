@@ -1563,9 +1563,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (overview) to = steerSectorInPlane(arA4cClear ? nudgedControl(canonical, -2.5, 0) : canonical, -6);
         else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, -8.5);
         else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -2.5);
-        else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, 6.5);
+        else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -9.5);
         else if (clean2d && viewId === 'a3c') to = steerSectorInPlane(canonical, 4.5);
-        else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 7.0);
+        else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 3.5);
         // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
         const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
           !s.activeMeasurementId && s.settings.zoom === 1 &&
@@ -1710,11 +1710,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             ? 100
             : opts?.byLearner === true && s.modality === '2d' && !s.activeMeasurementId && s.anatomy === 'analytic' && s.settings.zoom === 1
               ? viewId === 'rv-focused'
-                ? 94
+                ? 86
                 : viewId === 'a5c'
                   ? 92
-                  : viewId === 'subcostal-4c' && dilatedHeart
-                    ? 90
+                  : viewId === 'subcostal-4c' && (dilatedHeart || hasEffusion)
+                    ? 92
                     : viewId === 'psax-mv'
                       ? 90
                       : viewId === 'subcostal-ivc' && (dilatedHeart || hasEffusion)

@@ -306,11 +306,15 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // redistribution to the posterolateral body and its turn into the septum.
   const posterior = Math.min(1, Math.max(0, (0.4 - uy) / 0.6));
   const shoulderShare = fine ? posterior * posterior * (3 - 2 * posterior) : 0;
-  // True organic ovoid LA dome: lift central roof pole while curving posterior-transverse shoulders smoothly inward,
+  // True organic ovoid LA dome: lift central roof pole while curving transverse & AP shoulders smoothly inward,
   // preserving full anterior LA volume for A5C, LAA ostium, and MVP Coanda wall jet tangency.
   const effArch = fine && compression <= 0 ? domeFreedom : 0;
-  const arch = (LA_DOME_TRANSVERSE + 0.10 * effArch * posterior) * ux * ux + (LA_DOME_AP - 0.02 * shape) * uy * uy
-    - shoulderShare * laRoofShoulder(ux, uy);
+  const postUyArch = Math.min(0, uy);
+  const arch =
+    (LA_DOME_TRANSVERSE + 0.10 * effArch * posterior) * ux * ux +
+    (LA_DOME_AP - 0.02 * shape) * uy * uy +
+    0.14 * effArch * postUyArch * postUyArch -
+    0.45 * shoulderShare * laRoofShoulder(ux, uy);
   const roofTop = zTop + 0.10 * rzL * compression * (arch - 0.17);
   const roofBlend = (compression > 0 ? 0.39 : 0.44) * (0.12 + 0.88 * domeFreedom) + 0.055 * (1.0 - dilation) * shape * (0.12 + 0.88 * domeFreedom);
   const rootOuter = c.rootRr - c.rootR - AORTIC_ROOT_WALL_CM;
@@ -534,7 +538,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     ? 0
     : Math.min(1, Math.max(0, (A.avCenter.y + 0.22 - (la.y + lr.y)) / 0.5)) * domeFreedom;
   // Keep the existing ostial funnel where the appendage opens into
-  // the vestibule. Let the shoulder expand fully beyond its lumen.
+  // the vestibule. Let the shoulder expand smoothly without pinching an A2C notch.
   const vestibule = hp.laBooster * antNeed * shape * smoothstep(-LAA_OSTIUM_BLEND_CM, 0, dAppSmooth);
   const recoilLa = vestibule * (0.18 - 0.20 * (1.0 - bo)) * smoothstep(0.0, 0.8, hLatLa);
   const wLatLa = (czL - z) / rzL;
@@ -622,7 +626,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const antBlend = fine && !effAnalytic ? 0.34 : 0.14;
   const dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, antBlend) : dLaBodyBase;
   const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 0.38 : LAA_OSTIUM_BLEND_CM);
-  const dLaBodyApp = laaBlend > 0 ? smin(dLaBodyBase, dAppSmooth, laaBlend) : dLaBodyBase;
+  const dLaBodyApp = laaBlend > 0 ? smin(dLaBody, dAppSmooth, laaBlend) : dLaBody;
   const hRoofG =
     m.atrialVolumeReference || effAnalytic
       ? 0
@@ -653,7 +657,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dLaSepClip = postClipK > 0 ? smax(dLaSepRoof, tPost, postClipK) : Math.max(dLaSepRoof, tPost);
   const dBase = Math.max(dLaSepClip, frontClear, faceKeep);
   const d = antNeed > 0.05 ? smin(dBase, dAntLaClear, antBlend) : dBase;
-  const dLaApp = laaBlend > 0 ? smin(dBase, dAppSmooth, laaBlend) : dBase;
+  const dLaApp = laaBlend > 0 ? smin(d, dAppSmooth, laaBlend) : d;
   c.laCav = d;
   const nearRoot = atSinuses && rootOuter < LA_ROOT_NEAR_CM;
   const nearLaBody = nearLa || (nearRoot && x <= xFace && d < tIas + LA_TOUCH_CM);
