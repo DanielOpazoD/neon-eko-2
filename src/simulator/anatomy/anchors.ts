@@ -410,7 +410,18 @@ export function anchors(m: HeartModel): Anchors {
     // classifiers read these same packed endpoints.
     hvB: add(
       hvA,
-      scale(normalize(add(add(scale(tAnt, 0.65), scale(tLeft, m.atrialVolumeReference ? 0.3 : 0.2)), scale(tInf, 0.65))), 2.5),
+      scale(
+        normalize(
+          add(
+            add(
+              scale(tAnt, m.atrialVolumeReference ? 0.65 : 0.63),
+              scale(tLeft, m.atrialVolumeReference ? 0.3 : 0.2),
+            ),
+            scale(tInf, m.atrialVolumeReference ? 0.65 : 0.72),
+          ),
+        ),
+        2.5,
+      ),
     ),
     // The inferior root sits closer to the posterior wall than the
     // original tethering reference. Keep the reference chart fixed.

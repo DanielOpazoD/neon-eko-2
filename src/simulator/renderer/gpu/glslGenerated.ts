@@ -1267,7 +1267,7 @@ float laminarDiffuseGain(float incidence, float residual, float aligned) {
 float fossaEchoGain(float dy, float dz, float incidence) {
   float y = dy / 0.6, z = dz / 0.7;
   float membrane = 1.0 - smoothstep(IAS_FOSSA_EDGE_FROM, IAS_FOSSA_EDGE_TO, sqrt(y * y + z * z));
-  return 1.0 - 0.775 * membrane * (1.0 - smoothstep(0.04, 0.15, incidence));
+  return 1.0 - 0.768 * membrane * (1.0 - smoothstep(0.04, 0.15, incidence));
 }
 // src/simulator/renderer/acoustic/acoustics.ts: pericardialProjectionGain
 float pericardialProjectionGain(float incidence) {

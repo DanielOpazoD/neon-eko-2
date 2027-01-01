@@ -667,11 +667,12 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   // A vessel landmark is the centre of a lumen: its one sample sits near the shadow line behind 5-7 cm of liver (subcostal
   // IVC) or beside the limb the image draws (the arch's descending limb, in lung at the SSN preset). Its lit lumen near
   // it shows it as the image does; the elevation test still gates it.
-  const vesselLandmarks = (['ivc', 'arch-descending-junction'] as const).flatMap((id) => {
+  const vesselLandmarks = (['ivc', 'arch-descending-junction', 'aortic-arch-crest'] as const).flatMap((id) => {
     const landmark = lmTests.get(id);
     return landmark?.inSector ? [{ id, landmark, x: landmark.rCm * Math.sin(landmark.thetaRad),
       y: landmark.rCm * Math.cos(landmark.thetaRad), samples: 0 }] : [];
   });
+  let iasSamples = 0;
   for (let i = 0; i < n; i += 3) {
     const t = frame.tissue[i];
     const st = frame.structure[i] ?? 0;
@@ -694,6 +695,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
         outflowSamples++;
         outflowRadialSum += r;
       } else if (st === Structure.TricuspidValve) tricuspidSamples++;
+      else if (st === Structure.InteratrialSeptum) iasSamples++;
       else if (st === Structure.PapillaryMuscle && papillaryHeads.length) {
         const theta = frame.spec.sectorRad * ((Math.floor(i / samples) + 0.5) / lines - 0.5);
         const x = r * Math.sin(theta);
@@ -775,6 +777,8 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     tricuspidSamples = Math.max(tricuspidSamples, litLines);
   }
   if (window === 'apical' && tricuspid && tricuspidSamples >= 3) tricuspid.visible = true;
+  const iasLm = lmTests.get('ias');
+  if ((window === 'apical' || window === 'subcostal') && iasLm?.inSector && iasSamples >= 3) iasLm.visible = true;
   const heartCoverage = cardiac / (n / 3);
   const shadowFraction = cardiac ? shadowed / cardiac : 1;
   const diffuseShadow = shadowed > 0 && obstacleShadowed / shadowed < DIFFUSE_SHADOW_SHARE;
