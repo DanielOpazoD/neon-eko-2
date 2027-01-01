@@ -738,6 +738,11 @@ export function canonicalControl(
   return { ...control, grip: gripAt(control) };
 }
 
+/** The PLAX preset in its own rib-free intercostal space (never climbing behind upper costal cartilage). */
+export function plaxOwnSpaceControl(heart: HeartModel, thorax: ThoraxModel): ProbeControl {
+  return plaxControl(heart, thorax, false);
+}
+
 /**
  * The PLAX preset; with `climb` off it stays in the PLAX space even when the far sinus wall leaves the sector. Both are
  * memoised: `framePlaxAtrium` keeps one solution per heart, and in aortic regurgitation, where the two differ, switching

@@ -313,7 +313,7 @@ export function rvRadii(
   if (rvCollapse > 0) {
     const freeWall = Math.sin(Math.PI * u);
     const axial = Math.max(0, 1 - ((z - tvPlane - 0.22 * L) / (0.38 * L)) ** 2);
-    t *= 1 - 0.64 * rvCollapse * freeWall * axial;
+    t *= 1 - 0.74 * rvCollapse * freeWall * axial;
   }
   res[2] = rIn + t + crestLoss;
   res[3] = t + crestLoss;

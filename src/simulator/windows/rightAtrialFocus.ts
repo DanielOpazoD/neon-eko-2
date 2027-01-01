@@ -444,12 +444,12 @@ export function focusRightVentricle(
         }
       }
     }
-    if (maxLine >= minLine && minLine <= 4) {
+    if (maxLine >= minLine && minLine <= 5) {
       const rvMidLine = 0.5 * (minLine + maxLine);
-      // Center clipped/edge-hugging RV free walls cleanly inside the left third (~34% across sector)
-      // while leaving already-unclipped hearts untouched so moderator band span stays maximal.
-      const desiredLine = 0.34 * (spec.lines - 1);
-      const steerDeg = Math.max(-6.5, Math.min(2, ((rvMidLine - desiredLine) / spec.lines) * radToDeg(spec.sectorRad)));
+      // Center clipped/edge-hugging RV free walls cleanly inside the left-center (~36% across sector)
+      // while leaving already-unclipped hearts untouched so RV TDI / TR CW angles stay aligned.
+      const desiredLine = 0.36 * (spec.lines - 1);
+      const steerDeg = Math.max(-7.0, Math.min(2.5, ((rvMidLine - desiredLine) / spec.lines) * radToDeg(spec.sectorRad)));
       if (Math.abs(steerDeg) > 0.5) chosen = steerSectorInPlane(chosen, steerDeg);
     }
   }

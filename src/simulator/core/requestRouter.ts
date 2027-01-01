@@ -44,7 +44,7 @@ import { ProceduralSliceRenderer } from '@/simulator/renderer/procedural/sliceRe
 import { allocPolarFrame, polarSpecFor, type PolarFrame, type PolarFrameSpec, type Scene } from '@/simulator/renderer/types';
 import { analyzeView, shadowMask } from '@/simulator/view-recognition/viewQuality';
 import { applyConsole, createConsoleState } from '@/simulator/renderer/postprocess/consolePipeline';
-import { canonicalControl, getViewTarget } from '@/simulator/windows/viewTargets';
+import { canonicalControl, getViewTarget, plaxOwnSpaceControl } from '@/simulator/windows/viewTargets';
 import type { CineBuffer, CineFrame } from './cineBuffer';
 import type { ExperimentalLoaders } from './experimentalLoaders';
 import { explainPointAt } from './explainPoint';
@@ -376,7 +376,9 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
   }
   if (req.kind === 'canonicalControl') {
     const view = getViewTarget(req.viewId);
-    let control = canonicalControl(view, ctx.heart, ctx.thorax);
+    let control = req.focus === 'plax-own-space' && view.id === 'plax'
+      ? plaxOwnSpaceControl(ctx.heart, ctx.thorax)
+      : canonicalControl(view, ctx.heart, ctx.thorax);
     if ((req.focus === 'lvot-pw' || req.focus === 'lvot-pw-intercostal') && (view.id === 'a5c' || view.id === 'a3c')) {
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
       if (!frame) return null;

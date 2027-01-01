@@ -152,7 +152,7 @@ export function samShare(q: number): number {
  * tip contact (`1.0`). Mirrored in GLSL (`glslGenerated.ts`).
  */
 export function mitralSegOpenness(open: number, sam: number, q: number, seg: number): number {
-  const segW = seg < 0.5 ? 0.24 : seg < 1.5 ? 0.70 : 1.0;
+  const segW = seg < 0.5 ? 0.18 : seg < 1.5 ? 0.64 : 1.0;
   return Math.max(open, sam * samShare(q) * segW);
 }
 
@@ -169,8 +169,8 @@ export function mitralClosedArchCm(tent: number, seg: number): number {
   if (seg >= 1.5) return 0;
   // The rounded meridian spreads the belly's deflection over both
   // neighbouring spans. Restore the hood here, keeping its tip fixed.
-  if (tent < 0) return tent * (seg < 0.5 ? 0.72 : 1.28);
-  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.38 : 0.74);
+  if (tent < 0) return tent * (seg < 0.5 ? 0.78 : 1.38);
+  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.48 : 0.88);
   return 0;
 }
 

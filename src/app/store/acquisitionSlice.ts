@@ -1565,9 +1565,24 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           !s.activeMeasurementId &&
           s.settings.zoom === 1 &&
           s.anatomy === 'analytic';
-        if (overview) to = steerSectorInPlane(canonical, -6);
+        const psaxAvClean =
+          viewId === 'psax-av' &&
+          s.modality === '2d' &&
+          !s.activeMeasurementId &&
+          s.settings.zoom === 1 &&
+          s.anatomy === 'analytic';
+        const psaxPmClean =
+          viewId === 'psax-pm' &&
+          s.modality === '2d' &&
+          !s.activeMeasurementId &&
+          s.settings.zoom === 1 &&
+          s.anatomy === 'analytic';
+        const arA4cClear = overview && s.anatomy === 'analytic' && anatomy.aorta.sinusCm >= 3.8;
+        if (overview) to = steerSectorInPlane(arA4cClear ? nudgedControl(canonical, -2.5, 0) : canonical, -6);
         else if (a3cClean) to = steerSectorInPlane(canonical, 3.5);
-        else if (sc4cClean) to = steerSectorInPlane(nudgedControl(canonical, 0, 3.0), 12);
+        else if (sc4cClean) to = steerSectorInPlane(nudgedControl(canonical, 2.0, 0), 6);
+        else if (psaxAvClean) to = steerSectorInPlane(nudgedControl(canonical, -2.5, -4.0), -3);
+        else if (psaxPmClean) to = steerSectorInPlane(canonical, -8.5);
         // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
         const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
           !s.activeMeasurementId && s.settings.zoom === 1 &&
@@ -1603,7 +1618,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === 'pw' &&
           Boolean(pwAligned);
         const framedA5cPose = pairA5c
-          ? steerSectorInPlane(nudgedControl(canonical, A5C_2D_FRAMING_TILT_DEG - 0.5, 4.0), -3)
+          ? steerSectorInPlane(nudgedControl(canonical, 0.5, 4.0), -4)
           : baseTo;
         const colorA5cPose = pairA5c && s.anatomy === 'analytic'
           ? nudgedControl(canonical, A5C_COLOR_FRAMING_TILT_DEG, 0)
@@ -1651,8 +1666,10 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
               }
             : null;
         const hasEffusion = anatomy.pericardium.effusionCm >= 1.0;
-        const effusionPlax = viewId === 'plax' && hasEffusion;
-        const deepSurvey = overview || effusionPlax ||
+        const dilatedPlax =
+          viewId === 'plax' &&
+          (hasEffusion || (s.modality === '2d' && !s.activeMeasurementId && (anatomy.aorta.sinusCm >= 3.8 || anatomy.lv.eddCm >= 6.0)));
+        const deepSurvey = overview || dilatedPlax ||
           (s.modality === 'color' && deepColorSurvey(s, viewId, anatomy));
         // Leaving a significant-effusion PLAX whose 18 cm depth was preset-set resets programmatic
         // jumps (e.g. autoMeasureOrchestrator -> psax-av/psax-pm) back to the target view's range,
@@ -1828,7 +1845,17 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       .then(() => {
         if (token !== currentPresetToken() || get().mode === 'exam') return null;
         const measure = get().activeMeasurementId;
-        const focus = measure && ['mr-vena-contracta', 'mr-pisa-radius', 'mr-vmax', 'mr-vti'].includes(measure) ? 'mr' : undefined;
+        const plaxDilatedClean =
+          viewId === 'plax' &&
+          !measure &&
+          get().modality === '2d' &&
+          get().anatomy === 'analytic' &&
+          loadCaseById(get().caseId).anatomy.aorta.sinusCm >= 3.8;
+        const focus = measure && ['mr-vena-contracta', 'mr-pisa-radius', 'mr-vmax', 'mr-vti'].includes(measure)
+          ? 'mr'
+          : plaxDilatedClean
+            ? ('plax-own-space' as const)
+            : undefined;
         const needA5cCw = (viewId === 'a5c' || viewId === 'a3c') && !opts?.aorticOutflow && !focus;
         const needDirectPwAlign =
           (viewId === 'a5c' || viewId === 'psax-av') &&

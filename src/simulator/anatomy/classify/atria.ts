@@ -329,7 +329,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // once its clips are known (decision 273)
   const laaWallT = m.atrialVolumeReference ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
   if (query === Surface.LeftAppendage) {
-    const lob = 0.12 * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
+    const lob = 0.04 * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
     const dApp = leftAppendageDistance(la, lr, veinZ, bo, lob, x, y, z, Boolean(m.atrialVolumeReference));
     out.sdf = face < 0 ? -dApp : dApp - laaWallT;
     return false;

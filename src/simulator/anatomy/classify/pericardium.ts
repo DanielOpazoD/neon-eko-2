@@ -228,6 +228,19 @@ function heartEnvelope(
     0.8,
   );
   const outBlend = m.atrialVolumeReference ? 0.8 : 0.5;
+  // For large effusions, reflect the parietal pericardial sac onto the proximal intrapericardial
+  // pulmonary root (first 36% of trunk) rather than wrapping the distal extrapericardial PA/LPA
+  // in a wide fluid halo (eliminates the floating PA horseshoe in tamponade A2C).
+  const paEpi = m.anatomy.pericardium.effusionCm > 0 && !m.atrialVolumeReference
+    ? sdCapsule(
+        x, y, z,
+        A.paStj.x, A.paStj.y, A.paStj.z,
+        A.paStj.x + 0.36 * (A.paEnd.x - A.paStj.x),
+        A.paStj.y + 0.36 * (A.paEnd.y - A.paStj.y),
+        A.paStj.z + 0.36 * (A.paEnd.z - A.paStj.z),
+        A.paR + 0.2,
+      )
+    : pulmonaryTrunkEpiDistance(A, x, y, z);
   return smin(
     smin(
       smin(dLvEpi, dRvEpi, 0.8),
@@ -242,7 +255,7 @@ function heartEnvelope(
       ),
       0.8,
     ),
-    smin(rvotEpiDistance(A, fw, x, y, z), pulmonaryTrunkEpiDistance(A, x, y, z), outBlend),
+    smin(rvotEpiDistance(A, fw, x, y, z), paEpi, outBlend),
     outBlend,
   );
 }
