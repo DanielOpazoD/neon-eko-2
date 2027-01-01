@@ -113,16 +113,28 @@ export function wallThicknessAt(
   motion: number,
 ): number {
   const lv = m.lv;
-  const tBase =
-    lv.lvpwd +
-    (lv.ivsd - lv.lvpwd) * septalShare(az, RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD);
+  const sep = septalShare(az, RV_GROOVE_ANTERIOR_RAD, RV_GROOVE_INFERIOR_RAD);
+  const tBase = lv.lvpwd + (lv.ivsd - lv.lvpwd) * sep;
   // Carry a fraction of concentric hypertrophy into the apical cap.
   // Only the thickness shared by both walls beyond 1 cm contributes,
   // so the pole stays independent of azimuth and of isolated septal bulk.
   const cap = m.atrialVolumeReference || m.calibratingChambers
     ? 0
     : 0.06 * Math.max(0, Math.min(lv.ivsd, lv.lvpwd) - 1) * smoothstep(0.85, 1, levelFrac);
-  const tED = tBase * axialWallFactor(levelFrac, lv.apexT / tBase) + cap;
+  const fineLv = !m.atrialVolumeReference && !m.calibratingChambers;
+  // Physiological distal free-wall tapering across the PSAX-APEX ring (levelFrac ~0.68–0.94), returning
+  // smoothly to 1.0 at the polar cap (where axialWallFactor already reaches apexT) and sparing both
+  // proximal/mid PLAX walls (<= 0.68) and the RV-facing septum so gCNR, apicalThickeningCm, basalDiameters,
+  // and apical RV crescent geometry remain invariant.
+  const apicalThin = fineLv
+    ? 1 - 0.16 * (1 - 0.85 * sep) * smoothstep(0.68, 0.78, levelFrac) * (1 - smoothstep(0.84, 0.94, levelFrac))
+    : 1;
+  // Subtle multi-harmonic mid-LV organic contour (strictly 1.0 at basal/mid <= 0.51, apical cap >= 0.88,
+  // and canonical A4C/A2C/PLAX meridians via sin(3*az)/sin(6*az) while breaking PSAX-PM circularity).
+  const midOrg = fineLv
+    ? 1 + (0.025 * Math.sin(3 * az) + 0.015 * Math.sin(6 * az)) * smoothstep(0.51, 0.64, levelFrac) * (1 - smoothstep(0.74, 0.88, levelFrac))
+    : 1;
+  const tED = tBase * axialWallFactor(levelFrac, lv.apexT / tBase) * apicalThin * midOrg + cap;
   // low-frequency thickness modulation (at most ±4 % at the base, fading to none at the apical cap)
   const wallMod =
     1 +

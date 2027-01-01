@@ -145,6 +145,8 @@ export function mitralShortAxisControl(
   // Closed end-systolic mitral coaptation surface: rewards planes that retain the systolic
   // closure line in PSAX-MV FIN SIST without admitting posterior LA cavity intrusion.
   const esPose = computeHeartPose(heart, cycleStateAt(beat, Math.min(t.ejectionEndS / beat.rrS, 0.99)));
+  const esCoaptShift =
+    stenotic <= 0 && heart.anatomy.mitral.prolapse === 0 && heart.anatomy.mitral.samSeverity === 0 ? 0.12 : 0;
   const esSurface: Leaflets = [[], []];
   for (const side of [0, 1] as const) {
     for (const span of [-0.6, -0.3, 0, 0.3, 0.6]) {
@@ -152,6 +154,7 @@ export function mitralShortAxisControl(
         const p: [number, number, number] = [0, 0, 0];
         mitralLeafletPoint(esPose.valves.mitral, side, span, along, p);
         p[0] += esPose.swingX;
+        p[2] -= esCoaptShift * along;
         return sub(heartToTorso(heart.frame, v3(...p)), origin);
       });
       esSurface[side].push(fibre);

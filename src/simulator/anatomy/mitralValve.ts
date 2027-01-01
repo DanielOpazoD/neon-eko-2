@@ -584,6 +584,9 @@ export function buildMitralValve(
           -0.96 * openScale * (1 - 1.25 * dome),
         ]
       : [-0.61 * openScale, -0.79 * openScale, -0.96 * openScale];
+  const sysCoapt = registeredProfile || dome > 0 || p.prolapse > 0 || p.samSeverity > 0
+    ? 0.35
+    : 0.35 + 0.12 * smoothstep(0.60, 0.88, contraction) * (1 - smoothstep(0.0, 0.08, excursion));
   return {
     cx,
     cy,
@@ -611,15 +614,17 @@ export function buildMitralValve(
     registeredProfile,
     inflowSlope: 0,
     inflowDepth: 2,
-    // normal coaptation 3.5 mm apical of the line between the hinges; prolapse billows the posterior body
-    // clearly (> 2 mm) into the LA (`mitralClosedArchCm`) while curving the free edge back toward anterior coaptation
+    // normal physiological systolic coaptation depth ~5.2 mm apical of the hinge line (keeping ED bit-exact
+    // for basal PLAX calipers while giving realistic systolic A4C/A2C coaptation depth and retaining the closed
+    // mitral smile in 3rd-ICS PSAX-MV ES); prolapse billows P2 clearly (> 2 mm) into the LA (`mitralClosedArchCm`).
     anterior: buildLeaflet(
       true,
       R,
       D,
       saddle,
       lift,
-      0.35 - (registeredProfile ? 0.5 * p.prolapse : 0.20 * billow - halfGap),
+      sysCoapt -
+        (registeredProfile ? 0.5 * p.prolapse : 0.20 * billow - halfGap),
       tetherAL,
       tetherPM,
       anteriorProfile,
@@ -632,7 +637,8 @@ export function buildMitralValve(
       D,
       saddle,
       lift,
-      0.35 - (registeredProfile ? (reference ? 1.4 : 1.15) * p.prolapse : 1.22 * billow + halfGap),
+      sysCoapt -
+        (registeredProfile ? (reference ? 1.4 : 1.15) * p.prolapse : 1.22 * billow + halfGap),
       tetherAL,
       tetherPM,
       openProfile(postAngles, p.posteriorLeafletLengthCm / 3),

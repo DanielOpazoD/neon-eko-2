@@ -335,7 +335,9 @@ export function skinNormal(t: ThoraxModel, x: number, y: number): Vec3 {
 /** Left lung medial border (cardiac notch) as a function of y; x beyond it is lung. */
 export function leftLungBorderX(t: ThoraxModel, y: number): number {
   const base = 2.4 + Math.max(0, 3.5 - y) * 0.75;
-  return Math.min(9.0, Math.max(2.0, base)) - t.lungShiftCm + t.apicalNotchCm * smoothstep(0, 3, 2 - y);
+  const wNotch = smoothstep(0, 3, 2 - y);
+  const effExtra = Math.max(0, t.apicalNotchCm - 1.2) * smoothstep(-3.4, -1.8, y);
+  return Math.min(9.0, Math.max(2.0, base)) - t.lungShiftCm + (Math.min(1.2, t.apicalNotchCm) + effExtra) * wNotch;
 }
 export function rightLungBorderX(t: ThoraxModel): number {
   return -1.8 + t.lungShiftCm * 0.3;
