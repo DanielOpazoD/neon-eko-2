@@ -163,9 +163,12 @@ float septalShiftAt(float shiftCm, float az, float levelFrac) {
 }
 // src/simulator/anatomy/lvWall.ts: septalShoulder
 float septalShoulder(float shift, float az) {
-  if (shift <= 0.55) return 0.0;
+  if (shift <= 0.36) return 0.0;
   float c = max(0.0, -cos(az));
-  return smoothstep(0.55, 0.94, shift) * c * c * (0.47 * (1.0 - c) - 0.036);
+  float uSep = max(0.0, (cos(az - 2.30) - 0.72) / 0.28);
+  return
+    smoothstep(0.55, 0.94, shift) * c * c * (0.47 * (1.0 - c) - 0.036) +
+    smoothstep(0.36, 0.54, shift) * 0.30 * uSep * uSep * uSep;
 }
 // src/simulator/anatomy/lvWall.ts: septalCrestFactor
 float septalCrestFactor(float az, float zRel) {
@@ -339,14 +342,14 @@ float appendageScale(float booster, float reservoir, float contraction) {
 }
 // src/simulator/anatomy/mitralValve.ts: mitralSegOpenness
 float mitralSegOpenness(float open, float sam, float q, float seg) {
-  float segW = seg < 0.5 ? 0.24 : (seg < 1.5 ? 0.76 : 1.0);
+  float segW = seg < 0.5 ? 0.24 : (seg < 1.5 ? 0.70 : 1.0);
   return max(open, sam * (1.0 - q * q) * segW);
 }
 // src/simulator/anatomy/mitralValve.ts: mitralClosedArchCm
 float mitralClosedArchCm(float tent, float seg) {
   if (seg >= 1.5) return 0.0;
-  if (tent < 0.0) return tent * (seg < 0.5 ? 0.61 : 1.05);
-  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.3 : 0.62);
+  if (tent < 0.0) return tent * (seg < 0.5 ? 0.72 : 1.28);
+  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.38 : 0.74);
   return 0.0;
 }
 // src/simulator/anatomy/mitralValve.ts: mitralAnnulusMacThickCm

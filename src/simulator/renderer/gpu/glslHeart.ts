@@ -1075,8 +1075,8 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float dRaWithRaa = LA_FREE_WALL_CURVE < 0.5 ? dR : smin(dR, dRaa, 0.22);
     float cavalRim = smax(y - ra.y + 0.66, min(SVC_MX - x - 0.54, svc + 0.4), 0.18);
     float dSvcMouth = max(max(svc, cavalRim), PV_SVC_CLEARANCE_CM - rVeinDist);
-    if (fineAtria && query == 0 && !inSeptum && dR >= 0.0 && dIvc >= 0.0 && dIvc < 0.32 && dRaa >= 0.0 && d > raLaMin) {
-      float mouth = smin(dR, dIvc, 0.32);
+    if (fineAtria && query == 0 && !inSeptum && dR >= 0.0 && dIvc >= 0.0 && dIvc < 0.38 && dRaa >= 0.0 && d > raLaMin) {
+      float mouth = smin(dR, dIvc, 0.38);
       if (mouth < 0.0) {
         setSample(s, T_BLOOD, mouth, vec3((x - ra.x) / rar.x, (y - ra.y) / rar.y, (z - czR) / rzR), p, 0.0, S_IVC);
         return true;
@@ -1121,7 +1121,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float sepS = clamp((dOC.x / max(1e-6, rhoCol) - RA_VESTIBULE_SEPTAL_COS) / RA_VESTIBULE_SEPTAL_RAMP, 0.0, 1.0);
     float vestibuleBlend = 1e-3 + RA_VESTIBULE_UNION_CM * sepS;
     if (fineAtria) {
-      raBody = max(raBody - 0.16, smin(raBody, dIvc, 0.32));
+      raBody = max(raBody - 0.16, smin(raBody, dIvc, 0.38));
       raBody = smin(raBody, raColumn, vestibuleBlend);
       raBody = max(raBody - 0.16, smin(raBody, svc, 0.32));
     }
@@ -1129,7 +1129,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     bool flatRaWall = LA_FREE_WALL_CURVE >= 0.5 && z > zTopR - 0.45 && z < zBotR + raWallHere && dFlatRaWall < dFreeRaWall;
     float dRaWallBase = flatRaWall ? dFlatRaWall : dFreeRaWall;
     float dRaAppendageWall = LA_FREE_WALL_CURVE >= 0.5 && dRaWallBase < raWallHere + 0.04 && dRaa >= 0.0 ? max(0.0, smin(dRaWallBase, dRaa, 0.22)) : dRaWallBase;
-    float dRaWallIvc = fineAtria ? max(dRaAppendageWall - 0.16, smin(dRaAppendageWall, dIvc, 0.32)) : dRaAppendageWall;
+    float dRaWallIvc = fineAtria ? max(dRaAppendageWall - 0.16, smin(dRaAppendageWall, dIvc, 0.38)) : dRaAppendageWall;
     float dSvc = fineAtria ? max(svc, smin(cavalRim, raWallHere - dRaWallIvc, 0.08)) : svc;
     float dSvcRoof = max(dSvc, PV_SVC_CLEARANCE_CM - rVeinDist);
     float dRaWall = fineAtria ? svcRoofWallFillet(dRaWallIvc, dSvcRoof, raWallHere) : dRaWallIvc;

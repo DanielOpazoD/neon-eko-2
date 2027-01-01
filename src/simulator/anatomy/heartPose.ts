@@ -476,7 +476,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
       const rt = (lvCavityRadius(sh, inflow, tipAz, tipZ) + regT) * tipFrac;
       // Active shortening recovers part of the diastolic taper.
       const grow = m.calibratingChambers ? 0.78 + 0.10 * active
-        : (0.735 + (0.13 - 0.12 * septalShiftCm) * active) * (1 - crowding * (1 - 0.6 * active));
+        : (0.76 + (0.14 - 0.10 * septalShiftCm) * active) * (1 - crowding * (1 - 0.6 * active));
       paps.set(
         [
           rb * Math.cos(paz),

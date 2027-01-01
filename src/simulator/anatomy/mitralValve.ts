@@ -148,11 +148,11 @@ export function samShare(q: number): number {
 /**
  * Per-segment mitral openness for segment `seg` (0 basal, 1 mid-body, 2 free edge) at fan fraction `q`:
  * diastolic opening moves all segments together, whereas systolic anterior motion (SAM) bends the anterior
- * leaflet progressively from the anchored basal curtain (`0.24`) through mid-body (`0.76`) to full distal
+ * leaflet progressively from the anchored basal curtain (`0.24`) through mid-body (`0.70`) to full distal
  * tip contact (`1.0`). Mirrored in GLSL (`glslGenerated.ts`).
  */
 export function mitralSegOpenness(open: number, sam: number, q: number, seg: number): number {
-  const segW = seg < 0.5 ? 0.24 : seg < 1.5 ? 0.76 : 1.0;
+  const segW = seg < 0.5 ? 0.24 : seg < 1.5 ? 0.70 : 1.0;
   return Math.max(open, sam * samShare(q) * segW);
 }
 
@@ -169,8 +169,8 @@ export function mitralClosedArchCm(tent: number, seg: number): number {
   if (seg >= 1.5) return 0;
   // The rounded meridian spreads the belly's deflection over both
   // neighbouring spans. Restore the hood here, keeping its tip fixed.
-  if (tent < 0) return tent * (seg < 0.5 ? 0.61 : 1.05);
-  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.3 : 0.62);
+  if (tent < 0) return tent * (seg < 0.5 ? 0.72 : 1.28);
+  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.38 : 0.74);
   return 0;
 }
 

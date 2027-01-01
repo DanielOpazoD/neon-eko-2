@@ -419,7 +419,7 @@ export function anchors(m: HeartModel): Anchors {
     papZetaBase: 0.6,
     papZetaTip: 0.33,
     papTipFrac: 0.5,
-    papR: m.atrialVolumeReference ? 0.55 : 0.62,
+    papR: m.atrialVolumeReference ? 0.55 : 0.64,
   };
 }
 

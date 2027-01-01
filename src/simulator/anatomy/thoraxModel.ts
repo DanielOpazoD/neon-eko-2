@@ -594,8 +594,8 @@ export const GASTRIC_FUNDUS_RADII_CM = v3(3.2, 3.5, 2.7);
  * (`PORTAL_TRIAD_CUFF_CM`), maintaining >= 0.75 cm 3D clearance from the IVC and hepatic vein across
  * all cases, postures, and respiratory phases.
  */
-// Resolve the sheath across two axial samples at the default subcostal depth.
-export const PORTAL_TRIAD_CUFF_CM = 0.112;
+// Crisp anatomical Glisson portal sheath without overly thick target-ring halos.
+export const PORTAL_TRIAD_CUFF_CM = 0.098;
 export const PORTAL_TRIADS_CM: readonly (readonly [
   number,
   number,

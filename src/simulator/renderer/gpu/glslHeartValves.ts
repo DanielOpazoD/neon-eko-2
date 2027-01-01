@@ -489,12 +489,12 @@ float aorticOpenCuspRadius(float wallR, float hangR, float aq, float count, floa
   float roArch = min(wallR, wallR + (hangR - wallR) * centreWeight);
   if (count != 3.0) return roArch;
   float wallLimit = wallR + AV_OPEN_WALL_GAP * 0.75 * a * a;
-  float chordAngle = a * (PI / 3.0) * 0.94;
+  float chordAngle = a * (PI / 3.0) * 0.93;
   float rChord = hangR / cos(chordAngle);
-  float k = 0.08 + 0.22 * a * a;
+  float k = 0.09 + 0.23 * a * a;
   float diff = rChord - wallLimit;
   float roTri = 0.5 * (rChord + wallLimit - sqrt(diff * diff + k * k));
-  float roCurved = roTri + (wallLimit - roTri) * (0.04 + 0.16 * a * a * (1.0 - a * a));
+  float roCurved = roTri + (wallLimit - roTri) * (0.06 + 0.18 * a * a * (1.0 - a * a));
   return roCurved + (roArch - roCurved) * stiff;
 }
 

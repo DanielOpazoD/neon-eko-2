@@ -78,10 +78,14 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
   if (shift > 0.0) {
     float blend = clamp((SEPTAL_SHIFT - 0.55) / 0.3, 0.0, 1.0);
     float axial = (level - 0.45) / 0.45, q = -cs;
+    float uSep = max(0.0, (cos(az - 2.30) - 0.72) / 0.28);
     float s = clamp((shift - 0.55) / 0.39, 0.0, 1.0), shoulder = 0.47 * (1.0 - q) - 0.036;
-    float ds = 1.0 + 6.0 * s * (1.0 - s) * q * q * shoulder / 0.39;
+    float s2 = clamp((shift - 0.36) / 0.18, 0.0, 1.0);
+    float ds = 1.0 + 6.0 * s * (1.0 - s) * q * q * shoulder / 0.39
+      + 6.0 * s2 * (1.0 - s2) * 0.30 * uSep * uSep * uSep / 0.18;
     innerD.x -= ds * shift * sn * (2.0 / q - blend / (1.0 + blend * (1.0 - q)))
-      + smoothstep(0.55, 0.94, shift) * sn * q * (2.0 * shoulder - 0.47 * q);
+      + smoothstep(0.55, 0.94, shift) * sn * q * (2.0 * shoulder - 0.47 * q)
+      - smoothstep(0.36, 0.54, shift) * (0.90 / 0.28) * uSep * uSep * sin(az - 2.30);
     innerD.y += ds * shift * 2.0 * axial / (0.45 * LENGTH_NOW * (1.0 - axial * axial));
   }
   if (ro <= ri) return vec4(innerD, innerD);

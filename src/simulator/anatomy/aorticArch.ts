@@ -503,6 +503,7 @@ export function buildAorticArch(
   hp: Pick<HeartPose, 'zAnn' | 'swingX' | 'valves' | 'state'>,
   descendingRadiusCm: number,
   A: AnchorsCached,
+  visualPulse = false,
 ): AorticArchGeometry {
   const rootAt = (t: number): Vec3 => ({
     x: A.avCenter.x + A.avAxis.x * t + A.avBend.x * rootBend(t) + hp.swingX,
@@ -549,14 +550,32 @@ export function buildAorticArch(
     course.kb,
     course.stemCm,
   );
+  const liveArch = visualPulse && !heart.atrialVolumeReference && !heart.calibratingChambers;
+  // Physiological systolic radial pulsatility for live 2D/GPU visualization (disabled for
+  // Windkessel storage computation so systemicFlow continuity & thoracicEdv stay bit-exact):
+  // near-zero at end-diastole (aoP <= 0.08), expanding visibly during systole (+8-14% radial)
+  // with post-stenotic ascending dilation in severe AS.
+  const aoP = liveArch ? Math.max(0, Math.min(1.2, hp.state.aorticPressure)) : 0;
+  const pNorm = aoP <= 0.15 ? 0 : Math.min(1, (aoP - 0.15) / 0.85);
+  const sPulse = pNorm * pNorm * (3 - 2 * pNorm);
+  const strainPulse = liveArch ? sPulse * Math.max(0.055, Math.min(0.14, Math.sqrt(1 + heart.descAortaAreaStrain) - 1 + 0.045)) : 0;
+  const postStenotic =
+    liveArch && heart.anatomy.aorticValve.calcification >= 0.5
+      ? 0.11 * Math.min(1, heart.anatomy.aorticValve.calcification) * sPulse
+      : 0;
+  const pulseMul = 1 + strainPulse;
+  const archCrestR = ARCH_RADIUS_CM * (1 + 0.85 * strainPulse);
   const points: AorticPathPoint[] = [];
   const restPoints: Vec3[] = [];
   moving.forEach((p, i) => {
     const u = i / STEPS_PER_CURVE,
       smooth = u * u * (3 - 2 * u);
+    const bulge = 1 + postStenotic * Math.sin(Math.PI * u);
+    const baseR = (stjRadius + (ascR - stjRadius) * smooth) * bulge;
+    const localPulse = 1 + strainPulse * smooth;
     points.push({
       p: torsoToHeart(heart.frame, p),
-      radiusCm: stjRadius + (ascR - stjRadius) * smooth,
+      radiusCm: baseR * localPulse,
     });
     restPoints.push(torsoToHeart(heart.frame, rest[i]!));
   });
@@ -564,10 +583,11 @@ export function buildAorticArch(
     for (let i = 1; i <= STEPS_PER_CURVE; i++) {
       const u = i / STEPS_PER_CURVE,
         smooth = u * u * (3 - 2 * u);
+      const ascPulsed = ascR * pulseMul;
       const radiusCm =
         half === 0
-          ? ascR + (ARCH_RADIUS_CM - ascR) * smooth
-          : ARCH_RADIUS_CM + (descendingRadiusCm - ARCH_RADIUS_CM) * smooth;
+          ? ascPulsed + (archCrestR - ascPulsed) * smooth
+          : archCrestR + (descendingRadiusCm - archCrestR) * smooth;
       const h = torsoToHeart(heart.frame, curve[i]!);
       points.push({ p: h, radiusCm });
       restPoints.push(h);
