@@ -430,7 +430,7 @@ function designCourse(
     }
     return null;
   };
-  // Give the mobile sinus a true straight tubular proximal ascending run before turning anteriorly
+  // Give the analytic sinus a true straight tubular proximal ascending run before turning anteriorly
   // toward the sternum (keeps anterior & posterior walls parallel in PLAX, A3C, A5C & Suprasternal).
   if (length(A.avBend) > 0) {
     for (const stemCm of [0.42, 0.3, 0.2]) {

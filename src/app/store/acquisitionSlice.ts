@@ -1548,7 +1548,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (token !== currentPresetToken() || s.mode === 'exam') return s;
         if (viewId !== s.presetFrequency?.viewId) s = { ...s, ...restorePresetFrequency(s) };
         const anatomy = loadCaseById(s.caseId).anatomy;
-        const presetSectorDegs = new Set([DEFAULT_ACQUISITION.sectorDeg, 78, 84, 86, 88, 90, 92, 94, 98, 100]);
+        const presetSectorDegs = new Set([DEFAULT_ACQUISITION.sectorDeg, 78, 84, 86, 88, 90, 92, 94, 96, 98, 100]);
         const overview = viewId === 'a4c' && (s.modality === '2d' || s.modality === 'color') && !s.activeMeasurementId &&
           presetSectorDegs.has(s.settings.sectorDeg) &&
           s.settings.zoom === 1;
@@ -1564,7 +1564,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, -8.5);
         else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -9.5);
         else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, 6.5);
-        else if (clean2d && viewId === 'a3c') to = steerSectorInPlane(canonical, -2.0);
+        else if (clean2d && viewId === 'a3c') to = steerSectorInPlane(canonical, 4.5);
         else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 7.0);
         // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
         const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
@@ -1704,7 +1704,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           const desired = subcostalDeep ? (dilatedHeart ? 19 : 18) : a3cDeep && !dilatedHeart && !hasEffusion ? 17 : deepSurvey ? 18 : DEFAULT_ACQUISITION.depthCm;
           depthCm = Math.max(lo, Math.min(hi, desired));
         }
-        const autoWidePresetSectors = new Set([78, 84, 86, 88, 90, 92, 94, 98]);
+        const autoWidePresetSectors = new Set([78, 84, 86, 88, 90, 92, 94, 96, 98]);
         const wide2dSectorDeg =
           overview
             ? 100
@@ -1724,7 +1724,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                           : viewId === 'psax-av'
                             ? 84
                             : viewId === 'a3c'
-                              ? 94
+                              ? 96
                               : viewId === 'a2c' && (dilatedHeart || hasEffusion)
                                 ? 90
                                 : autoWidePresetSectors.has(s.settings.sectorDeg)

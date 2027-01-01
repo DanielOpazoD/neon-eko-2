@@ -169,8 +169,9 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     }
   }
   // The PLAX root caliper uses the displayed lumen/wall transition within S_AO_ROOT.
+  bool isAscAo = structure == S_ASC_AO;
   bool vascular = tissue == T_VESSEL && structure != S_AO_ROOT;
-  bool connective = inHeart && (tissue == T_VALVE || vascular || tissue == T_FIBROUS);
+  bool connective = inHeart && (tissue == T_VALVE || (vascular && !isAscAo) || tissue == T_FIBROUS);
   bool rvWall = structure == S_RV_WALL;
   bool annulus = structure == S_MV_ANN;
   if (inHeart && (rvWall || tissue == T_VALVE || annulus)) {
@@ -224,7 +225,11 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     if (structure == S_BCA || structure == S_LCCA || structure == S_LSA) {
       sigma *= ARCH_BRANCH_DIFFUSE_SCALE * vesselInc;
       props.y *= ARCH_BRANCH_SPECULAR_SCALE;
-    } else if (structure == S_AO_ARCH || structure == S_ASC_AO) {
+    } else if (structure == S_ASC_AO) {
+      float ascInc = 0.84 + 0.16 * incidence;
+      sigma *= 0.96 * ascInc;
+      props.y *= 0.85;
+    } else if (structure == S_AO_ARCH) {
       sigma *= GREAT_VESSEL_DIFFUSE_SCALE * vesselInc;
       props.y *= GREAT_VESSEL_SPECULAR_SCALE;
     } else if (structure == S_IVC) {
@@ -1298,6 +1303,20 @@ void main() {
       float softRef = max(TRANSMISSION_FLOOR, softTransmission * clutterWall);
       echoGain *= lvBloodEnhanceGain(transmission, softRef, dhzA);
       echoGain *= retroAtrialGain(transmission, softRef, dhzA, r, 0.55);
+    }
+  } else if (tid == T_VESSEL && (stIdG == S_AO_ROOT || stIdG == S_ASC_AO)) {
+    float ctA = P(LINE_TRIG_BASE + 2 * li), snA = P(LINE_TRIG_BASE + 2 * li + 1);
+    vec3 dirTA = vec3(B_FX, B_FY, B_FZ) * ctA + vec3(B_LX, B_LY, B_LZ) * snA;
+    float dhzAbs = abs(dot(dirTA, vec3(HF_EZX, HF_EZY, HF_EZZ)));
+    float ls = max(0.0, -a.z);
+    if (dhzAbs > 0.6 && softTransmission > transmission && transmission > 0.00005 && ls < 0.25) {
+      float uAp = min(1.0, (dhzAbs - 0.6) / 0.25);
+      float apicalAo = uAp * uAp * (3.0 - 2.0 * uAp);
+      float uTr = min(1.0, (transmission - 0.00005) / 0.00013);
+      float trGate = uTr * uTr * (3.0 - 2.0 * uTr);
+      float lungGate = 1.0 - ls / 0.25;
+      float rawAo = min(12.0, pow((2.2 * softTransmission) / max(transmission, 0.00012), 0.9));
+      echoGain = 1.0 + (rawAo - 1.0) * apicalAo * trGate * lungGate;
     }
   } else if (isLvMyoG) {
     float ctA = P(LINE_TRIG_BASE + 2 * li), snA = P(LINE_TRIG_BASE + 2 * li + 1);
