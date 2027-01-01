@@ -489,8 +489,8 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
           rt * Math.cos(tipAz),
           rt * Math.sin(tipAz),
           tipZ,
-          A.papR * (pm ? 0.81 * grow + 0.05 * active : grow),
-          A.papR * (pm ? 0.53 : 0.67) * grow,
+          A.papR * (pm ? 0.83 * grow + 0.04 * active : grow),
+          A.papR * (pm ? 0.56 : 0.67) * grow,
         ],
         i * 8,
       );

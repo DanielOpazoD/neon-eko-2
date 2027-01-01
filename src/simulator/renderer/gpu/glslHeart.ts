@@ -322,7 +322,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float uCommA = clamp((aqA - 0.45) / 0.4, 0.0, 1.0);
     float commAnchor = uCommA * uCommA * (3.0 - 2.0 * uCommA);
     float outReach = min(1.0, outNodule * (1.0 + 0.65 * sOpen));
-    hA += 0.09 * AV_CALC * deposit + (0.30 + (0.36 + 1.12 * commAnchor) * sOpen) * AV_CALC * stiff * outReach;
+    hA += 0.09 * AV_CALC * deposit + (0.30 + (0.28 + 0.62 * commAnchor) * sOpen) * AV_CALC * stiff * outReach;
     if (hA > 0.0 && dA - hA < s.sheetGap)
       nearSheet(s, dA - hA, hA, rootQ * (nA.x / max(rootRr, 1e-6)) + ax * nA.y);
     if (dA < hA) {
@@ -335,16 +335,16 @@ bool classifyHeart(vec3 p0, out Sample s) {
       float mottle = sOpen > 0.0 ? aorticPlaqueMottle(rootRr, rootPhi, frA) : 1.0;
       float brightNod = rawNodule * min(1.0, signedOutA / 0.04);
       float openNod = brightNod * (1.0 - sOpen + sOpen * (0.28 + 0.72 * mottle));
-      float nodScale = 0.84 - 0.38 * sOpen;
+      float nodScale = 0.84 - 0.20 * sOpen;
       float nodSignal = max(depScale * deposit, nodScale * openNod);
       setSample(s, T_VALVE, dA - hA, u * nA.x + ax * nA.y, avC + u * rest.x + ax * rest.y, AV_CALC * (calBase + (1.0 - calBase) * nodSignal), S_AV);
       if (stiff > 0.0 && AV_CALC > 0.0) {
         float nodule = aorticOutwardNodule(frA, rootPhi, CUSP_COUNT, aqA);
         s.mineralFraction = aorticMineralFraction(AV_CALC, stiff, deposit, nodule, signedOutA);
         float closedThickCm = 2.0 * hA;
-        float stromaFloor = 0.056 + 0.072 * outerOpen;
+        float stromaFloor = 0.068 + 0.072 * outerOpen;
         float focal = min(1.0, nodSignal * 2.5) * (0.28 + 0.72 * mottle);
-        float openContrastCm = stromaFloor + 0.44 * focal;
+        float openContrastCm = stromaFloor + 0.52 * focal;
         s.membraneCm = closedThickCm + (openContrastCm - closedThickCm) * sOpen;
       }
       return true;

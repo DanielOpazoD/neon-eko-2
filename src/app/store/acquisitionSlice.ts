@@ -1563,6 +1563,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (overview) to = steerSectorInPlane(arA4cClear ? nudgedControl(canonical, -2.5, 0) : canonical, -6);
         else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, -8.5);
         else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -2.5);
+        else if (clean2d && viewId === 'psax-av') to = steerSectorInPlane(nudgedControl(canonical, -1.25, 0), 3.0);
         else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -5.0);
         else if (clean2d && viewId === 'a3c') to = steerSectorInPlane(canonical, 4.5);
         else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 3.5);
@@ -1736,9 +1737,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                       : viewId === 'subcostal-ivc' && (dilatedHeart || hasEffusion)
                         ? 88
                         : viewId === 'psax-pm'
-                          ? 86
+                          ? 96
                           : viewId === 'psax-av'
-                            ? 84
+                            ? 94
                             : viewId === 'a3c'
                               ? 96
                               : viewId === 'a2c' && (dilatedHeart || hasEffusion)
