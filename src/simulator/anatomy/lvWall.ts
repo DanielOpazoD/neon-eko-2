@@ -165,6 +165,18 @@ export function septalShiftAt(shiftCm: number, az: number, levelFrac: number): n
   return shiftCm * c * c * (1 + 1.28 * flatBlend * (1 - c)) * zw;
 }
 
+/** Apical extension of straight-chord D-sign flattening under severe RV pressure overload (`shiftCm > 0.44`)
+ * for `levelFrac ∈ (0.58, 0.96)`, gated on fine analytic anatomy so chamber calibration and basal PLAX calipers
+ * stay bit-exact while `PSAX-Apex` preserves the D-shape in both ED and ES. Mirrored in GLSL (`glslGenerated.ts`). */
+export function septalApicalShift(shiftCm: number, az: number, levelFrac: number): number {
+  if (shiftCm <= 0.44 || levelFrac <= 0.58 || levelFrac >= 0.96) return 0;
+  const c = -Math.cos(az);
+  if (c <= 0) return 0;
+  const flatBlend = Math.min(1, (shiftCm - 0.44) / 0.30);
+  const apT = (levelFrac - 0.58) / 0.38;
+  return shiftCm * c * c * (1 + 1.28 * flatBlend * (1 - c)) * 1.52 * flatBlend * apT * apT * (1 - apT);
+}
+
 /** Redistribute septal flattening across the true anteroseptal-to-inferoseptal RV-facing arc
  * (midpoint ~132°, zero at tricuspid azimuths ±PI) under severe RV pressure overload so BOTH
  * end-diastole and end-systole show a clear straight flat septal chord ("D-sign"). */

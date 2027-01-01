@@ -461,12 +461,16 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
       // tethering reference above is independent of this muscle geometry.
       const tipAz = paz + (axis?.tipTurn ?? 0);
       const tipLevel = axis?.tipLevel ?? A.papZetaTip;
-      const tipZ = zAnn + tipLevel * inflow.length;
       const motionB = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, paz, baseLevel) : 1;
       const motionT = m.regionalMeanFrac > 0 ? lvRegionalMotion(m.segAmp, tipAz, tipLevel) : 1;
+      const longScale = pm && m.regionalMeanFrac > 0 ? Math.max(0, Math.min(1, motionB)) : 1;
+      const zbPap = baseLevel * m.lv.lengthCm + longScale * (zb - baseLevel * m.lv.lengthCm);
+      const tipZ =
+        tipLevel * m.lv.lengthCm +
+        longScale * (zAnn + tipLevel * inflow.length - tipLevel * m.lv.lengthCm);
       const regB = regionalCavityOffset(lv, rMax, paz, baseLevel, motionB);
       const regT = regionalCavityOffset(lv, inflow.rMax, tipAz, tipLevel, motionT);
-      const rb = lvCavityRadius(sh, prof, paz, zb) + regB + 0.25;
+      const rb = lvCavityRadius(sh, prof, paz, zbPap) + regB + 0.25;
       // As the inferior wall thickens, its broad papillary base thickens
       // with it. Keep the oblique PM tip just clear of the compact wall
       // at full contraction so the two heads remain distinct. Akinetic
@@ -481,7 +485,7 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
         [
           rb * Math.cos(paz),
           rb * Math.sin(paz),
-          zb,
+          zbPap,
           rt * Math.cos(tipAz),
           rt * Math.sin(tipAz),
           tipZ,

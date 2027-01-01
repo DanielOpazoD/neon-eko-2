@@ -259,18 +259,27 @@ function heartEnvelope(
  * epicardial fat, the pericardium and the effusion here; moved with the tract, the effusion of the tamponade case, which
  * reaches the transducer face in the parasternal views, changed its near field with every beat.
  */
-function rvotEpiDistance(A: AnchorsCached, fw: number, x: number, y: number, z: number): number {
+function rvotEpiDistance(
+  A: AnchorsCached,
+  fw: number,
+  x: number,
+  y: number,
+  z: number,
+  rvCollapse = 0,
+): number {
+  const colY = 1 - 0.18 * rvCollapse;
+  const colR = 1 - 0.15 * rvCollapse;
   return sdCapsule(
     x,
     y,
     z,
     A.rvotA.x,
-    A.rvotA.y,
+    A.rvotA.y * colY,
     A.rvotA.z,
     A.rvotB.x,
     A.rvotB.y,
     A.rvotB.z,
-    A.rvotRa + fw,
+    A.rvotRa * colR + fw,
   );
 }
 
@@ -539,7 +548,7 @@ function epicardialDistance(c: ClassifyCtx, atria: number, dPaEpi: number): numb
   // lung or the fluid. None do now.
   const fw = m.anatomy.rv.freeWallThicknessCm;
   const dRvEpi = rvSdf[0]! - rvFreeWallNow(fw, hp.state.contraction); // the RV block's cavity, computed just before
-  const dRvotEpi = rvotEpiDistance(A, fw, x, y, z);
+  const dRvotEpi = rvotEpiDistance(A, fw, x, y, z, m.atrialVolumeReference ? 0 : hp.rvCollapse);
   // the cardiac silhouette is the smooth union of the epicardial surfaces: the grooves between chambers and
   // the space between outflow and root are filled with epicardial fat, and one pericardium wraps the whole heart
   // the sac lies against the descending aorta, esophagus and vertebral body and does not run into them (decision 273)

@@ -4,7 +4,7 @@ import { latticeNoise3 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
 import { smax, smin } from './sdf';
 import { lvRegionalMotion, regionalCavityOffset } from './lvGeometry';
-import { septalCrestFactor, septalShoulder, septalShiftAt, wallThicknessAt } from './lvWall';
+import { septalApicalShift, septalCrestFactor, septalShoulder, septalShiftAt, wallThicknessAt } from './lvWall';
 import { tvShortening, TWO_PI, skirtOffsetAt, tvInflowSdf, type SkirtDesc } from './valveSkirt';
 import type { AnchorsCached } from './anchors';
 import type { HeartModel } from './heartModel';
@@ -246,7 +246,13 @@ export function rvRadii(
   const crestLoss = wFull * (1 - septalCrestFactor(az, z - zAnn)) * below * below * (3 - 2 * below);
   const rEpi = rCav + wFull - crestLoss;
   const shift = septalShiftAt(septalShiftCm, az, levelFrac);
-  const rIn = rEpi - shift - (m.atrialVolumeReference || m.calibratingChambers ? 0 : septalShoulder(shift, az)) + 0.05;
+  const rIn =
+    rEpi -
+    shift -
+    (m.atrialVolumeReference || m.calibratingChambers
+      ? 0
+      : septalShoulder(shift, az) + septalApicalShift(septalShiftCm, az, levelFrac)) +
+    0.05;
   res[0] = rIn;
   res[1] = u;
   // At the two insertion lines the crescent closes. Allow one float precision margin.
