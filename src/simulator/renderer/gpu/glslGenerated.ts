@@ -167,9 +167,10 @@ float septalShoulder(float shift, float az) {
   float c = max(0.0, -cos(az));
   float uSep = max(0.0, (cos(az - 2.30) - 0.70) / 0.30);
   float u3 = uSep * uSep * uSep;
+  float esTame = 1.0 - 0.62 * smoothstep(0.68, 0.94, shift);
   return
-    smoothstep(0.55, 0.94, shift) * (c * c * (0.56 * (1.0 - c) - 0.036) + 0.38 * u3) +
-    smoothstep(0.36, 0.58, shift) * 0.36 * u3;
+    smoothstep(0.55, 0.94, shift) * (c * c * (0.56 * (1.0 - c) - 0.036) + 0.38 * esTame * u3) +
+    smoothstep(0.36, 0.58, shift) * 0.36 * esTame * u3;
 }
 // src/simulator/anatomy/lvWall.ts: septalCrestFactor
 float septalCrestFactor(float az, float zRel) {

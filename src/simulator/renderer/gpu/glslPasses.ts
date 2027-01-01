@@ -882,10 +882,10 @@ float secFilaments(float x, float y, float z, float bend, int chamber) {
   float eddy = (lv ? 0.72 : 0.68) * z - 1.1 * acousticSin(roll) + 0.45 * acousticCos(y - 0.46 * z) + 6.1 * bend;
   float stream = roll + (lv ? 1.25 : 1.45) * acousticSin(eddy) + 1.5 * bend;
   float shear = acousticCos(y - x + 1.16 * z);
-  float coarse = lv ? 0.43 - 0.27 * acousticCos(stream) : 0.47 + 0.32 * acousticSin(stream);
+  float coarse = lv ? 0.43 - 0.27 * acousticCos(stream) : 0.39 + 0.32 * acousticSin(stream);
   float middle = acousticCos(3.0 * stream + 2.0 * y - 1.42 * z - 1.25 * shear);
   float fine = acousticSin(7.0 * stream - 3.0 * y + 1.57 * z + 2.1 * shear);
-  float density = clamp(coarse + 0.075 * middle + 0.055 * fine + 0.22 * bend, 0.0, 1.0);
+  float density = clamp(coarse + 0.075 * middle + 0.068 * fine + 0.22 * bend, 0.0, 1.0);
   return SEC_BASE_FLOOR + (1.0 - SEC_BASE_FLOOR) * density * density;
 }
 
