@@ -83,14 +83,32 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
   const azN = az < 0 ? az + 2 * Math.PI : az;
   const off = azN - (A.rvAzA + A.rvAzP) * 0.5;
   const border = Math.max(0, Math.min(1, ((A.rvAzP - A.rvAzA) * 0.5 + 0.2 - Math.abs(off)) / 0.4));
-  const base = lv.lvpwd + (lv.ivsd - lv.lvpwd) * border * border * (3 - 2 * border);
-  const baseA = -(lv.ivsd - lv.lvpwd) * 6 * border * (1 - border) * Math.sign(off) / 0.4;
+  const sep = border * border * (3 - 2 * border);
+  const sepA = -6 * border * (1 - border) * Math.sign(off) / 0.4;
+  const base = lv.lvpwd + (lv.ivsd - lv.lvpwd) * sep;
+  const baseA = (lv.ivsd - lv.lvpwd) * sepA;
   const taper = 2 * level - 1, ed = base + (lv.apexT - base) * taper * taper;
+  const apUpT = Math.max(0, Math.min(1, (level - 0.68) / 0.10));
+  const apDnT = Math.max(0, Math.min(1, (level - 0.84) / 0.10));
+  const apUp = apUpT * apUpT * (3 - 2 * apUpT), apDn = 1 - apDnT * apDnT * (3 - 2 * apDnT);
+  const apEnv = apUp * apDn;
+  const apScale = 1 - 0.85 * sep;
+  const apThin = 1 - 0.16 * apScale * apEnv;
+  const apThinA = 0.16 * 0.85 * sepA * apEnv;
+  const apThinZ = -0.16 * apScale * ((6 * apUpT * (1 - apUpT) / (0.10 * len)) * apDn - apUp * (6 * apDnT * (1 - apDnT) / (0.10 * len)));
+  const mUpT = Math.max(0, Math.min(1, (level - 0.51) / 0.13));
+  const mDnT = Math.max(0, Math.min(1, (level - 0.74) / 0.14));
+  const mUp = mUpT * mUpT * (3 - 2 * mUpT), mDn = 1 - mDnT * mDnT * (3 - 2 * mDnT);
+  const mEnv = mUp * mDn;
+  const mEnvZ = (6 * mUpT * (1 - mUpT) / (0.13 * len)) * mDn - mUp * (6 * mDnT * (1 - mDnT) / (0.14 * len));
+  const mHarm = 0.025 * Math.sin(3 * az) + 0.015 * Math.sin(6 * az);
+  const mHarmA = 0.075 * Math.cos(3 * az) + 0.090 * Math.cos(6 * az);
+  const midOrg = 1 + mHarm * mEnv;
   const shift = septalShiftAt(hp.septalShiftCm, az, level);
   const wall = ri - 0.05 - cav + shift + septalShoulder(shift, az);
-  let innerA = cavA + wall * (radialA + motionLog * motionA + gain * noiseA / mod + baseA * (1 - taper * taper) / ed);
+  let innerA = cavA + wall * (radialA + motionLog * motionA + gain * noiseA / mod + baseA * (1 - taper * taper) / ed + apThinA / apThin + mHarmA * mEnv / midOrg);
   let innerZ = cavZ + wall * (radialZ + motionLog * motionZ + (gain * noiseZ - 2 * WALL_MODULATION_GAIN * level * noise / len) / mod
-    + 4 * taper * (lv.apexT - base) / (len * ed));
+    + 4 * taper * (lv.apexT - base) / (len * ed) + apThinZ / apThin + mHarm * mEnvZ / midOrg);
   if (shift > 0) {
     const blend = Math.min(1, Math.max(0, (hp.septalShiftCm - 0.44) / 0.30));
     const f = (level - 0.45) / 0.45, q = -cs;

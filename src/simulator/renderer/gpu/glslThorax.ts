@@ -131,7 +131,9 @@ bool isUnderHeart(float x, float y, float z, float recess, float medialMargin, f
 }
 float leftLungBorderX(float y) {
   float base = 2.4 + max(0.0, 3.5 - y) * 0.75;
-  return min(9.0, max(2.0, base)) - TH_LUNGSHIFT + TH_APICAL_NOTCH * smoothstep(0.0, 3.0, 2.0 - y);
+  float wNotch = smoothstep(0.0, 3.0, 2.0 - y);
+  float effExtra = max(0.0, TH_APICAL_NOTCH - 1.2) * smoothstep(-3.4, -1.8, y);
+  return min(9.0, max(2.0, base)) - TH_LUNGSHIFT + (min(1.2, TH_APICAL_NOTCH) + effExtra) * wNotch;
 }
 float rightLungBorderX() { return -1.8 + TH_LUNGSHIFT * 0.3; }
 // src/simulator/anatomy/thoraxModel.ts: rightPleuralTurn
