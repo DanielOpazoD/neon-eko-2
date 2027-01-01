@@ -550,6 +550,17 @@ export function beamMarch(
             lungShare ? lungShare[i]! : 0,
             stId === Structure.InteratrialSeptum ? atrialShadow.iasGain?.[i] ?? 1 : 1,
           );
+          if (stId === Structure.InteratrialSeptum && softAt > transmission && transmission > 0.0003) {
+            const lsIas = lungShare ? lungShare[i]! : 0;
+            const dhzIas = Math.abs(atrialShadow.lineDhz[li]!);
+            if (dhzIas > 0.7 && lsIas < 0.25 && transmission < 0.0022) {
+              const uDeep = Math.min(1, Math.max(0, (0.0022 - transmission) / 0.0014));
+              const uFloor = Math.min(1, (transmission - 0.0003) / 0.0004);
+              const uAp = Math.min(1, (dhzIas - 0.7) / 0.2);
+              const mGain = atrialShadow.iasGain?.[i] ?? 1;
+              echoGain *= 1 + 1.35 * (uDeep * uDeep * (3 - 2 * uDeep)) * (uFloor * uFloor * (3 - 2 * uFloor)) * (uAp * uAp * (3 - 2 * uAp)) * (1 - Math.max(0, lsIas) / 0.25) * mGain;
+            }
+          }
           if (stId === Structure.LaWall && wall > 0 && !seenFluid) {
             const softRef = Math.max(TRANSMISSION_FLOOR, softAt * wall);
             echoGain *= lvBloodEnhanceGain(transmission, softRef, atrialShadow.lineDhz[li]!);

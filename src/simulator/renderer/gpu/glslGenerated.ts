@@ -342,9 +342,10 @@ float atrialScale(float booster, float reservoir, float contraction) {
 // src/simulator/anatomy/classify/atriaVessels.ts: raFreeWallDisplacement
 float raFreeWallDisplacement(float collapse, float lateral, float transverse, float axial) {
   if (collapse <= 0.0 || lateral <= 0.0) return 0.0;
-  float side = min(1.0, lateral / 0.58);
-  float patchWeight = max(0.0, 1.0 - transverse * transverse - axial * axial);
-  return 2.05 * collapse * side * side * (3.0 - 2.0 * side) * patchWeight * patchWeight;
+  float side = min(1.0, lateral / 0.72);
+  float t = 0.68 * transverse;
+  float patchWeight = max(0.0, 1.0 - t * t - 0.85 * axial * axial);
+  return 1.48 * collapse * side * side * (3.0 - 2.0 * side) * patchWeight * patchWeight;
 }
 // src/simulator/anatomy/classify/atriaVessels.ts: appendageScale
 float appendageScale(float booster, float reservoir, float contraction) {

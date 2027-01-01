@@ -178,7 +178,7 @@ void acoustic(int tissue, int structure, bool inHeart, float sdf, float extra, f
     float incidence = sc > 0.0 ? 0.5 * nd * nd + 0.25 * (ndP * ndP + ndM * ndM) : nd * nd;
     // The posterior leaflet inserts in the mural annulus. Its soft basal tissue scatters
     // diffusely even when the laminar free leaflet turns away from the beam.
-    if (structure == S_MV_POST)
+    if (structure == S_MV_POST || (uElevK == 0.0 && structure == S_MV_ANT))
       incidence = mix(incidence, 1.0, mitralInsertionShare(m.z) * softMitralAnnulusShare(MV_CALC));
     float grazing = max(0.0, 1.0 - incidence);
     float g2 = grazing * grazing;
@@ -1300,6 +1300,16 @@ void main() {
     vec3 dirTA = vec3(B_FX, B_FY, B_FZ) * ctA + vec3(B_LX, B_LY, B_LZ) * snA;
     float dhzA = dot(dirTA, vec3(HF_EZX, HF_EZY, HF_EZZ));
     echoGain = atrialMyoShadowGain(transmission, softTransmission, dhzA, max(0.0, -a.z), stIdG == S_IAS ? d.z : 1.0);
+    if (stIdG == S_IAS && softTransmission > transmission && transmission > 0.0003) {
+      float lsIas = max(0.0, -a.z);
+      float dhzIas = abs(dhzA);
+      if (dhzIas > 0.7 && lsIas < 0.25 && transmission < 0.0022) {
+        float uDeep = clamp((0.0022 - transmission) / 0.0014, 0.0, 1.0);
+        float uFloor = min(1.0, (transmission - 0.0003) / 0.0004);
+        float uAp = min(1.0, (dhzIas - 0.7) / 0.2);
+        echoGain *= 1.0 + 1.35 * (uDeep * uDeep * (3.0 - 2.0 * uDeep)) * (uFloor * uFloor * (3.0 - 2.0 * uFloor)) * (uAp * uAp * (3.0 - 2.0 * uAp)) * (1.0 - lsIas / 0.25) * d.z;
+      }
+    }
     if (stIdG == S_LA_WALL && clutterWall > 0.0 && !seenFluid) {
       float softRef = max(TRANSMISSION_FLOOR, softTransmission * clutterWall);
       echoGain *= lvBloodEnhanceGain(transmission, softRef, dhzA);

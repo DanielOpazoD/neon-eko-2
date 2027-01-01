@@ -606,9 +606,10 @@ export function atrialScale(booster: number, reservoir: number, contraction: num
  * taper the indentation to zero before the caval ostia and annulus. The septal side is fixed. */
 export function raFreeWallDisplacement(collapse: number, lateral: number, transverse: number, axial: number): number {
   if (collapse <= 0 || lateral <= 0) return 0;
-  const side = Math.min(1, lateral / 0.58);
-  const patch = Math.max(0, 1 - transverse * transverse - axial * axial);
-  return 2.05 * collapse * side * side * (3 - 2 * side) * patch * patch;
+  const side = Math.min(1, lateral / 0.72);
+  const t = 0.68 * transverse;
+  const patch = Math.max(0, 1 - t * t - 0.85 * axial * axial);
+  return 1.48 * collapse * side * side * (3 - 2 * side) * patch * patch;
 }
 
 /**
