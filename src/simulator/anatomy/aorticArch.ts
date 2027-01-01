@@ -430,17 +430,16 @@ function designCourse(
     }
     return null;
   };
-  // Give the mobile sinus an axial run before the vessel turns anteriorly.
-  // Raise the crest by the inlet length and leave extra retrosternal space
-  // for the turn. Retain the compact course for the fixed reference and
-  // when the calibre or neighbouring trunk prevents it in either phase.
+  // Give the mobile sinus a true straight tubular proximal ascending run before turning anteriorly
+  // toward the sternum (keeps anterior & posterior walls parallel in PLAX, A3C, A5C & Suprasternal).
   if (length(A.avBend) > 0) {
-    const stemCm = 0.2;
-    const fit = tryAt(Math.min(apexMax, apexAt + stemCm), STERNUM_GAP.q3, APEX_BEHIND_NOTCH.median, 0.46, stemCm);
-    if (fit) {
-      courseCache.set(heart, fit);
-      courseMemo.set(key, fit);
-      return fit;
+    for (const stemCm of [0.42, 0.3, 0.2]) {
+      const fit = tryAt(Math.min(apexMax, apexAt + stemCm), STERNUM_GAP.q3, APEX_BEHIND_NOTCH.median, 0.46, stemCm);
+      if (fit) {
+        courseCache.set(heart, fit);
+        courseMemo.set(key, fit);
+        return fit;
+      }
     }
   }
   // the smallest gap that fits: feasibility only grows with the gap, so 0.4 cm strides, then 0.1 cm within the last one

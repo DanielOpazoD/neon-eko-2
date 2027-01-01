@@ -329,7 +329,8 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // once its clips are known (decision 273)
   const laaWallT = m.atrialVolumeReference ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
   if (query === Surface.LeftAppendage) {
-    const lob = 0.04 * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
+    const lobAmp = m.atrialVolumeReference ? 0.04 : 0.015;
+    const lob = lobAmp * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
     const dApp = leftAppendageDistance(la, lr, veinZ, bo, lob, x, y, z, Boolean(m.atrialVolumeReference));
     out.sdf = face < 0 ? -dApp : dApp - laaWallT;
     return false;
@@ -487,15 +488,17 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     const fixed = smoothstep(0, 0.4, -ux) * (1 - smoothstep(0.5, 1, dilation));
     const release = apSpan > 3.8 ? (1 - fixed) * smoothstep(0.4, 2.8 - 1.2 * side, hLatLa) : 1;
     const dPostFloor = LA_FLOOR_Y_CM - y + shape * 0.55 * (3.8 - apSpan) * release;
-    const dPostMid = smax(dPostA, dPostFloor, 0.3);
+    const kPostFloor = 0.3;
+    const kPostRoof = 0.5 + 0.10 * shape;
+    const dPostMid = smax(dPostA, dPostFloor, kPostFloor);
     const dPostRoof = roofTop + 0.15 * rzL - z;
-    dPost = smax(dPostMid, dPostRoof, 0.5);
+    dPost = smax(dPostMid, dPostRoof, kPostRoof);
     if (!m.atrialVolumeReference && !effAnalytic && dPost > 0) {
       // Restore unit SDF gradient outside the posterior cavity where clamped dSil and orthogonal smax corners compress |grad|.
-      const h1 = Math.max(0, 1 - Math.abs(dPostA - dPostFloor) / 0.3);
+      const h1 = Math.max(0, 1 - Math.abs(dPostA - dPostFloor) / kPostFloor);
       const w1 = 0.5 * h1;
       const g1 = Math.sqrt((1 - w1) * (1 - w1) + w1 * w1);
-      const h2 = Math.max(0, 1 - Math.abs(dPostMid - dPostRoof) / 0.5);
+      const h2 = Math.max(0, 1 - Math.abs(dPostMid - dPostRoof) / kPostRoof);
       const w2 = 0.5 * h2;
       const g2 = Math.sqrt((1 - w2) * (1 - w2) + w2 * w2);
       const clampW = Math.max(
@@ -533,6 +536,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const wLatLa = (czL - z) / rzL;
   const shelfT = Math.min(1, Math.max(0, (hLatLa - 0.08) / 0.62));
   const shelfRise = m.atrialVolumeReference ? 1 : shelfT * shelfT * (3 - 2 * shelfT);
+  const latTopLa = LA_LATERAL_WALL_TOP;
   const dLatWall = Math.max(
     laLateralWallSdf(
       x,
@@ -544,11 +548,11 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
         shoulderShare * domeFreedom * atrialShoulderOffset(wLatLa, hLatLa),
       mvA.cy + LA_LATERAL_WALL_AHEAD_CM + recoilLa,
       LA_LATERAL_WALL_HOLD + 0.09 * shape * span,
-      LA_LATERAL_WALL_TOP,
+      latTopLa,
       LA_LATERAL_WALL_FRONT_CM +
         (m.atrialVolumeReference ? 0 : LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom) - recoilLa,
     ),
-    czL - LA_LATERAL_WALL_TOP * rzL - z,
+    czL - latTopLa * rzL - z,
   );
   // The anterolateral chamber wraps around the sinus wall. Tether its
   // centre to the anterior mitral hinge as the reservoir empties, so it
@@ -611,7 +615,8 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dLaClip = postClipK > 0 ? smax(dLaRoof, tPost, postClipK) : Math.max(dLaRoof, tPost);
   const dLaBodyBase = Math.max(dLaClip, frontClear, faceKeep);
   const dAntLaClear = antNeed > 0.05 ? Math.max(dAntLa, frontClear, faceKeep) : 1e3;
-  const dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, 0.14) : dLaBodyBase;
+  const antBlend = 0.14;
+  const dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, antBlend) : dLaBodyBase;
   const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : LAA_OSTIUM_BLEND_CM;
   const dLaBodyApp = laaBlend > 0 ? smin(dLaBodyBase, dAppSmooth, laaBlend) : dLaBodyBase;
   const hRoofG =
@@ -623,7 +628,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // At the vestibule the lateral and anterior faces meet obliquely.
   // Normalize the smooth union as for the roof, including the outer sheet.
   const antWeight = fine && antNeed > 0.05
-    ? Math.min(1, Math.max(0, 0.5 + (dLaBodyBase - dAntLaClear) / 0.28)) : 0;
+    ? Math.min(1, Math.max(0, 0.5 + (dLaBodyBase - dAntLaClear) / (2 * antBlend))) : 0;
   const outerGradient = antWeight > 0
     ? Math.hypot(gRoof * (1 - antWeight), antWeight) : gRoof;
   c.laEpi = Math.min(c.laEpi, dLaBody - (fine && !effAnalytic ? laWallHere * outerGradient : LA_WALL_CM));
@@ -643,7 +648,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dLaSepRoof = smax(Math.min(dBodySepCorner, dFossaLa, dFlat), dome, roofBlend);
   const dLaSepClip = postClipK > 0 ? smax(dLaSepRoof, tPost, postClipK) : Math.max(dLaSepRoof, tPost);
   const dBase = Math.max(dLaSepClip, frontClear, faceKeep);
-  const d = antNeed > 0.05 ? smin(dBase, dAntLaClear, 0.14) : dBase;
+  const d = antNeed > 0.05 ? smin(dBase, dAntLaClear, antBlend) : dBase;
   const dLaApp = laaBlend > 0 ? smin(dBase, dAppSmooth, laaBlend) : dBase;
   c.laCav = d;
   const nearRoot = atSinuses && rootOuter < LA_ROOT_NEAR_CM;
@@ -772,6 +777,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     const hR = zBotR - z;
     const wLatR = (czR - z) / rzR;
     const yArc = m.atrialVolumeReference ? V.tv.cy : V.tv.cy - 0.35;
+    const latTopRa = RA_LATERAL_WALL_TOP;
     const dLatR = Math.max(
       laLateralWallSdf(
         -freeX,
@@ -782,10 +788,10 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
         -tvLat + (fine ? domeFreedom * atrialShoulderOffset(wLatR, hR) : 0),
         yArc,
         RA_LATERAL_WALL_HOLD,
-        RA_LATERAL_WALL_TOP,
+        latTopRa,
         0,
       ),
-      czR - RA_LATERAL_WALL_TOP * rzR - z,
+      czR - latTopRa * rzR - z,
     );
     const blend = laLateralWallBlend(hR);
     const body = dFreeRa;
@@ -797,7 +803,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     // by the lateral face's share of the smooth union and its rounded corners.
     const arcDistance = LA_LATERAL_WALL_HALF_AP_CM - Math.abs(y - yArc);
     if (fine && !effAnalytic && dFreeRa > 0 && arcDistance > 0 && dLatR < body + blend) {
-      const span = RA_LATERAL_WALL_TOP - RA_LATERAL_WALL_HOLD;
+      const span = latTopRa - RA_LATERAL_WALL_HOLD;
       const u = Math.min(1, Math.max(0, (wLatR - RA_LATERAL_WALL_HOLD) / span));
       const side = smoothstep(0, LA_LATERAL_WALL_ROUND_CM, arcDistance);
       const share = Math.min(1, 0.5 + (body - dLatR) / (2 * blend));

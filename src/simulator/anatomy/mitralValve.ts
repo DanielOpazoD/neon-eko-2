@@ -142,18 +142,22 @@ export const SAM_RELEASE = 1 - SAM_RELEASE_START;
  * septum. Mirrored in GLSL (`mitralSegOpenness`, glslGenerated.ts).
  */
 export function samShare(q: number): number {
-  return 1 - q * q;
+  const uPos = Math.max(0, Math.min(1, (q - 0.30) / 0.26));
+  return Math.max(0, 1 - q * q) * (1 - uPos * uPos * (3 - 2 * uPos));
 }
 
 /**
  * Per-segment mitral openness for segment `seg` (0 basal, 1 mid-body, 2 free edge) at fan fraction `q`:
- * diastolic opening moves all segments together, whereas systolic anterior motion (SAM) bends the anterior
- * leaflet progressively from the anchored basal curtain (`0.24`) through mid-body (`0.70`) to full distal
- * tip contact (`1.0`). Mirrored in GLSL (`glslGenerated.ts`).
+ * diastolic opening moves all segments together, whereas systolic anterior motion (SAM) bends the A2
+ * scallop progressively from basal curtain (`0.18`) through mid-body (`0.64`) to full distal tip contact
+ * (`1.0`), tapering to zero on the anterolateral A1 side (`q >= 0.56`) so A4C stays cleanly coapted while
+ * preserving PLAX/A3C/M-mode SAM kinematics identically. Mirrored in GLSL (`glslGenerated.ts`).
  */
 export function mitralSegOpenness(open: number, sam: number, q: number, seg: number): number {
   const segW = seg < 0.5 ? 0.18 : seg < 1.5 ? 0.64 : 1.0;
-  return Math.max(open, sam * samShare(q) * segW);
+  const uPos = Math.max(0, Math.min(1, (q - 0.30) / 0.26));
+  const share = Math.max(0, 1 - q * q) * (1 - uPos * uPos * (3 - 2 * uPos));
+  return Math.max(open, sam * share * segW);
 }
 
 /**

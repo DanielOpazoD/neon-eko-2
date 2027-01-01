@@ -284,11 +284,11 @@ export function rvRadii(
     // crescent (tapered by azP and smooth ramps at both groove ends) so PSAX-AV ES keeps smooth
     // ~20-25% homogeneous RV/RVOT contraction with zero groove discontinuity, zero systolic
     // outward bulge, and zero change below the systolic tricuspid plane (z >= tvCz + 1.25).
-    const zBas = Math.min(1, Math.max(0, (A.tvCenter.z + 1.25 - z) / 1.4));
+    const zBas = Math.min(1, Math.max(0, (A.tvCenter.z + 1.35 - z) / 1.48));
     const uAnt = Math.min(1, Math.max(0, u / 0.28));
-    const uBas = Math.min(1, Math.max(0, (0.8 - u) / 0.3));
+    const uBas = Math.min(1, Math.max(0, (0.84 - u) / 0.32));
     t +=
-      0.95 *
+      1.18 *
       azP *
       sRad *
       A.rvRadialScale *
@@ -411,7 +411,7 @@ export function rvCrescent(
     const sRadFloor = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, hp.state.contraction);
     const wdFloor = Math.min(1, Math.max(0, (u - 0.45) / 0.22));
     const descentFloor = hp.pvZ + (hp.tvZ - hp.pvZ) * wdFloor * wdFloor * (3 - 2 * wdFloor);
-    const uInfFloor = 0.35 + 0.18 * sRadFloor;
+    const uInfFloor = 0.35 + 0.20 * sRadFloor;
     const zFloorAnalytic =
       u >= uInfFloor
         ? A.tvCenter.z + descentFloor + offTv

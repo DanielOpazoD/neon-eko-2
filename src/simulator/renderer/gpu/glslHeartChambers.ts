@@ -388,10 +388,10 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
     t -= t * widening / max(1.0, rIn + t);
   }
   if (LA_FREE_WALL_CURVE >= 0.5 && sRad > 0.0) {
-    float zBas = clamp((TV_CZ + 1.25 - z) / 1.4, 0.0, 1.0);
+    float zBas = clamp((TV_CZ + 1.35 - z) / 1.48, 0.0, 1.0);
     float uAnt = clamp(u / 0.28, 0.0, 1.0);
-    float uBas = clamp((0.8 - u) / 0.3, 0.0, 1.0);
-    t += 0.95 * azP * sRad * RV_RADIAL_SCALE * (zBas * zBas * (3.0 - 2.0 * zBas)) * (uAnt * uAnt * (3.0 - 2.0 * uAnt)) * (uBas * uBas * (3.0 - 2.0 * uBas));
+    float uBas = clamp((0.84 - u) / 0.32, 0.0, 1.0);
+    t += 1.18 * azP * sRad * RV_RADIAL_SCALE * (zBas * zBas * (3.0 - 2.0 * zBas)) * (uAnt * uAnt * (3.0 - 2.0 * uAnt)) * (uBas * uBas * (3.0 - 2.0 * uBas));
   }
   // decision 243: the free wall hangs from the annulus, which shortens about its septal edge
   float tvR = TV_R * (1.0 - tvShortening(contraction, RV_RADIAL_SCALE));
@@ -472,7 +472,7 @@ vec3 rvCrescent(vec3 p, float az) {
     float sRadFloor = rvRadialState(TVZ, RV_TAPSE, CONTRACTION);
     float wdFloor = clamp((u - 0.45) / 0.22, 0.0, 1.0);
     float descentFloor = PV_Z + (TVZ - PV_Z) * wdFloor * wdFloor * (3.0 - 2.0 * wdFloor);
-    float uInfFloor = 0.35 + 0.18 * sRadFloor;
+    float uInfFloor = 0.35 + 0.20 * sRadFloor;
     float zFloorAnalytic = u >= uInfFloor ? TV_CZ + descentFloor + offTv : TV_CZ + descentFloor + offTv * (u / uInfFloor) - min(0.95, 2.6 * (1.0 - u / uInfFloor));
     float zFloorEd = u >= 0.35 ? TV_CZ + offTv : TV_CZ + offTv * (u / 0.35) - min(0.95, 2.6 * (1.0 - u / 0.35));
     zBase = max(zFloorEd + 0.25 * PV_Z, zFloorAnalytic);
@@ -676,7 +676,8 @@ float venousMouthDistance(float vein, float atrium) {
 
 float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float colDist, float compression, float atrium) {
   float x = p.x, y = p.y, z = p.z;
-  float d = leftAppendageDistance(p, la, lr, czL, bo, 0.04 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5));
+  float lobAmp = LA_FREE_WALL_CURVE < 0.5 ? 0.04 : 0.015;
+  float d = leftAppendageDistance(p, la, lr, czL, bo, lobAmp * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5));
   for (int i = 0; i < 4; i++) {
     float sx = (i == 0 || i == 2) ? -1.0 : 1.0;
     bool sup = i < 2;

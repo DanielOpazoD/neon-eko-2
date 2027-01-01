@@ -143,26 +143,27 @@ export function wallThicknessAt(
   );
 }
 
-/** Septal shift toward the LV (cm) at azimuth/level: preserves c² at mild/diastolic shifts and smoothly widens to c²(2 - c) under severe systolic RV overload to form a flat D-chord. */
+/** Septal shift toward the LV (cm) at azimuth/level: widens across the interventricular septum to produce a crisp straight-chord D-shape under RV pressure overload. */
 export function septalShiftAt(shiftCm: number, az: number, levelFrac: number): number {
   if (shiftCm <= 0) return 0;
   const c = -Math.cos(az); // 1 at the septum (az = π)
   if (c <= 0) return 0;
   const zw = 1 - Math.pow((levelFrac - 0.45) / 0.45, 2);
   if (zw <= 0) return 0;
-  const flatBlend = Math.min(1, Math.max(0, (shiftCm - 0.55) / 0.3));
-  return shiftCm * c * c * (1 + flatBlend * (1 - c)) * zw;
+  const flatBlend = Math.min(1, Math.max(0, (shiftCm - 0.44) / 0.30));
+  return shiftCm * c * c * (1 + 1.22 * flatBlend * (1 - c)) * zw;
 }
 
 /** Redistribute septal flattening across the true anteroseptal-to-inferoseptal RV-facing arc
- * (midpoint ~132°, zero at tricuspid azimuths ±PI) under severe systolic RV pressure overload. */
+ * (midpoint ~132°, zero at tricuspid azimuths ±PI) under severe RV pressure overload so BOTH
+ * end-diastole and end-systole show a clear straight flat septal chord ("D-sign"). */
 export function septalShoulder(shift: number, az: number): number {
   if (shift <= 0.36) return 0;
   const c = Math.max(0, -Math.cos(az));
-  const uSep = Math.max(0, (Math.cos(az - 2.30) - 0.72) / 0.28);
+  const uSep = Math.max(0, (Math.cos(az - 2.30) - 0.70) / 0.30);
   return (
-    smoothstep(0.55, 0.94, shift) * (c * c * (0.47 * (1 - c) - 0.036) + 0.14 * uSep * uSep * uSep) +
-    smoothstep(0.36, 0.54, shift) * 0.30 * uSep * uSep * uSep
+    smoothstep(0.55, 0.94, shift) * (c * c * (0.54 * (1 - c) - 0.036) + 0.34 * uSep * uSep * uSep) +
+    smoothstep(0.36, 0.58, shift) * 0.34 * uSep * uSep * uSep
   );
 }
 

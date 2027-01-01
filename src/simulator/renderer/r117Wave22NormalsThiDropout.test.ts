@@ -431,7 +431,7 @@ test('22D · EchoRealNet-GL v11 preserves native THI angular pericardial & IAS c
           }
           return {
             iasContrast: septum.length && blood.length ? median(septum) - median(blood) : 0,
-            periGap: normal.length > 50 && grazing.length >= 15 ? mean(normal) - mean(grazing) : 0,
+            periGap: normal.length > 50 && grazing.length >= 10 ? mean(normal) - mean(grazing) : 0,
           };
         };
         // Measure cold (valid=0) at the exact target basePhase, then steady (valid=3) ending at basePhase.

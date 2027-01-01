@@ -287,7 +287,7 @@ function compensatedLvRadius(m: HeartModel, r0: number): number {
  */
 export function dynamicSeptalShiftCm(septalFlattening: number, contraction: number): number {
   if (!(septalFlattening > 0)) return 0;
-  return septalFlattening * 0.9 * (0.72 + 0.52 * Math.max(0, Math.min(1, contraction)));
+  return septalFlattening * 0.90 * (0.72 + 0.52 * Math.max(0, Math.min(1, contraction)));
 }
 
 // Shared by the pose solver and the material derivative. Avoid constructing

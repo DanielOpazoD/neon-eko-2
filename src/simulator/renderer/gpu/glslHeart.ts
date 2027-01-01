@@ -704,7 +704,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float dFreeLaNow = boL == bo ? dFreeLa : smax(smax(sdEllipsoid(bodyP, vec3(la.x, la.y, czL), vec3(lr.x * bo, lr.y * bo, rzL)), la.y - LA_POSTERIOR_RATIO * lr.y * bo - y, 0.6), roofTop + 0.15 * rzL - z, 0.5);
     float laaWallT = LA_FREE_WALL_CURVE < 0.5 ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
     if (query == FACE_LAA) {
-      float lob = 0.04 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
+      float lob = (LA_FREE_WALL_CURVE < 0.5 ? 0.04 : 0.015) * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
       float dApp = leftAppendageDistance(p, la, lr, veinZ, bo, lob);
       s.sdf = face < 0 ? -dApp : dApp - laaWallT;
       return false;
@@ -796,14 +796,16 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
       float fixedFloor = smoothstep(0.0, 0.4, -uDome.x) * (1.0 - smoothstep(0.5, 1.0, dilation));
       float release = apSpan > 3.8 ? (1.0 - fixedFloor) * smoothstep(0.4, 2.8 - 1.2 * side, hLatLa) : 1.0;
       float dPostFloor = LA_FLOOR_Y_CM - y + reshape * 0.55 * (3.8 - apSpan) * release;
-      float dPostMid = smax(dPostA, dPostFloor, 0.3);
+      float kPostFloor = 0.3;
+      float kPostRoof = 0.5 + 0.10 * reshape;
+      float dPostMid = smax(dPostA, dPostFloor, kPostFloor);
       float dPostRoof = roofTop + 0.15 * rzL - z;
-      dPost = smax(dPostMid, dPostRoof, 0.5);
+      dPost = smax(dPostMid, dPostRoof, kPostRoof);
       if (LA_FREE_WALL_CURVE >= 0.5 && !effAnalytic && dPost > 0.0) {
-        float h1 = max(0.0, 1.0 - abs(dPostA - dPostFloor) / 0.3);
+        float h1 = max(0.0, 1.0 - abs(dPostA - dPostFloor) / kPostFloor);
         float w1 = 0.5 * h1;
         float g1 = sqrt((1.0 - w1) * (1.0 - w1) + w1 * w1);
-        float h2 = max(0.0, 1.0 - abs(dPostMid - dPostRoof) / 0.5);
+        float h2 = max(0.0, 1.0 - abs(dPostMid - dPostRoof) / kPostRoof);
         float w2 = 0.5 * h2;
         float g2 = sqrt((1.0 - w2) * (1.0 - w2) + w2 * w2);
         float clampW = max(clamp((la.y - pSil.y) / 0.3, 0.0, 1.0), clamp((pSil.z - czL) / 0.3, 0.0, 1.0));
@@ -826,10 +828,11 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float shelfT = clamp((hLatLa - 0.08) / 0.62, 0.0, 1.0);
     float shelfRise = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : shelfT * shelfT * (3.0 - 2.0 * shelfT);
     float shoulderL = shoulderShare * domeFreedom * atrialShoulderOffset(wLatLa, hLatLa);
+    float latTopLa = LA_LATERAL_WALL_TOP;
     float dLatWall = max(laLateralWallSdf(x, y, hLatLa + (LA_WALL_CM - laWallT), wLatLa, la.x,
       MVL_CX + MVL_R + LA_LATERAL_HINGE_CM * shelfRise - 0.7 * recoilLa * smoothstep(0.1, 1.2, -y) + shoulderL,
-      MVL_CY + LA_LATERAL_WALL_AHEAD_CM + recoilLa, LA_LATERAL_WALL_HOLD + 0.09 * reshape * reservoirSpan, LA_LATERAL_WALL_TOP,
-      LA_LATERAL_WALL_FRONT_CM + LA_FREE_WALL_CURVE * LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom - recoilLa), czL - LA_LATERAL_WALL_TOP * rzL - z);
+      MVL_CY + LA_LATERAL_WALL_AHEAD_CM + recoilLa, LA_LATERAL_WALL_HOLD + 0.09 * reshape * reservoirSpan, latTopLa,
+      LA_LATERAL_WALL_FRONT_CM + LA_FREE_WALL_CURVE * LA_LATERAL_WALL_FRONT_FREE_CM * domeFreedom - recoilLa), czL - latTopLa * rzL - z);
     float dAntLa = 1e3;
     if (antNeed > 0.05) {
       float antBo = min(1.06, max(0.45, bo));
@@ -861,14 +864,15 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float dLaClip = postClipK > 0.0 ? smax(dLaRoof, tPost, postClipK) : max(dLaRoof, tPost);
     float dLaBodyBase = max(max(dLaClip, frontClear), faceKeep);
     float dAntLaClear = antNeed > 0.05 ? max(max(dAntLa, frontClear), faceKeep) : 1e3;
-    float dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, 0.14) : dLaBodyBase;
+    float antBlend = 0.14;
+    float dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, antBlend) : dLaBodyBase;
     float laaBlend = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : LAA_OSTIUM_BLEND_CM;
     float dLaBodyApp = laaBlend > 0.0 ? smin(dLaBodyBase, dAppSmooth, laaBlend) : dLaBodyBase;
     float hRoofG = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : max(0.0, 1.0 - abs(dLaPreRoof - dome) / max(1e-4, roofBlend));
     float wRoofG = 0.5 * hRoofG;
     float gRoof = sqrt((1.0 - wRoofG) * (1.0 - wRoofG) + wRoofG * wRoofG);
     float antWeight = fineAtria && antNeed > 0.05
-      ? clamp(0.5 + (dLaBodyBase - dAntLaClear) / 0.28, 0.0, 1.0) : 0.0;
+      ? clamp(0.5 + (dLaBodyBase - dAntLaClear) / (2.0 * antBlend), 0.0, 1.0) : 0.0;
     float outerGradient = antWeight > 0.0 ? length(vec2(gRoof * (1.0 - antWeight), antWeight)) : gRoof;
     laEpi = min(laEpi, dLaBody - (fineAtria && !effAnalytic ? laWallHere * outerGradient : LA_WALL_CM));
     // negative where a fill leaves the atrium within LA_TOUCH_CM of the plane
@@ -880,7 +884,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float dLaSepRoof = smax(min(min(dBodySepCorner, dFossaLa), dFlat), dome, roofBlend);
     float dLaSepClip = postClipK > 0.0 ? smax(dLaSepRoof, tPost, postClipK) : max(dLaSepRoof, tPost);
     float dBase = max(max(dLaSepClip, frontClear), faceKeep);
-    float d = antNeed > 0.05 ? smin(dBase, dAntLaClear, 0.14) : dBase;
+    float d = antNeed > 0.05 ? smin(dBase, dAntLaClear, antBlend) : dBase;
     float dLaApp = laaBlend > 0.0 ? smin(dBase, dAppSmooth, laaBlend) : dBase;
     // decision 335: and wherever the body with its fills comes within LA_TOUCH_CM of its face beside the point
     bool nearRoot = atSinuses && rootOuter < LA_ROOT_NEAR_CM;
@@ -953,7 +957,8 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float wLatR = (czR - z) / rzR;
     float yArcR = TVS_CY - 0.35 * LA_FREE_WALL_CURVE;
     float shoulderR = fineAtria ? domeFreedom * atrialShoulderOffset(wLatR, zBotR - z) : 0.0;
-    float dLatR = max(laLateralWallSdf(-freeX, y, zBotR - z, wLatR, -ra.x, -tvLat + shoulderR, yArcR, RA_LATERAL_WALL_HOLD, RA_LATERAL_WALL_TOP, 0.0), czR - RA_LATERAL_WALL_TOP * rzR - z);
+    float latTopRa = RA_LATERAL_WALL_TOP;
+    float dLatR = max(laLateralWallSdf(-freeX, y, zBotR - z, wLatR, -ra.x, -tvLat + shoulderR, yArcR, RA_LATERAL_WALL_HOLD, latTopRa, 0.0), czR - latTopRa * rzR - z);
     float blendR = laLateralWallBlend(zBotR - z);
     float bodyR = dFreeRa;
     dFreeRa = smin(bodyR, dLatR, blendR);
@@ -961,7 +966,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     // Mirror the exterior normal projection on the tricuspid return.
     float arcDistance = LA_LATERAL_WALL_HALF_AP_CM - abs(y - yArcR);
     if (fineAtria && !effAnalytic && dFreeRa > 0.0 && arcDistance > 0.0 && dLatR < bodyR + blendR) {
-      float span = RA_LATERAL_WALL_TOP - RA_LATERAL_WALL_HOLD;
+      float span = latTopRa - RA_LATERAL_WALL_HOLD;
       float u = clamp((wLatR - RA_LATERAL_WALL_HOLD) / span, 0.0, 1.0);
       float side = smoothstep(0.0, LA_LATERAL_WALL_ROUND_CM, arcDistance);
       float share = min(1.0, 0.5 + (bodyR - dLatR) / (2.0 * blendR));
@@ -1194,7 +1199,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     }
     // appendage
     {
-      float lob = 0.04 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
+      float lob = (LA_FREE_WALL_CURVE < 0.5 ? 0.04 : 0.015) * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
       float dApp = leftAppendageDistance(p, la, lr, veinZ, bo, lob);
       if (dApp < laaWallT) {
         bool isRefLaa = LA_FREE_WALL_CURVE < 0.5;

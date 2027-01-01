@@ -1,7 +1,7 @@
 import { extremeState, restAorticArch } from '@/simulator/anatomy/anchors';
 import { mitralShortAxisControl } from './mitralShortAxis';
 import { framePlaxAtrium } from './plaxAtrialFraming';
-import type { HeartSectionClassifier } from './rightAtrialFocus';
+import { type HeartSectionClassifier } from './rightAtrialFocus';
 import { classifyHeart, computeHeartPose } from '@/simulator/anatomy/heartModel';
 import { sceneClassifier } from '@/simulator/anatomy/sceneClassifier';
 import { makeSample, Tissue } from '@/simulator/anatomy/tissue';
@@ -738,9 +738,9 @@ export function canonicalControl(
   return { ...control, grip: gripAt(control) };
 }
 
-/** The PLAX preset in its own rib-free intercostal space (never climbing behind upper costal cartilage). */
+/** The PLAX preset climbing only to rib-free upper interspaces (never behind costal cartilage shadowing the IVS/RVOT). */
 export function plaxOwnSpaceControl(heart: HeartModel, thorax: ThoraxModel): ProbeControl {
-  return plaxControl(heart, thorax, false);
+  return canonicalSolution(heart, thorax, 'plax|rib-free', () => solvePlax(heart, thorax, true, true));
 }
 
 /**
@@ -749,10 +749,10 @@ export function plaxOwnSpaceControl(heart: HeartModel, thorax: ThoraxModel): Pro
  * between the PLAX and papillary presets solved the framing again each time.
  */
 function plaxControl(heart: HeartModel, thorax: ThoraxModel, climb: boolean): ProbeControl {
-  return canonicalSolution(heart, thorax, climb ? 'plax' : 'plax|own-space', () => solvePlax(heart, thorax, climb));
+  return canonicalSolution(heart, thorax, climb ? 'plax' : 'plax|own-space', () => solvePlax(heart, thorax, climb, false));
 }
 
-function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean): ProbeControl {
+function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean, requireClearVentricle = false): ProbeControl {
   const view = getViewTarget('plax');
   // Rock within the same long-axis plane toward the papillary level. Limit the excursion
   // so the far aortic root remains inside the PLAX sector. Turning the shaft then cuts
@@ -778,6 +778,7 @@ function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean): Prob
       );
       const upperEdge = sinusEdgeAngle(upper, heart, thorax);
       if (upperEdge >= edge) continue;
+      if (requireClearVentricle && ventricleHiddenShare(heart, thorax, upper) > 0.06) continue;
       const blocked = nearFieldBlockedShare(thorax, upper);
       if (
         blocked < bestUpperBlock - 1e-6 ||
@@ -812,7 +813,7 @@ function solvePlax(heart: HeartModel, thorax: ThoraxModel, climb: boolean): Prob
       const hp = computeHeartPose(heart, extremeState(heart, systole));
       return (x, y, z, q) => classifyHeart(heart, hp, x, y, z, q);
     }),
-    36, false, edge > 40,
+    36, false, requireClearVentricle ? false : edge > 40,
   );
 }
 
