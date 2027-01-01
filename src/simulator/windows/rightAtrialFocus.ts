@@ -523,18 +523,11 @@ export function focusAnalyticApicalFiveChamber(
     return blocked / rays;
   };
   const a = heart.anatomy;
-  const targetDepth =
-    a.aorta.sinusCm >= 3.8 ||
-    a.lv.eddCm >= 6.0 ||
-    a.la.volumeMl >= 80 ||
-    a.rv.basalDiameterCm >= 4.5 ||
-    a.pericardium.effusionCm >= 1.0
-      ? 16
-      : 15;
+  const targetDepth = a.aorta.sinusCm >= 3.8 || a.lv.eddCm >= 6.0 ? 16 : 15;
   let best = steerSectorInPlane(nudgedControl(base, -1.2, 2.0), -2.0);
   let bestScore = -Infinity;
-  for (const dt of [-3.0, -2.4, -1.8, -1.2, -0.6, 0.0, 0.6, 1.2]) {
-    for (const drDeg of [-4, -2, 0, 2, 4, 6, 8]) {
+  for (const dt of [-4.4, -3.4, -2.6, -1.8, -1.2, -0.6, 0.0, 0.6, 1.2]) {
+    for (const drDeg of [-4, -2, 0, 2, 4, 6, 8, 10]) {
       const cand = nudgedControl(base, dt, drDeg);
       const fsh = apicalForeshorteningDeg(heart, thorax, cand);
       if (fsh > MAX_FOCUS_FORESHORTENING_DEG) continue;
@@ -560,13 +553,13 @@ export function focusAnalyticApicalFiveChamber(
         0.7 * Math.min(13, m.rv) +
         5.5 * Math.min(0.95, e.mv) +
         2.2 * Math.min(0.65, e.tv) -
-        28 * Math.max(0, 4.4 - la) -
+        55 * Math.max(0, 4.0 - la) -
         30 * Math.max(0, 3.0 - m.asc) -
         26 * Math.max(0, 4.2 - ra) -
         14 * Math.max(0, 0.25 - e.mv) -
         30 * nf -
-        0.35 * Math.abs(drDeg - 2.0) -
-        0.15 * Math.abs(dt + 1.2);
+        0.55 * Math.abs(drDeg - 2.0) -
+        0.45 * Math.abs(dt + 1.2);
       if (score > bestScore) {
         bestScore = score;
         best = steerSectorInPlane(cand, -2.0);
@@ -653,7 +646,7 @@ export function focusRightVentricle(
   // Keep the physical apical RV-focused footprint (preserving TAPSE/TDI/TR and moderator-band alignment)
   // while penalizing lung-shadowed RV free wall rays inside the in-place tilt/turn search.
   const baseCandidates: { ctrl: ProbeControl; shiftPenalty: number }[] = [{ ctrl: base, shiftPenalty: 0 }];
-  const turns = analytic ? [0, -6, 6] : [0, -6, 6];
+  const turns = analytic && heart.anatomy.rv.basalDiameterCm < 4.5 ? [0, -2, 2] : [0, -6, 6];
   for (const { ctrl: startCtrl, shiftPenalty } of baseCandidates) {
   for (const turn of turns) {
     const plane = (tilt: number) => nudgedControl(startCtrl, tilt, turn);
@@ -687,8 +680,10 @@ export function focusRightVentricle(
       // Among similarly full sections prefer the more elongated apical cut and discourage extreme
       // out-of-plane tilts (> 7.5°) or lung-shadowed RV free wall rays.
       const excessTilt = Math.max(0, Math.abs(tilt) - 7.5);
-      const shadowPenalty = analytic ? 0.28 * centre.blockedLeft - 0.35 * Math.min(6, centre.rvWallEs) : 0;
-      score -= 0.03 * (Math.abs(tilt) + 0.6 * Math.abs(turn) + (analytic ? foreshortening : 0)) + 0.25 * excessTilt + shiftPenalty + shadowPenalty;
+      const shadowPenalty = analytic
+        ? 0.28 * centre.blockedLeft - 0.35 * Math.min(6, centre.rvWallEs)
+        : 0;
+      score -= 0.03 * (Math.abs(tilt) + 1.2 * Math.abs(turn) + (analytic ? foreshortening : 0)) + 0.25 * excessTilt + shiftPenalty + shadowPenalty;
       if (foreshortening > MAX_FOCUS_FORESHORTENING_DEG) {
         if (
           foreshortening < fallbackForeshortening - 1e-6 ||

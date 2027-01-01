@@ -1563,7 +1563,10 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (overview) to = steerSectorInPlane(arA4cClear ? nudgedControl(canonical, -2.5, 0) : canonical, -6);
         else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, -8.5);
         else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -2.5);
-        else if (clean2d && viewId === 'psax-av') to = steerSectorInPlane(nudgedControl(canonical, -1.25, 0), 3.0);
+        else if (clean2d && viewId === 'psax-av') {
+          const tvTilt = anatomy.aorticValve.calcification < 0.3 && anatomy.lv.ivsdCm < 1.35 ? -1.1 : 0;
+          to = steerSectorInPlane(tvTilt ? nudgedControl(canonical, tvTilt, 0) : canonical, 3.0);
+        }
         else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -5.0);
         else if (clean2d && viewId === 'a3c') to = steerSectorInPlane(canonical, 4.5);
         else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 3.5);
@@ -1694,10 +1697,11 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === '2d' &&
           !s.activeMeasurementId &&
           s.anatomy === 'analytic';
+        const a5cDeepHeart = anatomy.aorta.sinusCm >= 3.8 || anatomy.lv.eddCm >= 6.0;
         let depthCm = subcostalDeep && presetDepth
           ? (dilatedHeart ? 19 : 18)
           : a5cFraming && presetDepth
-            ? (dilatedHeart || hasEffusion ? 16 : 15)
+            ? (a5cDeepHeart ? 16 : 15)
             : a3cDeep && presetDepth && !dilatedHeart && !hasEffusion
               ? 17
               : deepSurvey && presetDepth
@@ -1713,7 +1717,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           const desired = subcostalDeep
             ? (dilatedHeart ? 19 : 18)
             : a5cFraming
-              ? (dilatedHeart || hasEffusion ? 16 : 15)
+              ? (a5cDeepHeart ? 16 : 15)
               : a3cDeep && !dilatedHeart && !hasEffusion
                 ? 17
                 : deepSurvey

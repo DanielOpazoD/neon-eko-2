@@ -199,7 +199,7 @@ export function mitralShortAxisControl(
 
   let best = base;
   let bestScore = -Infinity;
-  const turns = stenotic > 0 ? [0, -3, 3, -6, 6] : [0, -3, 3, -6, 6, -9, -12, -15];
+  const turns = [0, -3, 3, -6, 6];
   for (const turn of turns) {
     for (let tilt = -12; tilt <= 8; tilt += 0.25) {
       const candidate = nudgedControl(base, tilt, turn);

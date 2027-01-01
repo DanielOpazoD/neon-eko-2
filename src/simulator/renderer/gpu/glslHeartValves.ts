@@ -667,7 +667,7 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     if (sOpen > 0.0 && i == 2) rb = rb + (min(rb, tipR + 0.005) - rb) * (0.95 * sOpen);
     if (sOpen > 0.0 && i == 1) rb = rb + (min(rb, tipR + 0.14) - rb) * (0.62 * sOpen);
     if (rimOff != 0.0 && i >= 1) rb = max(0.05, rb + rimOff * min(1.0, fo * 1.25));
-    float arLunuleLift = i == 3 ? 0.62 * arArc : (i == 2 ? 0.32 * arArm : (i == 1 ? 0.08 * arArm : 0.0));
+    float arLunuleLift = i == 3 ? 0.62 * arArc : (i == 2 ? 0.48 * arArm : (i == 1 ? 0.24 * arArm : 0.0));
     vec2 b = vec2(rb, tc + (to - tc) * oT + arLunuleLift);
     if (i > 0) {
       vec2 e = b - a;
