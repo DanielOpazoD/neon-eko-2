@@ -145,12 +145,15 @@ float venousSegmentDistance(vec3 p, float r, bool hepatic, out vec3 n) {
   float h = clamp(dot(pa, uAxis) / uu, 0.0, 1.0);
   float t = hepatic ? h : min(1.0, 6.0 * h);
   float u = t * (1.0 - t), flare = 1.0 - t * t * (3.0 - 2.0 * t);
-  float bend = hepatic ? -0.22 * u * u : -0.03 * r * flare;
+  float wDist = max(0.0, (h - 0.65) / 0.35);
+  float dArch = wDist * (1.0 - wDist);
+  float bend = hepatic ? -0.22 * u * u : -0.03 * r * flare + 0.55 * dArch * dArch;
   float dr = hepatic ? 0.10 : 0.04 * r;
   vec3 d = pa - h * uAxis - bend * bow;
   float len = length(d);
-  float db = hepatic ? -0.44 * u * (1.0 - 2.0 * t) : 0.18 * r * u;
-  float slope = (hepatic ? 1.0 : 6.0) * (6.0 * dr * u * len - db * dot(d, bow)) / uu;
+  float dbDh = hepatic ? -0.44 * u * (1.0 - 2.0 * t) : 6.0 * 0.18 * r * u + (1.10 / 0.35) * dArch * (1.0 - 2.0 * wDist);
+  float drDh = (hepatic ? 1.0 : 6.0) * 6.0 * dr * u;
+  float slope = (drDh * len - dbDh * dot(d, bow)) / uu;
   n = d + slope * uAxis;
   return len - r - dr * flare;
 }
@@ -678,7 +681,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float veinZ = czL + 0.5 * lift, veinR = rzL - 0.5 * lift;
     // decision 369: the fossa follows the base down and the septum bows toward the right atrium as the left fills
     float fo = length(vec2((y - FOSSA_Y) / 0.6, (z - FOSSA_Z - IAS_FOSSA_DESCENT_SHARE * zAnn) / 0.7));
-    float iasBias = LA_FREE_WALL_CURVE > 0.5 ? IAS_BOW_BIAS - 0.26 * reshape * overload : 0.0;
+    float iasBias = LA_FREE_WALL_CURVE > 0.5 ? IAS_BOW_BIAS - 0.12 * reshape * overload : 0.0;
     float xIas = IAS_X - iasBow(fo, CONTRACTION, iasBias);
     float cavalRoof = ra.z - rar.z + RA_ROOF_DESCENT_SHARE * TVZ;
     float recoil = reshape * emptyShare * (1.0 - overload) * (1.0 - dilation);
@@ -801,11 +804,13 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
       float side = smoothstep(0.35, 0.85, uDome.x);
       float fixedFloor = smoothstep(0.0, 0.4, -uDome.x) * (1.0 - smoothstep(0.5, 1.0, dilation));
       float release = apSpan > 3.8 ? (1.0 - fixedFloor) * smoothstep(0.4, 2.8 - 1.2 * side, hLatLa) : 1.0;
-      float dPostFloor = LA_FLOOR_Y_CM - y + reshape * 0.55 * (3.8 - apSpan) * release;
+      float zPostCurve = max(0.0, (czL - 0.35 * rzL - z) / rzL);
+      float postUy = min(0.0, uDome.y);
+      float dPostFloor = LA_FLOOR_Y_CM - y + reshape * 0.55 * (3.8 - apSpan) * release + effArch * (0.42 * zPostCurve * zPostCurve);
       float kPostFloor = 0.3;
-      float kPostRoof = 0.5 + 0.10 * reshape;
+      float kPostRoof = 0.5 + 0.12 * reshape;
       float dPostMid = smax(dPostA, dPostFloor, kPostFloor);
-      float dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + 0.12 * effArch * uDome.x * uDome.x) - z;
+      float dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + effArch * (0.12 * uDome.x * uDome.x + 0.22 * postUy * postUy)) - z;
       dPost = smax(dPostMid, dPostRoof, kPostRoof);
       if (LA_FREE_WALL_CURVE >= 0.5 && !effAnalytic && dPost > 0.0) {
         float h1 = max(0.0, 1.0 - abs(dPostA - dPostFloor) / kPostFloor);
@@ -1078,7 +1083,10 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     // and not where the septum stands (decision 327)
     float iasZMax = LA_FREE_WALL_CURVE < 0.5 ? zAnn + 0.4 : max(zAnn + 0.4, zTvAnn + 0.15);
     float raEllIas = sdEllipsoid(vec3(LA_FREE_WALL_CURVE < 0.5 ? xIas : xRaFace, y, z), vec3(ra.x, ra.y, czR), vec3(rar.x * boR, raDepth, rzR));
-    bool raNearForIas = raEllIas < (fineAtria ? 0.55 : 0.45) || dFreeRa < 0.28 || dFlatRa < 0.25;
+    float phIasReach = fineAtria ? overload : 0.0;
+    bool raNearForIas = raEllIas < (fineAtria ? 0.55 + 0.20 * phIasReach : 0.45)
+      || dFreeRa < 0.28 + 0.16 * phIasReach
+      || dFlatRa < 0.25 + 0.12 * phIasReach;
     bool nearRaSept = LA_FREE_WALL_CURVE >= 0.5 && z < iasZMax && raNearForIas && (relL < 0.5 || z < AV_CZ - 0.4);
     bool atCavalRim = fineAtria && svc < RA_WALL_CM && z >= cavalRoof && rVeinDist > 0.0;
     bool iasLaAllowed = nearLaBody && (LA_FREE_WALL_CURVE < 0.5 || raNearForIas || nearRoot || atCavalRim);
