@@ -417,8 +417,8 @@ export function focusAnalyticSubcostalFourChamber(
           2.0 * Math.min(2.5, apex)
         ) -
         0.35 * Math.max(0, lvInf - 4.0) -
-        5.0 * ao -
-        0.12 * rightClip -
+        12.0 * ao -
+        0.16 * rightClip -
         0.35 * blockedLines;
       return { score, ias, ao, blockedLines };
     };
@@ -433,16 +433,16 @@ export function focusAnalyticSubcostalFourChamber(
   };
   const baseEval = evalPlane(base);
   let best = base;
-  let bestScore = baseEval.score + 1.2;
+  let bestScore = baseEval.score + 0.15;
   for (const rot of [0, -2, 2, -4, 4]) {
-    for (const tilt of [0, -2, 2, -4, 4]) {
+    for (const tilt of [0, -1, 1, -2, 2, -3, 3, -4, 4]) {
       if (!rot && !tilt) continue;
       const cand = nudgedControl(base, tilt, rot);
       const ev = evalPlane(cand);
       if (ev.minIas < Math.min(0.25, baseEval.minIas * 0.9)) continue;
-      if (ev.maxAo > baseEval.maxAo + 0.15) continue;
+      if (ev.maxAo > Math.min(baseEval.maxAo, 0.05) + 0.08) continue;
       if (ev.maxBlocked > baseEval.maxBlocked + 1) continue;
-      const penalized = ev.score - 0.18 * (Math.abs(tilt) + Math.abs(rot));
+      const penalized = ev.score - (0.12 * Math.abs(tilt) + 0.25 * Math.abs(rot));
       if (penalized > bestScore) {
         best = cand;
         bestScore = penalized;

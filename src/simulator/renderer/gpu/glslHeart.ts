@@ -147,30 +147,30 @@ float venousSegmentDistance(vec3 p, float r, bool hepatic, out vec3 n) {
   float u = t * (1.0 - t), flare = 1.0 - t * t * (3.0 - 2.0 * t);
   float wDist = max(0.0, (h - 0.65) / 0.35);
   float dArch = wDist * (1.0 - wDist);
-  float bend = hepatic ? -0.22 * u * u : -0.03 * r * flare + 0.55 * dArch * dArch;
-  float dr = hepatic ? 0.10 : 0.04 * r;
+  float bend = hepatic ? -0.26 * u * u : -0.03 * r * flare + 0.55 * dArch * dArch;
+  float dr = hepatic ? 0.14 : 0.04 * r;
   vec3 d = pa - h * uAxis - bend * bow;
   float len = length(d);
-  float dbDh = hepatic ? -0.44 * u * (1.0 - 2.0 * t) : 6.0 * 0.18 * r * u + (1.10 / 0.35) * dArch * (1.0 - 2.0 * wDist);
+  float dbDh = hepatic ? -0.52 * u * (1.0 - 2.0 * t) : 6.0 * 0.18 * r * u + (1.10 / 0.35) * dArch * (1.0 - 2.0 * wDist);
   float drDh = (hepatic ? 1.0 : 6.0) * 6.0 * dr * u;
   float slope = (drDh * len - dbDh * dot(d, bow)) / uu;
   n = d + slope * uAxis;
   return len - r - dr * flare;
 }
 bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
-    float rHv = min(0.35, max(0.20, 0.92 * IVC_R));
+    float rHv = min(0.40, max(0.24, 0.56 * IVC_R));
     vec3 nHepatic;
     float dHv = FINE_ANATOMY > 0.5 ? venousSegmentDistance(p, rHv, true, nHepatic) : LA_FREE_WALL_CURVE < 0.5
       ? sdCapsule(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.4)
       : sdRoundCone(p, vec3(HV_AX, HV_AY, HV_AZ), vec3(HV_BX, HV_BY, HV_BZ), 0.45, 0.35);
       float dCavaJoin = FINE_ANATOMY > 0.5 ? hepaticConfluence(dIvc, dHv)
         : LA_FREE_WALL_CURVE < 0.5 ? min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
-      if (FINE_ANATOMY > 0.5 && dCavaJoin >= 0.0 && abs(dIvc - dHv) < 0.48) {
+      if (FINE_ANATOMY > 0.5 && dCavaJoin >= 0.0 && abs(dIvc - dHv) < 0.58) {
         float outer = hepaticConfluence(dIvc - 0.12, dHv - 0.03);
         if (outer >= 0.0) return false;
         bool inner = dCavaJoin < -outer;
         float delta = dIvc - dHv - (inner ? 0.0 : 0.09);
-        float w = clamp(0.5 + delta / 0.78, 0.0, 1.0);
+        float w = clamp(0.5 + delta / 0.96, 0.0, 1.0);
         vec3 ni;
         venousSegmentDistance(p, IVC_R, false, ni);
         vec3 grad = normalize(ni) * (1.0 - w) + normalize(nHepatic) * w;
@@ -813,10 +813,12 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
       float postUy = min(0.0, uDome.y);
       float floorZ = max(0.0, (czL + 0.12 * rzL - z) / (1.12 * rzL));
       float floorGate = smoothstep(0.10, 0.48, floorZ) * (1.0 - smoothstep(4.1, 4.65, apSpan));
-      float floorCurve = reshape * 0.09 * lr.y * floorGate * (0.35 * uDome.x * uDome.x + 0.65 * floorZ * floorZ);
+      float floorCurve =
+        reshape * 0.09 * lr.y * floorGate * (0.35 * uDome.x * uDome.x + 0.65 * floorZ * floorZ) +
+        reshape * 0.10 * lr.y * floorGate * uDome.x * uDome.x;
       float dPostFloor = LA_FLOOR_Y_CM - y + floorCurve + reshape * 0.55 * (3.8 - apSpan) * release + effArch * (0.42 * zPostCurve * zPostCurve);
-      float kPostFloor = 0.3 + 0.14 * reshape * floorGate;
-      float kPostRoof = 0.5 + 0.12 * reshape;
+      float kPostFloor = 0.3 + 0.22 * reshape * floorGate;
+      float kPostRoof = 0.5 + 0.14 * reshape;
       float dPostMid = smax(dPostA, dPostFloor, kPostFloor);
       float dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + effArch * (0.12 * uDome.x * uDome.x + 0.22 * postUy * postUy)) - z;
       dPost = smax(dPostMid, dPostRoof, kPostRoof);

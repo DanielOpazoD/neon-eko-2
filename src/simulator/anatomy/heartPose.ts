@@ -675,9 +675,9 @@ export function computeChamberPose(m: HeartModel, state: CycleState, beatIndex =
           [-2.0, 1.05, 1.0, [-0.5, -0.65, -0.8]],
         ]
       : [
-          [1.68, 1.18, 1.35, [-0.22, -0.26, -0.3]],
-          [0.0, 0.85, 1.0, [-0.3, -0.38, -0.46]],
-          [-1.98, 1.18, 1.0, [-0.22, -0.26, -0.3]],
+          [1.68, 1.18, 1.35, [-0.04, 0.05, 0.14]],
+          [0.0, 0.85, 1.0, [-0.04, 0.04, 0.12]],
+          [-1.98, 1.18, 1.0, [-0.04, 0.05, 0.14]],
         ];
     // The systolic dome deepens as the annulus dilates. A quantified TR leaves
     // an opening even at maximal closure. The beat has constant EROA = RVol/VTI.

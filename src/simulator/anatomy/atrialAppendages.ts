@@ -70,11 +70,11 @@ export const LAA_TIP_Z_OFF_CM = 0.9;
 /** Legacy uniform LAA capsule radius (cm) preserved for `atrialVolumeReference`. */
 export const LAA_R_REF_CM = 0.55;
 /** Anatomical analytic LAA profile (cm at `bo = 1`): smooth conical pouch tapering cleanly toward tip. */
-export const LAA_BASE_R_CM = 0.54;
-export const LAA_TIP_R_CM = 0.44;
+export const LAA_BASE_R_CM = 0.66;
+export const LAA_TIP_R_CM = 0.52;
 /** Smooth-union fillet radius (cm) and LA-wall cutoff distance (cm) for the analytic LA↔LAA ostium shoulder. */
-export const LAA_OSTIUM_BLEND_CM = 0.28;
-export const LAA_OSTIUM_WALL_CUTOFF_CM = 0.36;
+export const LAA_OSTIUM_BLEND_CM = 0.36;
+export const LAA_OSTIUM_WALL_CUTOFF_CM = 0.44;
 
 /**
  * Distance (cm) to the left atrial appendage's pouch at radial scale `bo`, its lobes adding `lobe` to the radius: a

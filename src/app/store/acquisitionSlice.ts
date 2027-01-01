@@ -1731,7 +1731,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 : viewId === 'a5c'
                   ? 92
                   : viewId === 'subcostal-4c' && (dilatedHeart || hasEffusion)
-                    ? 92
+                    ? 94
                     : viewId === 'psax-mv'
                       ? 90
                       : viewId === 'subcostal-ivc' && (dilatedHeart || hasEffusion)
