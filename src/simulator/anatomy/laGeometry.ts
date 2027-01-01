@@ -470,7 +470,7 @@ export function laEllipsoidZ(z: number, cz: number, rz: number): number {
 export const LA_DOME_TRANSVERSE = 0.26;
 export const LA_DOME_AP = 0.23;
 export const LA_POSTERIOR_GROOVE_CURVATURE = 0.13;
-export const LA_POSTERIOR_TRANSVERSE_CURVATURE = 0.2;
+export const LA_POSTERIOR_TRANSVERSE_CURVATURE = 0.20;
 export const LA_POSTERIOR_VERTICAL_CURVATURE = 0.32;
 export const LA_POSTERIOR_GROOVE_HOLD_CM = 0.65;
 export const LA_POSTERIOR_GROOVE_BLEND_CM = 1.0;

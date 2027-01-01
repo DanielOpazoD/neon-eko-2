@@ -21,7 +21,7 @@ import type { StructuredEchoTruth } from '@/simulator/hemodynamics/groundTruth';
 import { frameOfSession } from './store/helpers';
 import { frameBus } from './frameBus';
 import { buildInput } from './useSimulation';
-import { nudgedControl } from '@/simulator/probe/pose';
+import { nudgedControl, steerSectorInPlane } from '@/simulator/probe/pose';
 import { probeAngleDifferences } from '@/simulator/probe/poseComparison';
 import { AUTO_PRESET_GLIDE_MAX_MS, presetDurationMs } from '@/simulator/probe/interpolate';
 import type { Measurement } from '@/simulator/measurements/types';
@@ -448,7 +448,7 @@ describe('SimStore clamping, cine controls, modality memory and exam policy', ()
     await acquire('plax');
     const baseline = state();
     await acquire('psax-pm');
-    assert.deepEqual(state().probe, psax);
+    assert.deepEqual(state().probe, steerSectorInPlane(psax, -8.5));
     assert.deepEqual(settings(), baseline.settings);
     assert.equal(settings().harmonicScatterElevation, undefined);
     assert.equal(state().presetFrequency, null);

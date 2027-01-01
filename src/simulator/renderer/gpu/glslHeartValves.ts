@@ -581,7 +581,7 @@ vec2 aorticBand(float rn) {
   float blend = u * u * (3.0 - 2.0 * u);
   float height = inner ? AVC_CH + (AV_LATERAL_COAPTATION_HEIGHT - AVC_CH) * blend : AV_LATERAL_COAPTATION_HEIGHT + (0.1 - AV_LATERAL_COAPTATION_HEIGHT) * blend;
   float bottom = topBase - height;
-  float topClosed = 1.18 + (AVC_HCOMM - 1.18) * pow(r, 1.25);
+  float topClosed = 1.44 + (AVC_HCOMM - 1.44) * pow(r, 1.25);
   float top = topBase + (max(topBase, topClosed) - topBase) * (1.0 - aorticStiffness(CUSP_T));
   return vec2(bottom, top);
 }
@@ -651,7 +651,9 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     if (sOpen > 0.0 && i == 2) rb = rb + (min(rb, tipR + 0.005) - rb) * (0.95 * sOpen);
     if (sOpen > 0.0 && i == 1) rb = rb + (min(rb, tipR + 0.14) - rb) * (0.62 * sOpen);
     if (rimOff != 0.0 && i >= 1) rb = max(0.05, rb + rimOff * min(1.0, fo * 1.25));
-    vec2 b = vec2(rb, tc + (to - tc) * AVC_OPEN);
+    float arArm = smoothstep(0.25, 0.55, aq);
+    float arLunuleLift = i == 3 ? (1.0 - stiff) * 4.0 * AVC_OPEN * (1.0 - AVC_OPEN) * 0.46 * arArm : 0.0;
+    vec2 b = vec2(rb, tc + (to - tc) * AVC_OPEN + arLunuleLift);
     if (i > 0) {
       vec2 e = b - a;
       float l2 = dot(e, e);

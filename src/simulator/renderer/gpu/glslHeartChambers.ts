@@ -407,7 +407,7 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
   if (rvCollapse > 0.0) {
     float freeWall = sin(PI * u);
     float h = (z - tvPlane - 0.22 * L) / (0.38 * L);
-    t *= 1.0 - 0.64 * rvCollapse * freeWall * max(0.0, 1.0 - h * h);
+    t *= 1.0 - 0.74 * rvCollapse * freeWall * max(0.0, 1.0 - h * h);
   }
   return vec4(rIn, u, rIn + t + crestLossR, t + crestLossR);
 }
@@ -676,7 +676,7 @@ float venousMouthDistance(float vein, float atrium) {
 
 float leftAtrialMouthLumen(vec3 p, vec3 la, vec3 lr, float bo, float czL, float rzL, float colDist, float compression, float atrium) {
   float x = p.x, y = p.y, z = p.z;
-  float d = leftAppendageDistance(p, la, lr, czL, bo, 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5));
+  float d = leftAppendageDistance(p, la, lr, czL, bo, 0.04 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5));
   for (int i = 0; i < 4; i++) {
     float sx = (i == 0 || i == 2) ? -1.0 : 1.0;
     bool sup = i < 2;

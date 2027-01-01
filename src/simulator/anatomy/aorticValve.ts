@@ -195,8 +195,6 @@ export function aorticWallOffsetCm(
   }
   if (count !== 3 || t >= ROOT_STJ_T) return 0;
   const lobe = Math.cos(3 * (phi - AV_PHI0));
-  // Compact support around the flanks. Broader shoulders overestimate the
-  // transverse span on an oblique cut even at fixed opposed-ray diameter.
   const shoulder = Math.max(0, 1 - lobe * lobe / 0.16);
   const skew = 0.048 + 0.009 * Math.cos(2 * phi + 0.4);
   const axial = t < ROOT_SINUS_T
@@ -313,7 +311,7 @@ export function aorticCoaptationBand(av: AorticValve, rn: number): [number, numb
   // Keep bottom identical for cusp-belly & stenotic planimetry invariance, and gate the taller closed
   // coaptation ceiling on pliable valves (1 - stiff) so severe calcific AS keeps full far-field shadowing
   // while non-AS valves retain closed Y-arms at end-systole in PSAX-AV.
-  const topClosed = 1.18 + (av.hComm - 1.18) * Math.pow(r, 1.25);
+  const topClosed = 1.44 + (av.hComm - 1.44) * Math.pow(r, 1.25);
   const top = topBase + (Math.max(topBase, topClosed) - topBase) * (1 - aorticStiffness(av.thickness));
   return [bottom, top];
 }
@@ -540,8 +538,13 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     if (rimOff !== 0 && i >= 1) r = Math.max(0.05, r + rimOff * Math.min(1, f * 1.25));
     closedProf[i * 2] = rc;
     closedProf[i * 2 + 1] = tc;
+    // Preserve physiological vertical free-margin lunule height on the outer cusp arms (aq > 0.25)
+    // when pliable AR cusps stay partly open in diastole (o ≈ 0.37), keeping central AR vena contracta
+    // and upstream PISA hemisphere 100% clear while rendering all 3 cusps in AR PSAX-AV ES.
+    const arArm = smoothstep(0.25, 0.55, aq);
+    const arLunuleLift = i === 3 ? (1 - stiff) * 4 * o * (1 - o) * 0.46 * arArm : 0;
     prof[i * 2] = r;
-    prof[i * 2 + 1] = tc + (to - tc) * o;
+    prof[i * 2 + 1] = tc + (to - tc) * o + arLunuleLift;
   }
 }
 

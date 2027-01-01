@@ -704,7 +704,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float dFreeLaNow = boL == bo ? dFreeLa : smax(smax(sdEllipsoid(bodyP, vec3(la.x, la.y, czL), vec3(lr.x * bo, lr.y * bo, rzL)), la.y - LA_POSTERIOR_RATIO * lr.y * bo - y, 0.6), roofTop + 0.15 * rzL - z, 0.5);
     float laaWallT = LA_FREE_WALL_CURVE < 0.5 ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
     if (query == FACE_LAA) {
-      float lob = 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
+      float lob = 0.04 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
       float dApp = leftAppendageDistance(p, la, lr, veinZ, bo, lob);
       s.sdf = face < 0 ? -dApp : dApp - laaWallT;
       return false;
@@ -1194,7 +1194,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     }
     // appendage
     {
-      float lob = 0.12 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
+      float lob = 0.04 * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
       float dApp = leftAppendageDistance(p, la, lr, veinZ, bo, lob);
       if (dApp < laaWallT) {
         bool isRefLaa = LA_FREE_WALL_CURVE < 0.5;

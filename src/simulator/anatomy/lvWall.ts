@@ -155,13 +155,13 @@ export function septalShiftAt(shiftCm: number, az: number, levelFrac: number): n
 }
 
 /** Redistribute septal flattening across the true anteroseptal-to-inferoseptal RV-facing arc
- * (midpoint ~146°) under severe systolic RV pressure overload, vanishing in diastole & non-PH hearts. */
+ * (midpoint ~132°, zero at tricuspid azimuths ±PI) under severe systolic RV pressure overload. */
 export function septalShoulder(shift: number, az: number): number {
   if (shift <= 0.36) return 0;
   const c = Math.max(0, -Math.cos(az));
   const uSep = Math.max(0, (Math.cos(az - 2.30) - 0.72) / 0.28);
   return (
-    smoothstep(0.55, 0.94, shift) * c * c * (0.47 * (1 - c) - 0.036) +
+    smoothstep(0.55, 0.94, shift) * (c * c * (0.47 * (1 - c) - 0.036) + 0.14 * uSep * uSep * uSep) +
     smoothstep(0.36, 0.54, shift) * 0.30 * uSep * uSep * uSep
   );
 }

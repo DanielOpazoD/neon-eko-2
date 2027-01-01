@@ -81,10 +81,10 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
     float uSep = max(0.0, (cos(az - 2.30) - 0.72) / 0.28);
     float s = clamp((shift - 0.55) / 0.39, 0.0, 1.0), shoulder = 0.47 * (1.0 - q) - 0.036;
     float s2 = clamp((shift - 0.36) / 0.18, 0.0, 1.0);
-    float ds = 1.0 + 6.0 * s * (1.0 - s) * q * q * shoulder / 0.39
+    float ds = 1.0 + 6.0 * s * (1.0 - s) * (q * q * shoulder + 0.14 * uSep * uSep * uSep) / 0.39
       + 6.0 * s2 * (1.0 - s2) * 0.30 * uSep * uSep * uSep / 0.18;
     innerD.x -= ds * shift * sn * (2.0 / q - blend / (1.0 + blend * (1.0 - q)))
-      + smoothstep(0.55, 0.94, shift) * sn * q * (2.0 * shoulder - 0.47 * q)
+      + smoothstep(0.55, 0.94, shift) * (sn * q * (2.0 * shoulder - 0.47 * q) - (0.42 / 0.28) * uSep * uSep * sin(az - 2.30))
       - smoothstep(0.36, 0.54, shift) * (0.90 / 0.28) * uSep * uSep * sin(az - 2.30);
     innerD.y += ds * shift * 2.0 * axial / (0.45 * LENGTH_NOW * (1.0 - axial * axial));
   }
@@ -109,7 +109,7 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
   vec2 d = area * widthD - width * kArea * (cavD - cav * (innerD + widthD) / den);
   float h = (z - plane - 0.22 * LV_LEN) / (0.38 * LV_LEN);
   if (RV_COLLAPSE > 0.0 && abs(h) < 1.0) {
-    float factor = 0.64 * RV_COLLAPSE, remaining = 1.0 - factor * sine * (1.0 - h * h);
+    float factor = 0.74 * RV_COLLAPSE, remaining = 1.0 - factor * sine * (1.0 - h * h);
     d.x = d.x * remaining - width * area * factor * PI * cosine * (1.0 - h * h) / span;
     d.y = d.y * remaining + width * area * factor * sine * 2.0 * h / (0.38 * LV_LEN);
   }
