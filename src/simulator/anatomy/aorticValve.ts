@@ -196,7 +196,7 @@ export function aorticWallOffsetCm(
   if (count !== 3 || t >= ROOT_STJ_T) return 0;
   const lobe = Math.cos(3 * (phi - AV_PHI0));
   const shoulder = Math.max(0, 1 - lobe * lobe / 0.16);
-  const skew = 0.085 + 0.012 * Math.cos(2 * phi + 0.4);
+  const skew = 0.125 + 0.015 * Math.cos(2 * phi + 0.4);
   const axial = t < ROOT_SINUS_T
     ? Math.sin((Math.PI / 2) * (t / ROOT_SINUS_T))
     : 0.5 * (1 + Math.cos((Math.PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)));
@@ -526,7 +526,10 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
   for (let i = 0; i < 4; i++) {
     const rn = RN[i]!;
     // closed: belly toward the ventricle at the cusp centre, rising to the edge of the coaptation surfaces toward the commissures
-    const tMid = (av.eH - av.cH) * (1 - rn) - av.sag * Math.sin(Math.PI * rn) * (1 - aq);
+    // Apply extra curvature strictly near full closure (o < 0.15) so systolic open-cusp PLAX echoes stay invariant
+    const closedCurve = (1 - stiff) * Math.max(0, 1 - o / 0.15);
+    const sagClosed = av.sag + 0.035 * closedCurve;
+    const tMid = (av.eH - av.cH) * (1 - rn) - sagClosed * Math.sin(Math.PI * rn) * (1 - aq);
     const [edge] = aorticCoaptationBand(av, rn);
     const rc = rw * rn,
       tc = tMid + (edge - tMid) * k;
@@ -551,14 +554,15 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     const arArm = smoothstep(0.10, 0.30, aq);
     const arTipArm = smoothstep(0.08, 0.24, aq);
     const arArc = (1 - 0.35 * aq * aq) * arTipArm;
+    const arWallArm = smoothstep(0.32, 0.72, aq);
     const arLunuleLift =
       i === 3
         ? arGate * 0.82 * arArc
         : i === 2
-          ? arGate * 0.78 * arArm
+          ? arGate * 0.82 * arArm
           : i === 1
-            ? arGate * 0.48 * arArm
-            : 0;
+            ? arGate * 0.90 * arArm
+            : arGate * 0.68 * arWallArm;
     prof[i * 2] = r;
     prof[i * 2 + 1] = tc + (to - tc) * o + arLunuleLift;
   }

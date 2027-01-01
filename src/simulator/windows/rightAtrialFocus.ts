@@ -511,10 +511,10 @@ export function focusAnalyticApicalFiveChamber(
     }
     return blocked / rays;
   };
-  let best = steerSectorInPlane(nudgedControl(base, -2.0, 0), -2.0);
+  let best = steerSectorInPlane(nudgedControl(base, -2.5, 0), -2.0);
   let bestScore = -Infinity;
-  for (const dt of [-4.5, -3.8, -3.2, -2.6, -2.0, -1.5, -1.0]) {
-    for (const drDeg of [-3, -2, -1, 0, 1, 2, 3, 4]) {
+  for (const dt of [-4.2, -3.6, -3.0, -2.4, -1.8, -1.2, -0.6, 0.0]) {
+    for (const drDeg of [-4, -2, 0, 2, 4]) {
       const cand = nudgedControl(base, dt, drDeg);
       const fsh = apicalForeshorteningDeg(heart, thorax, cand);
       if (fsh > MAX_FOCUS_FORESHORTENING_DEG) continue;
@@ -523,22 +523,22 @@ export function focusAnalyticApicalFiveChamber(
       const la = Math.min(m.la, e.la);
       const nf = nearBlocked(cand);
       const score =
-        4.0 * Math.min(2.2, m.lvot) +
-        2.8 * Math.min(5.5, m.root) +
-        5.5 * Math.min(4.2, m.asc) +
+        4.2 * Math.min(2.4, m.lvot) +
+        2.6 * Math.min(5.5, m.root) +
+        6.0 * Math.min(3.4, m.asc) +
         6.0 * Math.min(0.45, m.av) +
-        2.6 * Math.min(7.5, la) +
-        1.4 * Math.min(7.5, m.ra) +
-        0.6 * Math.min(12, m.rv) +
-        5.5 * Math.min(0.75, e.mv) +
-        2.2 * Math.min(0.6, e.tv) -
-        22 * Math.max(0, 3.8 - la) -
-        24 * Math.max(0, 1.8 - m.asc) -
-        16 * Math.max(0, 3.2 - m.ra) -
-        20 * Math.max(0, 0.25 - e.mv) -
+        3.2 * Math.min(8.5, la) +
+        1.6 * Math.min(8.5, m.ra) +
+        0.6 * Math.min(13, m.rv) +
+        6.5 * Math.min(0.95, e.mv) +
+        2.4 * Math.min(0.65, e.tv) -
+        24 * Math.max(0, 5.0 - la) -
+        26 * Math.max(0, 1.8 - m.asc) -
+        16 * Math.max(0, 4.0 - m.ra) -
+        24 * Math.max(0, 0.38 - e.mv) -
         30 * nf -
-        0.45 * Math.abs(drDeg) -
-        0.10 * Math.abs(dt + 2.0);
+        0.35 * Math.abs(drDeg) -
+        0.08 * Math.abs(dt + 2.4);
       if (score > bestScore) {
         bestScore = score;
         best = steerSectorInPlane(cand, -2.0);

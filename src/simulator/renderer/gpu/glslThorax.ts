@@ -329,8 +329,10 @@ bool classifyThorax(vec3 p, vec3 pH, out Sample s, float heartDist, float recess
   bool aroundHeart = depth > corridorEnd &&
     heartDist > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade + basalPad) * (1.0 - recess);
   bool preAorticFat =
-    y > 3.12 && y < 4.5 && z - TH_COL_SHIFT > -6.75 && z - TH_COL_SHIFT < -3.6 &&
-    x > -0.85 && x < 2.1 && heartDist < 1.2;
+    (y > 3.12 && y < 4.5 && z - TH_COL_SHIFT > -6.75 && z - TH_COL_SHIFT < -3.6 &&
+      x > -0.85 && x < 2.1 && heartDist < 1.2) ||
+    (y > 2.30 && y < 3.65 && z - TH_COL_SHIFT > -7.85 && z - TH_COL_SHIFT < -3.6 &&
+      x > -0.22 && x < 2.1 && heartDist < 1.4);
   bool airway = superiorMd < 0.0 && y > 2.2 && z - TH_COL_SHIFT < -9.0 && airwayDistance(x, y, z - TH_COL_SHIFT) < 0.0;
   if (airway || (!preAorticFat && (medialMargin < 0.0 || aroundHeart) && outsideMediastinum &&
       !isUnderHeart(x, y, z, recess, medialMargin, depth - T))) { s.tissue = T_LUNG; s.structure = S_LUNG; s.sdf = -1.0; s.n = vec3(0.0, 0.0, 1.0); return true; }

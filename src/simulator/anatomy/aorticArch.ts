@@ -674,12 +674,12 @@ export function buildAorticArch(
     [
       { x: -0.12, y: 0.32, z: 1 },
       { x: -0.10, y: 0.49, z: 1 },
-      { x: 0.23, y: 0.61, z: 0.96 },
+      { x: liveArch ? 0.06 : 0.23, y: liveArch ? 0.64 : 0.61, z: 0.96 },
     ],
     [
       { x: -0.07, y: 0.96, z: 0.76 },
       { x: -0.11, y: 0.90, z: 0.87 },
-      { x: 0.59, y: 0.81, z: 0.98 },
+      { x: liveArch ? 0.18 : 0.59, y: liveArch ? 0.86 : 0.81, z: liveArch ? 0.96 : 0.98 },
     ],
   ];
   const analyticStepLens = [1.05, 1.45, 1.5] as const;
