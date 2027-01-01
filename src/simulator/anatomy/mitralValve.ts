@@ -1293,15 +1293,15 @@ function tetheredRotation(
     const flank = free + 0.08 * load * smoothstep(0.10, 0.30, fan);
     return lerp(flank, Math.min(free, 0.9), load * smoothstep(0.25, 0.57, fan));
   }
-  const width = 1.30 * mv.R, height = 0.74 * mv.R;
+  const width = 1.38 * mv.R, height = 0.74 * mv.R;
   const offset = L.focusV - 0.292 * mv.R;
   const a = (du / width) ** 2 + (dv / height) ** 2;
   const b = offset * dv / (height * height);
   const c = (offset / height) ** 2 - 1;
   const radius = (Math.sqrt(Math.max(0, b * b - a * c)) - b) / a;
   const angle = (anterior ? 0.70 : 0.79) + Math.atan2(hinge - radius, anterior ? 1.32 : 0.91);
-  const belly = lerp(free, angle, smoothstep(0.10, 0.60, fan));
-  const target = lerp(belly, anterior ? 0.74 : 0.88, smoothstep(0.84, 0.99, fan));
+  const belly = lerp(free, angle, smoothstep(0.08, 0.58, fan));
+  const target = lerp(belly, anterior ? 0.66 : 0.80, smoothstep(0.84, 0.99, fan));
   return lerp(free, Math.max(clearance, target), mv.fanTension);
 }
 

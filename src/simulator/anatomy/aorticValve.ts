@@ -561,7 +561,7 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     closedProf[i * 2] = rc;
     closedProf[i * 2 + 1] = tc;
     const arLunuleLift =
-      i === 3 ? 0.62 * arArc : i === 2 ? 0.32 * arArm : i === 1 ? 0.08 * arArm : 0;
+      i === 3 ? 0.62 * arArc : i === 2 ? 0.48 * arArm : i === 1 ? 0.24 * arArm : 0;
     prof[i * 2] = r;
     prof[i * 2 + 1] = tc + (to - tc) * oT + arLunuleLift;
   }

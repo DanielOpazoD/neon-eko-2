@@ -762,7 +762,7 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
   // An apical section can image the closing leaflets away from the annular centre.
   // Their presence supports a right-heart view and distinguishes it from A2C.
   const tricuspid = lmTests.get('tv');
-  if (window === 'apical' && tricuspid?.inSector && tricuspidSamples < 3) {
+  if ((window === 'apical' || window === 'parasternal') && tricuspid?.inSector && tricuspidSamples < 3) {
     // A thin leaflet can cross entire scanlines between stride-three samples.
     // Require returns from three separate beams on a native-resolution pass.
     let litLines = 0;
@@ -776,8 +776,20 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     }
     tricuspidSamples = Math.max(tricuspidSamples, litLines);
   }
-  if (window === 'apical' && tricuspid && tricuspidSamples >= 3) tricuspid.visible = true;
+  if ((window === 'apical' || window === 'parasternal') && tricuspid && tricuspidSamples >= 3) tricuspid.visible = true;
   const iasLm = lmTests.get('ias');
+  if ((window === 'apical' || window === 'subcostal') && iasLm?.inSector && iasSamples < 3) {
+    let litLines = 0;
+    for (let i = frame.structure.indexOf(Structure.InteratrialSeptum); i >= 0;
+      i = frame.structure.indexOf(Structure.InteratrialSeptum, i + 1)) {
+      const si = i % samples;
+      const expected = expectedTransmission((si + 0.5) * dr, settings.frequencyMHz, settings.harmonics, windowAtten, chestWallCm);
+      if (frame.transmission[i]! < SHADOW_TRANSMISSION_SHARE * expected) continue;
+      if (++litLines >= 3) break;
+      i += samples - si - 1;
+    }
+    iasSamples = Math.max(iasSamples, litLines);
+  }
   if ((window === 'apical' || window === 'subcostal') && iasLm?.inSector && iasSamples >= 3) iasLm.visible = true;
   const heartCoverage = cardiac / (n / 3);
   const shadowFraction = cardiac ? shadowed / cardiac : 1;
