@@ -196,14 +196,14 @@ function venousSegmentDistance(
   const u = t * (1 - t), flare = 1 - t * t * (3 - 2 * t);
   const wDist = Math.max(0, (h - 0.65) / 0.35);
   const dArch = wDist * (1 - wDist);
-  const bend = hepatic ? -0.22 * u * u : -0.03 * r * flare + 0.55 * dArch * dArch;
-  const dr = hepatic ? 0.10 : 0.04 * r;
+  const bend = hepatic ? -0.26 * u * u : -0.03 * r * flare + 0.55 * dArch * dArch;
+  const dr = hepatic ? 0.14 : 0.04 * r;
   const dx = px - h * ux - bend * bx;
   const dy = py - h * uy - bend * by;
   const dz = pz - h * uz - bend * bz;
   const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
   if (normal) {
-    const dbDh = hepatic ? -0.44 * u * (1 - 2 * t) : 6 * 0.18 * r * u + (1.10 / 0.35) * dArch * (1 - 2 * wDist);
+    const dbDh = hepatic ? -0.52 * u * (1 - 2 * t) : 6 * 0.18 * r * u + (1.10 / 0.35) * dArch * (1 - 2 * wDist);
     const drDh = (hepatic ? 1 : 6) * 6 * dr * u;
     const slope = (drDh * len - dbDh * (dx * bx + dy * by + dz * bz)) / uu;
     normal[0] = dx + slope * ux;
@@ -816,7 +816,7 @@ export function classifyAtrialVessels(
 /** Both faces must turn at the branch. Rounding the lumen alone leaves a
  * straight caval wall crossing the first few millimetres of the tributary. */
 export function hepaticConfluence(ivc: number, hv: number): number {
-  return smin(ivc, hv, 0.39);
+  return smin(ivc, hv, 0.48);
 }
 
 /** Shared intrahepatic lumen, hepatic confluence and thin walls for both anatomies. */
@@ -832,20 +832,20 @@ export function classifyInferiorCava(
   calibratingChambers = false,
 ): boolean {
   const fine = !useRef && !calibratingChambers;
-  const rHv = Math.min(0.35, Math.max(0.20, 0.92 * rIvc));
+  const rHv = Math.min(0.40, Math.max(0.24, 0.56 * rIvc));
   const dHv = fine ? venousSegmentDistance(A, rHv, true, x, y, z) : useRef
     ? sdCapsule(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.4)
     : sdRoundCone(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.45, 0.35);
   const dCavaJoin = fine ? hepaticConfluence(dIvc, dHv)
     : useRef ? Math.min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
-  if (fine && dCavaJoin >= 0 && Math.abs(dIvc - dHv) < 0.48) {
+  if (fine && dCavaJoin >= 0 && Math.abs(dIvc - dHv) < 0.58) {
     const outer = hepaticConfluence(dIvc - 0.12, dHv - 0.03);
     if (outer >= 0) return false;
     // Differentiate the nearer face of the smooth union. The confluence
     // is on the first caval segment, 2.4 cm from its atrial endpoint.
     const inner = dCavaJoin < -outer;
     const delta = dIvc - dHv - (inner ? 0 : 0.09);
-    const w = Math.min(1, Math.max(0, 0.5 + delta / 0.78));
+    const w = Math.min(1, Math.max(0, 0.5 + delta / 0.96));
     const n = CAPSULE_N;
     venousSegmentDistance(A, rIvc, false, x, y, z, n);
     const fi = (1 - w) / Math.hypot(n[0]!, n[1]!, n[2]!);

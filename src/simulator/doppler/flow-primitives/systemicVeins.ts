@@ -20,8 +20,8 @@ import { smoothstep } from '@/core/vec3';
 import type { FlowFieldParams } from './flowField';
 import { fadeOut, type FlowSample } from './jetProfiles';
 
-/** Lumen radius (cm) of the middle hepatic vein (matches `sdCapsule(..., 0.4)` in `atriaVessels.ts`). */
-const HV_RADIUS_CM = 0.4;
+/** Lumen radius (cm) of the middle hepatic vein (covers widened curved hepatic confluence in `atriaVessels.ts`). */
+const HV_RADIUS_CM = 0.54;
 /** Reach (cm) of the gentle caval inflow confluence plumes inside the right atrium. */
 const IVC_RA_CONFLUENCE_CM = 1.25;
 const SVC_RA_CONFLUENCE_CM = 0.55;

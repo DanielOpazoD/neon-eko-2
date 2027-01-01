@@ -494,10 +494,12 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     const postUy = Math.min(0, uy);
     const floorZ = Math.max(0, (czL + 0.12 * rzL - z) / (1.12 * rzL));
     const floorGate = smoothstep(0.10, 0.48, floorZ) * (1 - smoothstep(4.1, 4.65, apSpan));
-    const floorCurve = shape * 0.09 * lr.y * floorGate * (0.35 * ux * ux + 0.65 * floorZ * floorZ);
+    const floorCurve =
+      shape * 0.09 * lr.y * floorGate * (0.35 * ux * ux + 0.65 * floorZ * floorZ) +
+      shape * 0.10 * lr.y * floorGate * ux * ux;
     const dPostFloor = LA_FLOOR_Y_CM - y + floorCurve + shape * 0.55 * (3.8 - apSpan) * release + effArch * (0.42 * zPostCurve * zPostCurve);
-    const kPostFloor = 0.3 + 0.14 * shape * floorGate;
-    const kPostRoof = 0.5 + 0.12 * shape;
+    const kPostFloor = 0.3 + 0.22 * shape * floorGate;
+    const kPostRoof = 0.5 + 0.14 * shape;
     const dPostMid = smax(dPostA, dPostFloor, kPostFloor);
     const dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + effArch * (0.12 * ux * ux + 0.22 * postUy * postUy)) - z;
     dPost = smax(dPostMid, dPostRoof, kPostRoof);

@@ -272,6 +272,6 @@ export function mitralShortAxisControl(
   }
   // At a fused orifice favour the basal half of the winning angular
   // cell. The moving tips otherwise leave the plane during deceleration.
-  if (stenotic > 0) best = nudgedControl(best, 0.22 * stenotic, 0);
+  if (stenotic > 0) best = nudgedControl(best, 0.16 * stenotic, 0);
   return { ...best, grip: gripAt(best) };
 }

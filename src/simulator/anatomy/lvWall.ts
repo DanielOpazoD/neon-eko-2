@@ -126,12 +126,12 @@ export function wallThicknessAt(
   // for PLAX/mid walls (<= 0.76) and returning to 1.0 at the polar cap so gCNR, basalDiameters,
   // and A2C mirrored ED arch stay invariant while ED apical wall drops toward physiological ~0.72 cm.
   const apicalThin = fineLv
-    ? 1 - 0.28 * (1 - sep) * smoothstep(0.76, 0.84, levelFrac) * (1 - smoothstep(0.92, 0.98, levelFrac))
+    ? 1 - 0.24 * (1 - sep) * smoothstep(0.76, 0.84, levelFrac) * (1 - smoothstep(0.92, 0.98, levelFrac))
     : 1;
   // Subtle multi-harmonic mid-LV organic contour (strictly 1.0 at basal/mid <= 0.51, apical cap >= 0.88,
   // and canonical A4C/A2C/PLAX meridians via sin(3*az)/sin(6*az) while breaking PSAX-PM circularity).
   const midOrg = fineLv
-    ? 1 + (0.035 * Math.sin(3 * az) + 0.020 * Math.sin(6 * az)) * smoothstep(0.51, 0.64, levelFrac) * (1 - smoothstep(0.74, 0.88, levelFrac))
+    ? 1 + (0.025 * Math.sin(3 * az) + 0.015 * Math.sin(6 * az)) * smoothstep(0.51, 0.64, levelFrac) * (1 - smoothstep(0.74, 0.88, levelFrac))
     : 1;
   const tED = tBase * axialWallFactor(levelFrac, lv.apexT / tBase) * apicalThin * midOrg + cap;
   // low-frequency thickness modulation (at most ±4 % at the base, fading to none at the apical cap)
