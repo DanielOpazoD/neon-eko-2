@@ -191,20 +191,29 @@ export function focusRightAtrium(
       ias: areas[Structure.InteratrialSeptum]!,
       ao: areas[Structure.AorticRoot]! + areas[Structure.Lvot]!,
       apex: areas[Structure.LvApex]!,
+      lvInf: areas[Structure.LvWallInferior]!,
       rightClip,
     };
   };
   const fourChamberScore = (labels: Uint8Array) => {
-    const { ra, la, rv, lv, mitral, tricuspid, ias, ao, apex, rightClip } = measure(labels);
-    // Keep all 4 chambers, IAS, and both AV valves cleanly in-plane while rejecting anterior 5-chamber
-    // aortic-root cuts (which otherwise created a false posterior sac under the LA and hid TV/IAS/apex).
+    const { ra, la, rv, lv, mitral, tricuspid, ias, ao, apex, lvInf, rightClip } = measure(labels);
+    // Keep all 4 chambers, LV apex, IAS, and both AV valves cleanly in-plane while rejecting anterior 5-chamber
+    // aortic-root cuts and inferior-wall grazing cuts (which otherwise darkened the LV lateral wall and hid the apex).
     const chambers = Math.min(1, ra / 5.5, la / 4.5, rv / 6.0, lv / 7.5);
     const junctions =
       Math.min(1, mitral / 0.22) +
       Math.min(1, tricuspid / 0.22) +
       0.85 * Math.min(1, ias / 0.28);
     return (
-      chambers * (Math.min(16, ra) + 0.75 * Math.min(14, rv) + 0.55 * Math.min(16, la, lv) + 3.6 * junctions + 0.6 * Math.min(1.5, apex)) -
+      chambers * (
+        0.85 * Math.min(15, ra) +
+        0.85 * Math.min(14, rv) +
+        0.60 * Math.min(15, la) +
+        0.85 * Math.min(18, lv) +
+        3.6 * junctions +
+        1.6 * Math.min(2.5, apex)
+      ) -
+      0.30 * Math.max(0, lvInf - 4.0) -
       3.8 * ao -
       0.08 * rightClip
     );
@@ -331,6 +340,26 @@ function septalSupport(
     if (septumBeforeLv > lastRv && rv * pitch > 0.35 && lv * pitch > 0.4) visible++;
   }
   return visible / Math.max(1, last - first + 1);
+}
+
+export function focusAnalyticSubcostalFourChamber(
+  base: ProbeControl, heart: HeartModel, thorax: ThoraxModel, tables: BeatTables,
+): ProbeControl {
+  const section = (phase: number): HeartSectionClassifier => {
+    const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+    return (x, y, z, q) => classifyHeart(heart, pose, x, y, z, q);
+  };
+  const esPhase = tables.timings.ejectionEndS / tables.rrS;
+  return focusRightAtrium(
+    base,
+    heart,
+    thorax,
+    heart,
+    () => section(esPhase),
+    'subcostal',
+    undefined,
+    () => [section(0)],
+  );
 }
 
 export function focusAnalyticRightVentricle(

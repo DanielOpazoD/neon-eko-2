@@ -1562,7 +1562,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (overview) to = steerSectorInPlane(arA4cClear ? nudgedControl(canonical, -2.5, 0) : canonical, -6);
         else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, -8.5);
         else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -4.0);
-        else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -5.5);
+        else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -7.5);
         else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 4.5);
         // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
         const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
@@ -2021,8 +2021,12 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         ]).then(async ([cm, vt]) => {
           const { heart, thorax, tables } = cm.getCaseModels(get().caseId, get().patient, get().windowDifficulty);
           let control = vt.canonicalControl(vt.getViewTarget(viewId), heart, thorax);
-          if ((viewId === 'rv-focused' || viewId === 'a4c') && get().anatomy === 'analytic') {
-            const { focusAnalyticRightVentricle, rvTapsePresetCursor } = await import('@/simulator/windows/rightAtrialFocus');
+          if ((viewId === 'rv-focused' || viewId === 'a4c' || viewId === 'subcostal-4c') && get().anatomy === 'analytic') {
+            const { focusAnalyticRightVentricle, focusAnalyticSubcostalFourChamber, rvTapsePresetCursor } = await import('@/simulator/windows/rightAtrialFocus');
+            if (viewId === 'subcostal-4c') {
+              control = focusAnalyticSubcostalFourChamber(control, heart, thorax, tables);
+              return begin(clampProbe(control), cwTarget, trCwTarget);
+            }
             if (viewId === 'rv-focused') control = focusAnalyticRightVentricle(control, heart, thorax, tables);
             const tapse = rvTapsePresetCursor(control, heart, thorax, tables);
             return begin(clampProbe(control), cwTarget, trCwTarget, pwTarget, tapse);

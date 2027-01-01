@@ -462,9 +462,9 @@ export const LA_FLOOR_Y_CM = -2.97;
 // steeper transverse than AP arch. The posterior curve is tangent over the descending aorta.
 // Upper-body shoulder. The equator, pole and annular half are fixed points of the map.
 export const LA_ROOF_SHOULDER = 0.75;
-export function laEllipsoidZ(z: number, cz: number, rz: number): number {
+export function laEllipsoidZ(z: number, cz: number, rz: number, shoulder = LA_ROOF_SHOULDER): number {
   const w = Math.max(0, Math.min(1, (cz - z) / rz));
-  return z + rz * LA_ROOF_SHOULDER * w * w * (1 - w);
+  return z + rz * shoulder * w * w * (1 - w);
 }
 
 export const LA_DOME_TRANSVERSE = 0.26;
@@ -497,7 +497,7 @@ export interface LaPosteriorWall {
   d: number;
 }
 
-/** The actual atrial body, including its posterior and roof flattening. */
+/** The actual atrial body, including its posterior flattening while keeping an organic rounded roof dome. */
 export function leftAtrialFreeSdf(
   x: number,
   y: number,
@@ -509,9 +509,12 @@ export function leftAtrialFreeSdf(
   ry: number,
   rz: number,
   zTop: number,
+  shoulder = LA_ROOF_SHOULDER,
+  flatRoof = true,
 ): number {
-  const d = sdEllipsoid(x, y, laEllipsoidZ(z, cz, rz), cx, cy, cz, rx, ry, rz);
-  return smax(smax(d, cy - LA_POSTERIOR_RATIO * ry - y, 0.6), zTop + 0.15 * rz - z, 0.5);
+  const d = sdEllipsoid(x, y, laEllipsoidZ(z, cz, rz, shoulder), cx, cy, cz, rx, ry, rz);
+  const dPost = smax(d, cy - LA_POSTERIOR_RATIO * ry - y, 0.6);
+  return flatRoof ? smax(dPost, zTop + 0.15 * rz - z, 0.5) : dPost;
 }
 
 export const IAS_X = -2.35;

@@ -306,21 +306,24 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // redistribution to the posterolateral body and its turn into the septum.
   const posterior = Math.min(1, Math.max(0, (0.4 - uy) / 0.6));
   const shoulderShare = fine ? posterior * posterior * (3 - 2 * posterior) : 0;
-  // Round the square 90° LA transverse roof corners inward into an organic ovoid arch while keeping
-  // the posterior AP dome, oblique-sinus effusion clearance, and PLAX LA framing invariant.
-  const arch = (LA_DOME_TRANSVERSE - 0.035 * shape) * ux * ux + (LA_DOME_AP - 0.03 * shape) * uy * uy
+  // True organic ovoid LA dome: lift central roof pole while curving posterior-transverse shoulders smoothly inward,
+  // preserving full anterior LA volume for A5C, LAA ostium, and MVP Coanda wall jet tangency.
+  const effArch = fine && compression <= 0 ? domeFreedom : 0;
+  const arch = (LA_DOME_TRANSVERSE + 0.10 * effArch * posterior) * ux * ux + (LA_DOME_AP - 0.02 * shape) * uy * uy
     - shoulderShare * laRoofShoulder(ux, uy);
   const roofTop = zTop + 0.10 * rzL * compression * (arch - 0.17);
-  const roofBlend = (0.39 + 0.055 * (1.0 - dilation) * shape) * (0.28 + 0.72 * domeFreedom);
+  const roofBlend = (compression > 0 ? 0.39 : 0.44) * (0.12 + 0.88 * domeFreedom) + 0.055 * (1.0 - dilation) * shape * (0.12 + 0.88 * domeFreedom);
   const rootOuter = c.rootRr - c.rootR - AORTIC_ROOT_WALL_CM;
   const boL = bo + (1 - bo) * laRootHold(c.rootT, rootOuter, x - (A.iasX + IAS_LEFT_FACE_CM));
-  const dFreeLa = leftAtrialFreeSdf(x, y, z, la.x, la.y, czL, lr.x * boL, lr.y * boL, rzL, roofTop);
+  const laShoulder = fine && compression <= 0 ? 0.75 - 0.30 * domeFreedom * posterior : 0.75;
+  const laFlatRoof = !fine || compression > 0 || domeFreedom < 0.5;
+  const dFreeLa = leftAtrialFreeSdf(x, y, z, la.x, la.y, czL, lr.x * boL, lr.y * boL, rzL, roofTop, laShoulder, laFlatRoof);
   // the body at the scale of the moment, without the hold: what the right atrium's release reads (decision 222), which
   // the hold would otherwise keep from the membranous septum beside the root
   const dFreeLaNow =
     boL === bo
       ? dFreeLa
-      : leftAtrialFreeSdf(x, y, z, la.x, la.y, czL, lr.x * bo, lr.y * bo, rzL, roofTop);
+      : leftAtrialFreeSdf(x, y, z, la.x, la.y, czL, lr.x * bo, lr.y * bo, rzL, roofTop, laShoulder, laFlatRoof);
   // the atrium's epicardium, for the pericardial sac: the outer face of the appendage's wall here, and of the body's below,
   // once its clips are known (decision 273)
   const laaWallT = m.atrialVolumeReference ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
@@ -420,26 +423,26 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     dCrossLa + retroW * (dCrossLaFull - dCrossLa),
   );
   const pn = A.laPostN;
-  // The free posterior wall rounds away from its tangent patch beside the descending aorta.
-  // Ease the curvature into the atrioventricular groove, where the coronary sinus follows the hinge.
+  // The posterior wall rounds organically away from a small retro-aortic contact patch into a curved
+  // ovoid dome (eliminating the flat horizontal box shelf in A4C/A2C/A3C/PLAX while keeping oblique sinus safe).
   const frame = m.frame;
   const lateral = frame.origin.x + x * frame.ex.x + y * frame.ey.x + z * frame.ez.x - DESC_AORTA_X;
-  const across = Math.max(0, Math.abs(lateral) - 0.7 * DESC_AORTA_MAX_OUTER_R);
-  const height = (x - la.x) * frame.ex.y + (y - la.y) * frame.ey.y + (z - la.z) * frame.ez.y;
-  const vertical = Math.max(0, Math.abs(height) - LA_POSTERIOR_CONTACT_HALF_HEIGHT * lr.z);
   const u = Math.min(1, Math.max(0, (zAnn - z - LA_POSTERIOR_GROOVE_HOLD_CM) / LA_POSTERIOR_GROOVE_BLEND_CM));
   const body = m.atrialVolumeReference ? 0 : u * u * (3 - 2 * u);
+  const across = Math.max(0, Math.abs(lateral) - (0.70 - 0.16 * body) * DESC_AORTA_MAX_OUTER_R);
+  const height = (x - la.x) * frame.ex.y + (y - la.y) * frame.ey.y + (z - la.z) * frame.ez.y;
+  const vertical = Math.max(0, Math.abs(height) - 0.10 * lr.z);
   const v = Math.min(1, across / LA_POSTERIOR_AORTIC_RELEASE_CM);
-  const flank = v * v * (3 - 2 * v);
+  const flank = 0.25 + 0.75 * v * v * (3 - 2 * v);
   const transverse =
     LA_POSTERIOR_GROOVE_CURVATURE +
-    body * (LA_POSTERIOR_TRANSVERSE_CURVATURE - LA_POSTERIOR_GROOVE_CURVATURE);
+    body * (0.20 - LA_POSTERIOR_GROOVE_CURVATURE);
   const curve = (
-    transverse * across * across + body * flank * LA_POSTERIOR_VERTICAL_CURVATURE * vertical * vertical
+    transverse * across * across + body * flank * 0.28 * vertical * vertical
   ) / lr.y;
   const bend = curve / (1 + (1 - body) * 2 * curve / lr.y);
   const tPost = x * pn.x + y * pn.y + z * pn.z - A.laPostD + domeFreedom * bend;
-  const dome = roofTop + rzL * (0.15 + domeFreedom * arch) - z;
+  const dome = roofTop + rzL * (laFlatRoof ? 0.15 + domeFreedom * arch : 0.125 + effArch * arch) - z;
   const sPost = (x - la.x) * pn.x + (y - la.y) * pn.y + (z - czL) * pn.z;
   const sFront = (x - la.x) * pn.x + (y - la.y) * pn.y;
   const shoulder = Math.max(0, Math.min(1, (czL - z) / rzL));
@@ -487,7 +490,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     const kPostFloor = 0.3;
     const kPostRoof = 0.5 + 0.10 * shape;
     const dPostMid = smax(dPostA, dPostFloor, kPostFloor);
-    const dPostRoof = roofTop + 0.15 * rzL - z;
+    const dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + 0.12 * effArch * ux * ux) - z;
     dPost = smax(dPostMid, dPostRoof, kPostRoof);
     if (!m.atrialVolumeReference && !effAnalytic && dPost > 0) {
       // Restore unit SDF gradient outside the posterior cavity where clamped dSil and orthogonal smax corners compress |grad|.
@@ -607,7 +610,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dBodyCorner = cornerK > 0 ? smin(dBodyPost, dCorner, cornerK) : Math.min(dBodyPost, dCorner);
   const dLaPreRoof = Math.min(dBodyCorner, dFossaLa, dFlat);
   const dLaRoof = smax(dLaPreRoof, dome, roofBlend);
-  const postClipK = m.atrialVolumeReference || effAnalytic ? 0 : 0.11 - 0.05 * dilation;
+  const postClipK = m.atrialVolumeReference || effAnalytic ? 0 : 0.24 - 0.11 * dilation;
   const dLaClip = postClipK > 0 ? smax(dLaRoof, tPost, postClipK) : Math.max(dLaRoof, tPost);
   const dLaBodyBase = Math.max(dLaClip, frontClear, faceKeep);
   const dAntLaClear = antNeed > 0.05 ? Math.max(dAntLa, frontClear, faceKeep) : 1e3;

@@ -565,7 +565,7 @@ float aorticWallOffsetCm(float avR, float sinusR, float count, float t, float ph
   if (count != 3.0 || t >= ROOT_STJ_T) return 0.0;
   float lobe = cos(3.0 * (phi - AV_PHI0));
   float shoulder = max(0.0, 1.0 - lobe * lobe / 0.16);
-  float skew = 0.048 + 0.009 * cos(2.0 * phi + 0.4);
+  float skew = 0.085 + 0.012 * cos(2.0 * phi + 0.4);
   float axial = t < ROOT_SINUS_T
     ? sin((PI / 2.0) * (t / ROOT_SINUS_T))
     : 0.5 * (1.0 + cos((PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)));
@@ -653,7 +653,7 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     if (sOpen > 0.0 && i == 1) rb = rb + (min(rb, tipR + 0.14) - rb) * (0.62 * sOpen);
     if (rimOff != 0.0 && i >= 1) rb = max(0.05, rb + rimOff * min(1.0, fo * 1.25));
     float arGate = (1.0 - stiff) * smoothstep(0.06, 0.16, AVC_OPEN) * (1.0 - smoothstep(0.48, 0.62, AVC_OPEN));
-    float arArm = smoothstep(0.24, 0.54, aq);
+    float arArm = smoothstep(0.10, 0.30, aq);
     float arTipArm = smoothstep(0.08, 0.24, aq);
     float arArc = (1.0 - 0.35 * aq * aq) * arTipArm;
     float arLunuleLift = i == 3 ? arGate * 0.44 * arArc : (i == 2 ? arGate * 0.56 * arArm : (i == 1 ? arGate * 0.34 * arArm : 0.0));

@@ -691,17 +691,23 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     vec2 uDome = (p.xy - la.xy) / lr.xy;
     float posterior = clamp((0.4 - uDome.y) / 0.6, 0.0, 1.0);
     float shoulderShare = fineAtria ? posterior * posterior * (3.0 - 2.0 * posterior) : 0.0;
-    float arch = dot(vec2(LA_DOME_TRANSVERSE - 0.035 * reshape, LA_DOME_AP - 0.03 * reshape), uDome*uDome)
+    float effArch = fineAtria && compression <= 0.0 ? domeFreedom : 0.0;
+    float arch = dot(vec2(LA_DOME_TRANSVERSE + 0.10 * effArch * posterior, LA_DOME_AP - 0.02 * reshape), uDome*uDome)
       - shoulderShare * laRoofShoulder(uDome.x, uDome.y);
     float roofTop = zTop + 0.10 * rzL * compression * (arch - 0.17);
-    float roofBlend = (0.39 + 0.055 * (1.0 - dilation) * reshape) * (0.28 + 0.72 * domeFreedom);
+    float roofBlend = (compression > 0.0 ? 0.39 : 0.44) * (0.12 + 0.88 * domeFreedom) + 0.055 * (1.0 - dilation) * reshape * (0.12 + 0.88 * domeFreedom);
     float rootOuter = rootRr - rootR - AORTIC_ROOT_WALL_CM;
     float boL = bo + (1.0 - bo) * laRootHold(rootT, rootOuter, x - (IAS_X + IAS_LEFT_FACE_CM));
-    vec3 bodyP = vec3(p.xy, laEllipsoidZ(z, czL, rzL));
+    float laShoulder = fineAtria && compression <= 0.0 ? 0.75 - 0.30 * domeFreedom * posterior : 0.75;
+    bool laFlatRoof = !fineAtria || compression > 0.0 || domeFreedom < 0.5;
+    float wEllZ = clamp((czL - z) / rzL, 0.0, 1.0);
+    vec3 bodyP = vec3(p.xy, z + rzL * laShoulder * wEllZ * wEllZ * (1.0 - wEllZ));
     float dEllLa = sdEllipsoid(bodyP, vec3(la.x, la.y, czL), vec3(lr.x * boL, lr.y * boL, rzL));
-    float dFreeLa = smax(smax(dEllLa, la.y - LA_POSTERIOR_RATIO * lr.y * boL - y, 0.6), roofTop + 0.15 * rzL - z, 0.5);
+    float dFreeLaP = smax(dEllLa, la.y - LA_POSTERIOR_RATIO * lr.y * boL - y, 0.6);
+    float dFreeLa = laFlatRoof ? smax(dFreeLaP, roofTop + 0.15 * rzL - z, 0.5) : dFreeLaP;
     // the body at the scale of the moment, without the hold: what the right atrium's release reads (decision 341)
-    float dFreeLaNow = boL == bo ? dFreeLa : smax(smax(sdEllipsoid(bodyP, vec3(la.x, la.y, czL), vec3(lr.x * bo, lr.y * bo, rzL)), la.y - LA_POSTERIOR_RATIO * lr.y * bo - y, 0.6), roofTop + 0.15 * rzL - z, 0.5);
+    float dFreeLaNowP = boL == bo ? dFreeLaP : smax(sdEllipsoid(bodyP, vec3(la.x, la.y, czL), vec3(lr.x * bo, lr.y * bo, rzL)), la.y - LA_POSTERIOR_RATIO * lr.y * bo - y, 0.6);
+    float dFreeLaNow = boL == bo ? dFreeLa : (laFlatRoof ? smax(dFreeLaNowP, roofTop + 0.15 * rzL - z, 0.5) : dFreeLaNowP);
     float laaWallT = LA_FREE_WALL_CURVE < 0.5 ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
     if (query == FACE_LAA) {
       float lob = (LA_FREE_WALL_CURVE < 0.5 ? 0.04 : 0.015) * (lat(vec3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8), 3) - 0.5);
@@ -713,7 +719,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     laEpi = dAppSmooth - laaWallT; // the body's face below (decision 378)
     // the septal corner above the annulus belongs to the atrium (decision 318)
     // only toward the septum, where the atrium's own section reaches at this height
-    vec3 pc = vec3(la.x, y, bodyP.z);
+    vec3 pc = vec3(la.x, y, laEllipsoidZ(z, czL, rzL));
     float dCross = smax(smax(sdEllipsoid(pc, vec3(la.x, la.y, czL), vec3(lr.x * boL, lr.y * boL, rzL)), la.y - LA_POSTERIOR_RATIO * lr.y * boL - y, 0.6), zTop + 0.15 * rzL - z, 0.5);
     float retroZRaw = LA_FREE_WALL_CURVE < 0.5 ? 0.0 : clamp((AV_CZ - 0.55 - z) / 0.55, 0.0, 1.0);
     float retroZ = retroZRaw * retroZRaw * (3.0 - 2.0 * retroZRaw);
@@ -722,7 +728,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float boFlat = boL + retroW * (1.0 - boL);
     float uLFlat = (y - la.y) / (lr.y * boFlat);
     float uL = (y - la.y) / (lr.y * boL);
-    float wL = (bodyP.z - czL) / rzL;
+    float wL = (pc.z - czL) / rzL;
     float gap = la.x - lr.x * boFlat * sqrt(max(0.0, 1.0 - uLFlat * uLFlat - wL * wL)) - xFace;
     // in the corner the atrium keeps, down to the hinge at this azimuth, the section it has LA_CORNER_HEIGHT_CM above the
     // annulus (decision 327)
@@ -762,17 +768,17 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     // Round the posterior free wall and keep its contact patch and atrioventricular groove.
     vec3 pn = vec3(LA_PNX, LA_PNY, LA_PNZ);
     float lateral = HF_OX + dot(p, vec3(HF_EXX, HF_EYX, HF_EZX)) - DESC_AORTA_X;
-    float across = max(0.0, abs(lateral) - 0.7 * DESC_AORTA_MAX_OUTER_R);
-    float height = dot(p - la, vec3(HF_EXY, HF_EYY, HF_EZY));
-    float vertical = max(0.0, abs(height) - LA_POSTERIOR_CONTACT_HALF_HEIGHT * lr.z);
     float body = LA_FREE_WALL_CURVE * smoothstep(LA_POSTERIOR_GROOVE_HOLD_CM,
       LA_POSTERIOR_GROOVE_HOLD_CM + LA_POSTERIOR_GROOVE_BLEND_CM, zAnn - z);
-    float flank = smoothstep(0.0, LA_POSTERIOR_AORTIC_RELEASE_CM, across);
-    float transverse = mix(LA_POSTERIOR_GROOVE_CURVATURE, LA_POSTERIOR_TRANSVERSE_CURVATURE, body);
-    float curve = (transverse * across * across + body * flank * LA_POSTERIOR_VERTICAL_CURVATURE * vertical * vertical) / lr.y;
+    float across = max(0.0, abs(lateral) - (0.70 - 0.16 * body) * DESC_AORTA_MAX_OUTER_R);
+    float height = dot(p - la, vec3(HF_EXY, HF_EYY, HF_EZY));
+    float vertical = max(0.0, abs(height) - 0.10 * lr.z);
+    float flank = 0.25 + 0.75 * smoothstep(0.0, LA_POSTERIOR_AORTIC_RELEASE_CM, across);
+    float transverse = mix(LA_POSTERIOR_GROOVE_CURVATURE, 0.20, body);
+    float curve = (transverse * across * across + body * flank * 0.28 * vertical * vertical) / lr.y;
     float bend = curve / (1.0 + (1.0 - body) * 2.0 * curve / lr.y);
     float tPost = dot(p, pn) - LA_PD + domeFreedom * bend;
-    float dome = roofTop + rzL * (0.15 + domeFreedom * arch) - z;
+    float dome = roofTop + rzL * (laFlatRoof ? 0.15 + domeFreedom * arch : 0.125 + effArch * arch) - z;
     float sPost = dot(p - vec3(la.x, la.y, czL), pn);
     float sFront = dot(p.xy - la.xy, pn.xy);
     // in front of the prism's front by more than the union's blend plus the body's distance the prism cannot change it
@@ -799,7 +805,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
       float kPostFloor = 0.3;
       float kPostRoof = 0.5 + 0.10 * reshape;
       float dPostMid = smax(dPostA, dPostFloor, kPostFloor);
-      float dPostRoof = roofTop + 0.15 * rzL - z;
+      float dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + 0.12 * effArch * uDome.x * uDome.x) - z;
       dPost = smax(dPostMid, dPostRoof, kPostRoof);
       if (LA_FREE_WALL_CURVE >= 0.5 && !effAnalytic && dPost > 0.0) {
         float h1 = max(0.0, 1.0 - abs(dPostA - dPostFloor) / kPostFloor);
@@ -860,7 +866,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float dBodyCorner = cornerK > 0.0 ? smin(dBodyPost, dCorner, cornerK) : min(dBodyPost, dCorner);
     float dLaPreRoof = min(dBodyCorner, min(dFossaLa, dFlat));
     float dLaRoof = smax(dLaPreRoof, dome, roofBlend);
-    float postClipK = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : 0.11 - 0.05 * dilation;
+    float postClipK = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : 0.24 - 0.11 * dilation;
     float dLaClip = postClipK > 0.0 ? smax(dLaRoof, tPost, postClipK) : max(dLaRoof, tPost);
     float dLaBodyBase = max(max(dLaClip, frontClear), faceKeep);
     float dAntLaClear = antNeed > 0.05 ? max(max(dAntLa, frontClear), faceKeep) : 1e3;

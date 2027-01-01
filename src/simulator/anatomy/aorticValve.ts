@@ -196,7 +196,7 @@ export function aorticWallOffsetCm(
   if (count !== 3 || t >= ROOT_STJ_T) return 0;
   const lobe = Math.cos(3 * (phi - AV_PHI0));
   const shoulder = Math.max(0, 1 - lobe * lobe / 0.16);
-  const skew = 0.048 + 0.009 * Math.cos(2 * phi + 0.4);
+  const skew = 0.085 + 0.012 * Math.cos(2 * phi + 0.4);
   const axial = t < ROOT_SINUS_T
     ? Math.sin((Math.PI / 2) * (t / ROOT_SINUS_T))
     : 0.5 * (1 + Math.cos((Math.PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)));
@@ -543,7 +543,7 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     // knots 1-2 lift on outer cusp arms (arArm), while free-margin knot 3 rises across aq >= 0.08
     // so all 3 cusps connect continuously around the central triangular AR malcoaptation gap.
     const arGate = (1 - stiff) * smoothstep(0.06, 0.16, o) * (1 - smoothstep(0.48, 0.62, o));
-    const arArm = smoothstep(0.24, 0.54, aq);
+    const arArm = smoothstep(0.10, 0.30, aq);
     const arTipArm = smoothstep(0.08, 0.24, aq);
     const arArc = (1 - 0.35 * aq * aq) * arTipArm;
     const arLunuleLift =

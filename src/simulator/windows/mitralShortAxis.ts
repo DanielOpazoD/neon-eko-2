@@ -204,7 +204,7 @@ export function mitralShortAxisControl(
         0.6 * earlyFilling -
         2 * Math.max(0, 0.46 - widths[1]!) +
         0.14 * tips +
-        (stenotic <= 0 ? 0.14 * esCoapt : 0) +
+        (stenotic <= 0 ? 0.28 * esCoapt : 0) +
         0.48 * stenotic * midTips -
         (0.32 + 5.68 * openMobility * openMobility) * maxLaIntrusionCm -
         ((3.0 + 4.0 * openMobility) * meanLaIntrusionCm + (1160.0 - 160.0 * openMobility) * meanLaIntrusionCm * meanLaIntrusionCm) -
