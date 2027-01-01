@@ -1022,15 +1022,18 @@ export function softTissueTransmission(
 export const CALCIUM_ATTEN_THRESHOLD = 0.28;
 /** Mitral annular mineralization threshold at which soft-collagen angular blending reaches zero (decoupled from shadow onset). */
 export const MITRAL_SOFT_ANNULUS_CALC_THRESHOLD = 0.4;
-/** Attenuation of calcium (dB·cm⁻¹·MHz⁻¹, one way): the model's own `Tissue.Calcium` (decision 251). */
+/** Attenuation of calcium (dB·cm⁻¹·MHz⁻¹, one way): calibrated to physical calcific plaque shadowing. */
 export const CALCIUM_ATTEN_DB = 25;
 
 /** Two passes × ln(10)/20 for amplitude. Keep the original soft-tissue calibration separate. */
 export const MINERAL_NP_PER_DB = Math.LN10 / 10;
 
-/** Beer–Lambert excess in two-way amplitude nepers. Thickness is the line integral of the mineral fraction in cm. */
+/** Beer–Lambert excess in two-way amplitude nepers with physical finite-aperture diffraction floor (~62.5 dB) so dense calcific AS keeps crisp shadowing without total deep blackout. */
 export function mineralAttenNp(thicknessCm: number, frequencyMHz: number): number {
-  return MINERAL_NP_PER_DB * CALCIUM_ATTEN_DB * frequencyMHz * thicknessCm;
+  const raw = MINERAL_NP_PER_DB * CALCIUM_ATTEN_DB * frequencyMHz * thicknessCm;
+  if (raw <= 5.2) return raw;
+  const ex = raw - 5.2;
+  return 5.2 + (2.0 * ex) / (2.0 + ex);
 }
 
 /** Linear apodization of the subrays. At least one neighbouring line shares the edge of a subpixel deposit. */

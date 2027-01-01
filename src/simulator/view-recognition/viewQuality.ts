@@ -24,6 +24,7 @@ import {
   canonicalBeam,
   canonicalControl,
   canonicalPlane,
+  plaxOwnSpaceControl,
   VIEW_TARGETS,
   type ViewTarget,
   type WindowId,
@@ -908,15 +909,20 @@ export function analyzeView(input: AnalyzeInput): ViewAnalysis {
     // PLAX presets share the same shaft. Evaluate the actual sector against
     // its own centre and retain all landmark, shadow and geometry penalties.
     if (view.id === 'plax' && control.grip?.steering?.plaxSurveyRotationDeg !== undefined) {
-      const base = canonicalControl(view, heart, input.thorax);
-      // A change of aperture leaves the sector centre where it was set.
-      const s = control.grip.steering, target = base.grip?.steering;
-      if (target && Math.hypot(
-        s.at0 - plaxSurveyOffsetDeg(control, 0) - target.at0,
-        s.at90 - plaxSurveyOffsetDeg(control, 90) - target.at90,
-      ) < 0.01) {
-        const survey = steerSectorInPlane(base, plaxSurveyOffsetDeg(control, base.rotationDeg));
-        return beamFrameFromPose(poseFromControl(input.thorax, survey));
+      const bases = heart.anatomy.aorta.sinusCm >= 3.8
+        ? [canonicalControl(view, heart, input.thorax), plaxOwnSpaceControl(heart, input.thorax)]
+        : [canonicalControl(view, heart, input.thorax)];
+      const s = control.grip.steering;
+      for (const base of bases) {
+        // A change of aperture leaves the sector centre where it was set.
+        const target = base.grip?.steering;
+        if (target && Math.hypot(
+          s.at0 - plaxSurveyOffsetDeg(control, 0) - target.at0,
+          s.at90 - plaxSurveyOffsetDeg(control, 90) - target.at90,
+        ) < 0.01) {
+          const survey = steerSectorInPlane(base, plaxSurveyOffsetDeg(control, base.rotationDeg));
+          return beamFrameFromPose(poseFromControl(input.thorax, survey));
+        }
       }
     }
     return canonicalBeam(view, heart, input.thorax);

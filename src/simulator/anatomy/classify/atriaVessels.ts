@@ -265,12 +265,13 @@ export function leftAtrialMouthLumen(
   bo: number,
   czL: number,
 ): number {
+  const lobAmp = c.m.atrialVolumeReference ? 0.04 : 0.015;
   let d = leftAppendageDistance(
     la,
     lr,
     czL,
     bo,
-    0.04 * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, c.m.wallNoise) - 0.5),
+    lobAmp * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, c.m.wallNoise) - 0.5),
     x,
     y,
     z,
@@ -625,9 +626,9 @@ export function classifyAtrialVessels(
   const { m, A, x, y, z, out } = c;
   // left atrial appendage: lobulated pouch on the anterolateral LA, pointing anteriorly (A2C/PSAX-AV)
   {
-    const lob =
-      0.04 * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
     const ref = Boolean(m.atrialVolumeReference);
+    const lob =
+      (ref ? 0.04 : 0.015) * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
     const dApp = leftAppendageDistance(la, lr, czL, bo, lob, x, y, z, ref);
     const laaWallT = ref ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
     if (dApp < laaWallT) {

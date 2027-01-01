@@ -158,17 +158,17 @@ float septalShiftAt(float shiftCm, float az, float levelFrac) {
   if (zw <= 0.0) {
     return 0.0;
   }
-  float flatBlend = min(1.0, max(0.0, (shiftCm - 0.55) / 0.3));
-  return shiftCm * c * c * (1.0 + flatBlend * (1.0 - c)) * zw;
+  float flatBlend = min(1.0, max(0.0, (shiftCm - 0.44) / 0.30));
+  return shiftCm * c * c * (1.0 + 1.22 * flatBlend * (1.0 - c)) * zw;
 }
 // src/simulator/anatomy/lvWall.ts: septalShoulder
 float septalShoulder(float shift, float az) {
   if (shift <= 0.36) return 0.0;
   float c = max(0.0, -cos(az));
-  float uSep = max(0.0, (cos(az - 2.30) - 0.72) / 0.28);
+  float uSep = max(0.0, (cos(az - 2.30) - 0.70) / 0.30);
   return
-    smoothstep(0.55, 0.94, shift) * (c * c * (0.47 * (1.0 - c) - 0.036) + 0.14 * uSep * uSep * uSep) +
-    smoothstep(0.36, 0.54, shift) * 0.30 * uSep * uSep * uSep;
+    smoothstep(0.55, 0.94, shift) * (c * c * (0.54 * (1.0 - c) - 0.036) + 0.34 * uSep * uSep * uSep) +
+    smoothstep(0.36, 0.58, shift) * 0.34 * uSep * uSep * uSep;
 }
 // src/simulator/anatomy/lvWall.ts: septalCrestFactor
 float septalCrestFactor(float az, float zRel) {
@@ -343,7 +343,9 @@ float appendageScale(float booster, float reservoir, float contraction) {
 // src/simulator/anatomy/mitralValve.ts: mitralSegOpenness
 float mitralSegOpenness(float open, float sam, float q, float seg) {
   float segW = seg < 0.5 ? 0.18 : (seg < 1.5 ? 0.64 : 1.0);
-  return max(open, sam * (1.0 - q * q) * segW);
+  float uPos = clamp((q - 0.30) / 0.26, 0.0, 1.0);
+  float share = max(0.0, 1.0 - q * q) * (1.0 - uPos * uPos * (3.0 - 2.0 * uPos));
+  return max(open, sam * share * segW);
 }
 // src/simulator/anatomy/mitralValve.ts: mitralClosedArchCm
 float mitralClosedArchCm(float tent, float seg) {
@@ -750,7 +752,10 @@ float pleuralCoherence(float c) {
 }
 // src/simulator/renderer/acoustic/acoustics.ts: mineralAttenNp
 float mineralAttenNp(float thicknessCm, float frequencyMHz) {
-  return MINERAL_NP_PER_DB * CALCIUM_ATTEN_DB * frequencyMHz * thicknessCm;
+  float raw = MINERAL_NP_PER_DB * CALCIUM_ATTEN_DB * frequencyMHz * thicknessCm;
+  if (raw <= 5.2) return raw;
+  float ex = raw - 5.2;
+  return 5.2 + (2.0 * ex) / (2.0 + ex);
 }
 // src/simulator/renderer/acoustic/acoustics.ts: mineralRayWeight
 float mineralRayWeight(float offset, float radius) {

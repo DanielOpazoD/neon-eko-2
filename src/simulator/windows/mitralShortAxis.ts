@@ -193,8 +193,8 @@ export function mitralShortAxisControl(
           )
         : 0;
       const esCoapt = Math.min(
-        coverage(esSurface[0], normal, 0, Math.max(0.16, leafletMarginCm)),
-        coverage(esSurface[1], normal, 0, Math.max(0.16, leafletMarginCm)),
+        coverage(esSurface[0], normal, 0, Math.max(0.14, leafletMarginCm)),
+        coverage(esSurface[1], normal, 0, Math.max(0.14, leafletMarginCm)),
       );
       const score =
         // Prefer sustained two-leaflet coverage to a single favourable

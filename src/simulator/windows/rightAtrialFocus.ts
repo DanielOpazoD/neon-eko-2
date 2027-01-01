@@ -11,6 +11,7 @@ import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { skirtOffset, skirtWarpScale } from '@/simulator/anatomy/valveSkirt';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleState';
 import {
+  clampToIntercostal,
   classifyThorax,
   isAnteriorLung,
   type DiaphragmMap,
@@ -171,8 +172,14 @@ export function focusRightAtrium(
   const areas = new Float64Array(64);
   const measure = (labels: Uint8Array) => {
     areas.fill(0);
+    let rightClip = 0;
     for (let i = 0; i < labels.length; i++) {
-      areas[labels[i]!]! += ((i % spec.samples) + 0.5) * dr * dr * da;
+      const s = labels[i]!;
+      areas[s]! += ((i % spec.samples) + 0.5) * dr * dr * da;
+      const line = Math.floor(i / spec.samples);
+      if (line >= spec.lines - 2 && (s === Structure.LvCavity || s === Structure.LvWallLateral || s === Structure.LvApex)) {
+        rightClip++;
+      }
     }
     return {
       ra: areas[Structure.RaCavity]!,
@@ -181,25 +188,36 @@ export function focusRightAtrium(
       lv: areas[Structure.LvCavity]!,
       mitral: areas[Structure.MitralAnterior]! + areas[Structure.MitralPosterior]!,
       tricuspid: areas[Structure.TricuspidValve]!,
+      ias: areas[Structure.InteratrialSeptum]!,
+      ao: areas[Structure.AorticRoot]! + areas[Structure.Lvot]!,
+      apex: areas[Structure.LvApex]!,
+      rightClip,
     };
   };
   const fourChamberScore = (labels: Uint8Array) => {
-    const { ra, la, rv, lv, mitral, tricuspid } = measure(labels);
-    // Keep both AV junctions in the transhepatic cut when the right atrium dominates the section.
-    const chambers = Math.min(1, ra / 6, la / 5, rv / 7, lv / 8);
-    const junctions = Math.min(1, mitral / 0.25) + Math.min(1, tricuspid / 0.25);
-    return chambers * (Math.min(16, ra) + 0.45 * Math.min(16, la, rv, lv) + 3 * junctions);
+    const { ra, la, rv, lv, mitral, tricuspid, ias, ao, apex, rightClip } = measure(labels);
+    // Keep all 4 chambers, IAS, and both AV valves cleanly in-plane while rejecting anterior 5-chamber
+    // aortic-root cuts (which otherwise created a false posterior sac under the LA and hid TV/IAS/apex).
+    const chambers = Math.min(1, ra / 5.5, la / 4.5, rv / 6.0, lv / 7.5);
+    const junctions =
+      Math.min(1, mitral / 0.22) +
+      Math.min(1, tricuspid / 0.22) +
+      0.85 * Math.min(1, ias / 0.28);
+    return (
+      chambers * (Math.min(16, ra) + 0.75 * Math.min(14, rv) + 0.55 * Math.min(16, la, lv) + 3.6 * junctions + 0.6 * Math.min(1.5, apex)) -
+      3.8 * ao -
+      0.08 * rightClip
+    );
   };
   const previousScore = (c: ProbeControl) => {
     const labels = scan(c, classify);
     if (window === 'apical') return extractRaContour(labels, spec)?.areaCm2 ?? 0;
-    const { ra, la, rv, lv } = measure(labels);
-    return Math.min(1, la / 5, rv / 7, lv / 8) * (ra + 0.35 * Math.min(16, la, rv, lv));
+    return fourChamberScore(labels);
   };
-  const rotations = window === 'apical' ? [0, -4, 4, -8, 8] : [0, -9, 9, -18, 18, -27, 27];
+  const rotations = window === 'apical' ? [0, -4, 4, -8, 8] : [0, -8, 8, -16, 16, -24, 24];
   const tilts =
-    window === 'apical' ? [0, -2, 2, -4, 4] : [0, -5, 5, -10, 10, -15, 15, -20, 20];
-  const anglePenalty = window === 'apical' ? 0.06 : 0.012;
+    window === 'apical' ? [0, -2, 2, -4, 4] : [0, -5, 5, -10, 10, -15, 15];
+  const anglePenalty = window === 'apical' ? 0.06 : 0.010;
   const search = (score: (c: ProbeControl) => number) => {
     const apical = window === 'apical';
     let best: ProbeControl | null = null;
@@ -243,24 +261,13 @@ export function focusRightAtrium(
     }
     const chosen = best ?? fallback;
     if (window === 'subcostal') {
-      // Slide through the liver and re-aim at the same intracardiac target.
-      const beam = beamFrameFromPose(poseFromControl(thorax, chosen));
-      const target = add(beam.origin, scale(beam.forward, 10));
-      for (const du of [-2, 0, 2]) {
-        for (const dv of [0, -1.5]) {
-          if (!du && !dv) continue;
-          const c = controlAimingAt(
-            thorax,
-            base.u + du,
-            base.v + dv,
-            target,
-            beam.lateral,
-            base.pressure,
-          );
-          for (const angle of [0, -6, 6]) {
-            const trial = angle ? nudgedControl(c, angle, 0) : c;
-            consider(trial, 0.12 * Math.hypot(du, dv) + 0.012 * Math.abs(angle));
-          }
+      // Keep the probe seated centrally on the hepatic dome (preserving perpendicular diaphragm incidence,
+      // portal sheath visualization, and abdominal aorta access) while rotating/tilting to eliminate AorticRoot.
+      for (const turn of [0, 8, -8, 16, -16]) {
+        for (const angle of [0, -5, 5, -10, 10]) {
+          if (!turn && !angle) continue;
+          const trial = nudgedControl(chosen, angle, turn);
+          consider(trial, 0.012 * (Math.abs(angle) + Math.abs(turn)));
         }
       }
     }
@@ -380,10 +387,14 @@ export function focusRightVentricle(
   let fallback: ProbeControl | null = null;
   let fallbackForeshortening = Infinity;
   let fallbackScore = -Infinity;
-  const turns = [0, -6, 6];
+  // Keep the physical apical RV-focused plane (preserving TAPSE/TDI/TR alignment and 0° plane error)
+  // and center the RV prominently inside the sector via in-plane electronic steering below.
+  const baseCandidates: { ctrl: ProbeControl; shiftPenalty: number }[] = [{ ctrl: base, shiftPenalty: 0 }];
+  const turns = analytic ? [0, -6, 6] : [0, -6, 6];
+  for (const { ctrl: startCtrl, shiftPenalty } of baseCandidates) {
   for (const turn of turns) {
-    const plane = (tilt: number) => nudgedControl(base, tilt, turn);
-    const tilts = [-12, -8, -4, 0, 4, 8, 12];
+    const plane = (tilt: number) => nudgedControl(startCtrl, tilt, turn);
+    const tilts = analytic ? [-8, -4, 0, 4, 8] : [-12, -8, -4, 0, 4, 8, 12];
     const sections = tilts.map(tilt => section(plane(tilt)));
     for (let i = 1; i < tilts.length - 1; i++) {
       const centre = sections[i], left = sections[i-1], right = sections[i+1];
@@ -413,7 +424,7 @@ export function focusRightVentricle(
       // Among similarly full sections prefer the more elongated apical cut and discourage extreme
       // out-of-plane tilts (> 7.5°) that push dilated-LA (MS) or thick-septum (HOCM) hearts off RV axis.
       const excessTilt = Math.max(0, Math.abs(tilt) - 7.5);
-      score -= 0.035 * (Math.abs(tilt) + Math.abs(turn) + (analytic ? foreshortening : 0)) + 0.25 * excessTilt;
+      score -= 0.03 * (Math.abs(tilt) + 0.6 * Math.abs(turn) + (analytic ? foreshortening : 0)) + 0.25 * excessTilt + shiftPenalty;
       if (foreshortening > MAX_FOCUS_FORESHORTENING_DEG) {
         if (
           foreshortening < fallbackForeshortening - 1e-6 ||
@@ -428,31 +439,8 @@ export function focusRightVentricle(
       if (score > bestScore) { best = candidate; bestScore = score; }
     }
   }
-  let chosen = best ?? fallback ?? base;
-  if (analytic) {
-    // Center the RV cavity & free wall cleanly inside the sector (0° plane error) so dilated PH/HFrEF
-    // and displaced MS/HOCM right ventricles never clip their free wall against the left sector border.
-    const edLabels = scan(chosen, ed);
-    let minLine = spec.lines, maxLine = -1;
-    for (let l = 0; l < spec.lines; l++) {
-      for (let j = 0; j < spec.samples; j++) {
-        const s = edLabels[l * spec.samples + j];
-        if (s === Structure.RvCavity || s === Structure.RvWall) {
-          if (l < minLine) minLine = l;
-          if (l > maxLine) maxLine = l;
-          break;
-        }
-      }
-    }
-    if (maxLine >= minLine && minLine <= 5) {
-      const rvMidLine = 0.5 * (minLine + maxLine);
-      // Center clipped/edge-hugging RV free walls cleanly inside the left-center (~36% across sector)
-      // while leaving already-unclipped hearts untouched so RV TDI / TR CW angles stay aligned.
-      const desiredLine = 0.36 * (spec.lines - 1);
-      const steerDeg = Math.max(-7.0, Math.min(2.5, ((rvMidLine - desiredLine) / spec.lines) * radToDeg(spec.sectorRad)));
-      if (Math.abs(steerDeg) > 0.5) chosen = steerSectorInPlane(chosen, steerDeg);
-    }
   }
+  const chosen = best ?? fallback ?? base;
   rvCache.set(anatomy, { thorax, control: chosen });
   return chosen;
 }

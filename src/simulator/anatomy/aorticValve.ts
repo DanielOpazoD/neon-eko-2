@@ -310,7 +310,7 @@ export function aorticCoaptationBand(av: AorticValve, rn: number): [number, numb
   const bottom = topBase - height;
   // Keep bottom identical for cusp-belly & stenotic planimetry invariance, and gate the taller closed
   // coaptation ceiling on pliable valves (1 - stiff) so severe calcific AS keeps full far-field shadowing
-  // while non-AS valves retain closed Y-arms at end-systole in PSAX-AV.
+  // while non-AS valves retain crisp closed Y-arms at end-systole in PSAX-AV and continuous PLAX closure.
   const topClosed = 1.44 + (av.hComm - 1.44) * Math.pow(r, 1.25);
   const top = topBase + (Math.max(topBase, topClosed) - topBase) * (1 - aorticStiffness(av.thickness));
   return [bottom, top];
@@ -538,11 +538,14 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     if (rimOff !== 0 && i >= 1) r = Math.max(0.05, r + rimOff * Math.min(1, f * 1.25));
     closedProf[i * 2] = rc;
     closedProf[i * 2 + 1] = tc;
-    // Preserve physiological vertical free-margin lunule height on the outer cusp arms (aq > 0.25)
-    // when pliable AR cusps stay partly open in diastole (o ≈ 0.37), keeping central AR vena contracta
-    // and upstream PISA hemisphere 100% clear while rendering all 3 cusps in AR PSAX-AV ES.
-    const arArm = smoothstep(0.25, 0.55, aq);
-    const arLunuleLift = i === 3 ? (1 - stiff) * 4 * o * (1 - o) * 0.46 * arArm : 0;
+    // Preserve physiological vertical lunule/belly continuity along all 3 outer cusp arms when pliable AR
+    // cusps stay partly open in diastole (o ≈ 0.30-0.45), strictly gated off for closed (o=0), systolic
+    // open (o>0.65), and central belly (aq < 0.24, keeping PLAX AR vena contracta 100% invariant) so AR
+    // PSAX-AV ES connects all 3 cusps continuously from sinus wall to central triangular malcoaptation gap.
+    const arGate = (1 - stiff) * smoothstep(0.06, 0.16, o) * (1 - smoothstep(0.48, 0.62, o));
+    const arArm = smoothstep(0.24, 0.54, aq);
+    const arKnotW = i === 1 ? 0.34 : i === 2 ? 0.56 : i === 3 ? 0.62 : 0;
+    const arLunuleLift = arGate * arKnotW * arArm;
     prof[i * 2] = r;
     prof[i * 2 + 1] = tc + (to - tc) * o + arLunuleLift;
   }

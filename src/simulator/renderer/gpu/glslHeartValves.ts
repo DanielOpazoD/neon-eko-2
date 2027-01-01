@@ -199,7 +199,8 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
   float sam = !anterior ? 0.0 : (MVL_REF > 0.5 ? MVL_SAM : min(1.0, MVL_SAM));
   float tipOp = mitralSegOpenness(MVL_OPEN, sam, q, 2.0);
   float rot = tipOp > 0.0 ? mvBin(tab, 4, f) : 0.0;
-  float drag = MVL_REF > 0.5 ? 0.0 : sam * (1.0 - q * q);
+  float uPos = clamp((q - 0.30) / 0.26, 0.0, 1.0);
+  float drag = MVL_REF > 0.5 ? 0.0 : sam * max(0.0, 1.0 - q * q) * (1.0 - uPos * uPos * (3.0 - 2.0 * uPos));
   if (drag > 0.0) {
     float restraint = clamp((0.44 - MVL_CZ) / 0.17, 0.0, 1.0);
     float shoulder = q * q / (q * q + 0.0025) * restraint;
@@ -651,8 +652,10 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     if (sOpen > 0.0 && i == 2) rb = rb + (min(rb, tipR + 0.005) - rb) * (0.95 * sOpen);
     if (sOpen > 0.0 && i == 1) rb = rb + (min(rb, tipR + 0.14) - rb) * (0.62 * sOpen);
     if (rimOff != 0.0 && i >= 1) rb = max(0.05, rb + rimOff * min(1.0, fo * 1.25));
-    float arArm = smoothstep(0.25, 0.55, aq);
-    float arLunuleLift = i == 3 ? (1.0 - stiff) * 4.0 * AVC_OPEN * (1.0 - AVC_OPEN) * 0.46 * arArm : 0.0;
+    float arGate = (1.0 - stiff) * smoothstep(0.06, 0.16, AVC_OPEN) * (1.0 - smoothstep(0.48, 0.62, AVC_OPEN));
+    float arArm = smoothstep(0.24, 0.54, aq);
+    float arKnotW = i == 1 ? 0.34 : (i == 2 ? 0.56 : (i == 3 ? 0.62 : 0.0));
+    float arLunuleLift = arGate * arKnotW * arArm;
     vec2 b = vec2(rb, tc + (to - tc) * AVC_OPEN + arLunuleLift);
     if (i > 0) {
       vec2 e = b - a;

@@ -55,7 +55,9 @@ const basalDiameters: Record<string, [number, number]> = {
   'aortic-stenosis-severe': [4.6871875, 3.1665625],
   'hocm-sam': [4.320625, 2.68625],
   'mvp-primary-mr': [5.475, 3.6196875],
-  'pulmonary-hypertension-rv': [4.1453125, 2.9871875],
+  // Wave 7 (PR #177) widened the straight-chord PH D-sign septal flattening (`septalShiftAt`/`septalShoulder`),
+  // shifting the PH basal diameter by 0.03–0.05 mm.
+  'pulmonary-hypertension-rv': [4.1425, 2.9815625],
   'pericardial-effusion-tamponade': [4.0853125, 2.9390625],
   'aortic-regurgitation-severe': [6.02875, 4.370625],
   'mitral-stenosis-severe': [4.2725, 2.8971875],
