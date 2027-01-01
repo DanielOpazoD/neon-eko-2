@@ -151,7 +151,7 @@ export function septalShiftAt(shiftCm: number, az: number, levelFrac: number): n
   const zw = 1 - Math.pow((levelFrac - 0.45) / 0.45, 2);
   if (zw <= 0) return 0;
   const flatBlend = Math.min(1, Math.max(0, (shiftCm - 0.44) / 0.30));
-  return shiftCm * c * c * (1 + 1.22 * flatBlend * (1 - c)) * zw;
+  return shiftCm * c * c * (1 + 1.28 * flatBlend * (1 - c)) * zw;
 }
 
 /** Redistribute septal flattening across the true anteroseptal-to-inferoseptal RV-facing arc
@@ -161,9 +161,10 @@ export function septalShoulder(shift: number, az: number): number {
   if (shift <= 0.36) return 0;
   const c = Math.max(0, -Math.cos(az));
   const uSep = Math.max(0, (Math.cos(az - 2.30) - 0.70) / 0.30);
+  const u3 = uSep * uSep * uSep;
   return (
-    smoothstep(0.55, 0.94, shift) * (c * c * (0.54 * (1 - c) - 0.036) + 0.34 * uSep * uSep * uSep) +
-    smoothstep(0.36, 0.58, shift) * 0.34 * uSep * uSep * uSep
+    smoothstep(0.55, 0.94, shift) * (c * c * (0.56 * (1 - c) - 0.036) + 0.38 * u3) +
+    smoothstep(0.36, 0.58, shift) * 0.36 * u3
   );
 }
 

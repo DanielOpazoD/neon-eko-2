@@ -173,8 +173,8 @@ export function mitralClosedArchCm(tent: number, seg: number): number {
   if (seg >= 1.5) return 0;
   // The rounded meridian spreads the belly's deflection over both
   // neighbouring spans. Restore the hood here, keeping its tip fixed.
-  if (tent < 0) return tent * (seg < 0.5 ? 0.78 : 1.38);
-  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.48 : 0.88);
+  if (tent < 0) return tent * (seg < 0.5 ? 0.82 : 1.44);
+  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.58 : 1.04);
   return 0;
 }
 
@@ -612,7 +612,7 @@ export function buildMitralValve(
     inflowSlope: 0,
     inflowDepth: 2,
     // normal coaptation 3.5 mm apical of the line between the hinges; prolapse billows the posterior body
-    // into the LA (`mitralClosedArchCm`) while curving the free edge back toward anterior coaptation
+    // clearly (> 2 mm) into the LA (`mitralClosedArchCm`) while curving the free edge back toward anterior coaptation
     anterior: buildLeaflet(
       true,
       R,
@@ -632,7 +632,7 @@ export function buildMitralValve(
       D,
       saddle,
       lift,
-      0.35 - (registeredProfile ? (reference ? 1.4 : 1.15) * p.prolapse : 1.18 * billow + halfGap),
+      0.35 - (registeredProfile ? (reference ? 1.4 : 1.15) * p.prolapse : 1.22 * billow + halfGap),
       tetherAL,
       tetherPM,
       openProfile(postAngles, p.posteriorLeafletLengthCm / 3),

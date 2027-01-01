@@ -538,14 +538,22 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     if (rimOff !== 0 && i >= 1) r = Math.max(0.05, r + rimOff * Math.min(1, f * 1.25));
     closedProf[i * 2] = rc;
     closedProf[i * 2 + 1] = tc;
-    // Preserve physiological vertical lunule/belly continuity along all 3 outer cusp arms when pliable AR
-    // cusps stay partly open in diastole (o ≈ 0.30-0.45), strictly gated off for closed (o=0), systolic
-    // open (o>0.65), and central belly (aq < 0.24, keeping PLAX AR vena contracta 100% invariant) so AR
-    // PSAX-AV ES connects all 3 cusps continuously from sinus wall to central triangular malcoaptation gap.
+    // Preserve full vertical cusp-body continuity in AR PSAX-AV ES (t ≈ 1.11 cm) while strictly gating
+    // off aq < 0.08 (keeping PLAX centerline AR vena contracta, PISA, and transmitral clearance 100% invariant):
+    // knots 1-2 lift on outer cusp arms (arArm), while free-margin knot 3 rises across aq >= 0.08
+    // so all 3 cusps connect continuously around the central triangular AR malcoaptation gap.
     const arGate = (1 - stiff) * smoothstep(0.06, 0.16, o) * (1 - smoothstep(0.48, 0.62, o));
     const arArm = smoothstep(0.24, 0.54, aq);
-    const arKnotW = i === 1 ? 0.34 : i === 2 ? 0.56 : i === 3 ? 0.62 : 0;
-    const arLunuleLift = arGate * arKnotW * arArm;
+    const arTipArm = smoothstep(0.08, 0.24, aq);
+    const arArc = (1 - 0.35 * aq * aq) * arTipArm;
+    const arLunuleLift =
+      i === 3
+        ? arGate * 0.44 * arArc
+        : i === 2
+          ? arGate * 0.56 * arArm
+          : i === 1
+            ? arGate * 0.34 * arArm
+            : 0;
     prof[i * 2] = r;
     prof[i * 2 + 1] = tc + (to - tc) * o + arLunuleLift;
   }

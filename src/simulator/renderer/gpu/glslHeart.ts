@@ -145,11 +145,11 @@ float venousSegmentDistance(vec3 p, float r, bool hepatic, out vec3 n) {
   float h = clamp(dot(pa, uAxis) / uu, 0.0, 1.0);
   float t = hepatic ? h : min(1.0, 6.0 * h);
   float u = t * (1.0 - t), flare = 1.0 - t * t * (3.0 - 2.0 * t);
-  float bend = hepatic ? -0.10 * u * u : -0.03 * r * flare;
+  float bend = hepatic ? -0.22 * u * u : -0.03 * r * flare;
   float dr = hepatic ? 0.10 : 0.04 * r;
   vec3 d = pa - h * uAxis - bend * bow;
   float len = length(d);
-  float db = hepatic ? -0.20 * u * (1.0 - 2.0 * t) : 0.18 * r * u;
+  float db = hepatic ? -0.44 * u * (1.0 - 2.0 * t) : 0.18 * r * u;
   float slope = (hepatic ? 1.0 : 6.0) * (6.0 * dr * u * len - db * dot(d, bow)) / uu;
   n = d + slope * uAxis;
   return len - r - dr * flare;
@@ -691,10 +691,10 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     vec2 uDome = (p.xy - la.xy) / lr.xy;
     float posterior = clamp((0.4 - uDome.y) / 0.6, 0.0, 1.0);
     float shoulderShare = fineAtria ? posterior * posterior * (3.0 - 2.0 * posterior) : 0.0;
-    float arch = dot(vec2(LA_DOME_TRANSVERSE - 0.04 * reshape, LA_DOME_AP - 0.03 * reshape), uDome*uDome)
+    float arch = dot(vec2(LA_DOME_TRANSVERSE - 0.035 * reshape, LA_DOME_AP - 0.03 * reshape), uDome*uDome)
       - shoulderShare * laRoofShoulder(uDome.x, uDome.y);
     float roofTop = zTop + 0.10 * rzL * compression * (arch - 0.17);
-    float roofBlend = (0.38 + 0.055 * (1.0 - dilation) * reshape) * (0.12 + 0.88 * domeFreedom);
+    float roofBlend = (0.39 + 0.055 * (1.0 - dilation) * reshape) * (0.28 + 0.72 * domeFreedom);
     float rootOuter = rootRr - rootR - AORTIC_ROOT_WALL_CM;
     float boL = bo + (1.0 - bo) * laRootHold(rootT, rootOuter, x - (IAS_X + IAS_LEFT_FACE_CM));
     vec3 bodyP = vec3(p.xy, laEllipsoidZ(z, czL, rzL));
