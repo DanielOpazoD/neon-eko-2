@@ -250,12 +250,8 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const empty = 1 - hp.state.contraction;
   const overload = Math.min(1, Math.max(0, (-(m.iasBowBiasCm ?? 0) - 0.05) / 0.11));
   const dilation = Math.min(1, Math.max(0, (lr.x - 1.9) / 1.1));
-  // The reservoir expands radially. Limit simultaneous cranial expansion
-  // while the lateral attachment is still taut and beside a large sinus.
   const roofTether = 1.2 * dilation * (1 - dilation) + 0.4 * Math.max(0, A.sinusR - 1.7);
   const span = laReservoirSpan((y - la.y) / lr.y, dilation);
-  // A dilated reservoir accommodates filling by widening. Limit the
-  // additional longitudinal pull on the body around the mitral inflow.
   const lift = shape * (
     0.20 * (1 - dilation) * span +
     0.06 * empty + overload * (0.33 - 0.10 * empty) - 0.15 * dilation - roofTether * hp.state.contraction
@@ -310,12 +306,12 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // redistribution to the posterolateral body and its turn into the septum.
   const posterior = Math.min(1, Math.max(0, (0.4 - uy) / 0.6));
   const shoulderShare = fine ? posterior * posterior * (3 - 2 * posterior) : 0;
-  const arch = (LA_DOME_TRANSVERSE - 0.04 * shape) * ux * ux + (LA_DOME_AP - 0.03 * shape) * uy * uy
+  // Round the square 90° LA transverse roof corners inward into an organic ovoid arch while keeping
+  // the posterior AP dome, oblique-sinus effusion clearance, and PLAX LA framing invariant.
+  const arch = (LA_DOME_TRANSVERSE - 0.035 * shape) * ux * ux + (LA_DOME_AP - 0.03 * shape) * uy * uy
     - shoulderShare * laRoofShoulder(ux, uy);
-  // Let the compressed roof round into its shoulders, giving back height near the centre.
-  // The body and its posterior extension must share this roof to avoid a second edge at their join.
   const roofTop = zTop + 0.10 * rzL * compression * (arch - 0.17);
-  const roofBlend = (0.38 + 0.055 * (1.0 - dilation) * shape) * (0.12 + 0.88 * domeFreedom);
+  const roofBlend = (0.39 + 0.055 * (1.0 - dilation) * shape) * (0.28 + 0.72 * domeFreedom);
   const rootOuter = c.rootRr - c.rootR - AORTIC_ROOT_WALL_CM;
   const boL = bo + (1 - bo) * laRootHold(c.rootT, rootOuter, x - (A.iasX + IAS_LEFT_FACE_CM));
   const dFreeLa = leftAtrialFreeSdf(x, y, z, la.x, la.y, czL, lr.x * boL, lr.y * boL, rzL, roofTop);

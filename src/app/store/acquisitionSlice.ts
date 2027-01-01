@@ -1547,36 +1547,23 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (token !== currentPresetToken() || s.mode === 'exam') return s;
         if (viewId !== s.presetFrequency?.viewId) s = { ...s, ...restorePresetFrequency(s) };
         const anatomy = loadCaseById(s.caseId).anatomy;
-        const presetSectorDegs = new Set([DEFAULT_ACQUISITION.sectorDeg, 84, 86, 90, 92, 100]);
+        const presetSectorDegs = new Set([DEFAULT_ACQUISITION.sectorDeg, 84, 86, 88, 90, 94, 98, 100]);
         const overview = viewId === 'a4c' && (s.modality === '2d' || s.modality === 'color') && !s.activeMeasurementId &&
           presetSectorDegs.has(s.settings.sectorDeg) &&
           s.settings.zoom === 1;
-        // Steering -6° frames the A4C RV free wall; A3C +5° turn reduces the detached RVOT hook while keeping
-        // the tubular ascending aorta open; PSAX-PM -9.5° keeps the RV crescent unclipped on the left.
+        // Steer cleanly in-plane (zero plane obliquity!) so RV free wall, LV apex, and RV crescent stay unclipped.
         let to = canonical;
-        const a3cClean =
-          viewId === 'a3c' &&
-          s.modality === '2d' &&
-          !s.activeMeasurementId &&
-          s.settings.zoom === 1 &&
-          s.anatomy === 'analytic';
-        const psaxPmClean =
-          viewId === 'psax-pm' &&
-          s.modality === '2d' &&
-          !s.activeMeasurementId &&
-          s.settings.zoom === 1 &&
-          s.anatomy === 'analytic';
-        const rvFocusedClean =
-          viewId === 'rv-focused' &&
+        const clean2d =
           s.modality === '2d' &&
           !s.activeMeasurementId &&
           s.settings.zoom === 1 &&
           s.anatomy === 'analytic';
         const arA4cClear = overview && s.anatomy === 'analytic' && anatomy.aorta.sinusCm >= 3.8;
         if (overview) to = steerSectorInPlane(arA4cClear ? nudgedControl(canonical, -2.5, 0) : canonical, -6);
-        else if (a3cClean) to = steerSectorInPlane(nudgedControl(canonical, 0, 5.0), 2.5);
-        else if (psaxPmClean) to = steerSectorInPlane(canonical, -8.5);
-        else if (rvFocusedClean) to = steerSectorInPlane(canonical, -6.5);
+        else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, -8.5);
+        else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -4.0);
+        else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -5.5);
+        else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 4.5);
         // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
         const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
           !s.activeMeasurementId && s.settings.zoom === 1 &&
@@ -1612,7 +1599,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === 'pw' &&
           Boolean(pwAligned);
         const framedA5cPose = pairA5c
-          ? steerSectorInPlane(nudgedControl(canonical, -1.5, 5.5), -4.0)
+          ? steerSectorInPlane(nudgedControl(canonical, -2.5, -2.0), -2.5)
           : baseTo;
         const colorA5cPose = pairA5c && s.anatomy === 'analytic'
           ? nudgedControl(canonical, A5C_COLOR_FRAMING_TILT_DEG, 0)
@@ -1670,7 +1657,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === '2d' &&
           !s.activeMeasurementId &&
           s.anatomy === 'analytic' &&
-          dilatedHeart &&
+          (dilatedHeart || hasEffusion) &&
           (viewId === 'plax' || viewId === 'a2c' || viewId === 'a3c' || viewId === 'a5c' || viewId === 'rv-focused');
         const dilatedPlax = (viewId === 'plax' && hasEffusion) || dilatedSurvey;
         const deepSurvey = overview || dilatedPlax ||
@@ -1694,13 +1681,13 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.anatomy === 'analytic';
         const a3cDeep =
           opts?.byLearner === true &&
-          viewId === 'a3c' &&
+          (viewId === 'a3c' || viewId === 'a5c') &&
           s.modality === '2d' &&
           !s.activeMeasurementId &&
           s.anatomy === 'analytic';
         let depthCm = subcostalDeep && presetDepth
-          ? (dilatedHeart ? 21 : 18)
-          : a3cDeep && presetDepth && !dilatedHeart
+          ? (dilatedHeart ? 19 : 18)
+          : a3cDeep && presetDepth && !dilatedHeart && !hasEffusion
             ? 17
             : deepSurvey && presetDepth
               ? 18
@@ -1710,34 +1697,35 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                     return Math.max(lo, Math.min(hi, DEFAULT_ACQUISITION.depthCm));
                   })()
                 : s.settings.depthCm;
-        // A pressed preset replaces such a depth with its own: the default (18 for deep surveys)
-        // brought into the view's recommended range. After the overview's 18 cm the PSAX presets opened too deep (range 12-16), and the
-        // subcostal 4C opened too shallow at 16 (18-24): the tutor flagged a depth its own button set, 2-4 points off the
-        // score (depth component 0.50-0.75; the landmarks the same at the range's edge in the 10 cases). Each view starts
-        // from the default rather than from the depth the last preset left, or the PSAX apex's 14 cm carried into the
-        // next PLAX, A2C, A3C or RV-focused view and cut off the atria (HFrEF A3C 96 → 88, the PLAX descending aorta in
-        // every case). The auto-measure jumps leave `byLearner` unset, so they keep the depth their retries raised.
         if (opts?.byLearner && presetDepth) {
           const [lo, hi] = getViewTarget(viewId).recommendedDepthRangeCm;
-          const desired = subcostalDeep ? (dilatedHeart ? 21 : 18) : a3cDeep && !dilatedHeart ? 17 : deepSurvey ? 18 : DEFAULT_ACQUISITION.depthCm;
+          const desired = subcostalDeep ? (dilatedHeart ? 19 : 18) : a3cDeep && !dilatedHeart && !hasEffusion ? 17 : deepSurvey ? 18 : DEFAULT_ACQUISITION.depthCm;
           depthCm = Math.max(lo, Math.min(hi, desired));
         }
-        const autoWidePresetSectors = new Set([84, 86, 90, 92]);
+        const autoWidePresetSectors = new Set([84, 86, 88, 90, 94, 98]);
         const wide2dSectorDeg =
           overview
             ? 100
             : opts?.byLearner === true && s.modality === '2d' && !s.activeMeasurementId && s.anatomy === 'analytic' && s.settings.zoom === 1
-              ? viewId === 'a5c'
-                ? 92
-                : viewId === 'psax-pm'
-                  ? 86
-                  : viewId === 'psax-av'
-                    ? 84
-                    : (viewId === 'a2c' || viewId === 'a3c' || viewId === 'rv-focused') && dilatedHeart
-                      ? 90
-                      : autoWidePresetSectors.has(s.settings.sectorDeg)
-                        ? DEFAULT_ACQUISITION.sectorDeg
-                        : null
+              ? viewId === 'rv-focused'
+                ? 98
+                : viewId === 'a5c' || (viewId === 'subcostal-4c' && dilatedHeart)
+                  ? 94
+                  : viewId === 'psax-mv'
+                    ? 90
+                    : viewId === 'subcostal-ivc' && (dilatedHeart || hasEffusion)
+                      ? 88
+                      : viewId === 'psax-pm'
+                        ? 86
+                        : viewId === 'psax-av'
+                          ? 84
+                          : (viewId === 'a2c' || viewId === 'a3c') && (dilatedHeart || hasEffusion)
+                            ? 90
+                            : viewId === 'a3c'
+                              ? 84
+                              : autoWidePresetSectors.has(s.settings.sectorDeg)
+                                ? DEFAULT_ACQUISITION.sectorDeg
+                                : null
               : null;
         const settings = wide2dSectorDeg !== null || depthCm !== s.settings.depthCm ? {
           ...s.settings,

@@ -402,23 +402,6 @@ export function routeSimRequest(req: SimRequest, ctx: RequestRouterCtx): SimResp
     if (view.id === 'rv-focused' && req.focus !== 'ra') {
       control = focusAnalyticRightVentricle(control, ctx.heart, ctx.thorax, ctx.tables);
     }
-    if (view.id === 'subcostal-4c' && !req.focus) {
-      const esPhase = ctx.tables.timings.ejectionEndS / ctx.tables.rrS;
-      const esPose = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, esPhase));
-      const edPose = computeHeartPose(ctx.heart, cycleStateAt(ctx.tables, 0));
-      const esFn = (x: number, y: number, z: number, q: TissueSample) => classifyHeart(ctx.heart, esPose, x, y, z, q);
-      const edFn = (x: number, y: number, z: number, q: TissueSample) => classifyHeart(ctx.heart, edPose, x, y, z, q);
-      control = focusRightAtrium(
-        control,
-        ctx.heart,
-        ctx.thorax,
-        ctx.heart,
-        () => esFn,
-        'subcostal',
-        ctx.thorax.diaphragmMap,
-        () => [edFn, esFn],
-      );
-    }
     if (req.focus === 'tr-cw' && (view.id === 'a4c' || view.id === 'rv-focused')) {
       const frame = ctx.displayedFrame ?? ctx.cine.newest;
       if (!frame) return null;

@@ -194,14 +194,14 @@ function venousSegmentDistance(
   const h = Math.min(1, Math.max(0, (px * ux + py * uy + pz * uz) / uu));
   const t = hepatic ? h : Math.min(1, 6 * h);
   const u = t * (1 - t), flare = 1 - t * t * (3 - 2 * t);
-  const bend = hepatic ? -0.10 * u * u : -0.03 * r * flare;
+  const bend = hepatic ? -0.22 * u * u : -0.03 * r * flare;
   const dr = hepatic ? 0.10 : 0.04 * r;
   const dx = px - h * ux - bend * bx;
   const dy = py - h * uy - bend * by;
   const dz = pz - h * uz - bend * bz;
   const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
   if (normal) {
-    const db = hepatic ? -0.20 * u * (1 - 2 * t) : 0.18 * r * u;
+    const db = hepatic ? -0.44 * u * (1 - 2 * t) : 0.18 * r * u;
     const slope = (hepatic ? 1 : 6) * (6 * dr * u * len - db * (dx * bx + dy * by + dz * bz)) / uu;
     normal[0] = dx + slope * ux;
     normal[1] = dy + slope * uy;

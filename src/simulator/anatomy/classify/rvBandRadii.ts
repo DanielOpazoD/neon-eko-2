@@ -95,13 +95,14 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
     const blend = Math.min(1, Math.max(0, (hp.septalShiftCm - 0.44) / 0.30));
     const f = (level - 0.45) / 0.45, q = -cs;
     const uSep = Math.max(0, (Math.cos(az - 2.30) - 0.70) / 0.30);
-    const s = Math.max(0, Math.min(1, (shift - 0.55) / 0.39)), shoulder = 0.54 * (1 - q) - 0.036;
+    const u3 = uSep * uSep * uSep;
+    const s = Math.max(0, Math.min(1, (shift - 0.55) / 0.39)), shoulder = 0.56 * (1 - q) - 0.036;
     const s2 = Math.max(0, Math.min(1, (shift - 0.36) / 0.22));
-    const ds = 1 + 6 * s * (1 - s) * (q * q * shoulder + 0.34 * uSep * uSep * uSep) / 0.39
-      + 6 * s2 * (1 - s2) * 0.34 * uSep * uSep * uSep / 0.22;
-    innerA -= ds * shift * sn * (2 / q - 1.22 * blend / (1 + 1.22 * blend * (1 - q)))
-      + smoothstep(0.55, 0.94, shift) * (sn * q * (2 * shoulder - 0.54 * q) - (1.02 / 0.30) * uSep * uSep * Math.sin(az - 2.30))
-      - smoothstep(0.36, 0.58, shift) * (1.02 / 0.30) * uSep * uSep * Math.sin(az - 2.30);
+    const ds = 1 + 6 * s * (1 - s) * (q * q * shoulder + 0.38 * u3) / 0.39
+      + 6 * s2 * (1 - s2) * 0.36 * u3 / 0.22;
+    innerA -= ds * shift * sn * (2 / q - 1.28 * blend / (1 + 1.28 * blend * (1 - q)))
+      + smoothstep(0.55, 0.94, shift) * (sn * q * (2 * shoulder - 0.56 * q) - (1.14 / 0.30) * uSep * uSep * Math.sin(az - 2.30))
+      - smoothstep(0.36, 0.58, shift) * (1.08 / 0.30) * uSep * uSep * Math.sin(az - 2.30);
     innerZ += ds * shift * 2 * f / (0.45 * len * (1 - f * f));
   }
   out[0] = innerA;
