@@ -1562,7 +1562,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const arA4cClear = overview && s.anatomy === 'analytic' && anatomy.aorta.sinusCm >= 3.8;
         if (overview) to = steerSectorInPlane(arA4cClear ? nudgedControl(canonical, -2.5, 0) : canonical, -6);
         else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, -8.5);
-        else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -9.5);
+        else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -2.5);
         else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, 6.5);
         else if (clean2d && viewId === 'a3c') to = steerSectorInPlane(canonical, 4.5);
         else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 7.0);
@@ -1716,7 +1716,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                   : viewId === 'subcostal-4c' && dilatedHeart
                     ? 90
                     : viewId === 'psax-mv'
-                      ? 92
+                      ? 90
                       : viewId === 'subcostal-ivc' && (dilatedHeart || hasEffusion)
                         ? 88
                         : viewId === 'psax-pm'

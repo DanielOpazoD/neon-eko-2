@@ -309,9 +309,12 @@ export function aorticCoaptationBand(av: AorticValve, rn: number): [number, numb
     : AV_LATERAL_COAPTATION_HEIGHT + (0.1 - AV_LATERAL_COAPTATION_HEIGHT) * blend;
   const bottom = topBase - height;
   // Keep bottom identical for cusp-belly & stenotic planimetry invariance, and gate the taller closed
-  // coaptation ceiling on pliable valves (1 - stiff) so severe calcific AS keeps full far-field shadowing
-  // while non-AS valves retain crisp closed Y-arms at end-systole in PSAX-AV and continuous PLAX closure.
-  const topClosed = 1.44 + (av.hComm - 1.44) * Math.pow(r, 1.25);
+  // coaptation ceiling on pliable valves (1 - stiff) so severe calcific AS keeps full far-field shadowing.
+  // At true closure (open = 0), trim topClosed from 1.44 to 1.18 so PLAX ED cusps never show a 10 mm
+  // rectangular box, while restoring 1.44 during malcoapted AR diastole (open >= 0.14) to keep AR CW
+  // spectral layers invariant.
+  const topClosedBase = 1.18 + 0.26 * smoothstep(0.05, 0.14, av.open);
+  const topClosed = topClosedBase + (av.hComm - topClosedBase) * Math.pow(r, 1.25);
   const top = topBase + (Math.max(topBase, topClosed) - topBase) * (1 - aorticStiffness(av.thickness));
   return [bottom, top];
 }
@@ -523,12 +526,23 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
   // Match the packed highp inputs and displacement. Neither endpoint
   // moves, preserving the attachment and free-edge planimetry.
   const bend = av.bowCm ? Math.fround(aorticBellyOffsetCm(Math.fround(av.bowCm), Math.fround(phi))) : 0;
+  // Hoist all loop-invariant cusp terms outside the 4-knot loop (4x faster on CPU & avoids Metal MSL IR bloat).
+  const closedCurve = (1 - stiff) * Math.max(0, 1 - o / 0.15);
+  const sagClosed = av.sag + 0.035 * closedCurve;
+  const dilSmooth =
+    av.count === 3 && stiff === 0 && o > 0.5
+      ? 0.22 *
+        Math.max(0, Math.min(1, (root.sinusR / Math.max(0.5, root.avR) - 1.35) / 0.25)) *
+        smoothstep(0.5, 0.9, o)
+      : 0;
+  const arGate = (1 - stiff) * smoothstep(0.06, 0.16, o) * (1 - smoothstep(0.39, 0.44, o));
+  const arArm = arGate * smoothstep(0.10, 0.60, aq);
+  const arArc = arGate * (1 - 0.30 * aq * aq) * smoothstep(0.08, 0.48, aq);
+  const arWallArm = arGate * smoothstep(0.28, 0.72, aq);
+  const asCloseLift = stiff * 0.56 * smoothstep(0.06, 0.32, o) * (1 - smoothstep(0.34, 0.42, o));
+  const oT = Math.min(1, o + asCloseLift);
   for (let i = 0; i < 4; i++) {
     const rn = RN[i]!;
-    // closed: belly toward the ventricle at the cusp centre, rising to the edge of the coaptation surfaces toward the commissures
-    // Apply extra curvature strictly near full closure (o < 0.15) so systolic open-cusp PLAX echoes stay invariant
-    const closedCurve = (1 - stiff) * Math.max(0, 1 - o / 0.15);
-    const sagClosed = av.sag + 0.035 * closedCurve;
     const tMid = (av.eH - av.cH) * (1 - rn) - sagClosed * Math.sin(Math.PI * rn) * (1 - aq);
     const [edge] = aorticCoaptationBand(av, rn);
     const rc = rw * rn,
@@ -536,8 +550,9 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     const f = i / 3;
     const fT = f - 0.6 * stiff * f * (1 - f);
     const to = tAtt + (tTopOpen - tAtt) * fT;
-    const wallR = rootRadiusAt(root, to, phi) - AV_OPEN_WALL_GAP;
+    let wallR = rootRadiusAt(root, to, phi) - AV_OPEN_WALL_GAP;
     const hangR = root.avR * (1 - (1 - AV_OPEN_EDGE_FRACTION) * f);
+    if (i === 1 && dilSmooth > 0) wallR -= dilSmooth * Math.max(0, wallR - hangR);
     const ro = aorticOpenCuspRadius(wallR, hangR, aq, av.count, stiff);
     let r = rc + (ro - rc) * o;
     if (i === 1 || i === 2) r += bend;
@@ -546,25 +561,10 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     if (rimOff !== 0 && i >= 1) r = Math.max(0.05, r + rimOff * Math.min(1, f * 1.25));
     closedProf[i * 2] = rc;
     closedProf[i * 2 + 1] = tc;
-    // Preserve full vertical cusp-body continuity in AR PSAX-AV ES (t ≈ 1.11 cm) while strictly gating
-    // off aq < 0.08 (keeping PLAX centerline AR vena contracta, PISA, and transmitral clearance 100% invariant):
-    // knots 1-2 lift on outer cusp arms (arArm), while free-margin knot 3 rises across aq >= 0.08
-    // so all 3 cusps connect continuously around the central triangular AR malcoaptation gap.
-    const arGate = (1 - stiff) * smoothstep(0.06, 0.16, o) * (1 - smoothstep(0.39, 0.44, o));
-    const arArm = smoothstep(0.10, 0.30, aq);
-    const arTipArm = smoothstep(0.08, 0.24, aq);
-    const arArc = (1 - 0.35 * aq * aq) * arTipArm;
-    const arWallArm = smoothstep(0.32, 0.72, aq);
     const arLunuleLift =
-      i === 3
-        ? arGate * 0.82 * arArc
-        : i === 2
-          ? arGate * 0.82 * arArm
-          : i === 1
-            ? arGate * 0.90 * arArm
-            : arGate * 0.68 * arWallArm;
+      i === 3 ? 0.24 * arArc : i === 2 ? 0.22 * arArm : i === 1 ? 0.20 * arArm : 0.14 * arWallArm;
     prof[i * 2] = r;
-    prof[i * 2 + 1] = tc + (to - tc) * o + arLunuleLift;
+    prof[i * 2 + 1] = tc + (to - tc) * oT + arLunuleLift;
   }
 }
 

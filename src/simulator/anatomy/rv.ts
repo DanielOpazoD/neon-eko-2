@@ -532,10 +532,13 @@ export function rvTrabecularDepth(mz: number, lengthCm: number, az: number): num
  * cap retains at least 32% of the local crescent even at the apical tips. */
 export function rvTrabecularInset(mz: number, lengthCm: number, az: number, width: number, e: number): number {
   if (width <= 0) return 0;
-  // The ridges stand out most near full radial shortening. A weakly
-  // contracting wall retains the shallower relief of the relaxed state.
-  const depth = rvTrabecularDepth(mz, lengthCm, az) * (1 + e * (0.24 + 0.84 * e * e));
-  return smin(depth, 0.68 * width, 0.08 * width);
+  // The ridges stand out most near full radial shortening, while tapering systolic compaction
+  // in the distal apical third (`f > 0.70`) so PSAX-Apex ES keeps a clear dark RV lumen instead
+  // of obliterating into a solid white cap.
+  const apCalm = 1 - 0.55 * smoothstep(0.70, 0.90, mz / Math.max(1, lengthCm));
+  const depth = rvTrabecularDepth(mz, lengthCm, az) * (1 + e * apCalm * (0.24 + 0.84 * e * e));
+  const maxShare = 0.68 - 0.22 * (1 - apCalm) * smoothstep(0.25, 0.75, e);
+  return smin(depth, maxShare * width, 0.08 * width);
 }
 
 /** Smooth septomarginal ridge at the moderator band insertion. The two

@@ -582,7 +582,8 @@ vec2 aorticBand(float rn) {
   float blend = u * u * (3.0 - 2.0 * u);
   float height = inner ? AVC_CH + (AV_LATERAL_COAPTATION_HEIGHT - AVC_CH) * blend : AV_LATERAL_COAPTATION_HEIGHT + (0.1 - AV_LATERAL_COAPTATION_HEIGHT) * blend;
   float bottom = topBase - height;
-  float topClosed = 1.44 + (AVC_HCOMM - 1.44) * pow(r, 1.25);
+  float topClosedBase = 1.18 + 0.26 * smoothstep(0.05, 0.14, AVC_OPEN);
+  float topClosed = topClosedBase + (AVC_HCOMM - topClosedBase) * pow(r, 1.25);
   float top = topBase + (max(topBase, topClosed) - topBase) * (1.0 - aorticStiffness(CUSP_T));
   return vec2(bottom, top);
 }
@@ -639,10 +640,19 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
   vec2 bestN = vec2(0.0, 1.0);
   vec2 a = vec2(0.0), lastRest = vec2(0.0);
   float bend = AVC_BOW_CM != 0.0 ? aorticBellyOffsetCm(AVC_BOW_CM, phi) : 0.0;
+  float closedCurve = (1.0 - stiff) * max(0.0, 1.0 - AVC_OPEN / 0.15);
+  float sagClosed = AVC_SAG + 0.035 * closedCurve;
+  float dilSmooth = (CUSP_COUNT == 3.0 && stiff == 0.0 && AVC_OPEN > 0.5)
+    ? 0.22 * clamp((SINUS_R / max(0.5, AV_R) - 1.35) / 0.25, 0.0, 1.0) * smoothstep(0.5, 0.9, AVC_OPEN)
+    : 0.0;
+  float arGate = (1.0 - stiff) * smoothstep(0.06, 0.16, AVC_OPEN) * (1.0 - smoothstep(0.39, 0.44, AVC_OPEN));
+  float arArm = arGate * smoothstep(0.10, 0.60, aq);
+  float arArc = arGate * (1.0 - 0.30 * aq * aq) * smoothstep(0.08, 0.48, aq);
+  float arWallArm = arGate * smoothstep(0.28, 0.72, aq);
+  float asCloseLift = stiff * 0.56 * smoothstep(0.06, 0.32, AVC_OPEN) * (1.0 - smoothstep(0.34, 0.42, AVC_OPEN));
+  float oT = min(1.0, AVC_OPEN + asCloseLift);
   for (int i = 0; i < 4; i++) {
     float rn = i == 0 ? 1.0 : (i == 1 ? AV_LATERAL_PROFILE_RADIUS : (i == 2 ? 0.29 : 0.0));
-    float closedCurve = (1.0 - stiff) * max(0.0, 1.0 - AVC_OPEN / 0.15);
-    float sagClosed = AVC_SAG + 0.035 * closedCurve;
     float tMid = (AVC_EH - AVC_CH) * (1.0 - rn) - sagClosed * sin(PI * rn) * (1.0 - aq);
     float edge = aorticBand(rn).x;
     float rc = rw * rn, tc = tMid + (edge - tMid) * k;
@@ -651,19 +661,15 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     float to = tAtt + (tTopOpen - tAtt) * fT;
     float wallR = rootRadiusAt(to, phi) - AV_OPEN_WALL_GAP;
     float hangR = AV_R * (1.0 - (1.0 - AV_OPEN_EDGE_FRACTION) * fo);
+    if (i == 1 && dilSmooth > 0.0) wallR -= dilSmooth * max(0.0, wallR - hangR);
     float ro = aorticOpenCuspRadius(wallR, hangR, aq, CUSP_COUNT, stiff);
     float rb = rc + (ro - rc) * AVC_OPEN;
     if (i == 1 || i == 2) rb += bend;
     if (sOpen > 0.0 && i == 2) rb = rb + (min(rb, tipR + 0.005) - rb) * (0.95 * sOpen);
     if (sOpen > 0.0 && i == 1) rb = rb + (min(rb, tipR + 0.14) - rb) * (0.62 * sOpen);
     if (rimOff != 0.0 && i >= 1) rb = max(0.05, rb + rimOff * min(1.0, fo * 1.25));
-    float arGate = (1.0 - stiff) * smoothstep(0.06, 0.16, AVC_OPEN) * (1.0 - smoothstep(0.39, 0.44, AVC_OPEN));
-    float arArm = smoothstep(0.10, 0.30, aq);
-    float arTipArm = smoothstep(0.08, 0.24, aq);
-    float arArc = (1.0 - 0.35 * aq * aq) * arTipArm;
-    float arWallArm = smoothstep(0.32, 0.72, aq);
-    float arLunuleLift = i == 3 ? arGate * 0.82 * arArc : (i == 2 ? arGate * 0.82 * arArm : (i == 1 ? arGate * 0.90 * arArm : arGate * 0.68 * arWallArm));
-    vec2 b = vec2(rb, tc + (to - tc) * AVC_OPEN + arLunuleLift);
+    float arLunuleLift = i == 3 ? 0.24 * arArc : (i == 2 ? 0.22 * arArm : (i == 1 ? 0.20 * arArm : 0.14 * arWallArm));
+    vec2 b = vec2(rb, tc + (to - tc) * oT + arLunuleLift);
     if (i > 0) {
       vec2 e = b - a;
       float l2 = dot(e, e);

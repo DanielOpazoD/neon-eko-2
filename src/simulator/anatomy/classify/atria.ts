@@ -757,6 +757,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     shape * (0.16 * crowded + (0.26 + 0.47 * dilation) * empty) * (1 - 0.75 * overload);
   const zTopR = cavalRoof + compact;
   const aspect = 1 + 0.08 * recoil + shape * (0.04 * crowded + 0.22 * empty +
+    0.14 * (1 - overload) * smoothstep(0.45, 0.85, hp.state.contraction) +
     (0.055 + 0.31 * empty) * dilation - (0.04 + 0.05 * empty) * overload);
   const raDepth = rr.y * boR * aspect;
   const tvOff = skirtOffsetAt(V.tv, x, y, !m.atrialVolumeReference);
