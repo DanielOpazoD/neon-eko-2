@@ -1540,6 +1540,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       trCw?: TrCwTarget,
       pwAligned?: PwAlignTarget,
       lateralHinge?: CursorPosition,
+      a5c2d?: ProbeControl,
     ) =>
       set((s) => {
         // the pose arrives asynchronously: a session started or a preset cancelled meanwhile does not get it, even if it
@@ -1547,7 +1548,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (token !== currentPresetToken() || s.mode === 'exam') return s;
         if (viewId !== s.presetFrequency?.viewId) s = { ...s, ...restorePresetFrequency(s) };
         const anatomy = loadCaseById(s.caseId).anatomy;
-        const presetSectorDegs = new Set([DEFAULT_ACQUISITION.sectorDeg, 84, 86, 88, 90, 94, 98, 100]);
+        const presetSectorDegs = new Set([DEFAULT_ACQUISITION.sectorDeg, 78, 84, 86, 88, 90, 94, 98, 100]);
         const overview = viewId === 'a4c' && (s.modality === '2d' || s.modality === 'color') && !s.activeMeasurementId &&
           presetSectorDegs.has(s.settings.sectorDeg) &&
           s.settings.zoom === 1;
@@ -1561,8 +1562,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         const arA4cClear = overview && s.anatomy === 'analytic' && anatomy.aorta.sinusCm >= 3.8;
         if (overview) to = steerSectorInPlane(arA4cClear ? nudgedControl(canonical, -2.5, 0) : canonical, -6);
         else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, -8.5);
-        else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -4.0);
-        else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -7.5);
+        else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, 5.0);
+        else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -11.5);
         else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 4.5);
         // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
         const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
@@ -1599,7 +1600,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === 'pw' &&
           Boolean(pwAligned);
         const framedA5cPose = pairA5c
-          ? steerSectorInPlane(nudgedControl(canonical, -2.5, -2.0), -2.5)
+          ? (a5c2d ?? steerSectorInPlane(nudgedControl(canonical, -2.5, 3.0), -2.5))
           : baseTo;
         const colorA5cPose = pairA5c && s.anatomy === 'analytic'
           ? nudgedControl(canonical, A5C_COLOR_FRAMING_TILT_DEG, 0)
@@ -1702,30 +1703,32 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           const desired = subcostalDeep ? (dilatedHeart ? 19 : 18) : a3cDeep && !dilatedHeart && !hasEffusion ? 17 : deepSurvey ? 18 : DEFAULT_ACQUISITION.depthCm;
           depthCm = Math.max(lo, Math.min(hi, desired));
         }
-        const autoWidePresetSectors = new Set([84, 86, 88, 90, 94, 98]);
+        const autoWidePresetSectors = new Set([78, 84, 86, 88, 90, 94, 98]);
         const wide2dSectorDeg =
           overview
             ? 100
             : opts?.byLearner === true && s.modality === '2d' && !s.activeMeasurementId && s.anatomy === 'analytic' && s.settings.zoom === 1
               ? viewId === 'rv-focused'
-                ? 98
-                : viewId === 'a5c' || (viewId === 'subcostal-4c' && dilatedHeart)
-                  ? 94
-                  : viewId === 'psax-mv'
+                ? 88
+                : viewId === 'a5c'
+                  ? 92
+                  : viewId === 'subcostal-4c' && dilatedHeart
                     ? 90
-                    : viewId === 'subcostal-ivc' && (dilatedHeart || hasEffusion)
-                      ? 88
-                      : viewId === 'psax-pm'
-                        ? 86
-                        : viewId === 'psax-av'
-                          ? 84
-                          : (viewId === 'a2c' || viewId === 'a3c') && (dilatedHeart || hasEffusion)
-                            ? 90
-                            : viewId === 'a3c'
-                              ? 84
-                              : autoWidePresetSectors.has(s.settings.sectorDeg)
-                                ? DEFAULT_ACQUISITION.sectorDeg
-                                : null
+                    : viewId === 'psax-mv'
+                      ? 78
+                      : viewId === 'subcostal-ivc' && (dilatedHeart || hasEffusion)
+                        ? 88
+                        : viewId === 'psax-pm'
+                          ? 86
+                          : viewId === 'psax-av'
+                            ? 84
+                            : (viewId === 'a2c' || viewId === 'a3c') && (dilatedHeart || hasEffusion)
+                              ? 90
+                              : viewId === 'a3c'
+                                ? 84
+                                : autoWidePresetSectors.has(s.settings.sectorDeg)
+                                  ? DEFAULT_ACQUISITION.sectorDeg
+                                  : null
               : null;
         const settings = wide2dSectorDeg !== null || depthCm !== s.settings.depthCm ? {
           ...s.settings,
@@ -1949,7 +1952,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (res && res.kind === 'canonicalControl') {
           const tapse = res.cursorThetaRad !== undefined && res.gateDepthCm !== undefined
             ? { cursorThetaRad: res.cursorThetaRad, gateDepthCm: res.gateDepthCm } : undefined;
-          begin(clampProbe(res.control), cwTarget, trCwTarget, pwTarget, tapse);
+          const a5c2d = res.a5c2d ? clampProbe(res.a5c2d) : undefined;
+          begin(clampProbe(res.control), cwTarget, trCwTarget, pwTarget, tapse, a5c2d);
           // Handle race: learner switched into PW while a 2D A5C / PSAX-AV preset request was still in flight.
           const afterBegin = get();
           const curPw = afterBegin.pwAlignPreset;
@@ -2021,11 +2025,15 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         ]).then(async ([cm, vt]) => {
           const { heart, thorax, tables } = cm.getCaseModels(get().caseId, get().patient, get().windowDifficulty);
           let control = vt.canonicalControl(vt.getViewTarget(viewId), heart, thorax);
-          if ((viewId === 'rv-focused' || viewId === 'a4c' || viewId === 'subcostal-4c') && get().anatomy === 'analytic') {
-            const { focusAnalyticRightVentricle, focusAnalyticSubcostalFourChamber, rvTapsePresetCursor } = await import('@/simulator/windows/rightAtrialFocus');
+          if ((viewId === 'rv-focused' || viewId === 'a4c' || viewId === 'a5c' || viewId === 'subcostal-4c') && get().anatomy === 'analytic') {
+            const { focusAnalyticApicalFiveChamber, focusAnalyticRightVentricle, focusAnalyticSubcostalFourChamber, rvTapsePresetCursor } = await import('@/simulator/windows/rightAtrialFocus');
             if (viewId === 'subcostal-4c') {
               control = focusAnalyticSubcostalFourChamber(control, heart, thorax, tables);
               return begin(clampProbe(control), cwTarget, trCwTarget);
+            }
+            if (viewId === 'a5c') {
+              const a5c2d = focusAnalyticApicalFiveChamber(control, heart, thorax, tables);
+              return begin(clampProbe(control), cwTarget, trCwTarget, pwTarget, undefined, clampProbe(a5c2d));
             }
             if (viewId === 'rv-focused') control = focusAnalyticRightVentricle(control, heart, thorax, tables);
             const tapse = rvTapsePresetCursor(control, heart, thorax, tables);

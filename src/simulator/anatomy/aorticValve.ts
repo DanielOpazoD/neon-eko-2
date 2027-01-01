@@ -542,17 +542,17 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     // off aq < 0.08 (keeping PLAX centerline AR vena contracta, PISA, and transmitral clearance 100% invariant):
     // knots 1-2 lift on outer cusp arms (arArm), while free-margin knot 3 rises across aq >= 0.08
     // so all 3 cusps connect continuously around the central triangular AR malcoaptation gap.
-    const arGate = (1 - stiff) * smoothstep(0.06, 0.16, o) * (1 - smoothstep(0.48, 0.62, o));
+    const arGate = (1 - stiff) * smoothstep(0.06, 0.16, o) * (1 - smoothstep(0.39, 0.44, o));
     const arArm = smoothstep(0.10, 0.30, aq);
     const arTipArm = smoothstep(0.08, 0.24, aq);
     const arArc = (1 - 0.35 * aq * aq) * arTipArm;
     const arLunuleLift =
       i === 3
-        ? arGate * 0.44 * arArc
+        ? arGate * 0.82 * arArc
         : i === 2
-          ? arGate * 0.56 * arArm
+          ? arGate * 0.78 * arArm
           : i === 1
-            ? arGate * 0.34 * arArm
+            ? arGate * 0.48 * arArm
             : 0;
     prof[i * 2] = r;
     prof[i * 2 + 1] = tc + (to - tc) * o + arLunuleLift;

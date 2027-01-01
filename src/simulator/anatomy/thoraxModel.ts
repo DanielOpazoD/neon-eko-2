@@ -996,8 +996,13 @@ export function classifyThorax(
   const aroundHeart =
     depth > corridorEnd &&
     heartDistCm > (PERICARDIAL_FAT_CM + ANTERIOR_CORRIDOR_FAT_BOOST_CM * corridorFade + basalPad) * (1 - recess);
+  // Pre-aortic thymic/anterior mediastinal fat immediately anterior to the proximal ascending aorta:
+  // keeps right-lung air from amputating the anterior wall of the tubular ascending aorta in A3C/A5C
+  // while leaving SuperiorMediastinum untouched and preserving the deeper PLAX right pleural reflection.
+  const preAorticFat =
+    y > 3.12 && y < 4.5 && zc > -6.75 && zc < -3.6 && x > -0.85 && x < 2.1 && heartDistCm < 1.2;
   const airway = superiorMd < 0 && y > 2.2 && zc < -9 && airwayDistance(x, y, zc) < 0;
-  if (airway || ((medialMargin < 0 || aroundHeart) && outsideMediastinum &&
+  if (airway || (!preAorticFat && (medialMargin < 0 || aroundHeart) && outsideMediastinum &&
       !isUnderHeart(t, x, y, z, recess, medialMargin, depth - T))) {
     out.tissue = Tissue.Lung;
     out.structure = Structure.Lung;
