@@ -598,8 +598,11 @@ bool aorticContactBand(float t, float r, float phi, out vec2 band, out vec2 rest
   float wallR = rootRadiusAt(restT, phi);
   if (restR >= wallR * 0.97) return false;
   rest = vec2(restR, restT);
+  float openGate = max(0.0, 1.0 - AVC_OPEN / 0.24);
+  if (openGate <= 0.0) return false;
+  float sepRef = min(0.11, CUSP_T);
   float separation = 2.0 * AVC_OPEN * max(0.0, hingeR - restR) * sin(PI / CUSP_COUNT);
-  float overlap = max(0.0, 1.0 - separation / max(1e-6, CUSP_T));
+  float overlap = openGate * max(0.0, 1.0 - separation / max(1e-6, sepRef));
   if (overlap <= 0.0) return false;
   overlapOut = overlap;
   vec2 apposed = aorticBand(restR / wallR);

@@ -671,10 +671,12 @@ function solveSuprasternalPlane(heart: HeartModel, thorax: ThoraxModel) {
   return { control, target: aim, right: beam.lateral, down: beam.forward, normal: beam.normal };
 }
 
-function turnFromApicalFour(viewId: 'a2c' | 'a5c', apical: ProbeControl, onAxis = true): ProbeControl {
-  // Clear the bifid posteromedial head by rotating about the A4C shaft.
+function turnFromApicalFour(viewId: 'a2c' | 'a5c', apical: ProbeControl, onAxis = true, dilatedRoot = false): ProbeControl {
+  // Clear the bifid posteromedial head by rotating about the A4C shaft; when the aortic
+  // sinuses are severely dilated (>= 3.8 cm, e.g. AR), back off 4° to avoid grazing the
+  // aortic root wall right beneath the LAA ostium in A2C.
   return viewId === 'a2c'
-    ? nudgedControl(apical, 0, -62.125)
+    ? nudgedControl(apical, 0, dilatedRoot ? -58.0 : -62.125)
     : nudgedControl(apical, onAxis ? 8.5 : 10.25, 0);
 }
 
@@ -725,7 +727,8 @@ export function canonicalControl(
   if (view.id === 'a2c' || view.id === 'a5c') {
     const apical = canonicalControl(getViewTarget('a4c'), heart, thorax);
     const onAxis = view.id === 'a5c' ? apicalSkinPoint(heart, thorax).onAxis : true;
-    return turnFromApicalFour(view.id, apical, onAxis);
+    const dilatedRoot = view.id === 'a2c' && heart.anatomy.aorta.sinusCm >= 3.8;
+    return turnFromApicalFour(view.id, apical, onAxis, dilatedRoot);
   }
   if (view.id === 'psax-pm') {
     // The papillary ring turns from the PLAX in its own space. When the PLAX climbs to keep a dilated root in the sector,

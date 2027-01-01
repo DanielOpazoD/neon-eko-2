@@ -305,7 +305,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float hA = aorticCuspDistance(rootT, rootRr, cuspPhi, dA, frA, nA, rest, signedOutA, aqA);
     float deposit = AV_CALC > 0.0 && hA > 0.0 ? cuspCalciumPatch(frA, rootPhi, CUSP_COUNT) : 0.0;
     float stiff = aorticStiffness(CUSP_T);
-    float uOpen = min(1.0, AVC_OPEN / 0.35);
+    float uOpen = clamp((AVC_OPEN - 0.35) / 0.16, 0.0, 1.0);
     float sOpen = stiff * uOpen * uOpen * (3.0 - 2.0 * uOpen);
     float outCone =
       signedOutA > 0.0 ? clamp((signedOutA / max(1e-4, dA) - 0.35) / 0.65, 0.0, 1.0) : 0.0;

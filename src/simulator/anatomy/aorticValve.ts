@@ -334,9 +334,14 @@ export function aorticContactBand(
   if (restR >= wallR * 0.97) return null;
   const [bottom, top] = aorticCoaptationBand(av, restR / wallR);
   // Adjacent cusp edges recoil toward different sinuses as they open. The common
-  // lunule loses overlap once their transverse separation exceeds one cusp thickness.
+  // lunule loses overlap once their transverse separation exceeds a pliable cusp
+  // thickness or once the valve opens past the early-opening transition (preventing
+  // closed Y coaptation fins from overlapping open AS rings or malcoapting AR cusps).
+  const openGate = Math.max(0, 1 - av.open / 0.24);
+  if (openGate <= 0) return null;
+  const sepRef = Math.min(0.11, av.thickness);
   const separation = 2 * av.open * Math.max(0, hingeR - restR) * Math.sin(Math.PI / av.count);
-  const overlap = Math.max(0, 1 - separation / Math.max(1e-6, av.thickness));
+  const overlap = openGate * Math.max(0, 1 - separation / Math.max(1e-6, sepRef));
   if (overlap <= 0) return null;
   const contactTop = bottom + (top - bottom) * overlap * overlap * (3 - 2 * overlap);
   return { bottom: closed * bottom + av.open * hingeT, top: closed * contactTop + av.open * hingeT, restR, restT, overlap };
