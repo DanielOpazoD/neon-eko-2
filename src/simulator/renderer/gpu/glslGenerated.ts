@@ -418,7 +418,7 @@ float iasBowSlope(float fo, float contraction, float biasCm) {
 }
 // src/simulator/anatomy/classify/atriaVessels.ts: hepaticConfluence
 float hepaticConfluence(float ivc, float hv) {
-  return smin(ivc, hv, 0.28);
+  return smin(ivc, hv, 0.39);
 }
 // src/simulator/anatomy/classify/atriaVessels.ts: svcRoofLumenFillet
 float svcRoofLumenFillet(float dRa, float dSvcMouth) {

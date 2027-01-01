@@ -488,8 +488,11 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     const release = apSpan > 3.8 ? (1 - fixed) * smoothstep(0.4, 2.8 - 1.2 * side, hLatLa) : 1;
     const zPostCurve = Math.max(0, (czL - 0.35 * rzL - z) / rzL);
     const postUy = Math.min(0, uy);
-    const dPostFloor = LA_FLOOR_Y_CM - y + shape * 0.55 * (3.8 - apSpan) * release + effArch * (0.42 * zPostCurve * zPostCurve);
-    const kPostFloor = 0.3;
+    const floorZ = Math.max(0, (czL + 0.12 * rzL - z) / (1.12 * rzL));
+    const floorGate = smoothstep(0.10, 0.48, floorZ) * (1 - smoothstep(4.1, 4.65, apSpan));
+    const floorCurve = shape * 0.09 * lr.y * floorGate * (0.35 * ux * ux + 0.65 * floorZ * floorZ);
+    const dPostFloor = LA_FLOOR_Y_CM - y + floorCurve + shape * 0.55 * (3.8 - apSpan) * release + effArch * (0.42 * zPostCurve * zPostCurve);
+    const kPostFloor = 0.3 + 0.14 * shape * floorGate;
     const kPostRoof = 0.5 + 0.12 * shape;
     const dPostMid = smax(dPostA, dPostFloor, kPostFloor);
     const dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + effArch * (0.12 * ux * ux + 0.22 * postUy * postUy)) - z;
@@ -612,13 +615,13 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dBodyCorner = cornerK > 0 ? smin(dBodyPost, dCorner, cornerK) : Math.min(dBodyPost, dCorner);
   const dLaPreRoof = Math.min(dBodyCorner, dFossaLa, dFlat);
   const dLaRoof = smax(dLaPreRoof, dome, roofBlend);
-  const postClipK = m.atrialVolumeReference || effAnalytic ? 0 : 0.24 - 0.11 * dilation;
+  const postClipK = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 0.32 - 0.14 * dilation : 0.24 - 0.11 * dilation);
   const dLaClip = postClipK > 0 ? smax(dLaRoof, tPost, postClipK) : Math.max(dLaRoof, tPost);
   const dLaBodyBase = Math.max(dLaClip, frontClear, faceKeep);
   const dAntLaClear = antNeed > 0.05 ? Math.max(dAntLa, frontClear, faceKeep) : 1e3;
-  const antBlend = 0.14;
+  const antBlend = fine && !effAnalytic ? 0.34 : 0.14;
   const dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, antBlend) : dLaBodyBase;
-  const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : LAA_OSTIUM_BLEND_CM;
+  const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 0.38 : LAA_OSTIUM_BLEND_CM);
   const dLaBodyApp = laaBlend > 0 ? smin(dLaBodyBase, dAppSmooth, laaBlend) : dLaBodyBase;
   const hRoofG =
     m.atrialVolumeReference || effAnalytic
@@ -770,7 +773,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
         (z - czR) / rzR,
       );
   const dEllRa = sdEllipsoid(freeX, y, z, ra.x, ra.y, czR, rr.x * boR, raDepth, rzR);
-  let dFreeRa = smax(dEllRa, ra.y - 0.8 * rr.y * boR * aspect - y, 0.6);
+  let dFreeRa = smax(dEllRa, ra.y - 0.8 * rr.y * boR * aspect - y, fine ? 0.72 : 0.6);
   // the lateral wall rises from the lateral tricuspid hinge as the left atrium's does from the mitral one (decision 367)
   {
     const tvLat =
@@ -779,7 +782,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     const wLatR = (czR - z) / rzR;
     const yArc = m.atrialVolumeReference ? V.tv.cy : V.tv.cy - 0.35;
     const latTopRa = RA_LATERAL_WALL_TOP;
-    const dLatR = Math.max(
+    const dLatR = smax(
       laLateralWallSdf(
         -freeX,
         y,
@@ -793,6 +796,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
         0,
       ),
       czR - latTopRa * rzR - z,
+      fine ? 0.42 : 0.001,
     );
     const blend = laLateralWallBlend(hR);
     const body = dFreeRa;

@@ -1,5 +1,5 @@
 import { makeSample, Structure, Tissue } from '../tissue';
-import { sdCapsule, sdEllipsoid, smax, smin } from '../sdf';
+import { sdCapsule, sdEllipsoid, sdRoundCone, smax, smin } from '../sdf';
 import { ctx, setSample, type ClassifyCtx } from './context';
 import { AORTIC_ROOT_WALL_CM } from '../aorticValve';
 import {
@@ -10,7 +10,7 @@ import {
   SPINE_R,
   SPINE_Z,
 } from '../thoraxModel';
-import { pulmonaryTrunkEpiDistance, trunkFrontDistance } from '../greatVessels';
+import { PA_WALL_CM, pulmonaryTrunkEpiDistance, trunkFrontDistance } from '../greatVessels';
 import { rvCrescent, rvInflowSdf } from '../rv';
 import { rootCoordinates } from './root';
 import { atrialFields } from './atria';
@@ -228,18 +228,11 @@ function heartEnvelope(
     0.8,
   );
   const outBlend = m.atrialVolumeReference ? 0.8 : 0.5;
-  // For large effusions, reflect the parietal pericardial sac onto the proximal intrapericardial
-  // pulmonary root (first 36% of trunk) rather than wrapping the distal extrapericardial PA/LPA
-  // in a wide fluid halo (eliminates the floating PA horseshoe in tamponade A2C).
+  // For large effusions, reflect the visceral & parietal pericardial sac onto the proximal
+  // intrapericardial pulmonary root (first 28% of trunk past STJ) rather than wrapping the distal
+  // extrapericardial PA/RPA in a wide fluid halo (eliminates the floating PA hook in tamponade A2C).
   const paEpi = m.anatomy.pericardium.effusionCm > 0 && !m.atrialVolumeReference
-    ? sdCapsule(
-        x, y, z,
-        A.paStj.x, A.paStj.y, A.paStj.z,
-        A.paStj.x + 0.36 * (A.paEnd.x - A.paStj.x),
-        A.paStj.y + 0.36 * (A.paEnd.y - A.paStj.y),
-        A.paStj.z + 0.36 * (A.paEnd.z - A.paStj.z),
-        A.paR + 0.2,
-      )
+    ? paReflectionEpiDistance(A, x, y, z)
     : pulmonaryTrunkEpiDistance(A, x, y, z);
   return smin(
     smin(
@@ -403,27 +396,21 @@ export function buildParietalSac(
         py = C.y + dy * rThinEnv,
         pz = C.z + dz * rThinEnv;
       const wOblique = epicardiumAt ? obliqueSinusWeight(px, py, pz, A) : 0;
-      // Reflect the stationary parietal sac onto the distal pulmonary artery pedicle so large
-      // effusions do not wrap the extrapericardial PA trunk/bifurcation in a floating fluid lake (A2C).
-      let wPa = 0;
-      if (epicardiumAt && !m.atrialVolumeReference) {
-        const dPaDistal = sdCapsule(
-          px, py, pz,
-          A.paStj.x + 0.36 * (A.paEnd.x - A.paStj.x),
-          A.paStj.y + 0.36 * (A.paEnd.y - A.paStj.y),
-          A.paStj.z + 0.36 * (A.paEnd.z - A.paStj.z),
-          A.paEnd.x, A.paEnd.y, A.paEnd.z,
-          A.paR + 0.35,
-        );
-        const uPa = Math.min(1, Math.max(0, (dPaDistal - 0.15) / 2.25));
-        wPa = 1 - uPa * uPa * (3 - 2 * uPa);
-      }
-      const w = Math.max(wOblique, 0.72 * wPa);
+      const rMid = 0.5 * (rThinEnv + rFull);
+      const wArterial =
+        epicardiumAt && !m.atrialVolumeReference
+          ? Math.max(
+              arterialReflectionWeight(px, py, pz, A),
+              arterialReflectionWeight(C.x + dx * rMid, C.y + dy * rMid, C.z + dz * rMid, A),
+              arterialReflectionWeight(C.x + dx * rFull, C.y + dy * rFull, C.z + dz * rFull, A),
+            )
+          : 0;
+      const w = Math.max(wOblique, wArterial);
       if (w <= 0) {
         r[j * PARIETAL_AZ_BINS + i] = rFull;
         continue;
       }
-      // On rays where the distal PA reflection drives thinning (`wPa > wOblique`), scan outward
+      // On rays where the distal PA reflection drives thinning (`wArterial > wOblique`), scan outward
       // from `rFull` inward so the stationary parietal layer stays strictly outside all cardiac
       // & pulmonary-trunk tissue across every posture and breathing state (`pericardium.test.ts`).
       let rSinus = findRoot(
@@ -431,7 +418,7 @@ export function buildParietalSac(
         rThinEnv,
         rFull,
       );
-      if (wPa > wOblique) {
+      if (wArterial > wOblique) {
         let rClear = rSinus;
         for (let t = rFull; t > rSinus; t -= 0.08) {
           if (heartAt(dx, dy, dz, t) < sinusFilm + 0.12) {
@@ -444,7 +431,10 @@ export function buildParietalSac(
       // A pulmonary venous ostium can end the distance search before it reaches
       // sinusFilm. Keep 0.3 mm radially for interpolating the table across that
       // edge, even when the epicardial distance at the ostium is unavailable.
-      const sinusRadius = Math.min(rFull, rSinus + 0.03);
+      // Over the arterial reflection (`wArterial > wOblique`), add 2.6 mm clearance
+      // so bilinear 48x25 table interpolation never grazes visceral pericardium on paEnd.
+      const extraClear = wArterial > wOblique ? 0.26 * (wArterial - wOblique) : 0;
+      const sinusRadius = Math.min(rFull, rSinus + 0.03 + extraClear);
       r[j * PARIETAL_AZ_BINS + i] = rFull - (rFull - sinusRadius) * w;
     }
   }
@@ -588,15 +578,70 @@ export function sacSurface(q: ClassifyCtx, face: number): number {
     atrialFields(q, Surface.Epicardium);
     atria = smin(q.laEpi, rightAtrialEpi(q), 0.8);
   }
-  const pa = pulmonaryTrunkEpiDistance(q.A, q.x, q.y, q.z);
+  const pa =
+    q.hp.effusion > 0 && !q.m.atrialVolumeReference
+      ? paReflectionEpiDistance(q.A, q.x, q.y, q.z)
+      : pulmonaryTrunkEpiDistance(q.A, q.x, q.y, q.z);
   const epi = epicardialDistance(q, atria, pa);
   return face < 0 ? -epi : epi + visceralRelief(q, atria);
+}
+
+/** Intrapericardial proximal pulmonary root epicardium (first 28% past PA STJ) for analytic effusions. */
+function paReflectionEpiDistance(A: AnchorsCached, x: number, y: number, z: number): number {
+  return Math.min(
+    sdRoundCone(
+      x, y, z,
+      A.rvotB.x, A.rvotB.y, A.rvotB.z,
+      A.paStj.x, A.paStj.y, A.paStj.z,
+      A.paRootR + PA_WALL_CM, A.paR + PA_WALL_CM,
+    ),
+    sdCapsule(
+      x, y, z,
+      A.paStj.x, A.paStj.y, A.paStj.z,
+      A.paStj.x + 0.28 * (A.paEnd.x - A.paStj.x),
+      A.paStj.y + 0.28 * (A.paEnd.y - A.paStj.y),
+      A.paStj.z + 0.28 * (A.paEnd.z - A.paStj.z),
+      A.paR + PA_WALL_CM,
+    ),
+  );
+}
+
+/**
+ * Smooth thinning weight 0..1 at the superior arterial pericardial reflection over the distal
+ * extrapericardial pulmonary artery trunk, bifurcation, and RPA/LPA branches (anatomically outside
+ * the serous pericardial sac). Strictly gated to lateral-anterior arterial coordinates (x > 1.35,
+ * y > 2.0, z < 0.75) so ventricles, atria, anterior PLAX RVOT effusion, and the posterior
+ * oblique-sinus shoulder remain completely untouched while eliminating the floating PA C-hook
+ * in Tamponade A2C and excessive distal PA fluid in Tamponade PSAX-AV.
+ */
+function arterialReflectionWeight(x0: number, y: number, z: number, A: AnchorsCached): number {
+  const xGate = Math.min(1, Math.max(0, (x0 - 1.35) / 0.75));
+  const yGate = Math.min(1, Math.max(0, (y - 2.0) / 0.75));
+  const zGate = Math.min(1, Math.max(0, (0.75 - z) / 0.9));
+  if (xGate <= 0 || yGate <= 0 || zGate <= 0) return 0;
+  const mx = A.paStj.x + 0.30 * (A.paEnd.x - A.paStj.x);
+  const my = A.paStj.y + 0.30 * (A.paEnd.y - A.paStj.y);
+  const mz = A.paStj.z + 0.30 * (A.paEnd.z - A.paStj.z);
+  const dDist = Math.min(
+    sdCapsule(x0, y, z, mx, my, mz, A.paEnd.x, A.paEnd.y, A.paEnd.z, A.paR + 0.2),
+    sdCapsule(x0, y, z, A.paEnd.x, A.paEnd.y, A.paEnd.z, A.rpaEnd.x, A.rpaEnd.y, A.rpaEnd.z, A.rpaR + 0.2),
+    sdCapsule(x0, y, z, A.paEnd.x, A.paEnd.y, A.paEnd.z, A.lpaEnd.x, A.lpaEnd.y, A.lpaEnd.z, A.lpaR + 0.2),
+  );
+  const prox = Math.min(1, Math.max(0, (2.8 - dDist) / 1.9));
+  const sX = xGate * xGate * (3 - 2 * xGate);
+  const sY = yGate * yGate * (3 - 2 * yGate);
+  const sZ = zGate * zGate * (3 - 2 * zGate);
+  const sP = prox * prox * (3 - 2 * prox);
+  return sX * sY * sZ * sP;
 }
 
 /** Pericardium & effusion: the outer envelope of all epicardial surfaces. True when the point is in the sac. */
 export function classifyPericardium(c: ClassifyCtx): boolean {
   const { m, hp, A, x, y, z, out, nx0, ny0, nz0 } = c;
-  const dPaEpi = pulmonaryTrunkEpiDistance(A, x, y, z);
+  const dPaEpi =
+    hp.effusion > 0 && !m.atrialVolumeReference
+      ? paReflectionEpiDistance(A, x, y, z)
+      : pulmonaryTrunkEpiDistance(A, x, y, z);
   const atria = smin(c.laEpi, rightAtrialEpi(c), 0.8);
   const dEpi = epicardialDistance(c, atria, dPaEpi);
   // Beyond the support of the smooth minimum the atria cannot affect its
