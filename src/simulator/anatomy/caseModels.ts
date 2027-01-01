@@ -86,7 +86,10 @@ export function buildCaseModels(
   // Keep the displacement fixed over the beat and independent of the
   // patient's inspiratory lung shift and the right pleural reflection.
   if (patient.position === 'left-lateral')
-    thorax.apicalNotchCm = Math.min(1.2, Math.max(0, 2.4 * (heart.lv.rMax - 3)));
+    thorax.apicalNotchCm = Math.min(
+      1.2,
+      Math.max(0, 2.4 * (heart.lv.rMax - 3), 0.75 * caseDef.anatomy.pericardium.effusionCm),
+    );
   heart.iasBowBiasCm = iasBowBiasFromCase(caseDef.anatomy, caseDef.hemodynamics);
   heart.csRadiusCm = csRadiusFromRap(caseDef.hemodynamics.rapMmHg);
   // the descending aorta pulses as much as the patient's age lets it (decision 272)

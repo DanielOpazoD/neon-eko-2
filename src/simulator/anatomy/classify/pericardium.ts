@@ -399,18 +399,48 @@ export function buildParietalSac(
         dz = Math.cos(phi);
       const rThinEnv = findRoot((t) => envAt(dx, dy, dz, t) - reachThin, 0, m.boundRadius);
       const rFull = findRoot((t) => envAt(dx, dy, dz, t) - reachFull, rThinEnv, m.boundRadius);
-      const w = epicardiumAt
-        ? obliqueSinusWeight(C.x + dx * rThinEnv, C.y + dy * rThinEnv, C.z + dz * rThinEnv, A)
-        : 0;
+      const px = C.x + dx * rThinEnv,
+        py = C.y + dy * rThinEnv,
+        pz = C.z + dz * rThinEnv;
+      const wOblique = epicardiumAt ? obliqueSinusWeight(px, py, pz, A) : 0;
+      // Reflect the stationary parietal sac onto the distal pulmonary artery pedicle so large
+      // effusions do not wrap the extrapericardial PA trunk/bifurcation in a floating fluid lake (A2C).
+      let wPa = 0;
+      if (epicardiumAt && !m.atrialVolumeReference) {
+        const dPaDistal = sdCapsule(
+          px, py, pz,
+          A.paStj.x + 0.36 * (A.paEnd.x - A.paStj.x),
+          A.paStj.y + 0.36 * (A.paEnd.y - A.paStj.y),
+          A.paStj.z + 0.36 * (A.paEnd.z - A.paStj.z),
+          A.paEnd.x, A.paEnd.y, A.paEnd.z,
+          A.paR + 0.35,
+        );
+        const uPa = Math.min(1, Math.max(0, (dPaDistal - 0.15) / 2.25));
+        wPa = 1 - uPa * uPa * (3 - 2 * uPa);
+      }
+      const w = Math.max(wOblique, 0.72 * wPa);
       if (w <= 0) {
         r[j * PARIETAL_AZ_BINS + i] = rFull;
         continue;
       }
-      const rSinus = findRoot(
+      // On rays where the distal PA reflection drives thinning (`wPa > wOblique`), scan outward
+      // from `rFull` inward so the stationary parietal layer stays strictly outside all cardiac
+      // & pulmonary-trunk tissue across every posture and breathing state (`pericardium.test.ts`).
+      let rSinus = findRoot(
         (t) => heartAt(dx, dy, dz, t) - sinusFilm,
         rThinEnv,
         rFull,
       );
+      if (wPa > wOblique) {
+        let rClear = rSinus;
+        for (let t = rFull; t > rSinus; t -= 0.08) {
+          if (heartAt(dx, dy, dz, t) < sinusFilm + 0.12) {
+            rClear = Math.min(rFull, t + 0.16);
+            break;
+          }
+        }
+        rSinus = rClear;
+      }
       // A pulmonary venous ostium can end the distance search before it reaches
       // sinusFilm. Keep 0.3 mm radially for interpolating the table across that
       // edge, even when the epicardial distance at the ostium is unavailable.

@@ -162,9 +162,13 @@ export function septalShoulder(shift: number, az: number): number {
   const c = Math.max(0, -Math.cos(az));
   const uSep = Math.max(0, (Math.cos(az - 2.30) - 0.70) / 0.30);
   const u3 = uSep * uSep * uSep;
+  // At peak systolic PH mid-cavity shift (> 0.68 cm), moderate the local 132° anteroseptal spike
+  // so end-systolic PSAX-PM shows a crisp straight-chord D-sign rather than a clover indentation,
+  // while leaving basal PLAX calipers (shift <= 0.68 cm) bit-identical.
+  const esTame = 1 - 0.62 * smoothstep(0.68, 0.94, shift);
   return (
-    smoothstep(0.55, 0.94, shift) * (c * c * (0.56 * (1 - c) - 0.036) + 0.38 * u3) +
-    smoothstep(0.36, 0.58, shift) * 0.36 * u3
+    smoothstep(0.55, 0.94, shift) * (c * c * (0.56 * (1 - c) - 0.036) + 0.38 * esTame * u3) +
+    smoothstep(0.36, 0.58, shift) * 0.36 * esTame * u3
   );
 }
 
