@@ -133,8 +133,10 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
     const calcium = m.anatomy.aorticValve.calcification;
     const deposit = calcium > 0 && baseHalf > 0 ? cuspCalciumPatch(aorticHit.frac, rootPhi, V.cuspCount) : 0;
     const stiff = aorticStiffness(V.aortic.thickness);
-    // Unified opening ramp `[0, 0.35]` matching `cuspProfile` in `aorticValve.ts` (no early-systole ramp mismatch)
-    const uOpen = Math.min(1, V.aortic.open / 0.35);
+    // Gate the bulky open-systole calcific sinus bridge (`sOpen`) above closing transition
+    // (`open > 0.35`) so peak-systolic calcific AS planimetry & umbra stay unchanged while
+    // late-systolic closing cusps (`open ≈ 0.33`) never inflate into a bright double-8/X blob.
+    const uOpen = Math.min(1, Math.max(0, (V.aortic.open - 0.35) / 0.16));
     const sOpen = stiff * uOpen * uOpen * (3 - 2 * uOpen);
     const outCone =
       aorticHit.signedOut > 0
