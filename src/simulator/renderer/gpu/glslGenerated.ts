@@ -169,8 +169,8 @@ float septalShoulder(float shift, float az) {
   float u3 = uSep * uSep * uSep;
   float esTame = 1.0 - 0.62 * smoothstep(0.68, 0.94, shift);
   return
-    smoothstep(0.55, 0.94, shift) * (c * c * (0.56 * (1.0 - c) - 0.036) + 0.38 * esTame * u3) +
-    smoothstep(0.36, 0.58, shift) * 0.36 * esTame * u3;
+    smoothstep(0.55, 0.94, shift) * (c * c * (0.72 * (1.0 - c) - 0.036) + 0.38 * esTame * u3) +
+    smoothstep(0.36, 0.58, shift) * (c * c * (0.48 * (1.0 - c)) + 0.36 * esTame * u3);
 }
 // src/simulator/anatomy/lvWall.ts: septalCrestFactor
 float septalCrestFactor(float az, float zRel) {
@@ -352,8 +352,8 @@ float mitralSegOpenness(float open, float sam, float q, float seg) {
 // src/simulator/anatomy/mitralValve.ts: mitralClosedArchCm
 float mitralClosedArchCm(float tent, float seg) {
   if (seg >= 1.5) return 0.0;
-  if (tent < 0.0) return tent * (seg < 0.5 ? 0.82 : 1.44);
-  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.58 : 1.04);
+  if (tent < 0.0) return tent * (seg < 0.5 ? 0.90 : 1.62);
+  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.80 : 1.42);
   return 0.0;
 }
 // src/simulator/anatomy/mitralValve.ts: mitralAnnulusMacThickCm

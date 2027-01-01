@@ -173,8 +173,8 @@ export function mitralClosedArchCm(tent: number, seg: number): number {
   if (seg >= 1.5) return 0;
   // The rounded meridian spreads the belly's deflection over both
   // neighbouring spans. Restore the hood here, keeping its tip fixed.
-  if (tent < 0) return tent * (seg < 0.5 ? 0.82 : 1.44);
-  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.58 : 1.04);
+  if (tent < 0) return tent * (seg < 0.5 ? 0.90 : 1.62);
+  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.80 : 1.42);
   return 0;
 }
 

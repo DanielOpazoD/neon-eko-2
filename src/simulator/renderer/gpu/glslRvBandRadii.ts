@@ -98,13 +98,20 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
     float axial = (level - 0.45) / 0.45, q = -cs;
     float uSep = max(0.0, (cos(az - 2.30) - 0.70) / 0.30);
     float u3 = uSep * uSep * uSep;
-    float s = clamp((shift - 0.55) / 0.39, 0.0, 1.0), shoulder = 0.56 * (1.0 - q) - 0.036;
+    float s = clamp((shift - 0.55) / 0.39, 0.0, 1.0);
     float s2 = clamp((shift - 0.36) / 0.22, 0.0, 1.0);
-    float ds = 1.0 + 6.0 * s * (1.0 - s) * (q * q * shoulder + 0.38 * u3) / 0.39
-      + 6.0 * s2 * (1.0 - s2) * 0.36 * u3 / 0.22;
+    float te = clamp((shift - 0.68) / 0.26, 0.0, 1.0);
+    float s1v = s * s * (3.0 - 2.0 * s), s2v = s2 * s2 * (3.0 - 2.0 * s2);
+    float esTame = 1.0 - 0.62 * te * te * (3.0 - 2.0 * te);
+    float dEsTame = -0.62 * 6.0 * te * (1.0 - te) / 0.26;
+    float sh1 = 0.72 * (1.0 - q) - 0.036, sh2 = 0.48 * (1.0 - q);
+    float ds = 1.0
+      + 6.0 * s * (1.0 - s) * (q * q * sh1 + 0.38 * esTame * u3) / 0.39
+      + 6.0 * s2 * (1.0 - s2) * (q * q * sh2 + 0.36 * esTame * u3) / 0.22
+      + (0.38 * s1v + 0.36 * s2v) * dEsTame * u3;
     innerD.x -= ds * shift * sn * (2.0 / q - 1.28 * blend / (1.0 + 1.28 * blend * (1.0 - q)))
-      + smoothstep(0.55, 0.94, shift) * (sn * q * (2.0 * shoulder - 0.56 * q) - (1.14 / 0.30) * uSep * uSep * sin(az - 2.30))
-      - smoothstep(0.36, 0.58, shift) * (1.08 / 0.30) * uSep * uSep * sin(az - 2.30);
+      + s1v * (sn * q * (2.0 * sh1 - 0.72 * q) - (1.14 / 0.30) * esTame * uSep * uSep * sin(az - 2.30))
+      + s2v * (sn * q * (2.0 * sh2 - 0.48 * q) - (1.08 / 0.30) * esTame * uSep * uSep * sin(az - 2.30));
     innerD.y += ds * shift * 2.0 * axial / (0.45 * LENGTH_NOW * (1.0 - axial * axial));
   }
   if (ro <= ri) return vec4(innerD, innerD);
