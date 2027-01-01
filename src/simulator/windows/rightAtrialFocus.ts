@@ -480,13 +480,18 @@ export function focusAnalyticApicalFiveChamber(
   const areas = new Float64Array(64);
   const areaOf = (labels: Uint8Array) => {
     areas.fill(0);
+    let maxAscR = 0;
     for (let i = 0; i < labels.length; i++) {
-      areas[labels[i]!]! += ((i % spec.samples) + 0.5) * dr * dr * da;
+      const s = labels[i]!;
+      const r = ((i % spec.samples) + 0.5) * dr;
+      areas[s]! += r * dr * da;
+      if (s === Structure.AscendingAorta && r > maxAscR) maxAscR = r;
     }
     return {
       lvot: areas[Structure.Lvot]!,
       root: areas[Structure.AorticRoot]!,
       asc: areas[Structure.AscendingAorta]!,
+      maxAscR,
       av: areas[Structure.AorticValve]!,
       la: areas[Structure.LaCavity]!,
       ra: areas[Structure.RaCavity]!,
@@ -517,36 +522,51 @@ export function focusAnalyticApicalFiveChamber(
     }
     return blocked / rays;
   };
+  const a = heart.anatomy;
+  const targetDepth =
+    a.aorta.sinusCm >= 3.8 ||
+    a.lv.eddCm >= 6.0 ||
+    a.la.volumeMl >= 80 ||
+    a.rv.basalDiameterCm >= 4.5 ||
+    a.pericardium.effusionCm >= 1.0
+      ? 16
+      : 15;
   let best = steerSectorInPlane(nudgedControl(base, -1.2, 2.0), -2.0);
   let bestScore = -Infinity;
-  for (const dt of [-3.0, -2.4, -1.8, -1.2, -0.6, 0.0, 0.6]) {
-    for (const drDeg of [-2, 0, 2, 4, 6]) {
+  for (const dt of [-3.0, -2.4, -1.8, -1.2, -0.6, 0.0, 0.6, 1.2]) {
+    for (const drDeg of [-4, -2, 0, 2, 4, 6, 8]) {
       const cand = nudgedControl(base, dt, drDeg);
       const fsh = apicalForeshorteningDeg(heart, thorax, cand);
       if (fsh > MAX_FOCUS_FORESHORTENING_DEG) continue;
       const m = areaOf(scan(cand, secMs));
       const e = areaOf(scan(cand, secEp));
       const la = Math.min(m.la, e.la);
+      const ra = Math.min(m.ra, e.ra);
       const asc = Math.min(m.asc, e.asc);
+      const minMaxAscR = Math.min(m.maxAscR, e.maxAscR);
+      // Reward slices where the ascending aorta exits open past the bottom framing depth
+      // (eliminating the blind U-cap sock) while preserving full connected LA, RA, and AV valves.
+      const openExit = Math.min(1.0, Math.max(0, (minMaxAscR - (targetDepth - 0.8)) / 0.8));
       const nf = nearBlocked(cand);
       const score =
         4.6 * Math.min(2.6, m.lvot) +
         3.2 * Math.min(6.2, m.root) +
-        9.5 * Math.min(6.0, m.asc) +
-        5.5 * Math.min(4.8, asc) +
-        7.0 * Math.min(0.55, m.av) +
-        3.4 * Math.min(9.5, la) +
-        1.8 * Math.min(8.0, m.ra) +
-        0.6 * Math.min(13, m.rv) +
+        8.5 * Math.min(6.0, m.asc) +
+        5.0 * Math.min(4.8, asc) +
+        14.0 * openExit +
+        7.5 * Math.min(0.55, m.av) +
+        4.8 * Math.min(11.0, la) +
+        3.4 * Math.min(10.0, ra) +
+        0.7 * Math.min(13, m.rv) +
         5.5 * Math.min(0.95, e.mv) +
-        2.0 * Math.min(0.65, e.tv) -
-        22 * Math.max(0, 3.8 - la) -
-        36 * Math.max(0, 3.4 - m.asc) -
-        20 * Math.max(0, 3.2 - m.ra) -
+        2.2 * Math.min(0.65, e.tv) -
+        28 * Math.max(0, 4.4 - la) -
+        30 * Math.max(0, 3.0 - m.asc) -
+        26 * Math.max(0, 4.2 - ra) -
         14 * Math.max(0, 0.25 - e.mv) -
         30 * nf -
-        0.45 * Math.abs(drDeg - 2.0) -
-        0.15 * Math.abs(dt + 1.0);
+        0.35 * Math.abs(drDeg - 2.0) -
+        0.15 * Math.abs(dt + 1.2);
       if (score > bestScore) {
         bestScore = score;
         best = steerSectorInPlane(cand, -2.0);
@@ -598,12 +618,31 @@ export function focusRightVentricle(
     }
     const empty = extractChamberContour(systolicLabels, spec, 'rv');
     if (!empty || empty.cutByDepth) return null;
+    let blockedLeft = 0;
+    let rvWallEs = 0;
+    if (analytic) {
+      const dr = spec.depthCm / spec.samples;
+      const da = spec.sectorRad / spec.lines;
+      const leftLines = Math.floor(spec.lines * 0.65);
+      for (let l = 0; l < leftLines; l++) {
+        let hit = false;
+        for (let j = 0; j < spec.samples; j++) {
+          const s1 = edLabels[l * spec.samples + j]!;
+          const s2 = systolicLabels[l * spec.samples + j]!;
+          if (s1 || s2) hit = true;
+          if (s2 === Structure.RvWall) rvWallEs += ((j + 0.5) * dr * dr * da);
+        }
+        if (!hit) blockedLeft++;
+      }
+    }
     return {
       ed: full.longAxisCm * Math.sqrt(full.areaCm2),
       es: empty.longAxisCm * Math.sqrt(empty.areaCm2),
       edArea: full.areaCm2, esArea: empty.areaCm2,
       septum: analytic ? septalSupport(systolicLabels, spec, empty.contourCm) : 1,
       avHits,
+      blockedLeft,
+      rvWallEs,
     };
   };
   let best: ProbeControl | null = null;
@@ -611,8 +650,8 @@ export function focusRightVentricle(
   let fallback: ProbeControl | null = null;
   let fallbackForeshortening = Infinity;
   let fallbackScore = -Infinity;
-  // Keep the physical apical RV-focused plane (preserving TAPSE/TDI/TR alignment and 0° plane error)
-  // and center the RV prominently inside the sector via in-plane electronic steering below.
+  // Keep the physical apical RV-focused footprint (preserving TAPSE/TDI/TR and moderator-band alignment)
+  // while penalizing lung-shadowed RV free wall rays inside the in-place tilt/turn search.
   const baseCandidates: { ctrl: ProbeControl; shiftPenalty: number }[] = [{ ctrl: base, shiftPenalty: 0 }];
   const turns = analytic ? [0, -6, 6] : [0, -6, 6];
   for (const { ctrl: startCtrl, shiftPenalty } of baseCandidates) {
@@ -646,9 +685,10 @@ export function focusRightVentricle(
       const candidate = plane(tilt);
       const foreshortening = apicalForeshorteningDeg(heart, thorax, candidate);
       // Among similarly full sections prefer the more elongated apical cut and discourage extreme
-      // out-of-plane tilts (> 7.5°) that push dilated-LA (MS) or thick-septum (HOCM) hearts off RV axis.
+      // out-of-plane tilts (> 7.5°) or lung-shadowed RV free wall rays.
       const excessTilt = Math.max(0, Math.abs(tilt) - 7.5);
-      score -= 0.03 * (Math.abs(tilt) + 0.6 * Math.abs(turn) + (analytic ? foreshortening : 0)) + 0.25 * excessTilt + shiftPenalty;
+      const shadowPenalty = analytic ? 0.28 * centre.blockedLeft - 0.35 * Math.min(6, centre.rvWallEs) : 0;
+      score -= 0.03 * (Math.abs(tilt) + 0.6 * Math.abs(turn) + (analytic ? foreshortening : 0)) + 0.25 * excessTilt + shiftPenalty + shadowPenalty;
       if (foreshortening > MAX_FOCUS_FORESHORTENING_DEG) {
         if (
           foreshortening < fallbackForeshortening - 1e-6 ||
