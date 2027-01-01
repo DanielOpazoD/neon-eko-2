@@ -51,7 +51,7 @@ export function computeChamberStasis(c: CaseDefinition): { secLa: number; secLv:
   const mvArea = c.hemodynamics.mvEffectiveAreaCm2;
   const msObstr = mvArea !== undefined && mvArea < 1.8 ? clamp01((1.8 - mvArea) / 0.8) : 0;
   const afStasis = c.rhythm.type === 'atrial-fibrillation' ? 0.72 : 0;
-  const secLa = clamp01(laDil * Math.max(msObstr, afStasis));
+  const secLa = clamp01(0.78 * laDil * Math.max(msObstr, afStasis));
 
   const edv = Math.max(1, c.physiology.edvMl);
   const efPct = Math.max(0, ((edv - c.physiology.esvMl) / edv) * 100);

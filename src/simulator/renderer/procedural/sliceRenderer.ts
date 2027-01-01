@@ -889,7 +889,7 @@ export class ProceduralSliceRenderer implements RendererBackend {
       const annulus = s.structure === Structure.MitralAnnulus;
       if (inHeart && (rvWall || tissue === Tissue.Valve || annulus)) {
         let incidence = nd * nd;
-        if (s.structure === Structure.MitralPosterior) {
+        if (s.structure === Structure.MitralPosterior || s.structure === Structure.MitralAnterior) {
           incidence += mitralInsertionShare(s.mz) * softMitral * (1 - incidence);
         }
         const grazing = Math.max(0, 1 - incidence);
