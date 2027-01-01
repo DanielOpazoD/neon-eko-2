@@ -882,8 +882,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
           sigma *= MYO_ANISO_FLOOR + (1 - MYO_ANISO_FLOOR) * nd * nd;
         }
       }
+      const isAscAo = s.structure === Structure.AscendingAorta;
       const vascular = tissue === Tissue.VesselWall && s.structure !== Structure.AorticRoot;
-      const connective = inHeart && (tissue === Tissue.Valve || vascular || tissue === Tissue.Fibrous);
+      const connective = inHeart && (tissue === Tissue.Valve || (vascular && !isAscAo) || tissue === Tissue.Fibrous);
       const rvWall = s.structure === Structure.RvWall;
       const annulus = s.structure === Structure.MitralAnnulus;
       if (inHeart && (rvWall || tissue === Tissue.Valve || annulus)) {
@@ -957,7 +958,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
         ) {
           sigma *= ARCH_BRANCH_DIFFUSE_SCALE * vesselInc;
           reflection *= ARCH_BRANCH_SPECULAR_SCALE;
-        } else if (s.structure === Structure.AorticArch || s.structure === Structure.AscendingAorta) {
+        } else if (s.structure === Structure.AscendingAorta) {
+          const ascInc = 0.84 + 0.16 * (nd * nd);
+          sigma *= 0.96 * ascInc;
+          reflection *= 0.85;
+        } else if (s.structure === Structure.AorticArch) {
           sigma *= GREAT_VESSEL_DIFFUSE_SCALE * vesselInc;
           reflection *= GREAT_VESSEL_SPECULAR_SCALE;
         } else if (s.structure === Structure.Ivc) {
@@ -1645,8 +1650,9 @@ export class ProceduralSliceRenderer implements RendererBackend {
         }
       }
       // The PLAX root caliper locates lumen edges by displayed brightness within AorticRoot.
+      const isAscAo = q.structure === Structure.AscendingAorta;
       const vascular = q.tissue === Tissue.VesselWall && q.structure !== Structure.AorticRoot;
-      const connective = cardiacB && (q.tissue === Tissue.Valve || vascular || q.tissue === Tissue.Fibrous);
+      const connective = cardiacB && (q.tissue === Tissue.Valve || (vascular && !isAscAo) || q.tissue === Tissue.Fibrous);
       const rvWall = q.structure === Structure.RvWall;
       const annulus = q.structure === Structure.MitralAnnulus;
       if (cardiacB && (rvWall || q.tissue === Tissue.Valve || annulus)) {
@@ -1727,7 +1733,11 @@ export class ProceduralSliceRenderer implements RendererBackend {
         ) {
           sigma *= ARCH_BRANCH_DIFFUSE_SCALE * vesselInc;
           reflection *= ARCH_BRANCH_SPECULAR_SCALE;
-        } else if (q.structure === Structure.AorticArch || q.structure === Structure.AscendingAorta) {
+        } else if (q.structure === Structure.AscendingAorta) {
+          const ascInc = 0.84 + 0.16 * incidence;
+          sigma *= 0.96 * ascInc;
+          reflection *= 0.85;
+        } else if (q.structure === Structure.AorticArch) {
           sigma *= GREAT_VESSEL_DIFFUSE_SCALE * vesselInc;
           reflection *= GREAT_VESSEL_SPECULAR_SCALE;
         } else if (q.structure === Structure.Ivc) {

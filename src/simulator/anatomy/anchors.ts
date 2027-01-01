@@ -173,12 +173,12 @@ export const PAPILLARY_AXES = [
 /** Commissure registration about the flow axis, shared by valve, sinuses and Doppler. */
 export const AV_CUSP_AZIMUTH_RAD = 0.45;
 
-/** Keep the reference collar fixed. Effusion limits root motion with the
- * same compliance factor used by the neighbouring atrial roof. */
+/** Keep the reference collar and heavily calcified stenotic annulus fixed on AV_AXIS
+ * (preserving PSAX-AV perpendicularity and axial planimetry within ±2% of GOA), while
+ * allowing effusion hearts full posterior STJ mobility so A5C keeps tubular ascending aorta. */
 function rootMobility(m: HeartModel): number {
   if (m.atrialVolumeReference || m.calibratingChambers) return 0;
-  return Math.max(0, 1 - 1.25 * m.anatomy.aorticValve.calcification) /
-    (1 + 2 * m.anatomy.pericardium.effusionCm);
+  return Math.max(0, 1 - 1.25 * m.anatomy.aorticValve.calcification);
 }
 
 /** Anatomical anchors; LA size is normalized against the actual clipped body and nominal annular excursion. */
@@ -301,7 +301,7 @@ export function anchors(m: HeartModel): Anchors {
     avCenter: v3(-0.7, 1.35, -0.25),
     // Set the direction at the annulus rather than shearing the cusps.
     // In the mobile root the outflow runs slightly more septally (~31°
-    // from the ventricular axis). Keep the fixed registration axis intact.
+    // from the ventricular axis). Keep the fixed registration and calcified AS axis intact.
     avAxis: mobility ? normalize(add(AV_AXIS, scale(v3(-0.086, -0.064, -0.052), mobility))) : AV_AXIS,
     avR: a.aorta.annulusCm / 2,
     sinusR: a.aorta.sinusCm / 2,
@@ -744,13 +744,12 @@ export function anchorsCached(m: HeartModel): AnchorsCached {
     const helper = Math.abs(ax.y) < 0.9 ? v3(0, 1, 0) : v3(1, 0, 0);
     const e1 = normalize(cross(helper, ax));
     const e2 = cross(ax, e1);
-    // The sinus axis eases posteriorly into the tubular aorta. A dilated
-    // sinus already occupies more of that space. Keep the registration
-    // and chamber-fitting reference straight, as in the original atlas.
+    // The sinus axis eases posteriorly into the tubular aorta (rootBend === 0 for t <= 1.33 cm,
+    // so LVOT, annulus, cusps, and sinus belly remain unchanged while STJ and proximal ascending
+    // aorta stay aligned with PLAX, A3C, and A5C across dilated and effusion cases).
+    // Keep the registration and chamber-fitting reference straight, as in the original atlas.
     const deflection = m.atrialVolumeReference || m.calibratingChambers
       ? 0 : Math.min(0.62, Math.max(0, 2.13 - base.ascR));
-    // A rigid calcified collar and a distended ascending lumen leave
-    // less room for transverse excursion at the sinotubular junction.
     const mobility = rootMobility(m);
     // Register the commissures about the flow axis, independently of the
     // posterior bend. The valve, sinuses and velocity field use one frame.

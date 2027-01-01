@@ -556,6 +556,21 @@ export function beamMarch(
             echoGain *= retroAtrialGain(transmission, softRef, atrialShadow.lineDhz[li]!, (si + 0.5) * dr, 0.55);
           }
         } else if (
+          t === Tissue.VesselWall &&
+          (stId === Structure.AorticRoot || stId === Structure.AscendingAorta)
+        ) {
+          const dhzAbs = Math.abs(atrialShadow.lineDhz[li]!);
+          const ls = lungShare ? lungShare[i]! : 0;
+          if (dhzAbs > 0.6 && softAt > transmission && transmission > 0.00005 && ls < 0.25) {
+            const uAp = Math.min(1, (dhzAbs - 0.6) / 0.25);
+            const apicalAo = uAp * uAp * (3 - 2 * uAp);
+            const uTr = Math.min(1, (transmission - 0.00005) / 0.00013);
+            const trGate = uTr * uTr * (3 - 2 * uTr);
+            const lungGate = 1 - Math.max(0, ls) / 0.25;
+            const rawAo = Math.min(12, Math.pow((2.2 * softAt) / Math.max(transmission, 0.00012), 0.9));
+            echoGain = 1 + (rawAo - 1) * apicalAo * trGate * lungGate;
+          }
+        } else if (
           t === Tissue.Myocardium &&
           stId >= Structure.LvWallSeptal &&
           stId <= Structure.LvApex
