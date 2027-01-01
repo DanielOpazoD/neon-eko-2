@@ -565,7 +565,7 @@ float aorticWallOffsetCm(float avR, float sinusR, float count, float t, float ph
   if (count != 3.0 || t >= ROOT_STJ_T) return 0.0;
   float lobe = cos(3.0 * (phi - AV_PHI0));
   float shoulder = max(0.0, 1.0 - lobe * lobe / 0.16);
-  float skew = 0.085 + 0.012 * cos(2.0 * phi + 0.4);
+  float skew = 0.125 + 0.015 * cos(2.0 * phi + 0.4);
   float axial = t < ROOT_SINUS_T
     ? sin((PI / 2.0) * (t / ROOT_SINUS_T))
     : 0.5 * (1.0 + cos((PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)));
@@ -641,7 +641,9 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
   float bend = AVC_BOW_CM != 0.0 ? aorticBellyOffsetCm(AVC_BOW_CM, phi) : 0.0;
   for (int i = 0; i < 4; i++) {
     float rn = i == 0 ? 1.0 : (i == 1 ? AV_LATERAL_PROFILE_RADIUS : (i == 2 ? 0.29 : 0.0));
-    float tMid = (AVC_EH - AVC_CH) * (1.0 - rn) - AVC_SAG * sin(PI * rn) * (1.0 - aq);
+    float closedCurve = (1.0 - stiff) * max(0.0, 1.0 - AVC_OPEN / 0.15);
+    float sagClosed = AVC_SAG + 0.035 * closedCurve;
+    float tMid = (AVC_EH - AVC_CH) * (1.0 - rn) - sagClosed * sin(PI * rn) * (1.0 - aq);
     float edge = aorticBand(rn).x;
     float rc = rw * rn, tc = tMid + (edge - tMid) * k;
     float fo = float(i) / 3.0;
@@ -659,7 +661,8 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     float arArm = smoothstep(0.10, 0.30, aq);
     float arTipArm = smoothstep(0.08, 0.24, aq);
     float arArc = (1.0 - 0.35 * aq * aq) * arTipArm;
-    float arLunuleLift = i == 3 ? arGate * 0.82 * arArc : (i == 2 ? arGate * 0.78 * arArm : (i == 1 ? arGate * 0.48 * arArm : 0.0));
+    float arWallArm = smoothstep(0.32, 0.72, aq);
+    float arLunuleLift = i == 3 ? arGate * 0.82 * arArc : (i == 2 ? arGate * 0.82 * arArm : (i == 1 ? arGate * 0.90 * arArm : arGate * 0.68 * arWallArm));
     vec2 b = vec2(rb, tc + (to - tc) * AVC_OPEN + arLunuleLift);
     if (i > 0) {
       vec2 e = b - a;
