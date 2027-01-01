@@ -161,6 +161,15 @@ float septalShiftAt(float shiftCm, float az, float levelFrac) {
   float flatBlend = min(1.0, max(0.0, (shiftCm - 0.44) / 0.30));
   return shiftCm * c * c * (1.0 + 1.28 * flatBlend * (1.0 - c)) * zw;
 }
+// src/simulator/anatomy/lvWall.ts: septalApicalShift
+float septalApicalShift(float shiftCm, float az, float levelFrac) {
+  if (shiftCm <= 0.44 || levelFrac <= 0.58 || levelFrac >= 0.96) return 0.0;
+  float c = -cos(az);
+  if (c <= 0.0) return 0.0;
+  float flatBlend = min(1.0, (shiftCm - 0.44) / 0.30);
+  float apT = (levelFrac - 0.58) / 0.38;
+  return shiftCm * c * c * (1.0 + 1.28 * flatBlend * (1.0 - c)) * 1.52 * flatBlend * apT * apT * (1.0 - apT);
+}
 // src/simulator/anatomy/lvWall.ts: septalShoulder
 float septalShoulder(float shift, float az) {
   if (shift <= 0.36) return 0.0;
@@ -352,8 +361,8 @@ float mitralSegOpenness(float open, float sam, float q, float seg) {
 // src/simulator/anatomy/mitralValve.ts: mitralClosedArchCm
 float mitralClosedArchCm(float tent, float seg) {
   if (seg >= 1.5) return 0.0;
-  if (tent < 0.0) return tent * (seg < 0.5 ? 0.90 : 1.62);
-  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.80 : 1.42);
+  if (tent < 0.0) return tent * (seg < 0.5 ? 1.12 : 2.05);
+  if (tent > 0.61) return (tent - 0.61) * (seg < 0.5 ? 1.15 : 1.98);
   return 0.0;
 }
 // src/simulator/anatomy/mitralValve.ts: mitralAnnulusMacThickCm
@@ -1234,7 +1243,7 @@ float mitralCommissuralFusionCm(float thickness, float q, float open) {
   float lobe = max(0.0, 1.0 - s * s);
   float tOpen = min(1.0, (open - 0.1) / 0.3);
   float tThick = min(1.0, (thickness - 0.2) / 0.04);
-  return (0.104 + 0.033 * q) * tThick * tOpen * lobe * lobe;
+  return (0.084 + 0.026 * q) * tThick * tOpen * lobe * lobe;
 }
 // src/simulator/anatomy/aorticValve.ts: cuspHalfThickness
 float cuspHalfThickness(float thickness, float frac, float w, float aq, bool registration) {

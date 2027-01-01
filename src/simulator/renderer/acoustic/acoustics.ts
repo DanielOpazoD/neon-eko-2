@@ -764,7 +764,8 @@ export const SEC_LAA_BOOST = 1.15;
 /** Stasis increases away from the inflow. The column of slow blood
  * occupying the resolution cell narrows again at the ventricular tip. */
 export function secVentricularGain(lvApex: number): number {
-  const filling = 0.2 + 0.8 * Math.max(0, Math.min(1, lvApex / 0.70));
+  const inflowFade = smoothstep(0.0, 0.14, lvApex);
+  const filling = inflowFade * (0.2 + 0.8 * Math.max(0, Math.min(1, lvApex / 0.70)));
   return filling * (1 - 0.45 * smoothstep(0.48, 0.87, lvApex));
 }
 

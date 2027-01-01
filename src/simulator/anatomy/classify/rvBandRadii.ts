@@ -1,7 +1,7 @@
 import { smoothstep } from '@/core/vec3';
 import { lvRegionalMotion, WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '../lvGeometry';
 import { ellipseFactor, lvProfileDG, lvProfileG } from '../lvShape';
-import { SCAR_WALL_THIN_FRAC, septalShiftAt, septalShoulder, WALL_MODULATION_GAIN } from '../lvWall';
+import { SCAR_WALL_THIN_FRAC, septalApicalShift, septalShiftAt, septalShoulder, WALL_MODULATION_GAIN } from '../lvWall';
 import {
   RV_BODY_RADIAL_CONTRACTION, RV_INFUNDIBULAR_RADIAL_CONTRACTION, rvAxialTaper,
   rvAzProfile, rvRadialContraction, rvRadialState,
@@ -105,7 +105,8 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
   const mHarmA = 0.075 * Math.cos(3 * az) + 0.090 * Math.cos(6 * az);
   const midOrg = 1 + mHarm * mEnv;
   const shift = septalShiftAt(hp.septalShiftCm, az, level);
-  const wall = ri - 0.05 - cav + shift + septalShoulder(shift, az);
+  const apShift = septalApicalShift(hp.septalShiftCm, az, level);
+  const wall = ri - 0.05 - cav + shift + septalShoulder(shift, az) + apShift;
   let innerA = cavA + wall * (radialA + motionLog * motionA + gain * noiseA / mod + baseA * (1 - taper * taper) / ed + apThinA / apThin + mHarmA * mEnv / midOrg);
   let innerZ = cavZ + wall * (radialZ + motionLog * motionZ + (gain * noiseZ - 2 * WALL_MODULATION_GAIN * level * noise / len) / mod
     + 4 * taper * (lv.apexT - base) / (len * ed) + apThinZ / apThin + mHarm * mEnvZ / midOrg);
@@ -129,6 +130,12 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
       + s1v * (sn * q * (2 * sh1 - 0.72 * q) - (1.14 / 0.30) * esTame * uSep * uSep * Math.sin(az - 2.30))
       + s2v * (sn * q * (2 * sh2 - 0.48 * q) - (1.08 / 0.30) * esTame * uSep * uSep * Math.sin(az - 2.30));
     innerZ += ds * shift * 2 * f / (0.45 * len * (1 - f * f));
+  }
+  if (apShift > 0) {
+    const blend = Math.min(1, (hp.septalShiftCm - 0.44) / 0.30);
+    const q = -cs, apT = (level - 0.58) / 0.38;
+    innerA -= apShift * sn * (2 / q - 1.28 * blend / (1 + 1.28 * blend * (1 - q)));
+    innerZ -= apShift * (2 - 3 * apT) / (apT * (1 - apT) * 0.38 * len);
   }
   out[0] = innerA;
   out[1] = innerZ;

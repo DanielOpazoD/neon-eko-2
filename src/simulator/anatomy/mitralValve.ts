@@ -173,8 +173,8 @@ export function mitralClosedArchCm(tent: number, seg: number): number {
   if (seg >= 1.5) return 0;
   // The rounded meridian spreads the belly's deflection over both
   // neighbouring spans. Restore the hood here, keeping its tip fixed.
-  if (tent < 0) return tent * (seg < 0.5 ? 0.90 : 1.62);
-  if (tent > 0.6) return (tent - 0.6) * (seg < 0.5 ? 0.80 : 1.42);
+  if (tent < 0) return tent * (seg < 0.5 ? 1.12 : 2.05);
+  if (tent > 0.61) return (tent - 0.61) * (seg < 0.5 ? 1.15 : 1.98);
   return 0;
 }
 
@@ -1025,7 +1025,7 @@ export function mitralCommissuralFusionCm(thickness: number, q: number, open: nu
   const lobe = Math.max(0, 1 - s * s);
   const tOpen = Math.min(1, (open - 0.1) / 0.3);
   const tThick = Math.min(1, (thickness - 0.2) / 0.04);
-  return (0.104 + 0.033 * q) * tThick * tOpen * lobe * lobe;
+  return (0.084 + 0.026 * q) * tThick * tOpen * lobe * lobe;
 }
 
 /**

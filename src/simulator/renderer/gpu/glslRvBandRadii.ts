@@ -89,7 +89,8 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
   float mHarmA = 0.075 * cos(3.0 * az) + 0.090 * cos(6.0 * az);
   float midOrg = 1.0 + mHarm * mEnv;
   float shift = septalShiftAt(SEPTAL_SHIFT, az, level);
-  float wall = ri - 0.05 - cav + shift + septalShoulder(shift, az);
+  float apShift = septalApicalShift(SEPTAL_SHIFT, az, level);
+  float wall = ri - 0.05 - cav + shift + septalShoulder(shift, az) + apShift;
   vec2 modulationD = gain * noiseD - vec2(0.0, 2.0 * ${WALL_MODULATION_GAIN.toFixed(8)} * level * noise / LENGTH_NOW);
   vec2 edD = vec2(baseA * (1.0 - taper * taper), 4.0 * taper * (APEX_T - base) / LENGTH_NOW);
   vec2 innerD = cavD + wall * (radialD + motionLog * motionD + modulationD / modulation + edD / ed + vec2(apThinA / apThin + mHarmA * mEnv / midOrg, apThinZ / apThin + mHarm * mEnvZ / midOrg));
@@ -113,6 +114,12 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
       + s1v * (sn * q * (2.0 * sh1 - 0.72 * q) - (1.14 / 0.30) * esTame * uSep * uSep * sin(az - 2.30))
       + s2v * (sn * q * (2.0 * sh2 - 0.48 * q) - (1.08 / 0.30) * esTame * uSep * uSep * sin(az - 2.30));
     innerD.y += ds * shift * 2.0 * axial / (0.45 * LENGTH_NOW * (1.0 - axial * axial));
+  }
+  if (apShift > 0.0) {
+    float blend = min(1.0, (SEPTAL_SHIFT - 0.44) / 0.30);
+    float q = -cs, apT = (level - 0.58) / 0.38;
+    innerD.x -= apShift * sn * (2.0 / q - 1.28 * blend / (1.0 + 1.28 * blend * (1.0 - q)));
+    innerD.y -= apShift * (2.0 - 3.0 * apT) / (apT * (1.0 - apT) * 0.38 * LENGTH_NOW);
   }
   if (ro <= ri) return vec4(innerD, innerD);
   float groove = (azN - RV_AZA) / span;

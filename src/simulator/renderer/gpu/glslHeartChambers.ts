@@ -377,7 +377,7 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
   float crestLossR = wFull * (1.0 - septalCrestFactor(az, z - ZANN)) * below * below * (3.0 - 2.0 * below);
   float rEpi = rCav + wFull - crestLossR;
   float shift = septalShiftAt(SEPTAL_SHIFT, az, levelFrac);
-  float rIn = rEpi - shift - (FINE_ANATOMY > 0.5 ? septalShoulder(shift, az) : 0.0) + 0.05;
+  float rIn = rEpi - shift - (FINE_ANATOMY > 0.5 ? septalShoulder(shift, az) + septalApicalShift(SEPTAL_SHIFT, az, levelFrac) : 0.0) + 0.05;
   if (u <= 1e-6 || u >= 1.0 - 1e-6) return vec4(rIn, u, rIn, 0.0);
   float tvPlane = TV_CZ + tvZ;
   float sRad = rvRadialState(tvZ, RV_TAPSE, contraction);
@@ -860,7 +860,7 @@ float lvWallFields(vec3 p, float az, vec3 root, out float levelFrac, out vec3 n0
   float x = p.x, y = p.y, z = p.z, zAnn = ZANN;
   levelFrac = clamp((z - zAnn) / max(LENGTH_NOW, 1.0), 0.0, 1.0);
   float septalShift = septalShiftAt(SEPTAL_SHIFT, az, levelFrac);
-  float xs = x - septalShift - (FINE_ANATOMY > 0.5 ? septalShoulder(septalShift, az) : 0.0);
+  float xs = x - septalShift - (FINE_ANATOMY > 0.5 ? septalShoulder(septalShift, az) + septalApicalShift(SEPTAL_SHIFT, az, levelFrac) : 0.0);
   float dProf = lvCavitySdf(xs, y, z, n0);
   // regional wall motion, continuous across the segment borders (lvRegionalMotion, as on the CPU): an akinetic wall keeps
   // its end-diastolic radius and thickness
@@ -911,12 +911,16 @@ float rvWallFields(vec3 p, float az, out vec3 rvc, out float tvOffRv, out float 
   float cM = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : rvotContractionScale(sEff, RVOT_INWARD_M);
   float kA = LA_FREE_WALL_CURVE < 0.5 ? kB : rvotContractionScale(sEff, RVOT_RADIAL_A);
   float kM = LA_FREE_WALL_CURVE < 0.5 ? kB : rvotContractionScale(sEff, RVOT_RADIAL_M);
+  float colA = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : 1.0 - 0.22 * RV_COLLAPSE;
+  float colM = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : 1.0 - 0.16 * RV_COLLAPSE;
+  float colRa = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : 1.0 - 0.18 * RV_COLLAPSE;
+  float colRm = LA_FREE_WALL_CURVE < 0.5 ? 1.0 : 1.0 - 0.12 * RV_COLLAPSE;
   // the outflow tract and the pulmonary root move with the base; proximal/mid muscular infundibulum contracts inward with the RV free wall
-  vec3 rvotA = vec3(RVOT_AX * cA, RVOT_AY * cA, RVOT_AZ + PV_Z);
-  vec3 rvotM = vec3(RVOT_MX * cM, RVOT_MY * cM, RVOT_MZ + PV_Z);
+  vec3 rvotA = vec3(RVOT_AX * cA, RVOT_AY * cA * colA, RVOT_AZ + PV_Z);
+  vec3 rvotM = vec3(RVOT_MX * cM, RVOT_MY * cM * colM, RVOT_MZ + PV_Z);
   rvotB = vec3(RVOT_BX, RVOT_BY, RVOT_BZ + PV_Z);
-  float dRvotA = sdRoundCone(p, rvotA, rvotM, RVOT_RA * kA, RVOT_RM * kM);
-  float dRvotB = sdRoundCone(p, rvotM, rvotB, RVOT_RM * kM, RVOT_R * kB);
+  float dRvotA = sdRoundCone(p, rvotA, rvotM, RVOT_RA * kA * colRa, RVOT_RM * kM * colRm);
+  float dRvotB = sdRoundCone(p, rvotM, rvotB, RVOT_RM * kM * colRm, RVOT_R * kB);
   dRvot = LA_FREE_WALL_CURVE < 0.5 ? min(dRvotA, dRvotB) : smin(dRvotA, dRvotB, 0.06);
   return smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
 }
@@ -976,10 +980,12 @@ float epicardialDistance(vec3 p, vec3 root, float dEllR, float wallT, float cres
   float fw = RV_FW;
   // the outer face of the free wall as the RV block draws it now (pericardium.ts)
   float dRvEpi = dCavRv - rvFreeWallNow(fw, CONTRACTION);
-  // the sac around the outflow tract and the trunk stays where the pericardium is anchored (decision 111)
-  vec3 rvotA = vec3(RVOT_AX, RVOT_AY, RVOT_AZ);
+  // the sac around the outflow tract and the trunk stays where the pericardium is anchored (decision 111),
+  // indenting inward over the proximal RVOT during early-diastolic tamponade collapse
+  float rvCol = LA_FREE_WALL_CURVE < 0.5 ? 0.0 : RV_COLLAPSE;
+  vec3 rvotA = vec3(RVOT_AX, RVOT_AY * (1.0 - 0.18 * rvCol), RVOT_AZ);
   vec3 rvotB = vec3(RVOT_BX, RVOT_BY, RVOT_BZ);
-  float dRvotEpi = sdCapsule(p, rvotA, rvotB, RVOT_RA + fw);
+  float dRvotEpi = sdCapsule(p, rvotA, rvotB, RVOT_RA * (1.0 - 0.15 * rvCol) + fw);
   // decision 387: the atrioventricular groove's blend narrows above the groove
   float outBlend = LA_FREE_WALL_CURVE > 0.5 ? 0.5 : 0.8;
   rawEpi = smin(smin(smin(dLvSac, dRvEpi, 0.8), atria, avGrooveBlend(zHinge - z) * (FINE_ANATOMY > 0.5 && EFFUSION <= 0.0 ? 0.55 : 1.0)), smin(dRvotEpi, dPaEpi, outBlend), outBlend);

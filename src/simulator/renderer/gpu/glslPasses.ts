@@ -876,7 +876,8 @@ ${GLSL_BEAM_WINDOW_FN}
 
 // src/simulator/renderer/acoustic/acoustics.ts: secVentricularGain
 float secVentricularGain(float lvApex) {
-  float filling = 0.2 + 0.8 * clamp(lvApex / 0.70, 0.0, 1.0);
+  float inflowFade = smoothstep(0.0, 0.14, lvApex);
+  float filling = inflowFade * (0.2 + 0.8 * clamp(lvApex / 0.70, 0.0, 1.0));
   return filling * (1.0 - 0.45 * smoothstep(0.48, 0.87, lvApex));
 }
 

@@ -76,6 +76,12 @@ export function rvWallFields(c: ClassifyCtx): void {
   const cM = m.atrialVolumeReference ? 1 : rvotContractionScale(sEff, RVOT_INWARD_M);
   const kA = m.atrialVolumeReference ? kB : rvotContractionScale(sEff, RVOT_RADIAL_A);
   const kM = m.atrialVolumeReference ? kB : rvotContractionScale(sEff, RVOT_RADIAL_M);
+  // Early-diastolic tamponade buckling also indents the anterior infundibular RVOT wall inward
+  // behind the anterior effusion; zero at ED/ES and on all non-tamponade hearts.
+  const colA = m.atrialVolumeReference ? 1 : 1 - 0.22 * hp.rvCollapse;
+  const colM = m.atrialVolumeReference ? 1 : 1 - 0.16 * hp.rvCollapse;
+  const colRa = m.atrialVolumeReference ? 1 : 1 - 0.18 * hp.rvCollapse;
+  const colRm = m.atrialVolumeReference ? 1 : 1 - 0.12 * hp.rvCollapse;
   // outflow: infundibulum → subpulmonary region as two tapering segments bowed anteriorly over the aortic root
   // the outflow tract and the pulmonary root move with the base (pvZ, decision 111); proximal/mid muscular
   // infundibulum (rvotA/rvotM) contracts homogeneously inward with the anterior RV free wall while rvotB stays
@@ -87,25 +93,25 @@ export function rvWallFields(c: ClassifyCtx): void {
     y,
     zo,
     A.rvotA.x * cA,
-    A.rvotA.y * cA,
+    A.rvotA.y * cA * colA,
     A.rvotA.z,
     A.rvotM.x * cM,
-    A.rvotM.y * cM,
+    A.rvotM.y * cM * colM,
     A.rvotM.z,
-    A.rvotRa * kA,
-    A.rvotRm * kM,
+    A.rvotRa * kA * colRa,
+    A.rvotRm * kM * colRm,
   );
   const dRvotB = sdRoundCone(
     x,
     y,
     zo,
     A.rvotM.x * cM,
-    A.rvotM.y * cM,
+    A.rvotM.y * cM * colM,
     A.rvotM.z,
     A.rvotB.x,
     A.rvotB.y,
     A.rvotB.z,
-    A.rvotRm * kM,
+    A.rvotRm * kM * colRm,
     A.rvotR * kB,
   );
   const dRvot = m.atrialVolumeReference ? Math.min(dRvotA, dRvotB) : smin(dRvotA, dRvotB, 0.06);
