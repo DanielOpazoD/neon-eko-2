@@ -122,12 +122,11 @@ export function wallThicknessAt(
     ? 0
     : 0.06 * Math.max(0, Math.min(lv.ivsd, lv.lvpwd) - 1) * smoothstep(0.85, 1, levelFrac);
   const fineLv = !m.atrialVolumeReference && !m.calibratingChambers;
-  // Physiological distal free-wall tapering across the PSAX-APEX ring (levelFrac ~0.68–0.94), returning
-  // smoothly to 1.0 at the polar cap (where axialWallFactor already reaches apexT) and sparing both
-  // proximal/mid PLAX walls (<= 0.68) and the RV-facing septum so gCNR, apicalThickeningCm, basalDiameters,
-  // and apical RV crescent geometry remain invariant.
+  // Physiological distal tapering across the PSAX-APEX ring (levelFrac ~0.76–0.98), strictly 1.0
+  // for PLAX/mid walls (<= 0.76) and returning to 1.0 at the polar cap so gCNR, basalDiameters,
+  // and A2C mirrored ED arch stay invariant while ED apical wall drops toward physiological ~0.72 cm.
   const apicalThin = fineLv
-    ? 1 - 0.16 * (1 - 0.85 * sep) * smoothstep(0.68, 0.78, levelFrac) * (1 - smoothstep(0.84, 0.94, levelFrac))
+    ? 1 - 0.24 * (1 - sep) * smoothstep(0.76, 0.84, levelFrac) * (1 - smoothstep(0.92, 0.98, levelFrac))
     : 1;
   // Subtle multi-harmonic mid-LV organic contour (strictly 1.0 at basal/mid <= 0.51, apical cap >= 0.88,
   // and canonical A4C/A2C/PLAX meridians via sin(3*az)/sin(6*az) while breaking PSAX-PM circularity).

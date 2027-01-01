@@ -584,9 +584,9 @@ export function buildMitralValve(
           -0.96 * openScale * (1 - 1.25 * dome),
         ]
       : [-0.61 * openScale, -0.79 * openScale, -0.96 * openScale];
-  const sysCoapt = registeredProfile || dome > 0 || p.prolapse > 0 || p.samSeverity > 0
+  const sysCoapt = registeredProfile || p.prolapse > 0
     ? 0.35
-    : 0.35 + 0.12 * smoothstep(0.60, 0.88, contraction) * (1 - smoothstep(0.0, 0.08, excursion));
+    : 0.35 + 0.14 * smoothstep(0.55, 0.85, contraction) * (1 - smoothstep(0.0, 0.08, excursion));
   return {
     cx,
     cy,
@@ -1293,8 +1293,8 @@ function tetheredRotation(
     const flank = free + 0.08 * load * smoothstep(0.10, 0.30, fan);
     return lerp(flank, Math.min(free, 0.9), load * smoothstep(0.25, 0.57, fan));
   }
-  const width = 1.25 * mv.R, height = 0.75 * mv.R;
-  const offset = L.focusV - 0.295 * mv.R;
+  const width = 1.30 * mv.R, height = 0.74 * mv.R;
+  const offset = L.focusV - 0.292 * mv.R;
   const a = (du / width) ** 2 + (dv / height) ** 2;
   const b = offset * dv / (height * height);
   const c = (offset / height) ** 2 - 1;

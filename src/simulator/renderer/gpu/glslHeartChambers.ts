@@ -285,7 +285,7 @@ float wallThicknessAt(float az, float levelFrac, float motion) {
   float cap = FINE_ANATOMY > 0.5 ?
     0.06 * max(0.0, min(LV_IVSD, LV_LVPWD) - 1.0) * smoothstep(0.85, 1.0, levelFrac) : 0.0;
   float apicalThin = FINE_ANATOMY > 0.5
-    ? 1.0 - 0.16 * (1.0 - 0.85 * sep) * smoothstep(0.68, 0.78, levelFrac) * (1.0 - smoothstep(0.84, 0.94, levelFrac))
+    ? 1.0 - 0.24 * (1.0 - sep) * smoothstep(0.76, 0.84, levelFrac) * (1.0 - smoothstep(0.92, 0.98, levelFrac))
     : 1.0;
   float midOrg = FINE_ANATOMY > 0.5
     ? 1.0 + (0.025 * sin(3.0 * az) + 0.015 * sin(6.0 * az)) * smoothstep(0.51, 0.64, levelFrac) * (1.0 - smoothstep(0.74, 0.88, levelFrac))

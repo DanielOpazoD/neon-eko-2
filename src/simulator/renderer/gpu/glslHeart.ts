@@ -307,7 +307,7 @@ bool classifyHeart(vec3 p0, out Sample s) {
     float hA = aorticCuspDistance(rootT, rootRr, cuspPhi, dA, frA, nA, rest, signedOutA, aqA);
     float deposit = AV_CALC > 0.0 && hA > 0.0 ? cuspCalciumPatch(frA, rootPhi, CUSP_COUNT) : 0.0;
     float stiff = aorticStiffness(CUSP_T);
-    float uOpen = clamp((AVC_OPEN - 0.35) / 0.16, 0.0, 1.0);
+    float uOpen = clamp((AVC_OPEN - 0.14) / 0.16, 0.0, 1.0);
     float sOpen = stiff * uOpen * uOpen * (3.0 - 2.0 * uOpen);
     float outCone =
       signedOutA > 0.0 ? clamp((signedOutA / max(1e-4, dA) - 0.35) / 0.65, 0.0, 1.0) : 0.0;
@@ -958,7 +958,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float mobile = recoil * (1.0 - tether);
     float compactR = 0.30 * mobile + reshape * (0.16 * crowded + (0.26 + 0.47 * dilation) * emptyShare) * (1.0 - 0.75 * overload);
     float zTopR = cavalRoof + compactR;
-    float aspectR = 1.0 + 0.08 * recoil + reshape * (0.04 * crowded + 0.22 * emptyShare + (0.055 + 0.31 * emptyShare) * dilation - (0.04 + 0.05 * emptyShare) * overload);
+    float aspectR = 1.0 + 0.08 * recoil + reshape * (0.04 * crowded + 0.22 * emptyShare + 0.14 * (1.0 - overload) * smoothstep(0.45, 0.85, CONTRACTION) + (0.055 + 0.31 * emptyShare) * dilation - (0.04 + 0.05 * emptyShare) * overload);
     float raDepth = rar.y * boR * aspectR;
     // the atrium ends at the annulus (decision 64): mirrors classifyHeart
     float tvOff = tvOffsetAt(p.xy);

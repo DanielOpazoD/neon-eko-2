@@ -1136,8 +1136,10 @@ float rvTrabecularDepth(float mz, float lengthCm, float az) {
 // src/simulator/anatomy/rv.ts: rvTrabecularInset
 float rvTrabecularInset(float mz, float lengthCm, float az, float width, float e) {
   if (width <= 0.0) return 0.0;
-  float depth = rvTrabecularDepth(mz, lengthCm, az) * (1.0 + e * (0.24 + 0.84 * e * e));
-  return smin(depth, 0.68 * width, 0.08 * width);
+  float apCalm = 1.0 - 0.55 * smoothstep(0.70, 0.90, mz / max(1.0, lengthCm));
+  float depth = rvTrabecularDepth(mz, lengthCm, az) * (1.0 + e * apCalm * (0.24 + 0.84 * e * e));
+  float maxShare = 0.68 - 0.22 * (1.0 - apCalm) * smoothstep(0.25, 0.75, e);
+  return smin(depth, maxShare * width, 0.08 * width);
 }
 // src/simulator/anatomy/rv.ts: rvSeptomarginalInset
 float rvSeptomarginalInset(float f, float az, float width) {
