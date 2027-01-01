@@ -565,15 +565,15 @@ export function buildAorticArch(
   const ageCompliance = Math.max(0.55, Math.min(1.15, 0.50 + 2.0 * heart.descAortaAreaStrain));
   const stiffFactor = 1 - 0.42 * Math.min(1, heart.anatomy.aorticValve.calcification);
   const tampFactor = 1 - 0.35 * Math.min(1, heart.anatomy.pericardium.tamponade);
-  const peakRadial = Math.max(0.024, Math.min(0.095, 0.052 * ppRatio * ageCompliance * stiffFactor * tampFactor));
+  const peakRadial = Math.max(0.036, Math.min(0.145, 0.088 * ppRatio * ageCompliance * stiffFactor * tampFactor));
   const strainPulse = liveArch ? sPulse * peakRadial : 0;
-  // Modest static post-stenotic ascending taper in severe calcific AS (not excessive systolic ballooning)
+  // Post-stenotic ascending dilation in severe calcific AS (zero on normal/AR so systemicFlow stays bit-exact)
   const postStenotic =
     liveArch && heart.anatomy.aorticValve.calcification >= 0.5
-      ? 0.035 * Math.min(1, heart.anatomy.aorticValve.calcification)
+      ? 0.075 * Math.min(1, heart.anatomy.aorticValve.calcification)
       : 0;
   const pulseMul = 1 + strainPulse;
-  const archCrestR = ARCH_RADIUS_CM * (1 + 0.85 * strainPulse);
+  const archCrestR = ARCH_RADIUS_CM * (1 + 0.96 * strainPulse);
   const points: AorticPathPoint[] = [];
   const restPoints: Vec3[] = [];
   moving.forEach((p, i) => {
