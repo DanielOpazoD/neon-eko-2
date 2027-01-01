@@ -552,15 +552,25 @@ export function buildAorticArch(
   const liveArch = visualPulse && !heart.atrialVolumeReference && !heart.calibratingChambers;
   // Physiological systolic radial pulsatility for live 2D/GPU visualization (disabled for
   // Windkessel storage computation so systemicFlow continuity & thoracicEdv stay bit-exact):
-  // near-zero at end-diastole (aoP <= 0.08), expanding visibly during systole (+8-14% radial)
-  // with post-stenotic ascending dilation in severe AS.
+  // driven by systemic pulse pressure (SBP - DBP), age-dependent arterial compliance, calcific
+  // stiffness, and low-output states (tamponade / HFrEF):
+  //   - Normal (~45 mmHg PP): ~+5.5% radial (~+11% area)
+  //   - Severe AR (~104 mmHg PP, bounding Corrigan pulse): ~+9.2% radial (~+19% area, highest!)
+  //   - Stiff AS / hypertensive HFpEF: ~+3.5% radial (~+7% area)
+  //   - Low-output Tamponade / HFrEF: ~+2.5-3.2% radial (~+5-7% area, lowest!)
   const aoP = liveArch ? Math.max(0, Math.min(1.2, hp.state.aorticPressure)) : 0;
   const pNorm = aoP <= 0.15 ? 0 : Math.min(1, (aoP - 0.15) / 0.85);
   const sPulse = pNorm * pNorm * (3 - 2 * pNorm);
-  const strainPulse = liveArch ? sPulse * Math.max(0.055, Math.min(0.14, Math.sqrt(1 + heart.descAortaAreaStrain) - 1 + 0.045)) : 0;
+  const ppRatio = (heart.pulsePressureMmHg ?? 45) / 45;
+  const ageCompliance = Math.max(0.55, Math.min(1.15, 0.50 + 2.0 * heart.descAortaAreaStrain));
+  const stiffFactor = 1 - 0.42 * Math.min(1, heart.anatomy.aorticValve.calcification);
+  const tampFactor = 1 - 0.35 * Math.min(1, heart.anatomy.pericardium.tamponade);
+  const peakRadial = Math.max(0.024, Math.min(0.095, 0.052 * ppRatio * ageCompliance * stiffFactor * tampFactor));
+  const strainPulse = liveArch ? sPulse * peakRadial : 0;
+  // Modest static post-stenotic ascending taper in severe calcific AS (not excessive systolic ballooning)
   const postStenotic =
     liveArch && heart.anatomy.aorticValve.calcification >= 0.5
-      ? 0.11 * Math.min(1, heart.anatomy.aorticValve.calcification) * sPulse
+      ? 0.035 * Math.min(1, heart.anatomy.aorticValve.calcification)
       : 0;
   const pulseMul = 1 + strainPulse;
   const archCrestR = ARCH_RADIUS_CM * (1 + 0.85 * strainPulse);

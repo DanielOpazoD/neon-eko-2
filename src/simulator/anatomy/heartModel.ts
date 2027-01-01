@@ -90,6 +90,8 @@ export interface HeartModel {
   laDilationColumnShiftCm?: number;
   /** Shared age-dependent descending-aortic area strain, assigned by the case model builder. */
   descAortaAreaStrain: number;
+  /** Systemic pulse pressure (SBP - DBP, mmHg) assigned by the case model builder for physiological arch pulsatility. */
+  pulsePressureMmHg?: number;
   /**
    * Peak opening of the aortic cusps (0 closed … 1 along the sinus wall): the one whose orifice, contracted, is the
    * case's effective orifice area (`aorticOpeningForEoa`). Assigned by the case model builder; fully open until then.

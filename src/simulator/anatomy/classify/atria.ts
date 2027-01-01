@@ -276,7 +276,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     (y - A.fossaY) / 0.6,
     (z - A.fossaZ - IAS_FOSSA_DESCENT_SHARE * zAnn) / 0.7,
   );
-  const iasBias = m.atrialVolumeReference ? 0 : (m.iasBowBiasCm ?? 0) - 0.26 * shape * overload;
+  const iasBias = m.atrialVolumeReference ? 0 : (m.iasBowBiasCm ?? 0) - 0.12 * shape * overload;
   const xIas = A.iasX - iasBow(fo, hp.state.contraction, iasBias);
   const ra = A.raCenter,
     rr = A.raR;
@@ -486,11 +486,13 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     // stretches the attachment too.
     const fixed = smoothstep(0, 0.4, -ux) * (1 - smoothstep(0.5, 1, dilation));
     const release = apSpan > 3.8 ? (1 - fixed) * smoothstep(0.4, 2.8 - 1.2 * side, hLatLa) : 1;
-    const dPostFloor = LA_FLOOR_Y_CM - y + shape * 0.55 * (3.8 - apSpan) * release;
+    const zPostCurve = Math.max(0, (czL - 0.35 * rzL - z) / rzL);
+    const postUy = Math.min(0, uy);
+    const dPostFloor = LA_FLOOR_Y_CM - y + shape * 0.55 * (3.8 - apSpan) * release + effArch * (0.42 * zPostCurve * zPostCurve);
     const kPostFloor = 0.3;
-    const kPostRoof = 0.5 + 0.10 * shape;
+    const kPostRoof = 0.5 + 0.12 * shape;
     const dPostMid = smax(dPostA, dPostFloor, kPostFloor);
-    const dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + 0.12 * effArch * ux * ux) - z;
+    const dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + effArch * (0.12 * ux * ux + 0.22 * postUy * postUy)) - z;
     dPost = smax(dPostMid, dPostRoof, kPostRoof);
     if (!m.atrialVolumeReference && !effAnalytic && dPost > 0) {
       // Restore unit SDF gradient outside the posterior cavity where clamped dSil and orthogonal smax corners compress |grad|.
@@ -1001,7 +1003,11 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     raDepth,
     rzR,
   );
-  const raNearForIas = raEllIas < (fine ? 0.55 : 0.45) || dFreeRa < 0.28 || dFlatRa < 0.25;
+  const phIasReach = fine ? overload : 0;
+  const raNearForIas =
+    raEllIas < (fine ? 0.55 + 0.20 * phIasReach : 0.45) ||
+    dFreeRa < 0.28 + 0.16 * phIasReach ||
+    dFlatRa < 0.25 + 0.12 * phIasReach;
   const nearRaSept =
     !m.atrialVolumeReference &&
     z < iasZMax &&

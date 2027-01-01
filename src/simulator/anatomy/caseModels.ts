@@ -92,6 +92,7 @@ export function buildCaseModels(
   // the descending aorta pulses as much as the patient's age lets it (decision 272)
   thorax.descAortaAreaStrain = descendingAortaAreaStrain(caseDef.demographics.ageYears);
   heart.descAortaAreaStrain = thorax.descAortaAreaStrain;
+  heart.pulsePressureMmHg = Math.max(15, caseDef.hemodynamics.systolicBpMmHg - caseDef.hemodynamics.diastolicBpMmHg);
   calibrateAorticOpenings(heart, caseDef);
   const ar = caseDef.hemodynamics.regurgitation.ar;
   const restBeat = (atrialVolumeReference: boolean) => buildBeatTables(
