@@ -90,6 +90,7 @@ export function mitralShortAxisControl(
     Math.max(t.ejectionEndS, t.mitralOpenS - 0.004),
   ];
   const systolicPosteriorGuards: Vec3[] = [];
+  const systolicRaGuards: Vec3[] = [];
   const sample = makeSample();
   const A = anchorsCached(heart);
   for (const sTime of systolicTimes) {
@@ -131,6 +132,41 @@ export function mitralShortAxisControl(
         }
       }
     }
+    // Guard the apical frontier of RaCavity on the right-inferior side (including the systolically
+    // descended tricuspid annulus zone up to zAnn + 2.6 cm) so oblique PSAX-MV cuts never clip
+    // backward into the right atrium ("AD/VT cyst") beside the inferior septum.
+    if (sTime === systolicTimes[0] || sTime === systolicTimes[2] || sTime === systolicTimes[4]) {
+      const rxLo = Math.min(A.tvCenter.x - 1.0, A.raCenter.x - A.raR.x * 1.15);
+      const rxHi = Math.min(sMv.cx - 1.0, A.raCenter.x + A.raR.x * 0.95);
+      const ryLo = A.raCenter.y - A.raR.y * 1.05;
+      const ryHi = Math.max(A.tvCenter.y + 0.65, A.raCenter.y + A.raR.y * 0.65);
+      for (let ix = 0; ix < 5; ix++) {
+        const hx = rxLo + (ix / 4) * (rxHi - rxLo);
+        for (let iy = 0; iy < 4; iy++) {
+          const hy = ryLo + (iy / 3) * (ryHi - ryLo);
+          let zIn = -99;
+          for (let iz = 0; iz < 8; iz++) {
+            const hz = sPose.zAnn + 0.2 + (iz / 7) * 2.5;
+            if (classifyHeart(heart, sPose, hx, hy, hz, sample) && sample.structure === Structure.RaCavity) {
+              zIn = hz;
+            }
+          }
+          if (zIn > -50) {
+            let lo = zIn;
+            let hi = zIn + 0.35;
+            for (let it = 0; it < 3; it++) {
+              const mid = 0.5 * (lo + hi);
+              if (classifyHeart(heart, sPose, hx, hy, mid, sample) && sample.structure === Structure.RaCavity) {
+                lo = mid;
+              } else {
+                hi = mid;
+              }
+            }
+            systolicRaGuards.push(sub(heartToTorso(heart.frame, v3(hx, hy, lo)), origin));
+          }
+        }
+      }
+    }
   }
 
   // Restricted/domed stenotic leaflets (rheumaticDomingFactor > 0, i.e. maxOpeningDeg < 52°)
@@ -163,7 +199,8 @@ export function mitralShortAxisControl(
 
   let best = base;
   let bestScore = -Infinity;
-  for (const turn of [0, -3, 3, -6, 6]) {
+  const turns = stenotic > 0 ? [0, -3, 3, -6, 6] : [0, -3, 3, -6, 6, -9, -12, -15];
+  for (const turn of turns) {
     for (let tilt = -12; tilt <= 8; tilt += 0.25) {
       const candidate = nudgedControl(base, tilt, turn);
       const { normal } = beamFrameFromPose(poseFromControl(thorax, candidate));
@@ -179,6 +216,16 @@ export function mitralShortAxisControl(
       }
       const meanLaIntrusionCm =
         systolicPosteriorGuards.length > 0 ? sumLaIntrusionCm / systolicPosteriorGuards.length : 0;
+      let maxRaIntrusionCm = 0;
+      let sumRaIntrusionCm = 0;
+      for (const gp of systolicRaGuards) {
+        const cl = -dot(gp, normal) * apicalSign;
+        const intr = Math.max(0, 0.04 - cl);
+        if (intr > maxRaIntrusionCm) maxRaIntrusionCm = intr;
+        sumRaIntrusionCm += intr;
+      }
+      const meanRaIntrusionCm =
+        systolicRaGuards.length > 0 ? sumRaIntrusionCm / systolicRaGuards.length : 0;
       const apObliquity = Math.abs(dot(normal, eyTorso));
       const widths = surfaces.map(([a, p]) =>
         Math.min(coverage(a, normal, 0, leafletMarginCm), coverage(p, normal, 0, leafletMarginCm)),
@@ -207,14 +254,15 @@ export function mitralShortAxisControl(
         0.6 * earlyFilling -
         2 * Math.max(0, 0.46 - widths[1]!) +
         0.14 * tips +
-        (stenotic <= 0 && maxLaIntrusionCm <= 0.04 ? 0.90 * esCoapt : 0) +
+        (stenotic <= 0 && maxLaIntrusionCm <= 0.04 ? 1.05 * esCoapt : 0) +
         0.48 * stenotic * midTips -
         (0.32 + 5.68 * openMobility * openMobility) * maxLaIntrusionCm -
         ((3.0 + 4.0 * openMobility) * meanLaIntrusionCm + (1160.0 - 160.0 * openMobility) * meanLaIntrusionCm * meanLaIntrusionCm) -
+        (stenotic <= 0 ? 1.8 * maxRaIntrusionCm + 4.5 * meanRaIntrusionCm + 280.0 * meanRaIntrusionCm * meanRaIntrusionCm : 0) -
         (0.9 + 0.08 * stenotic) * apObliquity -
         // Keep fused commissures in short axis. An oblique turn can
         // expose a leaflet belly while missing the stenotic orifice.
-        (0.0005 + 0.0015 * stenotic) * turn * turn -
+        (stenotic > 0 ? 0.0005 + 0.0015 * stenotic : 0.0003) * turn * turn -
         0.00008 * tilt * tilt;
       if (score > bestScore) {
         best = candidate;
@@ -224,6 +272,6 @@ export function mitralShortAxisControl(
   }
   // At a fused orifice favour the basal half of the winning angular
   // cell. The moving tips otherwise leave the plane during deceleration.
-  if (stenotic > 0) best = nudgedControl(best, 0.125 * stenotic, 0);
+  if (stenotic > 0) best = nudgedControl(best, 0.22 * stenotic, 0);
   return { ...best, grip: gripAt(best) };
 }

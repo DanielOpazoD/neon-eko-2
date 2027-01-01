@@ -158,7 +158,7 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
     const uCommA = Math.min(1, Math.max(0, (aorticHit.aq - 0.45) / 0.4));
     const commAnchor = uCommA * uCommA * (3 - 2 * uCommA);
     const outReach = Math.min(1, outNodule * (1 + 0.65 * sOpen));
-    const outThick = (0.30 + (0.36 + 1.12 * commAnchor) * sOpen) * calcium * stiff * outReach;
+    const outThick = (0.30 + (0.28 + 0.62 * commAnchor) * sOpen) * calcium * stiff * outReach;
     const half = baseHalf + 0.09 * calcium * deposit + outThick;
     if (aorticHit.d < half) {
       const ur = 1 / (rootRr || 1);
@@ -172,7 +172,7 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
       // calcific brightness extends evenly all the way to the sinus wall without dropping into a dark outer moat.
       const brightNod = rawNodule * Math.min(1, aorticHit.signedOut / 0.04);
       const openNod = brightNod * (1 - sOpen + sOpen * (0.28 + 0.72 * mottle));
-      const nodScale = 0.84 - 0.38 * sOpen;
+      const nodScale = 0.84 - 0.20 * sOpen;
       const nodSignal = Math.max(depScale * deposit, nodScale * openNod);
       setSample(
         out,
@@ -194,9 +194,9 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
         out.mineralFraction = aorticMineralFraction(calcium, stiff, deposit, nodule, aorticHit.signedOut);
         const closedThickCm = 2 * half;
         // Mottled fibrotic stroma studded with discrete bright calcific nodules
-        const stromaFloor = 0.056 + 0.072 * outerOpen;
+        const stromaFloor = 0.068 + 0.072 * outerOpen;
         const focal = Math.min(1, nodSignal * 2.5) * (0.28 + 0.72 * mottle);
-        const openContrastCm = stromaFloor + 0.44 * focal;
+        const openContrastCm = stromaFloor + 0.52 * focal;
         out.membraneCm = closedThickCm + (openContrastCm - closedThickCm) * sOpen;
       }
       return true;

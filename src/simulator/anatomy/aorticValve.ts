@@ -313,7 +313,7 @@ export function aorticCoaptationBand(av: AorticValve, rn: number): [number, numb
   // At true closure (open = 0), trim topClosed from 1.44 to 1.18 so PLAX ED cusps never show a 10 mm
   // rectangular box, while restoring 1.44 during malcoapted AR diastole (open >= 0.14) to keep AR CW
   // spectral layers invariant.
-  const topClosedBase = 1.18 + 0.26 * smoothstep(0.05, 0.14, av.open);
+  const topClosedBase = 1.34 + 0.10 * smoothstep(0.05, 0.14, av.open);
   const topClosed = topClosedBase + (av.hComm - topClosedBase) * Math.pow(r, 1.25);
   const top = topBase + (Math.max(topBase, topClosed) - topBase) * (1 - aorticStiffness(av.thickness));
   return [bottom, top];
@@ -538,7 +538,6 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
   const arGate = (1 - stiff) * smoothstep(0.06, 0.16, o) * (1 - smoothstep(0.39, 0.44, o));
   const arArm = arGate * smoothstep(0.10, 0.60, aq);
   const arArc = arGate * (1 - 0.30 * aq * aq) * smoothstep(0.08, 0.48, aq);
-  const arWallArm = arGate * smoothstep(0.28, 0.72, aq);
   const asCloseLift = stiff * 0.56 * smoothstep(0.06, 0.32, o) * (1 - smoothstep(0.34, 0.42, o));
   const oT = Math.min(1, o + asCloseLift);
   for (let i = 0; i < 4; i++) {
@@ -562,7 +561,7 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     closedProf[i * 2] = rc;
     closedProf[i * 2 + 1] = tc;
     const arLunuleLift =
-      i === 3 ? 0.24 * arArc : i === 2 ? 0.22 * arArm : i === 1 ? 0.20 * arArm : 0.14 * arWallArm;
+      i === 3 ? 0.62 * arArc : i === 2 ? 0.32 * arArm : i === 1 ? 0.08 * arArm : 0;
     prof[i * 2] = r;
     prof[i * 2 + 1] = tc + (to - tc) * oT + arLunuleLift;
   }
