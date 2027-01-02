@@ -33,6 +33,7 @@ export {
 /** Scratch for the pulmonary vein segment of the sample being classified (no allocation per sample). */
 const PV_SEG = new Float64Array(6);
 const CAPSULE_N = new Float64Array(3);
+const LAA_LIP_OFFSET = new Float64Array(1);
 
 /** Outward radial normal of a capsule/tube segment (a -> b) at (x, y, z); writes into shared scratch. */
 export function capsuleNormal(
@@ -174,10 +175,11 @@ export function svcRoofWallFillet(dRaWall: number, dSvcRoof: number, raWallCm: n
 }
 
 /**
- * Bend each vein within the plane of its two centre lines. The caval flare is
- * confined to the first 0.83 cm of the 5 cm segment, before the caliper site.
- * The hepatic tributary curves into the confluence, keeping both endpoints.
- * Differentiate the displaced section and the taper together for wall echoes.
+ * Use one 9.1 cm caval axis (h = 1 at the 5 cm landmark). Flare only
+ * the atrial end. Keep the caliper bed straight and turn the distal vein
+ * posteriorly, with zero slope at both ends. The hepatic mouth starts
+ * slightly upstream of its old centre, then fans obliquely into the liver.
+ * Differentiate the shift and radius for the same normal on both engines.
  */
 function venousSegmentDistance(
   A: AnchorsCached, r: number, hepatic: boolean, x: number, y: number, z: number,
@@ -191,26 +193,31 @@ function venousSegmentDistance(
   const uu = ux * ux + uy * uy + uz * uz;
   const proj = (ux * vx + uy * vy + uz * vz) / uu;
   const bx = vx - ux * proj, by = vy - uy * proj, bz = vz - uz * proj;
-  const h = Math.min(1, Math.max(0, (px * ux + py * uy + pz * uz) / uu));
-  const t = hepatic ? h : Math.min(1, 6 * h);
-  const u = t * (1 - t), flare = 1 - t * t * (3 - 2 * t);
-  const wDist = Math.max(0, (h - 0.65) / 0.35);
-  const dArch = wDist * (1 - wDist);
-  const bend = hepatic ? -0.32 * u * u : -0.03 * r * flare + 0.55 * dArch * dArch;
-  const dr = hepatic ? 0.18 : 0.04 * r;
+  const axial = (px * ux + py * uy + pz * uz) / uu;
+  const end = hepatic ? 1.40 : 1.82;
+  const h = Math.min(end, Math.max(0, axial));
+  const t = Math.min(1, h * (hepatic ? 1 : 4));
+  const flare = 1 - t * t * (3 - 2 * t);
+  const v = Math.min(1, Math.max(0, (h - (hepatic ? 1.0 : 0.65)) / (hepatic ? 0.40 : 1.17)));
+  const turn = v * v * (3 - 2 * v);
+  const lift = hepatic ? 0.025 : -0.045 * r;
+  const dr = hepatic ? 0.10 : 0.10 * r;
+  const bend = hepatic ? 0.068 + (lift - 0.068) * flare + 0.09 * turn : lift * flare - 0.12 * turn;
   const dx = px - h * ux - bend * bx;
   const dy = py - h * uy - bend * by;
   const dz = pz - h * uz - bend * bz;
   const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
   if (normal) {
-    const dbDh = hepatic ? -0.64 * u * (1 - 2 * t) : 6 * 0.18 * r * u + (1.10 / 0.35) * dArch * (1 - 2 * wDist);
-    const drDh = (hepatic ? 1 : 6) * 6 * dr * u;
+    const df = (hepatic ? 6 : 24) * t * (1 - t);
+    const dv = 6 * v * (1 - v) / (hepatic ? 0.40 : 1.17);
+    const dbDh = hepatic ? (0.068 - lift) * df + 0.09 * dv : -lift * df - 0.12 * dv;
+    const drDh = dr * df + (hepatic ? 0 : 0.13 * r * dv);
     const slope = (drDh * len - dbDh * (dx * bx + dy * by + dz * bz)) / uu;
     normal[0] = dx + slope * ux;
     normal[1] = dy + slope * uy;
     normal[2] = dz + slope * uz;
   }
-  return len - r - dr * flare;
+  return len - r - dr * flare + (hepatic ? 0 : 0.13 * r * turn);
 }
 
 /** Distance to the inferior vena cava and its intrahepatic segment, narrowed by its respiratory collapse (decision 113). */
@@ -226,22 +233,10 @@ export function ivcDistance(
   const a = useRef && A.ivcRefA ? A.ivcRefA : A.ivcA;
   const b = useRef && A.ivcRefB ? A.ivcRefB : A.ivcB;
   const rI = A.ivcR * (1 - ivcCollapse);
-  const first = useRef || calibrating
-    ? sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, rI)
-    : venousSegmentDistance(A, rI, false, x, y, z);
-  const liveIvc = !useRef && !calibrating;
-  let bx2 = b.x + IVC_HEPATIC_SEGMENT_CM[0],
-    by2 = b.y + IVC_HEPATIC_SEGMENT_CM[1],
-    bz2 = b.z + IVC_HEPATIC_SEGMENT_CM[2];
-  if (liveIvc) {
-    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-    const len = Math.max(1e-4, Math.hypot(dx, dy, dz));
-    const s = 4.1 / len;
-    bx2 = b.x + dx * s; by2 = b.y + dy * s; bz2 = b.z + dz * s;
-  }
-  const second = liveIvc
-    ? sdRoundCone(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, rI, rI * 0.88)
-    : sdCapsule(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, rI);
+  if (!useRef && !calibrating) return venousSegmentDistance(A, rI, false, x, y, z);
+  const first = sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, rI);
+  const second = sdCapsule(x, y, z, b.x, b.y, b.z,
+    b.x + IVC_HEPATIC_SEGMENT_CM[0], b.y + IVC_HEPATIC_SEGMENT_CM[1], b.z + IVC_HEPATIC_SEGMENT_CM[2], rI);
   return Math.min(first, second);
 }
 
@@ -632,13 +627,13 @@ export function classifyAtrialVessels(
     const ref = Boolean(m.atrialVolumeReference);
     const lob =
       (ref ? 0.04 : 0.015) * (latticeNoise3(x * 2.3 + 1.7, y * 2.3 + 4.2, z * 2.3 + 8.8, m.wallNoise) - 0.5);
-    const dApp = leftAppendageDistance(la, lr, czL, bo, lob, x, y, z, ref);
+    const dApp = leftAppendageDistance(la, lr, czL, bo, lob, x, y, z, ref, LAA_LIP_OFFSET);
     const laaWallT = ref ? LAA_WALL_CM : LA_WALL_ANALYTIC_CM;
     if (dApp < laaWallT) {
       const ax0 = la.x + lr.x * bo * LAA_BASE_X_FRAC;
       const ay0 = la.y + lr.y * bo * LAA_BASE_Y_FRAC;
       const nApp = capsuleNormal(
-        x,
+        x + LAA_LIP_OFFSET[0]!,
         y,
         z,
         ax0,
@@ -869,24 +864,18 @@ export function classifyInferiorCava(
         return true;
       }
     }
-    const a = useRef && A.ivcRefA ? A.ivcRefA : A.ivcA;
-    const b = useRef && A.ivcRefB ? A.ivcRefB : A.ivcB;
-    let bx2 = b.x + IVC_HEPATIC_SEGMENT_CM[0],
-      by2 = b.y + IVC_HEPATIC_SEGMENT_CM[1],
-      bz2 = b.z + IVC_HEPATIC_SEGMENT_CM[2];
-    if (fine) {
-      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-      const len = Math.max(1e-4, Math.hypot(dx, dy, dz));
-      const s = 4.1 / len;
-      bx2 = b.x + dx * s; by2 = b.y + dy * s; bz2 = b.z + dz * s;
+    const nIvc = CAPSULE_N;
+    if (fine) venousSegmentDistance(A, rIvc, false, x, y, z, nIvc);
+    else {
+      const a = useRef && A.ivcRefA ? A.ivcRefA : A.ivcA;
+      const b = useRef && A.ivcRefB ? A.ivcRefB : A.ivcB;
+      const cx = b.x + IVC_HEPATIC_SEGMENT_CM[0];
+      const cy = b.y + IVC_HEPATIC_SEGMENT_CM[1];
+      const cz = b.z + IVC_HEPATIC_SEGMENT_CM[2];
+      if (sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, 0) <= sdCapsule(x, y, z, b.x, b.y, b.z, cx, cy, cz, 0))
+        capsuleNormal(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, 0, 0, 1);
+      else capsuleNormal(x, y, z, b.x, b.y, b.z, cx, cy, cz, 0, 0, 1);
     }
-    const d1 = sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, 0);
-    const d2 = sdCapsule(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, 0);
-    const nIvc =
-      d1 <= d2
-        ? capsuleNormal(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, 0, 0, 1)
-        : capsuleNormal(x, y, z, b.x, b.y, b.z, bx2, by2, bz2, 0, 0, 1);
-    if (fine && d1 <= d2) venousSegmentDistance(A, rIvc, false, x, y, z, nIvc);
     if (dIvc < 0) {
       setSample(out, Tissue.Blood, dIvc, nIvc[0]!, nIvc[1]!, nIvc[2]!, x, y, z, 0, Structure.Ivc);
       return true;
