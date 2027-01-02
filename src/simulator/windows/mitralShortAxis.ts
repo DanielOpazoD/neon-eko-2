@@ -136,18 +136,26 @@ export function mitralShortAxisControl(
     // descended tricuspid annulus zone up to zAnn + 2.6 cm) so oblique PSAX-MV cuts never clip
     // backward into the right atrium ("AD/VT cyst") beside the inferior septum.
     if (sTime === systolicTimes[0] || sTime === systolicTimes[2] || sTime === systolicTimes[4]) {
+      // A dilated tricuspid annulus can leave a small pocket between the
+      // coarse atrial guards. Sample its moving rim as well as the RA body.
+      const radius = sPose.valves.tvRing[3];
+      const wideRing = radius >= 1.8;
+      const intersectsInlet = (x: number, y: number, z: number) =>
+        classifyHeart(heart, sPose, x, y, z, sample) &&
+          (sample.structure === Structure.RaCavity || (wideRing && sample.structure === Structure.TricuspidValve));
       const rxLo = Math.min(A.tvCenter.x - 1.0, A.raCenter.x - A.raR.x * 1.15);
       const rxHi = Math.min(sMv.cx - 1.0, A.raCenter.x + A.raR.x * 0.95);
       const ryLo = A.raCenter.y - A.raR.y * 1.05;
       const ryHi = Math.max(A.tvCenter.y + 0.65, A.raCenter.y + A.raR.y * 0.65);
-      for (let ix = 0; ix < 5; ix++) {
-        const hx = rxLo + (ix / 4) * (rxHi - rxLo);
-        for (let iy = 0; iy < 4; iy++) {
-          const hy = ryLo + (iy / 3) * (ryHi - ryLo);
+      const nx = wideRing ? 14 : 4, ny = wideRing ? 12 : 3;
+      for (let ix = 0; ix <= nx; ix++) {
+        const hx = rxLo + (ix / nx) * (rxHi - rxLo);
+        for (let iy = 0; iy <= ny; iy++) {
+          const hy = ryLo + (iy / ny) * (ryHi - ryLo);
           let zIn = -99;
           for (let iz = 0; iz < 8; iz++) {
             const hz = sPose.zAnn + 0.2 + (iz / 7) * 2.5;
-            if (classifyHeart(heart, sPose, hx, hy, hz, sample) && sample.structure === Structure.RaCavity) {
+            if (intersectsInlet(hx, hy, hz)) {
               zIn = hz;
             }
           }
@@ -156,7 +164,7 @@ export function mitralShortAxisControl(
             let hi = zIn + 0.35;
             for (let it = 0; it < 3; it++) {
               const mid = 0.5 * (lo + hi);
-              if (classifyHeart(heart, sPose, hx, hy, mid, sample) && sample.structure === Structure.RaCavity) {
+              if (intersectsInlet(hx, hy, mid)) {
                 lo = mid;
               } else {
                 hi = mid;
@@ -201,6 +209,7 @@ export function mitralShortAxisControl(
   let bestScore = -Infinity;
   const dilatedLv = heart.anatomy.lv.eddCm >= 5.5;
   const turns = stenotic <= 0 && dilatedLv ? [0, -3, 3] : [0, -3, 3, -6, 6];
+  if (esPose.valves.tvRing[3] >= 1.8) turns.push(-7, -8);
   for (const turn of turns) {
     for (let tilt = -12; tilt <= 8; tilt += 0.25) {
       const candidate = nudgedControl(base, tilt, turn);

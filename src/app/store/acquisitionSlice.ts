@@ -12,9 +12,7 @@ import {
   manipulateProbe,
   nudgedControl,
   ROCK_LIMIT_DEG,
-  framePlaxOutflow,
   plaxSurveyOffsetDeg,
-  steerSectorInPlane,
   stepProbe,
   TILT_LIMIT_DEG,
 } from '@/simulator/probe/pose';
@@ -50,7 +48,7 @@ import { isSpectralModality } from '@/simulator/renderer/modality';
 import { loadCaseById } from '@/cases';
 import { isWindowDifficulty } from '@/simulator/anatomy/windowDifficulty';
 import { effusionPosteriorShiftCm } from '@/simulator/anatomy/anatomyConstants';
-import { getViewTarget } from '@/simulator/windows/viewDefinitions';
+import type { ClinicalOptions } from '@/simulator/windows/clinicalAcquisition';
 import { windowFromSkin } from '@/simulator/windows/skinWindow';
 import { frameBus } from '../frameBus';
 import { examClosed, modePolicy } from '../modePolicy';
@@ -76,20 +74,13 @@ import type {
   SimStore,
 } from './types';
 
-function usePresetFrequency(s: SimStore, viewId: string, pose: ProbeControl) {
-  if (s.modality !== '2d' || s.settings.frequencyMHz !== DEFAULT_ACQUISITION.frequencyMHz) return {};
-  // The subcostal path crosses the liver, and hypertrophic myocardium (IVSd >= 1.35 cm: HOCM,
-  // severe AS, HFpEF) causes diffuse attenuation across apical 4C/5C/RV-focused views; dilated
-  // hearts in subcostal-ivc also cross deep hepatic parenchyma. Both benefit clinically from 2 MHz.
-  const anat = loadCaseById(s.caseId).anatomy;
-  const lvhApical =
-    (viewId === 'a4c' || viewId === 'rv-focused' || viewId === 'a5c') &&
-    anat.lv.ivsdCm >= 1.35;
-  const deepIvc =
-    viewId === 'subcostal-ivc' && (anat.lv.eddCm >= 6.0 || anat.la.volumeMl >= 80);
-  if (viewId !== 'subcostal-4c' && !lvhApical && !deepIvc) return {};
+function usePresetFrequency(s: SimStore, viewId: string, pose: ProbeControl, frequencyMHz?: number) {
+  if (s.modality !== '2d' || s.settings.frequencyMHz !== DEFAULT_ACQUISITION.frequencyMHz ||
+      frequencyMHz === undefined || frequencyMHz === s.settings.frequencyMHz) return {};
+  if (viewId !== 'a4c' && viewId !== 'a5c' && viewId !== 'rv-focused' &&
+      viewId !== 'subcostal-4c' && viewId !== 'subcostal-ivc') return {};
   return {
-    settings: { ...s.settings, frequencyMHz: 2 },
+    settings: { ...s.settings, frequencyMHz },
     presetFrequency: { viewId, pose },
   } satisfies Partial<SimStore>;
 }
@@ -444,7 +435,7 @@ export function spectralCursorForView(
     return { cursorThetaRad: clampTheta(-0.33 - steerRad), gateDepthCm: clampDepth(12.0) };
   }
   if ((modality === 'pw' || modality === 'cw') && viewId === 'a3c') {
-    // Keep default A3C outflow cursor aligned when 2D A3C is steered in-plane (-6° -> +0.105 rad shift).
+    // Keep the A3C outflow cursor on the same physical ray after in-plane steering.
     return { cursorThetaRad: clampTheta(0.05 - steerRad), gateDepthCm: clampDepth(9) };
   }
   if (modality === 'm-mode' && viewId === 'a4c') {
@@ -967,7 +958,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 ),
               };
             }
-            // Keep A3C reversible across CW -> 2D -> CW so 2D recovers its -6° clean framing and
+            // Keep A3C reversible across CW -> 2D -> CW so 2D recovers its survey framing and
             // re-entering CW recovers the AR/AV aligned cursor; A5C keeps legacy one-shot clear.
             out.a5cFramedPreset =
               framedViewId === 'a3c' ? { ...s.a5cFramedPreset, active: true } : null;
@@ -1066,10 +1057,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           : (out.probe ?? (s.presetAnim ? s.presetAnim.to : s.probe));
         if (isUntouchedPresetPose(tr.base, poseAfterCw)) {
           const half = Math.max(0, (s.settings.sectorDeg * Math.PI) / 360 - 0.04);
-          // `a4cTdi` is solved in canonical (unsteered) A4C coordinates; compensate any in-plane
-          // electronic sector steering (e.g. -6° A4C overview) so the ray hits the exact same 3D wall.
-          const steerCompRad =
-            tr.viewId === 'a4c' ? (inPlaneSteerDeg(poseAfterCw) * Math.PI) / 180 : 0;
+          // Both TDI cursors were solved on the unsteered plane.
+          const steerCompRad = (inPlaneSteerDeg(poseAfterCw) * Math.PI) / 180;
           rvTdiCursorOverride = {
             cursorThetaRad: Math.max(-half, Math.min(half, tdiPreset.cursorThetaRad - steerCompRad)),
             gateDepthCm: Math.max(2, Math.min(Math.max(2, s.settings.depthCm - 1), tdiPreset.gateDepthCm)),
@@ -1540,7 +1529,22 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       };
     };
     type PwAlignTarget = { control: ProbeControl; cursorThetaRad?: number; gateDepthCm?: number };
+    const presetOptions = (s: SimStore): ClinicalOptions => {
+      const anatomy = loadCaseById(s.caseId).anatomy;
+      const leavingEffusionPlax = prevViewId === 'plax' && viewId !== 'plax' &&
+        anatomy.pericardium.effusionCm >= 1 && s.settings.depthCm === s.presetDepthCm;
+      const automaticDepth = s.settings.depthCm === DEFAULT_ACQUISITION.depthCm ||
+        (opts?.byLearner && s.settings.depthCm === s.presetDepthCm) || leavingEffusionPlax;
+      return {
+        byLearner: opts?.byLearner === true, analytic: s.anatomy === 'analytic',
+        modality: s.modality, measuring: Boolean(s.activeMeasurementId), zoom: s.settings.zoom,
+        sectorDeg: s.settings.sectorDeg, frequencyMHz: s.settings.frequencyMHz,
+        depthCm: automaticDepth ? undefined : s.settings.depthCm,
+        deepColor: s.modality === 'color' && deepColorSurvey(s, viewId, anatomy),
+      };
+    };
     const begin = (
+      clinical: typeof import('@/simulator/windows/clinicalAcquisition'),
       canonical: ProbeControl,
       cwOutflow?: CwOutflowTarget,
       trCw?: TrCwTarget,
@@ -1554,46 +1558,13 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         if (token !== currentPresetToken() || s.mode === 'exam') return s;
         if (viewId !== s.presetFrequency?.viewId) s = { ...s, ...restorePresetFrequency(s) };
         const anatomy = loadCaseById(s.caseId).anatomy;
-        const presetSectorDegs = new Set([DEFAULT_ACQUISITION.sectorDeg, 78, 84, 86, 88, 90, 92, 94, 96, 98, 100]);
-        const overview = viewId === 'a4c' && (s.modality === '2d' || s.modality === 'color') && !s.activeMeasurementId &&
-          presetSectorDegs.has(s.settings.sectorDeg) &&
-          s.settings.zoom === 1;
-        // Steer cleanly in-plane (zero plane obliquity!) so RV free wall, LV apex, and RV crescent stay unclipped.
-        let to = canonical;
-        const clean2d =
-          s.modality === '2d' &&
-          !s.activeMeasurementId &&
-          s.settings.zoom === 1 &&
-          s.anatomy === 'analytic';
-        const arA4cClear = overview && s.anatomy === 'analytic' && anatomy.aorta.sinusCm >= 3.8;
-        if (overview) to = steerSectorInPlane(arA4cClear ? nudgedControl(canonical, -2.5, 0) : canonical, -6);
-        else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, opts?.byLearner === true ? -11.5 : -8.5);
-        else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -2.5);
-        else if (clean2d && viewId === 'psax-av') {
-          // Dilated AR roots (sinusCm >= 3.8, MAPSE 1.5 cm) descend sharply in systole so -1.5°
-          // keeps FIN SIST aortic cusps cleanly in plane; significant effusions use -0.8° to keep
-          // the LA unflattened; dry non-calcified normal roots use +0.35° to clear ED cusp bellies.
-          const avTilt =
-            opts?.byLearner !== true
-              ? 0
-              : anatomy.aorta.sinusCm >= 3.8
-                ? -1.5
-                : anatomy.pericardium.effusionCm >= 0.8
-                  ? -0.8
-                  : anatomy.aorticValve.calcification < 0.3
-                    ? 0.35
-                    : 0;
-          to = steerSectorInPlane(avTilt ? nudgedControl(canonical, avTilt, 0) : canonical, 3.0);
-        }
-        else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -5.0);
-        else if (clean2d && viewId === 'a3c') to = canonical;
-        else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 3.5);
-        // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
-        const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
-          !s.activeMeasurementId && s.settings.zoom === 1 &&
-          (s.settings.sectorDeg === DEFAULT_ACQUISITION.sectorDeg || s.settings.sectorDeg === 100);
-        if (plaxOverview) to = framePlaxOutflow(canonical, s.settings.sectorDeg);
-        const baseTo = to;
+        const framing = clinical.clinicalFraming(viewId, anatomy, presetOptions(s));
+        const { depthCm, sectorDeg, frequencyMHz } = framing;
+        const settings = depthCm === s.settings.depthCm && sectorDeg === s.settings.sectorDeg ? s.settings : {
+          ...s.settings, depthCm, sectorDeg, focusCm: Math.min(s.settings.focusCm, depthCm),
+        };
+        const baseTo = opts?.aorticOutflow ? canonical : clinical.frameClinicalControl(canonical, framing);
+        let to = baseTo;
         const pairA5c =
           viewId === 'a5c' &&
           !opts?.aorticOutflow &&
@@ -1623,7 +1594,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === 'pw' &&
           Boolean(pwAligned);
         const framedA5cPose = pairA5c
-          ? (a5c2d ?? steerSectorInPlane(nudgedControl(canonical, -2.5, 3.0), -2.5))
+          ? (a5c2d ?? nudgedControl(canonical, A5C_2D_FRAMING_TILT_DEG, 0))
           : baseTo;
         const colorA5cPose = pairA5c && s.anatomy === 'analytic'
           ? nudgedControl(canonical, A5C_COLOR_FRAMING_TILT_DEG, 0)
@@ -1670,119 +1641,6 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 active: usePwAligned,
               }
             : null;
-        const hasEffusion = anatomy.pericardium.effusionCm >= 1.0;
-        const dilatedHeart =
-          anatomy.aorta.sinusCm >= 3.8 ||
-          anatomy.lv.eddCm >= 6.0 ||
-          anatomy.la.volumeMl >= 80 ||
-          anatomy.rv.basalDiameterCm >= 4.5;
-        const dilatedSurvey =
-          opts?.byLearner === true &&
-          s.modality === '2d' &&
-          !s.activeMeasurementId &&
-          s.anatomy === 'analytic' &&
-          (dilatedHeart || hasEffusion) &&
-          (viewId === 'plax' || viewId === 'a2c' || viewId === 'a3c' || viewId === 'a5c' || viewId === 'rv-focused');
-        const dilatedPlax = (viewId === 'plax' && hasEffusion) || dilatedSurvey;
-        const deepSurvey = overview || dilatedPlax ||
-          (s.modality === 'color' && deepColorSurvey(s, viewId, anatomy));
-        // Leaving a significant-effusion PLAX whose 18 cm depth was preset-set resets programmatic
-        // jumps (e.g. autoMeasureOrchestrator -> psax-av/psax-pm) back to the target view's range,
-        // while preserving manual learner depths (presetDepthCm === null) and non-effusion retries.
-        const leavingEffusionPlax =
-          prevViewId === 'plax' && viewId !== 'plax' && hasEffusion && s.settings.depthCm === s.presetDepthCm;
-        // A depth the learner did not choose: the default, or, for a preset the learner pressed, one a preset set.
-        const presetDepth = s.settings.depthCm === DEFAULT_ACQUISITION.depthCm ||
-          (opts?.byLearner === true && s.settings.depthCm === s.presetDepthCm) ||
-          leavingEffusionPlax;
-        // Leave room for the atrial roofs as they fill, including the dilated heart, and for the
-        // descending aorta behind a significant posterior pericardial effusion in PLAX.
-        const subcostalDeep =
-          opts?.byLearner === true &&
-          viewId === 'subcostal-4c' &&
-          s.modality === '2d' &&
-          !s.activeMeasurementId &&
-          s.anatomy === 'analytic';
-        const a5cFraming =
-          opts?.byLearner === true &&
-          viewId === 'a5c' &&
-          s.modality === '2d' &&
-          !s.activeMeasurementId &&
-          s.anatomy === 'analytic';
-        const a3cDeep =
-          opts?.byLearner === true &&
-          viewId === 'a3c' &&
-          s.modality === '2d' &&
-          !s.activeMeasurementId &&
-          s.anatomy === 'analytic';
-        const a5cDepth =
-          anatomy.lv.eddCm >= 6.0 && anatomy.la.volumeMl >= 80
-            ? 18
-            : hasEffusion
-              ? 17
-              : anatomy.la.volumeMl >= 80
-                ? 16
-                : 15;
-        let depthCm = subcostalDeep && presetDepth
-          ? (dilatedHeart ? 19 : 18)
-          : a5cFraming && presetDepth
-            ? a5cDepth
-            : a3cDeep && presetDepth && !dilatedHeart && !hasEffusion
-              ? 17
-              : deepSurvey && presetDepth
-                ? 18
-                : leavingEffusionPlax
-                  ? (() => {
-                      const [lo, hi] = getViewTarget(viewId).recommendedDepthRangeCm;
-                      return Math.max(lo, Math.min(hi, DEFAULT_ACQUISITION.depthCm));
-                    })()
-                  : s.settings.depthCm;
-        if (opts?.byLearner && presetDepth) {
-          const [lo, hi] = getViewTarget(viewId).recommendedDepthRangeCm;
-          const desired = subcostalDeep
-            ? (dilatedHeart ? 19 : 18)
-            : a5cFraming
-              ? a5cDepth
-              : a3cDeep && !dilatedHeart && !hasEffusion
-                ? 17
-                : deepSurvey
-                  ? 18
-                  : DEFAULT_ACQUISITION.depthCm;
-          depthCm = Math.max(lo, Math.min(hi, desired));
-        }
-        const autoWidePresetSectors = new Set([78, 84, 86, 88, 90, 92, 94, 96, 98]);
-        const wide2dSectorDeg =
-          overview
-            ? 100
-            : opts?.byLearner === true && s.modality === '2d' && !s.activeMeasurementId && s.anatomy === 'analytic' && s.settings.zoom === 1
-              ? viewId === 'rv-focused'
-                ? 96
-                : viewId === 'a5c'
-                  ? 92
-                  : viewId === 'subcostal-4c' && (dilatedHeart || hasEffusion)
-                    ? 94
-                    : viewId === 'psax-mv'
-                      ? 90
-                      : viewId === 'subcostal-ivc' && (dilatedHeart || hasEffusion)
-                        ? 88
-                        : viewId === 'psax-pm'
-                          ? 96
-                          : viewId === 'psax-av'
-                            ? 94
-                            : viewId === 'a3c'
-                              ? (dilatedHeart || hasEffusion ? 88 : 84)
-                              : viewId === 'a2c' && (dilatedHeart || hasEffusion)
-                                ? 90
-                                : autoWidePresetSectors.has(s.settings.sectorDeg)
-                                  ? DEFAULT_ACQUISITION.sectorDeg
-                                  : null
-              : null;
-        const settings = wide2dSectorDeg !== null || depthCm !== s.settings.depthCm ? {
-          ...s.settings,
-          ...(wide2dSectorDeg !== null ? { sectorDeg: wide2dSectorDeg } : {}),
-          depthCm,
-          focusCm: Math.min(s.settings.focusCm, depthCm),
-        } : s.settings;
         const depthSet = settings.depthCm !== s.settings.depthCm ? { presetDepthCm: settings.depthCm } : {};
         const box = colorBoxForView(
           viewId,
@@ -1865,7 +1723,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                 ...presetSweep({ ...s, ...spectralRefresh }, viewId),
                 settings,
                 ...depthSet,
-                ...usePresetFrequency(s, viewId, to),
+                ...usePresetFrequency({ ...s, settings }, viewId, to, frequencyMHz),
                 probe: to,
                 presetAnim: null,
                 a5cFramedPreset,
@@ -1879,19 +1737,21 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
               })
             : s;
         const from = { ...s.probe };
+        const presetAnim = {
+          from,
+          to,
+          startMs: performance.now(),
+          durationMs: presetGlideMs(from, to, opts?.byLearner === true),
+          frequencyMHz,
+          viewId,
+          ...(tapse ? { tapse } : {}),
+        };
         return constrainWithAmm({
           ...s,
           ...spectralRefresh,
           settings,
           ...depthSet,
-          presetAnim: {
-            from,
-            to,
-            startMs: performance.now(),
-            durationMs: presetGlideMs(from, to, opts?.byLearner === true),
-            viewId,
-            ...(tapse ? { tapse } : {}),
-          },
+          presetAnim,
           targetViewId: viewId,
           a5cFramedPreset,
           trCwPreset,
@@ -1937,9 +1797,15 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           (viewId === 'a5c' || viewId === 'psax-av') &&
           !opts?.aorticOutflow &&
           get().modality === 'pw';
+        // A5C must be scored at the depth that will actually be displayed,
+        // including a manually selected depth and programmatic jumps.
+        const request = {
+          kind: 'canonicalControl', viewId, focus,
+          ...(viewId === 'a5c' && !focus ? { clinical: presetOptions(get()) } : {}),
+        } as const;
         if (!needA5cCw && !needDirectPwAlign) {
           return frameBus
-            .request({ kind: 'canonicalControl', viewId, focus }, opts?.signal)
+            .request(request, opts?.signal)
             .then((base) => ({ base, cw: null as typeof base, pw: null as typeof base }));
         }
         const a5cCwFocus =
@@ -1947,7 +1813,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             ? ('ar-cw' as const)
             : ('av-cw' as const);
         return Promise.all([
-          frameBus.request({ kind: 'canonicalControl', viewId, focus }, opts?.signal),
+          frameBus.request(request, opts?.signal),
           needA5cCw
             ? frameBus.request({ kind: 'canonicalControl', viewId, focus: a5cCwFocus }, opts?.signal).catch(() => null)
             : Promise.resolve(null),
@@ -1962,7 +1828,8 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
             : Promise.resolve(null),
         ]).then(([base, cw, pw]) => ({ base, cw, pw }));
       })
-      .then((pair) => {
+      .then(async (pair) => {
+        const clinical = await import('@/simulator/windows/clinicalAcquisition');
         if (token !== currentPresetToken() || get().mode === 'exam' || !pair) return;
         const { base: res, cw, pw } = pair;
         const cwTarget: CwOutflowTarget | undefined =
@@ -2000,7 +1867,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           const tapse = res.cursorThetaRad !== undefined && res.gateDepthCm !== undefined
             ? { cursorThetaRad: res.cursorThetaRad, gateDepthCm: res.gateDepthCm } : undefined;
           const a5c2d = res.a5c2d ? clampProbe(res.a5c2d) : undefined;
-          begin(clampProbe(res.control), cwTarget, trCwTarget, pwTarget, tapse, a5c2d);
+          begin(clinical, clampProbe(res.control), cwTarget, trCwTarget, pwTarget, tapse, a5c2d);
           // Handle race: learner switched into PW while a 2D A5C / PSAX-AV preset request was still in flight.
           const afterBegin = get();
           const curPw = afterBegin.pwAlignPreset;
@@ -2066,28 +1933,16 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         }
         // no worker answered (tests, inline mode): the main-thread copies compute it, loaded on demand so the
         // anatomy engine stays out of the entry chunk
-        return Promise.all([
-          import('../caseModels'),
-          import('@/simulator/windows/viewTargets'),
-        ]).then(async ([cm, vt]) => {
-          const { heart, thorax, tables } = cm.getCaseModels(get().caseId, get().patient, get().windowDifficulty);
-          let control = vt.canonicalControl(vt.getViewTarget(viewId), heart, thorax);
-          if ((viewId === 'rv-focused' || viewId === 'a4c' || viewId === 'a5c' || viewId === 'subcostal-4c') && get().anatomy === 'analytic') {
-            const { focusAnalyticApicalFiveChamber, focusAnalyticRightVentricle, focusAnalyticSubcostalFourChamber, rvTapsePresetCursor } = await import('@/simulator/windows/rightAtrialFocus');
-            if (viewId === 'subcostal-4c') {
-              control = focusAnalyticSubcostalFourChamber(control, heart, thorax, tables);
-              return begin(clampProbe(control), cwTarget, trCwTarget);
-            }
-            if (viewId === 'a5c') {
-              const a5c2d = focusAnalyticApicalFiveChamber(control, heart, thorax, tables);
-              return begin(clampProbe(control), cwTarget, trCwTarget, pwTarget, undefined, clampProbe(a5c2d));
-            }
-            if (viewId === 'rv-focused') control = focusAnalyticRightVentricle(control, heart, thorax, tables);
-            const tapse = rvTapsePresetCursor(control, heart, thorax, tables);
-            return begin(clampProbe(control), cwTarget, trCwTarget, pwTarget, tapse);
-          }
-          begin(clampProbe(control), cwTarget, trCwTarget);
-        });
+        const cm = await import('../caseModels');
+        const state = get();
+        const { heart, thorax, tables } = cm.getCaseModels(state.caseId, state.patient, state.windowDifficulty);
+        const analytic = state.anatomy === 'analytic';
+        const { baseControl, a5c2d } = clinical.resolveClinicalAcquisition(viewId, heart, thorax, tables, presetOptions(state));
+        const tapse = analytic && (viewId === 'a4c' || viewId === 'rv-focused')
+          ? (await import('@/simulator/windows/rightAtrialFocus')).rvTapsePresetCursor(baseControl, heart, thorax, tables)
+          : undefined;
+        begin(clinical, clampProbe(baseControl), cwTarget, trCwTarget, pwTarget, tapse,
+          a5c2d ? clampProbe(a5c2d) : undefined);
       })
       .catch((e: unknown) => {
         if (token === currentPresetToken()) cancelPendingPresets();
@@ -2100,9 +1955,9 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
       if (!a) return s;
       const t = (nowMs - a.startMs) / a.durationMs;
       const probe = lerpControl(a.from, a.to, easeInOut(t));
-      return t >= 1
-        ? { probe: a.to, presetAnim: null, ...usePresetFrequency(s, a.viewId, a.to) }
-        : { probe };
+      if (t < 1) return { probe };
+      const frequency = 'frequencyMHz' in a && typeof a.frequencyMHz === 'number' ? a.frequencyMHz : undefined;
+      return { probe: a.to, presetAnim: null, ...usePresetFrequency(s, a.viewId, a.to, frequency) };
     }),
   resetProbe: () => {
     const cur = get();

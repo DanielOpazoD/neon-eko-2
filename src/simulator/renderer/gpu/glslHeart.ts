@@ -868,7 +868,8 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
       float antCy = antBackY + antRy + vestibule * (LA_BOOSTER - antBackY - antRy);
       float antCz = czL + (0.12 - 0.08 * vestibule) * rzL;
       float antRz = min(0.84, 0.45 * rzL) + 0.70 * vestibule;
-      dAntLa = smax(sdEllipsoid(p, vec3(antCx, antCy, antCz), vec3(antRx, antRy, antRz)), max(z - (zHinge - 0.45), czL - (0.26 + 0.50 * vestibule) * rzL - z), 0.16);
+      float dAntClip = max(max(z - (zHinge - 0.45), czL - (0.26 + 0.50 * vestibule) * rzL - z), x - (MVL_CX + MVL_R + 0.56));
+      dAntLa = smax(sdEllipsoid(p, vec3(antCx, antCy, antCz), vec3(antRx, antRy, antRz)), dAntClip, 0.16);
       float dRootAntClear = max(rootT >= -0.6 && rootT <= LA_ROOT_TOP_CM + 1.5 ? LA_WALL_CM + LA_ROOT_GAP_CM - rootOuter : -1e3, LA_WALL_CM + LA_ROOT_GAP_CM - vascularDistance);
       if (dRootAntClear > -2.0) dAntLa = smax(dAntLa, dRootAntClear, 0.2);
     }
@@ -888,7 +889,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float dLaClip = postClipK > 0.0 ? smax(dLaRoof, tPost, postClipK) : max(dLaRoof, tPost);
     float dLaBodyBase = max(max(dLaClip, frontClear), faceKeep);
     float dAntLaClear = antNeed > 0.05 ? max(max(dAntLa, frontClear), faceKeep) : 1e3;
-    float antBlend = fineAtria && !effAnalytic ? 0.34 : 0.14;
+    float antBlend = fineAtria && !effAnalytic ? 0.54 : 0.14;
     float dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, antBlend) : dLaBodyBase;
     float laaBlend = LA_FREE_WALL_CURVE < 0.5 || effAnalytic ? 0.0 : (fineAtria ? 0.68 : LAA_OSTIUM_BLEND_CM);
     float dLaBodyApp = laaBlend > 0.0 ? smin(dLaBody, dAppSmooth, laaBlend) : dLaBody;

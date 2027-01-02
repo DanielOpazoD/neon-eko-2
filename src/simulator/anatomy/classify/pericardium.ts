@@ -616,32 +616,81 @@ function paReflectionEpiDistance(A: AnchorsCached, x: number, y: number, z: numb
 }
 
 /**
- * Smooth thinning weight 0..1 at the superior arterial pericardial reflection over the distal
- * extrapericardial pulmonary artery trunk, bifurcation, and RPA/LPA branches (anatomically outside
- * the serous pericardial sac). Strictly gated to lateral-anterior arterial coordinates (x > 1.35,
- * y > 2.0, z < 0.75) so ventricles, atria, anterior PLAX RVOT effusion, and the posterior
- * oblique-sinus shoulder remain completely untouched while eliminating the floating PA C-hook
- * in Tamponade A2C and excessive distal PA fluid in Tamponade PSAX-AV.
+ * Smooth thinning weight 0..1 at the superior arterial pericardial reflection over:
+ * 1) the distal extrapericardial pulmonary artery trunk, bifurcation, and RPA/LPA branches; and
+ * 2) the superior ascending aorta, transverse sinus, and RPA roof (anatomically where the serous
+ *    pericardial sac reflects tightly onto the great vessels below the aortic arch, eliminating
+ *    non-physiological suprasternal effusion lakes around the aortic arch and proximal ascending
+ *    aorta while leaving anterior RVOT, ventricular, atrial, PLAX, A4C, and Subcostal-4C effusions
+ *    completely intact).
  */
 function arterialReflectionWeight(x0: number, y: number, z: number, A: AnchorsCached): number {
+  // 1) Distal pulmonary artery trunk / bifurcation / branches reflection
+  let wPa = 0;
   const xGate = Math.min(1, Math.max(0, (x0 - 1.35) / 0.75));
   const yGate = Math.min(1, Math.max(0, (y - 2.0) / 0.75));
   const zGate = Math.min(1, Math.max(0, (0.75 - z) / 0.9));
-  if (xGate <= 0 || yGate <= 0 || zGate <= 0) return 0;
-  const mx = A.paStj.x + 0.30 * (A.paEnd.x - A.paStj.x);
-  const my = A.paStj.y + 0.30 * (A.paEnd.y - A.paStj.y);
-  const mz = A.paStj.z + 0.30 * (A.paEnd.z - A.paStj.z);
-  const dDist = Math.min(
-    sdCapsule(x0, y, z, mx, my, mz, A.paEnd.x, A.paEnd.y, A.paEnd.z, A.paR + 0.2),
-    sdCapsule(x0, y, z, A.paEnd.x, A.paEnd.y, A.paEnd.z, A.rpaEnd.x, A.rpaEnd.y, A.rpaEnd.z, A.rpaR + 0.2),
-    sdCapsule(x0, y, z, A.paEnd.x, A.paEnd.y, A.paEnd.z, A.lpaEnd.x, A.lpaEnd.y, A.lpaEnd.z, A.lpaR + 0.2),
-  );
-  const prox = Math.min(1, Math.max(0, (2.8 - dDist) / 1.9));
-  const sX = xGate * xGate * (3 - 2 * xGate);
-  const sY = yGate * yGate * (3 - 2 * yGate);
-  const sZ = zGate * zGate * (3 - 2 * zGate);
-  const sP = prox * prox * (3 - 2 * prox);
-  return sX * sY * sZ * sP;
+  if (xGate > 0 && yGate > 0 && zGate > 0) {
+    const mx = A.paStj.x + 0.30 * (A.paEnd.x - A.paStj.x);
+    const my = A.paStj.y + 0.30 * (A.paEnd.y - A.paStj.y);
+    const mz = A.paStj.z + 0.30 * (A.paEnd.z - A.paStj.z);
+    const dDist = Math.min(
+      sdCapsule(x0, y, z, mx, my, mz, A.paEnd.x, A.paEnd.y, A.paEnd.z, A.paR + 0.2),
+      sdCapsule(x0, y, z, A.paEnd.x, A.paEnd.y, A.paEnd.z, A.rpaEnd.x, A.rpaEnd.y, A.rpaEnd.z, A.rpaR + 0.2),
+      sdCapsule(x0, y, z, A.paEnd.x, A.paEnd.y, A.paEnd.z, A.lpaEnd.x, A.lpaEnd.y, A.lpaEnd.z, A.lpaR + 0.2),
+    );
+    const prox = Math.min(1, Math.max(0, (2.8 - dDist) / 1.9));
+    const sX = xGate * xGate * (3 - 2 * xGate);
+    const sY = yGate * yGate * (3 - 2 * yGate);
+    const sZ = zGate * zGate * (3 - 2 * zGate);
+    const sP = prox * prox * (3 - 2 * prox);
+    wPa = sX * sY * sZ * sP;
+  }
+
+  // 2) Superior aortic & transverse-sinus / RPA pericardial reflection (basal to the aortic valve, z < -0.85).
+  // Strictly gated away from the posterior oblique sinus (`post = (p - laCentroid)·laPostN < 0.35`)
+  // so the superior oblique-sinus shoulder behind the LA remains bit-exact while clearing fake
+  // suprasternal effusion around the aortic arch, ascending aorta, and RPA.
+  let wSup = 0;
+  const zSupGate = Math.min(1, Math.max(0, (-0.85 - z) / 0.85));
+  if (zSupGate > 0) {
+    const post =
+      (x0 - A.laCentroid.x) * A.laPostN.x +
+      (y - A.laCentroid.y) * A.laPostN.y +
+      (z - A.laCentroid.z) * A.laPostN.z;
+    const antGate = Math.min(1, Math.max(0, (1.05 - post) / 0.85));
+    if (antGate > 0) {
+      const sup =
+        (x0 - A.avCenter.x) * A.colU.x +
+        (y - A.avCenter.y) * A.colU.y +
+        (z - A.avCenter.z) * A.colU.z;
+      const supGate = Math.min(1, Math.max(0, (sup - 0.1) / 1.1));
+      const a0x = A.avCenter.x + 1.5 * A.avAxis.x;
+      const a0y = A.avCenter.y + 1.5 * A.avAxis.y;
+      const a0z = A.avCenter.z + 1.5 * A.avAxis.z;
+      const a1x = A.avCenter.x + 9.0 * A.avAxis.x;
+      const a1y = A.avCenter.y + 9.0 * A.avAxis.y;
+      const a1z = A.avCenter.z + 9.0 * A.avAxis.z;
+      const dAsc = sdCapsule(x0, y, z, a0x, a0y, a0z, a1x, a1y, a1z, A.ascR + 0.35);
+      const dRpa = sdCapsule(
+        x0, y, z,
+        A.paEnd.x, A.paEnd.y, A.paEnd.z,
+        A.rpaEnd.x, A.rpaEnd.y, A.rpaEnd.z,
+        A.rpaR + 0.35,
+      );
+      const dGreat = Math.min(dAsc, dRpa);
+      const proxGreat = Math.min(1, Math.max(0, (3.6 - dGreat) / 1.8));
+      const highSupGate = Math.min(1, Math.max(0, (sup - 0.65) / 1.15));
+      const sZ = zSupGate * zSupGate * (3 - 2 * zSupGate);
+      const sAnt = antGate * antGate * (3 - 2 * antGate);
+      const sSup = supGate * supGate * (3 - 2 * supGate);
+      const sP = proxGreat * proxGreat * (3 - 2 * proxGreat);
+      const sHigh = highSupGate * highSupGate * (3 - 2 * highSupGate);
+      wSup = sZ * sAnt * Math.max(sSup * sP, sHigh);
+    }
+  }
+
+  return Math.max(wPa, wSup);
 }
 
 /** Pericardium & effusion: the outer envelope of all epicardial surfaces. True when the point is in the sac. */
