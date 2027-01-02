@@ -168,6 +168,18 @@ export function rvWallFields(c: ClassifyCtx): void {
   c.rvInflow = dRvU;
   c.rvOutflow = dRvot;
   let cavity = smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
+  // Round the anterior return of the crescent into the infundibulum.
+  // Recruit the inner muscle through systole. Fade through the compact
+  // wall to keep the epicardial contour and the septal insertion stable.
+  if (fine && y > 0 && x < 0 && z > tvPlane && z < cap && width > 0) {
+    const level = (z - tvPlane) / (cap - tvPlane);
+    const anterior = Math.max(0, 1 - ((az - 2.12) / 0.52) ** 2);
+    const shoulder = smoothstep(0.34, 0.64, level) * (1 - smoothstep(0.89, 1, level));
+    const free = smoothstep(0, 0.85, Math.hypot(x, y) - rvTmp[1]!);
+    const gain = smoothstep(0.18, 0.88, s) * anterior * anterior * shoulder * free * smoothstep(0.15, 0.85, width);
+    const wall = rvFreeWallNow(m.anatomy.rv.freeWallThicknessCm, s);
+    cavity += 0.16 * gain * (1 - smoothstep(0, wall, cavity));
+  }
   // External pressure acts on the combined wall, including the inflow
   // column and the proximal infundibulum, not just the underlying crescent.
   if (fine && hp.rvCollapse > 0) {

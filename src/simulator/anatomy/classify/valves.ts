@@ -1,3 +1,4 @@
+import { smoothstep } from '@/core/vec3';
 import type { HeartPose } from '../heartPose';
 import { chordExtraReflect, CHORD_STRIDE, CHORD_SUPPORT_CM } from '../chordae';
 import { Structure, Tissue } from '../tissue';
@@ -159,7 +160,11 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
     const commAnchor = uCommA * uCommA * (3 - 2 * uCommA);
     const outReach = Math.min(1, outNodule * (1 + 0.65 * sOpen));
     const outThick = (0.30 + (0.28 + 0.62 * commAnchor) * sOpen) * calcium * stiff * outReach;
-    const half = baseHalf + 0.09 * calcium * deposit + outThick;
+    // Thin the relaxed belly between the hinge and the nodulus. Leave
+    // the free margin, mineral and open ejection profiles untouched.
+    const belly = m.atrialVolumeReference ? 0 : (1 - stiff) * (1 - smoothstep(0, 0.12, V.aortic.open))
+      * smoothstep(0.08, 0.30, aorticHit.frac) * (1 - smoothstep(0.65, 0.94, aorticHit.frac));
+    const half = baseHalf * (1 - 0.105 * belly) + 0.09 * calcium * deposit + outThick;
     if (aorticHit.d < half) {
       const ur = 1 / (rootRr || 1);
       const ax = A.avAxis;
@@ -214,15 +219,20 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
   // of the cusps — 3.7° from the parasternal long-axis plane — reached 0.65 cm down into the ventricular side of the
   // valve and were 0.8 mm thick: a long bright line through the middle of the closed valve in PLAX.
   if (V.aortic.open < 1 && rootT > 0 && rootT < V.aortic.hComm && rootRr < rootCuspR * 0.97) {
-    const band = aorticContactBand(V.aortic, V.root, rootT, rootRr, cuspPhi);
+    const descent = m.atrialVolumeReference ? 0 : hp.zAnn;
+    const band = aorticContactBand(V.aortic, V.root, rootT, rootRr, cuspPhi, descent);
     const calcium = m.anatomy.aorticValve.calcification;
     const stiff = aorticStiffness(V.aortic.thickness);
     const coaptNod =
       band && stiff > 0 && calcium > 0
         ? aorticCoaptNodule(band.restR / Math.max(1e-4, rootCuspR), rootPhi, V.cuspCount)
         : 0;
+    // Two apposed margins form a single sheet. Keep the unloaded line
+    // fine and broaden the recruited contact only above the sinus belly.
+    const rim = band && V.cuspCount === 3 ? 0.016 * (1 - stiff) * band.overlap
+      * smoothstep(0.2, 0.8, descent) * smoothstep(0.65, 1.15, rootT) : 0;
     const coaptHalf = band
-      ? aorticCoaptHalf(V.aortic.thickness, band.overlap) * (1 + 1.05 * stiff * calcium * coaptNod)
+      ? aorticCoaptHalf(V.aortic.thickness, band.overlap) * (1 + 1.05 * stiff * calcium * coaptNod) + rim
       : 0;
     const axialDistance = band ? Math.max(band.bottom - rootT, rootT - band.top, 0) : Infinity;
     if (band && axialDistance < coaptHalf + SHEET_MARGIN_CM) {

@@ -861,6 +861,14 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
     poly[1] = lerp(poly[1]!, basal * poly[5]!, apposition);
     poly[3] = lerp(poly[3]!, (leaflet === 0 ? 0.38 : 0.18) * poly[5]!, apposition);
   }
+  // The posterior belly carries the closing load between its mural
+  // hinge and the short zone of apposition. Do not move either endpoint.
+  if (!mv.registeredProfile && leaflet === 1 && open < 0.48) {
+    const load = smoothstep(0.54, 0.86, mv.cz) * (1 - smoothstep(0, 0.48, open)) * (1 - q * q) ** 2;
+    poly[0] = poly[0]! - 0.10 * load * reach;
+    poly[1] = poly[1]! - 0.12 * load;
+    poly[3] = poly[3]! - 0.055 * load;
+  }
   // Tension at the rough zone draws the free edge inward. The belly bows
   // around its strut, while the commissural hinges remain continuous.
   if (mv.fanTension > 0) {
@@ -890,16 +898,48 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
       * (1 - posteriorTipFraction(q));
     poly[5] = poly[5]! + mv.fanTension * reachZ;
   }
-  if (mv.fanTension > 0 && Math.abs(q) > 0.80) {
-    const seam = mv.fanTension * smoothstep(0.86, 0.99, Math.abs(q));
+  if (mv.fanTension > 0) {
+    const u = q * q;
+    const j = Math.max(0, Math.min(1, (Math.abs(q) - 0.72) / 0.28));
+    const seam = mv.fanTension * j * j * j * (10 + j * (6 * j - 15));
     const hinge = sampleBins(L.hinge, f, mv);
     const endV = mv.D * Math.cos(AML_ARC_EXTENSION)
       - Math.sqrt(mv.R * mv.R - mv.D * mv.D) * Math.sin(AML_ARC_EXTENSION);
     const radius = (endV - L.focusV) / (L.axisSign * Math.cos(L.halfSpan));
+    // Interpolate the radius in q², constraining the slope so that
+    // d(radius * sin(psi))/dq vanishes at the common commissure.
+    const slope = -0.5 * L.halfSpan * radius / Math.tan(L.halfSpan);
+    // A narrow ventricle supports the belly closer to the hinge.
+    const support = smoothstep(0.10, 0.20, mv.inflowSlope);
+    // The belly leads the tip during early filling, then relaxes
+    // as the annulus returns towards the base.
+    const earlyBow = 0.20 * smoothstep(0.96, 1.16, mv.cz);
+    // A partially recruited fan has less AP clearance and reaches
+    // the commissures earlier. The free edge retains its own trajectory.
+    const centre = (endV - L.focusV) * L.axisSign + mv.R * ((leaflet === 0 ? 0.655 : 0.58)
+      - (0.8 + 0.21 * support) * (1 - mv.fanTension) * smoothstep(0, 0.5, mv.fanTension)
+      - 0.07 * (1 - smoothstep(1.29, 1.34, mv.R))
+      + (0.08 + earlyBow) * support * (1 - smoothstep(1.40, 1.65, mv.R)) * mv.fanTension);
+    const target = centre + u * ((2 - u) * (radius - centre) - (1 - u) * slope);
+    // As the annulus recoils, release the belly before the free
+    // edge. The shorter posterior leaflet returns to its hinge first.
+    const release = (1 - smoothstep(0.64, 0.74, mv.cz)) * (1 - smoothstep(1.43, 1.65, mv.R));
+    const bias = leaflet === 0 ? 0.28 + (1 - mv.fanTension) : 0.72 * (1 - release) + 0.35 * (1 - mv.fanTension);
+    const shape = mv.fanTension * (bias + (1 - bias) * smoothstep(0.08 + 0.26 * release, 0.86 - 0.03 * release, Math.abs(q)));
     for (let i = 0; i < 3; i++) {
-      poly[2 * i] = lerp(poly[2 * i]!, hinge - radius, seam);
-      poly[2 * i + 1] = lerp(poly[2 * i + 1]!, 0.54 * (i + 1), seam);
+      const follow = i === 0 ? 0.76 : 1;
+      const weight = i === 2 ? mv.fanTension * smoothstep(0.86, 0.99, Math.abs(q)) : lerp(shape * follow, 1, seam);
+      poly[2 * i] = lerp(poly[2 * i]!, hinge - (i === 2 ? radius : target), weight);
+      poly[2 * i + 1] = lerp(poly[2 * i + 1]!, 0.54 * (i + 1), i === 2 ? weight : seam);
     }
+    // The shared arc can undo the wall fit. Where the fitted fibre
+    // turns inward past its resting angle, carry that turn into the
+    // commissural belly, leaving the hinge and chordal insertion fixed.
+    const restAngle = leaflet === 0 ? 0.65 : 0.80;
+    const inset = 0.23 * mv.fanTension * smoothstep(0.72, 0.98, Math.abs(q))
+      * smoothstep(restAngle, restAngle + 0.15, rot);
+    poly[0] = poly[0]! + inset;
+    poly[2] = poly[2]! + 0.40 * inset;
   }
   // In rheumatic disease the restricted posterior scallop follows the
   // anterior dome towards the outflow. The handles have opposite local
@@ -917,6 +957,15 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
     poly[0] = poly[0]! + pull * (leaflet === 0 ? -0.06 - 0.12 * bow : 0.06);
     poly[2] = poly[2]! + pull * (leaflet === 0 ? -0.11 - 0.2 * bow : 0.13 + 0.05 * central);
     poly[4] = poly[4]! + pull * (leaflet === 0 ? -0.07 + 0.03 * bow : 0.03 + 0.07 * central);
+    // Bend the anterior body towards the septum and constrain the
+    // opposing belly. Both tips keep the calibrated fused trajectory.
+    const dome = pull * smoothstep(0.56, 0.81, mv.cz);
+    if (leaflet === 0) {
+      poly[0] = poly[0]! - 0.11 * dome;
+      poly[2] = poly[2]! - 0.04 * dome * central;
+    } else {
+      poly[2] = poly[2]! + 0.11 * dome * central;
+    }
     if (leaflet === 1) poly[5] = poly[5]! + mv.domeTension * (-0.09 + 0.12 * smoothstep(0, 0.16, fan));
   }
   if (!mv.registeredProfile && leaflet === 1 && tent < 0) {
@@ -1258,6 +1307,12 @@ export function mitralDistance(x: number, y: number, z: number, mv: MitralValve)
     mitralHalfThickness(mv.thickness, mitralHit.frac, mitralHit.w) *
       (mv.reference ? 1 : mitralTipFeatherScale(mv.thickness, mitralHit.frac)) +
     (mv.reference ? 0 : mitralCommissuralFusionCm(mv.thickness, mitralHit.q, mv.open));
+  // The fibrous base fans out as the chordal rough zone thins.
+  if (!mv.registeredProfile && mitralHit.d < 0.35) {
+    const belly = smoothstep(0, 0.16, mitralHit.frac) * (1 - smoothstep(0.32, 0.82, mitralHit.frac));
+    const load = mitralHit.leaflet === 1 ? smoothstep(0.54, 0.86, mv.cz) * (1 - mv.open) : 0;
+    return half + belly * (0.018 * load + 0.012 * mv.fanTension);
+  }
   return half;
 }
 
@@ -1287,7 +1342,10 @@ function strainPivot(mv: MitralValve): number {
 // The mobile fan spreads between the commissural chordae under inflow
 // load. Keep the saddle fixed and release the distal anterior margin.
 function transverseStrain(mv: MitralValve, z: number): number {
-  return mv.fanTension * (0.32 - 0.13 * smoothstep(0.04, 0.29, mv.inflowSlope)
+  // In a steeply tapering inflow, extra spread at partial opening
+  // forces the wall fit to turn the free edge inward and back out.
+  const slack = 0.48 * (1 - smoothstep(0.24, 0.35, mv.inflowSlope)) * (1 - mv.fanTension);
+  return mv.fanTension * (0.32 + slack - 0.13 * smoothstep(0.04, 0.29, mv.inflowSlope)
     - 0.04 * smoothstep(0.26, 0.32, mv.inflowSlope))
     * smoothstep(0.30, 1.05, z) * (1 - smoothstep(1.55, 2.25, z));
 }

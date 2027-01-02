@@ -564,13 +564,15 @@ export function eustachianValveDistance(
   const wAxis = px * ux + py * uy + pz * uz;
   const wNorm = px * nx + py * ny + pz * nz;
   const wLat = px * lx + py * ly + pz * lz;
-  const lenE = 0.72;
+  // The fold lies against the caval lip. A long uniform ribbon projects
+  // into the atrial blood pool even in sections that miss the ostium.
+  const lenE = Math.min(0.50, 0.46 * rIvc);
   const tAlong = Math.max(0, Math.min(1, wAxis / lenE));
   const dEnd = wAxis < 0 ? -wAxis : Math.max(0, wAxis - lenE);
-  const arch = 0.08 * Math.sin(Math.PI * tAlong);
+  const arch = 0.05 * Math.sin(Math.PI * tAlong);
   const halfSpan = 0.52 * rIvc * Math.sqrt(Math.max(0.15, 1 - 0.55 * tAlong));
   const dLat = Math.max(0, Math.abs(wLat) - halfSpan);
-  const halfThick = 0.048 - 0.018 * tAlong;
+  const halfThick = 0.034 - 0.020 * tAlong;
   EUST_VALVE_OUT[0] = nx;
   EUST_VALVE_OUT[1] = ny;
   EUST_VALVE_OUT[2] = nz;

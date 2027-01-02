@@ -105,7 +105,11 @@ export function lvWallFields(c: ClassifyCtx): void {
   // Thin the distal shell progressively, leaving the true apical cap,
   // the basal calipers and the calibrated endocardium fixed.
   const taper = fine ? smoothstep(0.70, 0.86, levelFrac) * (1 - smoothstep(0.9, 1, levelFrac)) : 0;
-  const wallT = tNow * (1 - 0.13 * (1 - smoothstep(1.05, 1.35, lv.ivsd)) * smoothstep(0.2, 0.9, hp.state.contraction) * taper);
+  // Preserve the common septal insertion as the free epicardial wall
+  // tapers in diastole. Both faces reach the same systolic gain.
+  const edTaper = 0.027 * smoothstep(-0.6, 1.0, x - 0.4 * y);
+  const wallT = tNow * (1 - (edTaper + (0.13 - edTaper) * smoothstep(0.2, 0.9, hp.state.contraction))
+    * (1 - smoothstep(1.05, 1.35, lv.ivsd)) * taper);
   // the regional offset moves the profile, as in the cavity above, not the inflow column: offset after the union, it
   // pushed the column out too, and at end-systole the akinetic basal inferior wall began 1-5 mm outside the blood, the
   // gap between them filled by the epicardial fat of the blocks below

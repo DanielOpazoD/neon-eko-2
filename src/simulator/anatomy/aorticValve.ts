@@ -324,6 +324,7 @@ export function aorticContactBand(
   t: number,
   r: number,
   phi: number,
+  descent = 0,
 ): { bottom: number; top: number; restR: number; restT: number; overlap: number } | null {
   const closed = 1 - av.open;
   if (closed <= 0) return null;
@@ -354,7 +355,12 @@ export function aorticContactBand(
   const separation = 2 * av.open * Math.max(0, hingeR - restR) * Math.sin(Math.PI / av.count);
   const overlap = openGate * Math.max(0, 1 - separation / Math.max(1e-6, sepRef));
   if (overlap <= 0) return null;
-  const contactTop = bottom + (top - bottom) * overlap * overlap * (3 - 2 * overlap);
+  // At closure the mobile lunules stand up under load. Carry the centre
+  // with annular descent, tapering the additional contact to zero at the
+  // posts. Separation still takes precedence, including residual leaks.
+  const lift = av.count === 3 ? (1 - aorticStiffness(av.thickness)) * smoothstep(0.28, 1.35, descent) : 0;
+  const loadedTop = top + 0.80 * lift * (av.hComm - top);
+  const contactTop = bottom + (loadedTop - bottom) * overlap * overlap * (3 - 2 * overlap);
   return { bottom: closed * bottom + av.open * hingeT, top: closed * contactTop + av.open * hingeT, restR, restT, overlap };
 }
 
