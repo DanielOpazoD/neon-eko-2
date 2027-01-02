@@ -132,12 +132,11 @@ export function mitralShortAxisControl(
         }
       }
     }
-    // Guard the apical frontier of RaCavity on the right-inferior side (including the systolically
-    // descended tricuspid annulus zone up to zAnn + 2.6 cm) so oblique PSAX-MV cuts never clip
-    // backward into the right atrium ("AD/VT cyst") beside the inferior septum.
+    // Guard the apical frontier of RaCavity & TricuspidValve on the right-inferior side across
+    // both systole and early filling (including the descended/open tricuspid annulus up to
+    // zAnn + 2.6 cm) so oblique PSAX-MV cuts never clip backward into an "AD/VT cyst" beside the
+    // inferior septum on any case (normal, PH, inferior-RWMA, MS, etc.).
     if (sTime === systolicTimes[0] || sTime === systolicTimes[2] || sTime === systolicTimes[4]) {
-      // A dilated tricuspid annulus can leave a small pocket between the
-      // coarse atrial guards. Sample its moving rim as well as the RA body.
       const radius = sPose.valves.tvRing[3];
       const wideRing = radius >= 1.8;
       const intersectsInlet = (x: number, y: number, z: number) =>
@@ -147,7 +146,7 @@ export function mitralShortAxisControl(
       const rxHi = Math.min(sMv.cx - 1.0, A.raCenter.x + A.raR.x * 0.95);
       const ryLo = A.raCenter.y - A.raR.y * 1.05;
       const ryHi = Math.max(A.tvCenter.y + 0.65, A.raCenter.y + A.raR.y * 0.65);
-      const nx = wideRing ? 14 : 4, ny = wideRing ? 12 : 3;
+      const nx = wideRing ? 14 : 6, ny = wideRing ? 12 : 5;
       for (let ix = 0; ix <= nx; ix++) {
         const hx = rxLo + (ix / nx) * (rxHi - rxLo);
         for (let iy = 0; iy <= ny; iy++) {
@@ -172,6 +171,32 @@ export function mitralShortAxisControl(
             }
             systolicRaGuards.push(sub(heartToTorso(heart.frame, v3(hx, hy, lo)), origin));
           }
+        }
+      }
+    }
+  }
+  // Guard peak-E RaCavity (not open diastolic TV leaflets, which extend to ES mitral coaptation depth).
+  {
+    const ePhase = Math.min(times[1]! / beat.rrS, 0.99);
+    const ePose = computeHeartPose(heart, cycleStateAt(beat, ePhase));
+    const eMv = ePose.valves.mitral;
+    const rxLo = Math.min(A.tvCenter.x - 1.0, A.raCenter.x - A.raR.x * 1.15);
+    const rxHi = Math.min(eMv.cx - 1.0, A.raCenter.x + A.raR.x * 0.95);
+    const ryLo = A.raCenter.y - A.raR.y * 1.05;
+    const ryHi = Math.max(A.tvCenter.y + 0.65, A.raCenter.y + A.raR.y * 0.65);
+    for (let ix = 0; ix <= 6; ix++) {
+      const hx = rxLo + (ix / 6) * (rxHi - rxLo);
+      for (let iy = 0; iy <= 5; iy++) {
+        const hy = ryLo + (iy / 5) * (ryHi - ryLo);
+        let zIn = -99;
+        for (let iz = 0; iz < 8; iz++) {
+          const hz = ePose.zAnn + 0.2 + (iz / 7) * 2.5;
+          if (classifyHeart(heart, ePose, hx, hy, hz, sample) && sample.structure === Structure.RaCavity) {
+            zIn = hz;
+          }
+        }
+        if (zIn > -50) {
+          systolicRaGuards.push(sub(heartToTorso(heart.frame, v3(hx, hy, zIn)), origin));
         }
       }
     }
@@ -208,8 +233,8 @@ export function mitralShortAxisControl(
   let best = base;
   let bestScore = -Infinity;
   const dilatedLv = heart.anatomy.lv.eddCm >= 5.5;
-  const turns = stenotic <= 0 && dilatedLv ? [0, -3, 3] : [0, -3, 3, -6, 6];
-  if (esPose.valves.tvRing[3] >= 1.8) turns.push(-7, -8);
+  const turns = stenotic <= 0 && dilatedLv ? [0, -3, 3, -6] : [0, -3, 3, -6, 6];
+  if (esPose.valves.tvRing[3] >= 1.8) turns.push(-7, -8, -9);
   for (const turn of turns) {
     for (let tilt = -12; tilt <= 8; tilt += 0.25) {
       const candidate = nudgedControl(base, tilt, turn);

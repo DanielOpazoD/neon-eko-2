@@ -16,7 +16,7 @@ import { rootCoordinates } from './root';
 import { atrialFields } from './atria';
 import { setSurfaceNormal, Surface } from './surfaceGradient';
 import { classifyLeftVentricle, lvWallFields } from './leftVentricle';
-import { rvFreeWallNow, rvWallFields } from './rightVentricle';
+import { rvFreeWallAt, rvFreeWallNow, rvWallFields } from './rightVentricle';
 import { leftAppendageDistance, rightAppendageLumen } from '../atrialAppendages';
 import type { AnchorsCached } from '../anchors';
 import type { HeartModel } from '../heartModel';
@@ -211,7 +211,16 @@ function heartEnvelope(
   rootCoordinates(c);
   classifyLeftVentricle(c);
   rvCrescent(m, hp, A, x, y, z, c.az, c.rvSdf);
-  const fw = rvFreeWallNow(m.anatomy.rv.freeWallThicknessCm, hp.state.contraction);
+  const fineFw = !m.atrialVolumeReference && !m.calibratingChambers;
+  const fw = rvFreeWallAt(
+    m.anatomy.rv.freeWallThicknessCm,
+    hp.state.contraction,
+    z,
+    A.tvCenter.z + hp.tvZ,
+    A.rvApexFrac * m.lv.lengthCm,
+    fineFw,
+  );
+  const fwBase = rvFreeWallNow(m.anatomy.rv.freeWallThicknessCm, hp.state.contraction);
   const dLvEpi = c.dEllR - c.wallT - c.crestLoss;
   const dRvEpi = smin(c.rvSdf[0]!, rvInflowSdf(x, y, z, hp.valves.tv, hp.tvZ, c.rvSdf[2]!, !m.atrialVolumeReference), 0.3) - fw;
   const la = A.laCenter,
@@ -248,7 +257,7 @@ function heartEnvelope(
       ),
       0.8,
     ),
-    smin(rvotEpiDistance(A, fw, x, y, z), paEpi, outBlend),
+    smin(rvotEpiDistance(A, fwBase, x, y, z), paEpi, outBlend),
     outBlend,
   );
 }
@@ -406,43 +415,51 @@ export function buildParietalSac(
         pz = C.z + dz * rThinEnv;
       const wOblique = epicardiumAt ? obliqueSinusWeight(px, py, pz, A) : 0;
       const rMid = 0.5 * (rThinEnv + rFull);
-      const wArterial =
+      const wPa =
         epicardiumAt && !m.atrialVolumeReference
           ? Math.max(
-              arterialReflectionWeight(px, py, pz, A),
-              arterialReflectionWeight(C.x + dx * rMid, C.y + dy * rMid, C.z + dz * rMid, A),
-              arterialReflectionWeight(C.x + dx * rFull, C.y + dy * rFull, C.z + dz * rFull, A),
+              paArterialReflectionWeight(px, py, pz, A),
+              paArterialReflectionWeight(C.x + dx * rMid, C.y + dy * rMid, C.z + dz * rMid, A),
+              paArterialReflectionWeight(C.x + dx * rFull, C.y + dy * rFull, C.z + dz * rFull, A),
             )
           : 0;
+      const wSup =
+        epicardiumAt && !m.atrialVolumeReference
+          ? Math.max(
+              superiorAorticReflectionWeight(px, py, pz, A),
+              superiorAorticReflectionWeight(C.x + dx * rMid, C.y + dy * rMid, C.z + dz * rMid, A),
+              superiorAorticReflectionWeight(C.x + dx * rFull, C.y + dy * rFull, C.z + dz * rFull, A),
+            )
+          : 0;
+      const wArterial = Math.max(wPa, wSup);
       const w = Math.max(wOblique, wArterial);
       if (w <= 0) {
         r[j * PARIETAL_AZ_BINS + i] = rFull;
         continue;
       }
-      // On rays where the distal PA reflection drives thinning (`wArterial > wOblique`), scan outward
-      // from `rFull` inward so the stationary parietal layer stays strictly outside all cardiac
-      // & pulmonary-trunk tissue across every posture and breathing state (`pericardium.test.ts`).
+      // Over the superior aortic/RPA reflection (`wSup > wOblique && wSup >= wPa`), the fibrous
+      // pericardium fuses tightly to the great-vessel adventitia (minimal 1.0 mm clearance film
+      // rather than an 8 mm fluid halo, clearing false effusion from suprasternal arch views).
+      const tightSup = wSup > wOblique && wSup >= wPa;
+      const targetFilm = tightSup ? PERICARDIUM_CM + 0.10 : sinusFilm;
       let rSinus = findRoot(
-        (t) => heartAt(dx, dy, dz, t) - sinusFilm,
-        rThinEnv,
+        (t) => heartAt(dx, dy, dz, t) - targetFilm,
+        tightSup ? 0 : rThinEnv,
         rFull,
       );
       if (wArterial > wOblique) {
+        const clearMargin = tightSup ? 0.06 : 0.12;
+        const pad = tightSup ? 0.08 : 0.16;
         let rClear = rSinus;
         for (let t = rFull; t > rSinus; t -= 0.08) {
-          if (heartAt(dx, dy, dz, t) < sinusFilm + 0.12) {
-            rClear = Math.min(rFull, t + 0.16);
+          if (heartAt(dx, dy, dz, t) < targetFilm + clearMargin) {
+            rClear = Math.min(rFull, t + pad);
             break;
           }
         }
         rSinus = rClear;
       }
-      // A pulmonary venous ostium can end the distance search before it reaches
-      // sinusFilm. Keep 0.3 mm radially for interpolating the table across that
-      // edge, even when the epicardial distance at the ostium is unavailable.
-      // Over the arterial reflection (`wArterial > wOblique`), add 2.6 mm clearance
-      // so bilinear 48x25 table interpolation never grazes visceral pericardium on paEnd.
-      const extraClear = wArterial > wOblique ? 0.26 * (wArterial - wOblique) : 0;
+      const extraClear = wArterial > wOblique ? (tightSup ? 0.08 : 0.26) * (wArterial - wOblique) : 0;
       const sinusRadius = Math.min(rFull, rSinus + 0.03 + extraClear);
       r[j * PARIETAL_AZ_BINS + i] = rFull - (rFull - sinusRadius) * w;
     }
@@ -547,7 +564,10 @@ function epicardialDistance(c: ClassifyCtx, atria: number, dPaEpi: number): numb
   // 20 of 20 rays through the free wall; over ten phases of the twelve cases 44-391 of ~690 such rays per case met the
   // lung or the fluid. None do now.
   const fw = m.anatomy.rv.freeWallThicknessCm;
-  const dRvEpi = rvSdf[0]! - rvFreeWallNow(fw, hp.state.contraction); // the RV block's cavity, computed just before
+  const fineFw = !m.atrialVolumeReference && !m.calibratingChambers;
+  const dRvEpi =
+    rvSdf[0]! -
+    rvFreeWallAt(fw, hp.state.contraction, z, A.tvCenter.z + hp.tvZ, A.rvApexFrac * m.lv.lengthCm, fineFw); // the RV block's cavity, computed just before
   const dRvotEpi = rvotEpiDistance(A, fw, x, y, z, m.atrialVolumeReference ? 0 : hp.rvCollapse);
   // the cardiac silhouette is the smooth union of the epicardial surfaces: the grooves between chambers and
   // the space between outflow and root are filled with epicardial fat, and one pericardium wraps the whole heart
@@ -624,8 +644,7 @@ function paReflectionEpiDistance(A: AnchorsCached, x: number, y: number, z: numb
  *    aorta while leaving anterior RVOT, ventricular, atrial, PLAX, A4C, and Subcostal-4C effusions
  *    completely intact).
  */
-function arterialReflectionWeight(x0: number, y: number, z: number, A: AnchorsCached): number {
-  // 1) Distal pulmonary artery trunk / bifurcation / branches reflection
+function paArterialReflectionWeight(x0: number, y: number, z: number, A: AnchorsCached): number {
   let wPa = 0;
   const xGate = Math.min(1, Math.max(0, (x0 - 1.35) / 0.75));
   const yGate = Math.min(1, Math.max(0, (y - 2.0) / 0.75));
@@ -646,13 +665,12 @@ function arterialReflectionWeight(x0: number, y: number, z: number, A: AnchorsCa
     const sP = prox * prox * (3 - 2 * prox);
     wPa = sX * sY * sZ * sP;
   }
+  return wPa;
+}
 
-  // 2) Superior aortic & transverse-sinus / RPA pericardial reflection (basal to the aortic valve, z < -0.85).
-  // Strictly gated away from the posterior oblique sinus (`post = (p - laCentroid)·laPostN < 0.35`)
-  // so the superior oblique-sinus shoulder behind the LA remains bit-exact while clearing fake
-  // suprasternal effusion around the aortic arch, ascending aorta, and RPA.
+function superiorAorticReflectionWeight(x0: number, y: number, z: number, A: AnchorsCached): number {
   let wSup = 0;
-  const zSupGate = Math.min(1, Math.max(0, (-0.85 - z) / 0.85));
+  const zSupGate = Math.min(1, Math.max(0, (-0.55 - z) / 0.85));
   if (zSupGate > 0) {
     const post =
       (x0 - A.laCentroid.x) * A.laPostN.x +
@@ -664,23 +682,23 @@ function arterialReflectionWeight(x0: number, y: number, z: number, A: AnchorsCa
         (x0 - A.avCenter.x) * A.colU.x +
         (y - A.avCenter.y) * A.colU.y +
         (z - A.avCenter.z) * A.colU.z;
-      const supGate = Math.min(1, Math.max(0, (sup - 0.1) / 1.1));
-      const a0x = A.avCenter.x + 1.5 * A.avAxis.x;
-      const a0y = A.avCenter.y + 1.5 * A.avAxis.y;
-      const a0z = A.avCenter.z + 1.5 * A.avAxis.z;
-      const a1x = A.avCenter.x + 9.0 * A.avAxis.x;
-      const a1y = A.avCenter.y + 9.0 * A.avAxis.y;
-      const a1z = A.avCenter.z + 9.0 * A.avAxis.z;
-      const dAsc = sdCapsule(x0, y, z, a0x, a0y, a0z, a1x, a1y, a1z, A.ascR + 0.35);
+      const supGate = Math.min(1, Math.max(0, (sup + 0.4) / 1.2));
+      const a0x = A.avCenter.x + 1.2 * A.avAxis.x;
+      const a0y = A.avCenter.y + 1.2 * A.avAxis.y;
+      const a0z = A.avCenter.z + 1.2 * A.avAxis.z;
+      const a1x = A.avCenter.x + 9.5 * A.avAxis.x;
+      const a1y = A.avCenter.y + 9.5 * A.avAxis.y;
+      const a1z = A.avCenter.z + 9.5 * A.avAxis.z;
+      const dAsc = sdCapsule(x0, y, z, a0x, a0y, a0z, a1x, a1y, a1z, A.ascR + 0.45);
       const dRpa = sdCapsule(
         x0, y, z,
         A.paEnd.x, A.paEnd.y, A.paEnd.z,
         A.rpaEnd.x, A.rpaEnd.y, A.rpaEnd.z,
-        A.rpaR + 0.35,
+        A.rpaR + 0.45,
       );
       const dGreat = Math.min(dAsc, dRpa);
-      const proxGreat = Math.min(1, Math.max(0, (3.6 - dGreat) / 1.8));
-      const highSupGate = Math.min(1, Math.max(0, (sup - 0.65) / 1.15));
+      const proxGreat = Math.min(1, Math.max(0, (4.2 - dGreat) / 1.9));
+      const highSupGate = Math.min(1, Math.max(0, (sup - 0.35) / 1.15));
       const sZ = zSupGate * zSupGate * (3 - 2 * zSupGate);
       const sAnt = antGate * antGate * (3 - 2 * antGate);
       const sSup = supGate * supGate * (3 - 2 * supGate);
@@ -689,8 +707,7 @@ function arterialReflectionWeight(x0: number, y: number, z: number, A: AnchorsCa
       wSup = sZ * sAnt * Math.max(sSup * sP, sHigh);
     }
   }
-
-  return Math.max(wPa, wSup);
+  return wSup;
 }
 
 /** Pericardium & effusion: the outer envelope of all epicardial surfaces. True when the point is in the sac. */

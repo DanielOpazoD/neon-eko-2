@@ -1,7 +1,7 @@
 import { smoothstep } from '@/core/vec3';
 import { lvRegionalMotion, WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '../lvGeometry';
 import { ellipseFactor, lvProfileDG, lvProfileG } from '../lvShape';
-import { SCAR_WALL_THIN_FRAC, septalApicalShift, septalShiftAt, septalShoulder, WALL_MODULATION_GAIN } from '../lvWall';
+import { SCAR_WALL_THIN_FRAC, septalApicalShift, septalDChordRadialCm, septalDChordRadialGrad, septalShiftAt, septalShoulder, WALL_MODULATION_GAIN } from '../lvWall';
 import {
   RV_BODY_RADIAL_CONTRACTION, RV_INFUNDIBULAR_RADIAL_CONTRACTION, rvAxialTaper,
   rvAzProfile, rvRadialContraction, rvRadialState,
@@ -106,7 +106,8 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
   const midOrg = 1 + mHarm * mEnv;
   const shift = septalShiftAt(hp.septalShiftCm, az, level);
   const apShift = septalApicalShift(hp.septalShiftCm, az, level);
-  const wall = ri - 0.05 - cav + shift + septalShoulder(shift, az) + apShift;
+  const dChord = septalDChordRadialCm(hp.septalShiftCm, az, level);
+  const wall = ri - 0.05 - cav + shift + septalShoulder(shift, az) + apShift + dChord;
   let innerA = cavA + wall * (radialA + motionLog * motionA + gain * noiseA / mod + baseA * (1 - taper * taper) / ed + apThinA / apThin + mHarmA * mEnv / midOrg);
   let innerZ = cavZ + wall * (radialZ + motionLog * motionZ + (gain * noiseZ - 2 * WALL_MODULATION_GAIN * level * noise / len) / mod
     + 4 * taper * (lv.apexT - base) / (len * ed) + apThinZ / apThin + mHarm * mEnvZ / midOrg);
@@ -137,6 +138,12 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
     innerA -= apShift * sn * (2 / q - 1.28 * blend / (1 + 1.28 * blend * (1 - q)));
     innerZ -= apShift * (2 - 3 * apT) / (apT * (1 - apT) * 0.38 * len);
   }
+  if (dChord !== 0) {
+    const chordGrad: [number, number] = [0, 0];
+    septalDChordRadialGrad(hp.septalShiftCm, az, level, chordGrad);
+    innerA -= chordGrad[0];
+    innerZ -= chordGrad[1] / len;
+  }
   out[0] = innerA;
   out[1] = innerZ;
   if (rvSdf[2]! <= ri) {
@@ -163,10 +170,19 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
   const r = Math.min(1, 2 * u);
   const scaleA = -12 * (RV_BODY_RADIAL_CONTRACTION - RV_INFUNDIBULAR_RADIAL_CONTRACTION) * r * (1 - r) * apRelax * contraction / span;
   const scaleZ = -rcBase * dApRelaxZ * contraction;
-  const a = Math.max(0, ((z - plane) / height - 0.25) / 0.75), a4 = a * a * a * a;
-  const width = A.rvT * rvAzProfile(A.rvAzA, A.rvAzP, u) * rvAxialTaper(plane, apex, z) * radialScale;
+  const qAx = (z - plane) / height;
+  const a = Math.max(0, (qAx - 0.25) / 0.75), a4 = a * a * a * a;
+  let phGlob = 1, phGlobZ = 0;
+  if (A.rvT >= 4.5) {
+    const gUpT = Math.min(1, Math.max(0, (qAx - 0.38) / 0.32));
+    const gDnT = Math.min(1, Math.max(0, (qAx - 0.86) / 0.14));
+    const gUp = gUpT * gUpT * (3 - 2 * gUpT), gDn = 1 - gDnT * gDnT * (3 - 2 * gDnT);
+    phGlob = 1 + 0.30 * gUp * gDn;
+    phGlobZ = 0.30 * ((6 * gUpT * (1 - gUpT) / (0.32 * height)) * gDn - gUp * (6 * gDnT * (1 - gDnT) / (0.14 * height)));
+  }
+  const width = A.rvT * rvAzProfile(A.rvAzA, A.rvAzP, u) * rvAxialTaper(plane, apex, z) * phGlob * radialScale;
   const widthA = width * (shapeA + scaleA / radialScale);
-  const widthZ = width * (-(0.55 / (1 - 0.55 * a) + 2.5 * a4 / (1 - a4 * a)) / (0.75 * height) + scaleZ / radialScale);
+  const widthZ = width * (-(0.55 / (1 - 0.55 * a) + 2.5 * a4 / (1 - a4 * a)) / (0.75 * height) + phGlobZ / phGlob + scaleZ / radialScale);
   const den = ri + width, kArea = 0.5 * (1 - len / (L - hp.zAnn)) / den;
   const area = 1 - kArea * cav;
   let dA = area * widthA - width * kArea * (cavA - cav * (innerA + widthA) / den);

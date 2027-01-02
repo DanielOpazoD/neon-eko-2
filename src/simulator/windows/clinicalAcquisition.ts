@@ -51,6 +51,7 @@ export function clinicalFraming(viewId: string, a: AnatomyConfig, opts: Clinical
   if (overview || (viewId === 'plax' && effusion) || opts.deepColor) depth = 18;
   if (byLearner && survey) {
     if (viewId === 'subcostal-4c') depth = dilated ? 19 : 18;
+    if (viewId === 'suprasternal-arch') depth = 14;
     if (viewId === 'a5c') depth = a5c.depthCm;
     if (viewId === 'a3c') depth = deep ? 18 : 17;
     if (deep && ['plax', 'a2c', 'rv-focused'].includes(viewId)) depth = 18;
@@ -63,7 +64,7 @@ export function clinicalFraming(viewId: string, a: AnatomyConfig, opts: Clinical
   if (overview) sectorDeg = 100;
   else if (byLearner && clean) {
     const sectors: Record<string, number> = {
-      'rv-focused': 96, a5c: a5c.sectorDeg, a3c: 96, 'psax-mv': 90, 'psax-pm': 96, 'psax-av': effusionAv ? 90 : 94,
+      plax: 94, 'rv-focused': 96, a5c: a5c.sectorDeg, a3c: 96, 'psax-mv': 90, 'psax-pm': 96, 'psax-av': effusionAv ? 90 : 94,
       ...(deep ? { 'subcostal-4c': 94, 'subcostal-ivc': 88, a2c: 90 } : {}),
     };
     sectorDeg = sectors[viewId] ?? (surveySectors.has(previousSector) ? DEFAULT_ACQUISITION.sectorDeg : previousSector);
@@ -76,9 +77,9 @@ export function clinicalFraming(viewId: string, a: AnatomyConfig, opts: Clinical
   } else if (clean) {
     switch (viewId) {
       case 'plax':
-        if (sectorDeg === DEFAULT_ACQUISITION.sectorDeg || sectorDeg === 100) steerDeg = 60 - sectorDeg / 2;
+        if (sectorDeg === DEFAULT_ACQUISITION.sectorDeg || sectorDeg === 94 || sectorDeg === 100) steerDeg = 60 - sectorDeg / 2;
         break;
-      case 'psax-pm': steerDeg = byLearner ? -11.5 : -8.5; break;
+      case 'psax-pm': steerDeg = byLearner ? -9.5 : -8.5; break;
       case 'psax-mv': steerDeg = -2.5; break;
       case 'psax-av':
         steerDeg = 3;
@@ -96,7 +97,7 @@ export function clinicalFraming(viewId: string, a: AnatomyConfig, opts: Clinical
         steerDeg = a.rv.basalDiameterCm >= 4.5 || effusion ? 0
           : Math.max(1.5, Math.min(6, 1.5 + 3 * (a.lv.eddCm - 4.8)));
         break;
-      case 'subcostal-4c': steerDeg = 3.5; break;
+      case 'subcostal-4c': steerDeg = 1.5; break;
     }
   }
   const lowFrequency = viewId === 'subcostal-4c' ||

@@ -206,6 +206,88 @@ export function septalShoulder(shift: number, az: number): number {
   );
 }
 
+/** Center (rad) and half-span (rad) of the radial anteroseptal-to-mid-septal D-chord boost:
+ * covers `[1.60, 3.10]` (`azMid = 2.35`, `halfSpan = 0.75`), smoothly zeroing before the A4C
+ * inferoseptal meridian (`az = π = 3.1416`, which already carries 100% of `septalShiftAt`) so
+ * A4C TR PISA/CW alignment stays bit-identical while PSAX-PM & PSAX-Apex gain a straight chord
+ * from the anterior groove (1.60) smoothly into the inferoseptum (π). */
+export const SEPTAL_D_CHORD_MID_AZ = 2.35;
+export const SEPTAL_D_CHORD_HALF_SPAN = 0.75;
+/** True RV-facing septal midpoint (rad) for the orthogonal anterior/inferior ovalization axis. */
+export const SEPTAL_D_MID_AZ = 0.5 * (RV_GROOVE_ANTERIOR_RAD + RV_GROOVE_INFERIOR_RAD);
+
+/**
+ * Shared radial D-sign chord flattening (cm, positive = radially inward on the anteroseptal-to-
+ * mid-septal arc, negative = gentle volume-conserving outward ovalization on the orthogonal
+ * anterior/inferior walls) under severe RV pressure overload (`shiftCm > 0.36`, PH only). Strictly
+ * 0 for `levelFrac <= 0.30` (PLAX basal calipers), `>= 0.96` (apical cap), and `az = π` (A4C
+ * meridian / TR PISA & CW alignment), and evaluated radially along `(cos(az), sin(az))` in BOTH
+ * `lvWallFields` and `rvRadii`. Mirrored 1:1 in `glslHeartChambers.ts`.
+ */
+export function septalDChordRadialCm(shiftCm: number, az: number, levelFrac: number): number {
+  if (shiftCm <= 0.36 || levelFrac <= 0.30 || levelFrac >= 0.96) return 0;
+  const zw = smoothstep(0.30, 0.42, levelFrac) * (1 - smoothstep(0.86, 0.96, levelFrac));
+  if (zw <= 0) return 0;
+  const edGain = smoothstep(0.36, 0.50, shiftCm);
+  const esFade = 1 - 0.68 * smoothstep(0.62, 0.86, shiftCm);
+  const dSepRaw = az - SEPTAL_D_CHORD_MID_AZ;
+  const dSep = dSepRaw - 2 * Math.PI * Math.floor(dSepRaw / (2 * Math.PI) + 0.5);
+  let sep = 0;
+  if (Math.abs(dSep) < SEPTAL_D_CHORD_HALF_SPAN) {
+    const u = 1 - (dSep / SEPTAL_D_CHORD_HALF_SPAN) * (dSep / SEPTAL_D_CHORD_HALF_SPAN);
+    sep = 0.62 * edGain * esFade * u * u;
+  }
+  const dMidRaw = az - SEPTAL_D_MID_AZ;
+  const dMid = dMidRaw - 2 * Math.PI * Math.floor(dMidRaw / (2 * Math.PI) + 0.5);
+  const c2 = -Math.cos(2 * dMid);
+  const oval = c2 > 0 ? (0.26 * edGain * (0.65 + 0.35 * esFade)) * c2 * c2 : 0;
+  return (sep - oval) * zw;
+}
+
+/** Analytical derivatives `[d/dAz, d/dLevelFrac]` of `septalDChordRadialCm` for `rvBandRadiiGradient`. */
+export function septalDChordRadialGrad(
+  shiftCm: number,
+  az: number,
+  levelFrac: number,
+  out: [number, number],
+): void {
+  out[0] = 0;
+  out[1] = 0;
+  if (shiftCm <= 0.36 || levelFrac <= 0.30 || levelFrac >= 0.96) return;
+  const zUpT = Math.min(1, Math.max(0, (levelFrac - 0.30) / 0.12));
+  const zDnT = Math.min(1, Math.max(0, (levelFrac - 0.86) / 0.10));
+  const zUp = zUpT * zUpT * (3 - 2 * zUpT);
+  const zDn = 1 - zDnT * zDnT * (3 - 2 * zDnT);
+  const zw = zUp * zDn;
+  if (zw <= 0) return;
+  const dZw = (6 * zUpT * (1 - zUpT) / 0.12) * zDn - zUp * (6 * zDnT * (1 - zDnT) / 0.10);
+  const edGain = smoothstep(0.36, 0.50, shiftCm);
+  const esFade = 1 - 0.68 * smoothstep(0.62, 0.86, shiftCm);
+  const dSepRaw = az - SEPTAL_D_CHORD_MID_AZ;
+  const dSep = dSepRaw - 2 * Math.PI * Math.floor(dSepRaw / (2 * Math.PI) + 0.5);
+  let sep = 0;
+  let dSepDeriv = 0;
+  if (Math.abs(dSep) < SEPTAL_D_CHORD_HALF_SPAN) {
+    const invS2 = 1 / (SEPTAL_D_CHORD_HALF_SPAN * SEPTAL_D_CHORD_HALF_SPAN);
+    const u = 1 - dSep * dSep * invS2;
+    const k = 0.62 * edGain * esFade;
+    sep = k * u * u;
+    dSepDeriv = k * (-4 * u * dSep * invS2);
+  }
+  const dMidRaw = az - SEPTAL_D_MID_AZ;
+  const dMid = dMidRaw - 2 * Math.PI * Math.floor(dMidRaw / (2 * Math.PI) + 0.5);
+  const c2 = -Math.cos(2 * dMid);
+  let oval = 0;
+  let dOval = 0;
+  if (c2 > 0) {
+    const kO = 0.26 * edGain * (0.65 + 0.35 * esFade);
+    oval = kO * c2 * c2;
+    dOval = kO * 4 * c2 * Math.sin(2 * dMid);
+  }
+  out[0] = (dSepDeriv - dOval) * zw;
+  out[1] = (sep - oval) * dZw;
+}
+
 /**
  * The septal crest under the membranous septum (decision 223). Beneath the commissure of the non-coronary and right
  * coronary sinuses the muscular septum narrows to the thin membranous septum: by CT 3.0-3.4 mm at 1 mm below it, 4.1-4.7

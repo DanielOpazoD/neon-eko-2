@@ -4,7 +4,7 @@ import { latticeNoise3 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
 import { smax, smin } from './sdf';
 import { lvRegionalMotion, regionalCavityOffset } from './lvGeometry';
-import { septalApicalShift, septalCrestFactor, septalShoulder, septalShiftAt, wallThicknessAt } from './lvWall';
+import { septalApicalShift, septalCrestFactor, septalDChordRadialCm, septalShoulder, septalShiftAt, wallThicknessAt } from './lvWall';
 import { tvShortening, TWO_PI, skirtOffsetAt, tvInflowSdf, type SkirtDesc } from './valveSkirt';
 import type { AnchorsCached } from './anchors';
 import type { HeartModel } from './heartModel';
@@ -246,12 +246,15 @@ export function rvRadii(
   const crestLoss = wFull * (1 - septalCrestFactor(az, z - zAnn)) * below * below * (3 - 2 * below);
   const rEpi = rCav + wFull - crestLoss;
   const shift = septalShiftAt(septalShiftCm, az, levelFrac);
+  const fineRv = !m.atrialVolumeReference && !m.calibratingChambers;
   const rIn =
     rEpi -
     shift -
-    (m.atrialVolumeReference || m.calibratingChambers
-      ? 0
-      : septalShoulder(shift, az) + septalApicalShift(septalShiftCm, az, levelFrac)) +
+    (fineRv
+      ? septalShoulder(shift, az) +
+        septalApicalShift(septalShiftCm, az, levelFrac) +
+        septalDChordRadialCm(septalShiftCm, az, levelFrac)
+      : 0) +
     0.05;
   res[0] = rIn;
   res[1] = u;
@@ -265,6 +268,8 @@ export function rvRadii(
   const sRad = rvRadialState(radialTvZ, A.rvTapseCm, contraction);
   let rcU = rvRadialContraction(u);
   let hingeS = sRad;
+  const zApex = A.rvApexFrac * L;
+  const apQ = (z - tvPlane) / Math.max(0.5, zApex - tvPlane);
   if (m.atrialVolumeReference) {
     const sRef = Math.min(1, Math.max(0, (u - 0.15) / 0.35));
     rcU = 0.15 + 0.75 * sRef * sRef * (3 - 2 * sRef);
@@ -272,15 +277,21 @@ export function rvRadii(
   } else if (!m.calibratingChambers) {
     // Preserve an open apical RV lumen at end-systole (PSAX-Apex ES) instead of obliterating the
     // distal crescent to a slit beneath the thickened free wall; exact 0 at ED and basal/mid RV.
-    const zApex = A.rvApexFrac * L;
-    const apQ = (z - tvPlane) / Math.max(0.5, zApex - tvPlane);
     rcU *= 1 - 0.42 * smoothstep(0.73, 0.93, apQ);
   }
   const azP = rvAzProfile(A.rvAzA, A.rvAzP, u);
+  // Severe pulmonary hypertension (rvT >= 4.5 cm): globular mid-apical RV dilation distal to the
+  // tricuspid PISA convergence zone (`apQ > 0.38`) so the RV shares the apex and improves RV/LV
+  // balance while keeping basal diameter, TR PISA/CW alignment, and non-PH cases bit-identical.
+  const phGlob =
+    fineRv && A.rvT >= 4.5
+      ? 1 + 0.30 * smoothstep(0.38, 0.70, apQ) * (1 - smoothstep(0.86, 1.0, apQ))
+      : 1;
   let t =
     A.rvT *
     azP *
-    rvAxialTaper(tvPlane, A.rvApexFrac * L, z) *
+    rvAxialTaper(tvPlane, zApex, z) *
+    phGlob *
     (1 - rcU * sRad * A.rvRadialScale);
   // As the shortened LV widens, the crescent sits at a larger radius.
   // Conserve its sector area (t · (rIn + t/2)) to first order instead

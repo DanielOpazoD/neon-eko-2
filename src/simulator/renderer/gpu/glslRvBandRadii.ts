@@ -90,7 +90,8 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
   float midOrg = 1.0 + mHarm * mEnv;
   float shift = septalShiftAt(SEPTAL_SHIFT, az, level);
   float apShift = septalApicalShift(SEPTAL_SHIFT, az, level);
-  float wall = ri - 0.05 - cav + shift + septalShoulder(shift, az) + apShift;
+  float dChord = septalDChordRadialCm(SEPTAL_SHIFT, az, level);
+  float wall = ri - 0.05 - cav + shift + septalShoulder(shift, az) + apShift + dChord;
   vec2 modulationD = gain * noiseD - vec2(0.0, 2.0 * ${WALL_MODULATION_GAIN.toFixed(8)} * level * noise / LENGTH_NOW);
   vec2 edD = vec2(baseA * (1.0 - taper * taper), 4.0 * taper * (APEX_T - base) / LENGTH_NOW);
   vec2 innerD = cavD + wall * (radialD + motionLog * motionD + modulationD / modulation + edD / ed + vec2(apThinA / apThin + mHarmA * mEnv / midOrg, apThinZ / apThin + mHarm * mEnvZ / midOrg));
@@ -121,6 +122,37 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
     innerD.x -= apShift * sn * (2.0 / q - 1.28 * blend / (1.0 + 1.28 * blend * (1.0 - q)));
     innerD.y -= apShift * (2.0 - 3.0 * apT) / (apT * (1.0 - apT) * 0.38 * LENGTH_NOW);
   }
+  if (dChord != 0.0) {
+    float zUpT = clamp((level - 0.30) / 0.12, 0.0, 1.0);
+    float zDnT = clamp((level - 0.86) / 0.10, 0.0, 1.0);
+    float zUp = zUpT * zUpT * (3.0 - 2.0 * zUpT), zDn = 1.0 - zDnT * zDnT * (3.0 - 2.0 * zDnT);
+    float zw = zUp * zDn;
+    float dZw = (6.0 * zUpT * (1.0 - zUpT) / 0.12) * zDn - zUp * (6.0 * zDnT * (1.0 - zDnT) / 0.10);
+    float edGain = smoothstep(0.36, 0.50, SEPTAL_SHIFT);
+    float esFade = 1.0 - 0.68 * smoothstep(0.62, 0.86, SEPTAL_SHIFT);
+    float dSepRaw = az - 2.35;
+    float dSep = dSepRaw - TWO_PI * floor(dSepRaw / TWO_PI + 0.5);
+    float sepC = 0.0, dSepC = 0.0;
+    if (abs(dSep) < 0.75) {
+      float invS2 = 1.0 / (0.75 * 0.75);
+      float uS = 1.0 - dSep * dSep * invS2;
+      float kS = 0.62 * edGain * esFade;
+      sepC = kS * uS * uS;
+      dSepC = kS * (-4.0 * uS * dSep * invS2);
+    }
+    float midAz = 0.5 * (RV_AZA + RV_AZP);
+    float dMidRaw = az - midAz;
+    float dMid = dMidRaw - TWO_PI * floor(dMidRaw / TWO_PI + 0.5);
+    float c2 = -cos(2.0 * dMid);
+    float ovalC = 0.0, dOvalC = 0.0;
+    if (c2 > 0.0) {
+      float kO = 0.26 * edGain * (0.65 + 0.35 * esFade);
+      ovalC = kO * c2 * c2;
+      dOvalC = kO * 4.0 * c2 * sin(2.0 * dMid);
+    }
+    innerD.x -= (dSepC - dOvalC) * zw;
+    innerD.y -= (sepC - ovalC) * dZw / LENGTH_NOW;
+  }
   if (ro <= ri) return vec4(innerD, innerD);
   float groove = (azN - RV_AZA) / span;
   float sine = sin(PI * groove), cosine = cos(PI * groove);
@@ -138,10 +170,19 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
   float r = min(1.0, 2.0 * groove);
   float scaleA = -12.0 * (RV_BODY_RADIAL_CONTRACTION - RV_INFUNDIBULAR_RADIAL_CONTRACTION) * r * (1.0 - r) * apRelax * contraction / span;
   float scaleZ = -rcBase * dApRelaxZ * contraction;
-  float a = max(0.0, ((z - plane) / height - 0.25) / 0.75), a4 = a * a * a * a;
-  float width = RV_T * rvAzProfile(RV_AZA, RV_AZP, groove) * rvAxialTaper(plane, apex, z) * radialScale;
+  float qAx = (z - plane) / height;
+  float a = max(0.0, (qAx - 0.25) / 0.75), a4 = a * a * a * a;
+  float phGlob = 1.0, phGlobZ = 0.0;
+  if (RV_T >= 4.5) {
+    float gUpT = clamp((qAx - 0.38) / 0.32, 0.0, 1.0);
+    float gDnT = clamp((qAx - 0.86) / 0.14, 0.0, 1.0);
+    float gUp = gUpT * gUpT * (3.0 - 2.0 * gUpT), gDn = 1.0 - gDnT * gDnT * (3.0 - 2.0 * gDnT);
+    phGlob = 1.0 + 0.30 * gUp * gDn;
+    phGlobZ = 0.30 * ((6.0 * gUpT * (1.0 - gUpT) / (0.32 * height)) * gDn - gUp * (6.0 * gDnT * (1.0 - gDnT) / (0.14 * height)));
+  }
+  float width = RV_T * rvAzProfile(RV_AZA, RV_AZP, groove) * rvAxialTaper(plane, apex, z) * phGlob * radialScale;
   vec2 widthD = vec2(width * (shapeA + scaleA / radialScale),
-    width * (-(0.55 / (1.0 - 0.55 * a) + 2.5 * a4 / (1.0 - a4 * a)) / (0.75 * height) + scaleZ / radialScale));
+    width * (-(0.55 / (1.0 - 0.55 * a) + 2.5 * a4 / (1.0 - a4 * a)) / (0.75 * height) + phGlobZ / phGlob + scaleZ / radialScale));
   float den = ri + width, kArea = 0.5 * (1.0 - LENGTH_NOW / (LV_LEN - ZANN)) / den;
   float area = 1.0 - kArea * cav;
   vec2 d = area * widthD - width * kArea * (cavD - cav * (innerD + widthD) / den);

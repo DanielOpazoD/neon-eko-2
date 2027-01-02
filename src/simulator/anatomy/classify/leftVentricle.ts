@@ -15,6 +15,7 @@ import {
   septalCrestFactor,
   septalShare,
   septalApicalShift,
+  septalDChordRadialCm,
   septalShoulder,
   septalShiftAt,
   wallThicknessAt,
@@ -44,16 +45,20 @@ export function lvWallFields(c: ClassifyCtx): void {
   c.levelFrac = levelFrac;
   // septal flattening (D-shape): the septum is pushed toward the LV centre by the RV; the LV ellipsoids are
   // evaluated at x − shift so that both endocardium and epicardium move (the RV crescent uses the same shift)
+  const fine = !m.atrialVolumeReference && !m.calibratingChambers;
   const septalShift = septalShiftAt(hp.septalShiftCm, az, levelFrac);
   const xs =
     x -
     septalShift -
-    (m.atrialVolumeReference || m.calibratingChambers
-      ? 0
-      : septalShoulder(septalShift, az) + septalApicalShift(hp.septalShiftCm, az, levelFrac));
+    (fine
+      ? septalShoulder(septalShift, az) + septalApicalShift(hp.septalShiftCm, az, levelFrac)
+      : 0);
+  const dChord = fine ? septalDChordRadialCm(hp.septalShiftCm, az, levelFrac) : 0;
+  const xEval = dChord !== 0 ? xs + dChord * Math.cos(az) : xs;
+  const yEval = dChord !== 0 ? y + dChord * Math.sin(az) : y;
   const sh = lv.shape;
   const n = c.lvNormal;
-  const dProf = lvCavitySdf(hp.prof, sh.ratio, xs, y, z, n);
+  const dProf = lvCavitySdf(hp.prof, sh.ratio, xEval, yEval, z, n);
   const nx0 = n[0]!,
     ny0 = n[1]!,
     nz0 = n[2]!;
