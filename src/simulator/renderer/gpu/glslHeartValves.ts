@@ -252,7 +252,7 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
   }
   if (MVL_REF <= 0.5 && MVL_OPEN < 0.48 && tent > 0.0) {
     float apposition = smoothstep(0.20, 0.53, MVL_CZ) * (1.0 - smoothstep(0.0, 0.48, MVL_OPEN))
-      * (1.0 - min(1.0, MVL_SAM)) * (anterior ? smoothstep(0.32, 0.55, tent) : smoothstep(0.0, 0.16, tent));
+      * (1.0 - min(1.0, MVL_SAM)) * (anterior ? smoothstep(0.37, 0.58, tent) : smoothstep(0.0, 0.16, tent));
     float basal = anterior ? 0.26 : -0.12 * smoothstep(0.12, 0.38, abs(q));
     p1 = mix(p1, vec2(reach * 0.66, basal * p3.y), apposition);
     p2 = mix(p2, vec2(reach * 1.035, (anterior ? 0.38 : 0.18) * p3.y), apposition);
@@ -420,7 +420,7 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
   best = d;
   bestFrac = pos / 3.0;
   bestLeaflet = leaflet;
-  bestW = mitralFanWeight(q, bestFrac, MVL_FAN_TENSION);
+  bestW = mitralFanWeight(q, bestFrac, MVL_FAN_TENSION, freedom);
   bestQ = q;
   bestN = vec3(-p.w * inward, p.z);
   inset = inward * p.x;
@@ -659,7 +659,7 @@ bool aorticContactBand(float t, float r, float phi, out vec2 band, out vec2 rest
   float fusion = aorticStiffness(CUSP_T) * smoothstep(0.24, 0.36, AVC_OPEN)
     * smoothstep(0.03, 0.23, restR / wallR);
   if (fusion > 0.0) {
-    band = vec2(hingeT - 1.25 * fusion, hingeT);
+    band = vec2(hingeT - 0.5 * fusion, hingeT);
     overlapOut = fusion;
     return true;
   }
@@ -689,8 +689,8 @@ vec4 avMeridian(vec2 p0, vec2 p1, vec2 p2, vec2 p3, float pos, float stiff) {
   vec2 left = i == 0.0 ? sec : vec2(avSlope(prev.x, sec.x), avSlope(prev.y, sec.y));
   vec2 right = i == 2.0 ? sec : vec2(avSlope(sec.x, next.x), avSlope(sec.y, next.y));
   vec2 c = 3.0 * sec - 2.0 * left - right, d = left + right - 2.0 * sec;
-  float blend = 12.0 * stiff * u * u * (1.0 - u) * (1.0 - u);
-  float rate = 24.0 * stiff * u * (1.0 - u) * (1.0 - 2.0 * u);
+  float blend = 14.0 * stiff * u * u * (1.0 - u) * (1.0 - u);
+  float rate = 28.0 * stiff * u * (1.0 - u) * (1.0 - 2.0 * u);
   vec2 curve = left + u * (c + u * d);
   vec2 value = u == 1.0 ? b : a + u * (curve + blend * (sec - curve));
   vec2 tangent = left + u * (2.0 * c + 3.0 * u * d);

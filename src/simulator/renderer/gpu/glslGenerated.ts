@@ -1229,9 +1229,9 @@ float mitralLeafletCalcium(float amount, float fraction, float leaflet, float ba
   return amount * posteriorWeight * (0.12 + 0.88 * basalWeight);
 }
 // src/simulator/anatomy/mitralValve.ts: mitralFanWeight
-float mitralFanWeight(float q, float frac, float tension) {
+float mitralFanWeight(float q, float frac, float tension, float freedom) {
   float load = clamp(tension, 0.0, 1.0);
-  float seam = smoothstep(0.9, 1.0, abs(q));
+  float seam = smoothstep(0.90 + 0.04 * freedom, 1.0, abs(q));
   float belly = smoothstep(0.18, 0.52, frac) * (1.0 - smoothstep(0.76, 1.0, frac));
   return 1.0 - seam * (1.0 - load) - 0.32 * load * belly * (1.0 - smoothstep(0.43, 0.74, abs(q)));
 }

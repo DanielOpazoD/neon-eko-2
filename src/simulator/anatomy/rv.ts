@@ -4,7 +4,7 @@ import { latticeNoise3 } from '@/core/noise';
 import { smoothstep } from '@/core/vec3';
 import { smax, smin } from './sdf';
 import { lvRegionalMotion, regionalCavityOffset } from './lvGeometry';
-import { septalApicalShift, septalCrestFactor, septalDChordRadialCm, septalShoulder, septalShiftAt, wallThicknessAt } from './lvWall';
+import { septalApicalShift, septalCrestFactor, septalDChordGapCm, septalDChordRadialCm, septalShoulder, septalShiftAt, wallThicknessAt } from './lvWall';
 import { tvShortening, TWO_PI, skirtOffsetAt, tvInflowSdf, type SkirtDesc } from './valveSkirt';
 import type { AnchorsCached } from './anchors';
 import type { HeartModel } from './heartModel';
@@ -279,13 +279,20 @@ export function rvRadii(
     // distal crescent to a slit beneath the thickened free wall; exact 0 at ED and basal/mid RV.
     rcU *= 1 - 0.42 * smoothstep(0.73, 0.93, apQ);
   }
+  // The D-chord likewise gives its depth to the ventricle and leaves the free wall in place.
+  const chordGap = fineRv ? septalDChordGapCm(septalShiftCm, az, levelFrac) : 0;
   const azP = rvAzProfile(A.rvAzA, A.rvAzP, u);
   // Severe pulmonary hypertension (rvT >= 4.5 cm): globular mid-apical RV dilation distal to the
   // tricuspid PISA convergence zone (`apQ > 0.38`) so the RV shares the apex and improves RV/LV
   // balance while keeping basal diameter, TR PISA/CW alignment, and non-PH cases bit-identical.
+  // It tapers off before the cap (0.70-0.88): the RV-focused CW line crosses the free wall at
+  // apQ 0.82-0.87, and a cap displaced by the full 30 % shortens its myocardial path enough
+  // (1.6-5 dB) to compress the TR jet's graded core against its fast edge. The overloaded apex
+  // contracts less than the base: part of the dilation (0.10 of 0.35) appears with systole, which
+  // keeps the free-wall excursion at 0.87 cm (0.88 without the dilation).
   const phGlob =
     fineRv && A.rvT >= 4.5
-      ? 1 + 0.30 * smoothstep(0.38, 0.70, apQ) * (1 - smoothstep(0.86, 1.0, apQ))
+      ? 1 + (0.25 + 0.10 * sRad) * smoothstep(0.38, 0.62, apQ) * (1 - smoothstep(0.70, 0.88, apQ))
       : 1;
   let t =
     A.rvT *
@@ -298,7 +305,7 @@ export function rvRadii(
   // of adding blood to the RV as the left wall thickens.
   if (prof.capInwardCm) {
     const widening = 0.5 * (1 - lengthNow / (L - zAnn)) * rCav;
-    t -= t * widening / Math.max(1, rIn + t);
+    t -= t * widening / Math.max(1, rIn + chordGap + t);
   }
   if (!m.atrialVolumeReference && sRad > 0) {
     // Above the descending LV base (z < tvCz + 1.25), rIn tracks the narrowing LV epicardium
@@ -329,7 +336,7 @@ export function rvRadii(
   if (wH > 0) {
     // Round the crease where the tricuspid collar meets the crescent. This
     // leaves the annulus fixed and adds at most 0.35 mm to the transition.
-    const delta = rvHingeRadius(rc, tvR, dAz) - rIn - crestLoss - t;
+    const delta = rvHingeRadius(rc, tvR, dAz) - rIn - chordGap - crestLoss - t;
     t += wH * (m.atrialVolumeReference || m.calibratingChambers ? Math.max(0, delta) : smax(0, delta, 0.14));
   }
   // tamponade: early-diastolic inward collapse of the anterior/outflow free wall
@@ -338,8 +345,8 @@ export function rvRadii(
     const axial = Math.max(0, 1 - ((z - tvPlane - 0.22 * L) / (0.38 * L)) ** 2);
     t *= 1 - 0.74 * rvCollapse * freeWall * axial;
   }
-  res[2] = rIn + t + crestLoss;
-  res[3] = t + crestLoss;
+  res[2] = rIn + chordGap + t + crestLoss;
+  res[3] = chordGap + t + crestLoss;
 }
 
 /**

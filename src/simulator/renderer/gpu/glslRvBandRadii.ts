@@ -122,7 +122,8 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
     innerD.x -= apShift * sn * (2.0 / q - 1.28 * blend / (1.0 + 1.28 * blend * (1.0 - q)));
     innerD.y -= apShift * (2.0 - 3.0 * apT) / (apT * (1.0 - apT) * 0.38 * LENGTH_NOW);
   }
-  if (dChord != 0.0) {
+  vec2 gapD = vec2(0.0);
+  if (SEPTAL_SHIFT > 0.36) {
     float zUpT = clamp((level - 0.30) / 0.12, 0.0, 1.0);
     float zDnT = clamp((level - 0.86) / 0.10, 0.0, 1.0);
     float zUp = zUpT * zUpT * (3.0 - 2.0 * zUpT), zDn = 1.0 - zDnT * zDnT * (3.0 - 2.0 * zDnT);
@@ -152,6 +153,7 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
     }
     innerD.x -= (dSepC - dOvalC) * zw;
     innerD.y -= (sepC - ovalC) * dZw / LENGTH_NOW;
+    gapD = vec2(dSepC * zw, sepC * dZw / LENGTH_NOW);
   }
   if (ro <= ri) return vec4(innerD, innerD);
   float groove = (azN - RV_AZA) / span;
@@ -160,7 +162,8 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
   float inflow = 0.15 * exp(-delta * delta / (2.0 * 0.18 * 0.18));
   float shapeA = ((sine < 0.75 ? 0.7 * PI * cosine / sine : 0.0)
     - delta * inflow / (0.18 * 0.18 * (0.85 + inflow))) / span;
-  float contraction = rvRadialState(TVZ, RV_TAPSE, CONTRACTION) * RV_RADIAL_SCALE;
+  float sRad = rvRadialState(TVZ, RV_TAPSE, CONTRACTION);
+  float contraction = sRad * RV_RADIAL_SCALE;
   float plane = TV_CZ + TVZ, apex = RV_APEX_FRAC * LV_LEN, height = max(0.5, apex - plane);
   float apU = clamp(((z - plane) / height - 0.73) / 0.20, 0.0, 1.0);
   float apRelax = 1.0 - 0.42 * apU * apU * (3.0 - 2.0 * apU);
@@ -174,24 +177,26 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
   float a = max(0.0, (qAx - 0.25) / 0.75), a4 = a * a * a * a;
   float phGlob = 1.0, phGlobZ = 0.0;
   if (RV_T >= 4.5) {
-    float gUpT = clamp((qAx - 0.38) / 0.32, 0.0, 1.0);
-    float gDnT = clamp((qAx - 0.86) / 0.14, 0.0, 1.0);
+    float gUpT = clamp((qAx - 0.38) / 0.24, 0.0, 1.0);
+    float gDnT = clamp((qAx - 0.70) / 0.18, 0.0, 1.0);
     float gUp = gUpT * gUpT * (3.0 - 2.0 * gUpT), gDn = 1.0 - gDnT * gDnT * (3.0 - 2.0 * gDnT);
-    phGlob = 1.0 + 0.30 * gUp * gDn;
-    phGlobZ = 0.30 * ((6.0 * gUpT * (1.0 - gUpT) / (0.32 * height)) * gDn - gUp * (6.0 * gDnT * (1.0 - gDnT) / (0.14 * height)));
+    float gain = 0.25 + 0.10 * sRad;
+    phGlob = 1.0 + gain * gUp * gDn;
+    phGlobZ = gain * ((6.0 * gUpT * (1.0 - gUpT) / (0.24 * height)) * gDn - gUp * (6.0 * gDnT * (1.0 - gDnT) / (0.18 * height)));
   }
   float width = RV_T * rvAzProfile(RV_AZA, RV_AZP, groove) * rvAxialTaper(plane, apex, z) * phGlob * radialScale;
   vec2 widthD = vec2(width * (shapeA + scaleA / radialScale),
     width * (-(0.55 / (1.0 - 0.55 * a) + 2.5 * a4 / (1.0 - a4 * a)) / (0.75 * height) + phGlobZ / phGlob + scaleZ / radialScale));
-  float den = ri + width, kArea = 0.5 * (1.0 - LENGTH_NOW / (LV_LEN - ZANN)) / den;
+  float den = ri + septalDChordGapCm(SEPTAL_SHIFT, az, level) + width;
+  float kArea = 0.5 * (1.0 - LENGTH_NOW / (LV_LEN - ZANN)) / den;
   float area = 1.0 - kArea * cav;
-  vec2 d = area * widthD - width * kArea * (cavD - cav * (innerD + widthD) / den);
+  vec2 d = area * widthD - width * kArea * (cavD - cav * (innerD + gapD + widthD) / den);
   float h = (z - plane - 0.22 * LV_LEN) / (0.38 * LV_LEN);
   if (RV_COLLAPSE > 0.0 && abs(h) < 1.0) {
     float factor = 0.74 * RV_COLLAPSE, remaining = 1.0 - factor * sine * (1.0 - h * h);
     d.x = d.x * remaining - width * area * factor * PI * cosine * (1.0 - h * h) / span;
     d.y = d.y * remaining + width * area * factor * sine * 2.0 * h / (0.38 * LV_LEN);
   }
-  return vec4(innerD, innerD + d);
+  return vec4(innerD, innerD + gapD + d);
 }
 `;

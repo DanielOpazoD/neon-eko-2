@@ -216,6 +216,33 @@ export const SEPTAL_D_CHORD_HALF_SPAN = 0.75;
 /** True RV-facing septal midpoint (rad) for the orthogonal anterior/inferior ovalization axis. */
 export const SEPTAL_D_MID_AZ = 0.5 * (RV_GROOVE_ANTERIOR_RAD + RV_GROOVE_INFERIOR_RAD);
 
+/** Axial window of the D-chord: 0 through the base (PLAX calipers), full at mid level, 0 at the apical cap. */
+function septalDChordAxial(levelFrac: number): number {
+  if (levelFrac <= 0.30 || levelFrac >= 0.96) return 0;
+  return smoothstep(0.30, 0.42, levelFrac) * (1 - smoothstep(0.86, 0.96, levelFrac));
+}
+
+/**
+ * Septal half of the D-chord (cm, >= 0): what the flattened septum gives up to the right ventricle.
+ * `rvRadii` adds it to the crescent, as it does with the septal crest, so the overloaded septum
+ * bows away from a free wall that stays against the chest. With the wall following the septum, the
+ * anterior RV receded 0.5-0.9 cm from the chest in ejection, and the lung that filled the gap took
+ * half of the RVOT signal (PW 0.57 -> 0.28 m/s). Smoothly 0 at the anterior groove (1.60), where
+ * the crescent closes.
+ */
+export function septalDChordGapCm(shiftCm: number, az: number, levelFrac: number): number {
+  if (shiftCm <= 0.36) return 0;
+  const zw = septalDChordAxial(levelFrac);
+  if (zw <= 0) return 0;
+  const dSepRaw = az - SEPTAL_D_CHORD_MID_AZ;
+  const dSep = dSepRaw - 2 * Math.PI * Math.floor(dSepRaw / (2 * Math.PI) + 0.5);
+  if (Math.abs(dSep) >= SEPTAL_D_CHORD_HALF_SPAN) return 0;
+  const edGain = smoothstep(0.36, 0.50, shiftCm);
+  const esFade = 1 - 0.68 * smoothstep(0.62, 0.86, shiftCm);
+  const u = 1 - (dSep / SEPTAL_D_CHORD_HALF_SPAN) * (dSep / SEPTAL_D_CHORD_HALF_SPAN);
+  return 0.62 * edGain * esFade * u * u * zw;
+}
+
 /**
  * Shared radial D-sign chord flattening (cm, positive = radially inward on the anteroseptal-to-
  * mid-septal arc, negative = gentle volume-conserving outward ovalization on the orthogonal
@@ -225,34 +252,27 @@ export const SEPTAL_D_MID_AZ = 0.5 * (RV_GROOVE_ANTERIOR_RAD + RV_GROOVE_INFERIO
  * `lvWallFields` and `rvRadii`. Mirrored 1:1 in `glslHeartChambers.ts`.
  */
 export function septalDChordRadialCm(shiftCm: number, az: number, levelFrac: number): number {
-  if (shiftCm <= 0.36 || levelFrac <= 0.30 || levelFrac >= 0.96) return 0;
-  const zw = smoothstep(0.30, 0.42, levelFrac) * (1 - smoothstep(0.86, 0.96, levelFrac));
+  if (shiftCm <= 0.36) return 0;
+  const zw = septalDChordAxial(levelFrac);
   if (zw <= 0) return 0;
   const edGain = smoothstep(0.36, 0.50, shiftCm);
   const esFade = 1 - 0.68 * smoothstep(0.62, 0.86, shiftCm);
-  const dSepRaw = az - SEPTAL_D_CHORD_MID_AZ;
-  const dSep = dSepRaw - 2 * Math.PI * Math.floor(dSepRaw / (2 * Math.PI) + 0.5);
-  let sep = 0;
-  if (Math.abs(dSep) < SEPTAL_D_CHORD_HALF_SPAN) {
-    const u = 1 - (dSep / SEPTAL_D_CHORD_HALF_SPAN) * (dSep / SEPTAL_D_CHORD_HALF_SPAN);
-    sep = 0.62 * edGain * esFade * u * u;
-  }
   const dMidRaw = az - SEPTAL_D_MID_AZ;
   const dMid = dMidRaw - 2 * Math.PI * Math.floor(dMidRaw / (2 * Math.PI) + 0.5);
   const c2 = -Math.cos(2 * dMid);
   const oval = c2 > 0 ? (0.26 * edGain * (0.65 + 0.35 * esFade)) * c2 * c2 : 0;
-  return (sep - oval) * zw;
+  return septalDChordGapCm(shiftCm, az, levelFrac) - oval * zw;
 }
 
-/** Analytical derivatives `[d/dAz, d/dLevelFrac]` of `septalDChordRadialCm` for `rvBandRadiiGradient`. */
+/** Analytical derivatives `[d/dAz, d/dLevelFrac]` of `septalDChordRadialCm`, then of `septalDChordGapCm`,
+ * for the inner and outer surfaces of `rvBandRadiiGradient`. */
 export function septalDChordRadialGrad(
   shiftCm: number,
   az: number,
   levelFrac: number,
-  out: [number, number],
+  out: Float64Array,
 ): void {
-  out[0] = 0;
-  out[1] = 0;
+  out.fill(0);
   if (shiftCm <= 0.36 || levelFrac <= 0.30 || levelFrac >= 0.96) return;
   const zUpT = Math.min(1, Math.max(0, (levelFrac - 0.30) / 0.12));
   const zDnT = Math.min(1, Math.max(0, (levelFrac - 0.86) / 0.10));
@@ -286,6 +306,8 @@ export function septalDChordRadialGrad(
   }
   out[0] = (dSepDeriv - dOval) * zw;
   out[1] = (sep - oval) * dZw;
+  out[2] = dSepDeriv * zw;
+  out[3] = sep * dZw;
 }
 
 /**

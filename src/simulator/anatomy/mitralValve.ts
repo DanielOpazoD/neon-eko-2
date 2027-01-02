@@ -614,13 +614,15 @@ export function buildMitralValve(
     ? 0.35
     : 0.35 + sysExtra * smoothstep(0.55, 0.85, contraction) * (1 - smoothstep(0.0, 0.08, excursion));
   // During ejection the distal rough zones share a curved line. A
-  // prolapsing P2 retains its independent billow behind that line.
+  // prolapsing P2 retains its independent billow behind that line, and
+  // lets go of it in relaxation: held until the orifice closed, A2 crossed
+  // the last 10 ms of the regurgitant jet.
   const arc = contactArc(R, D);
   const release = Number.isFinite(ejectionProgress) ? smoothstep(0.84, 1, ejectionProgress) : 1;
   const contact = registeredProfile ? 0 : smoothstep(0.25, 0.88, contraction)
     * (1 - smoothstep(0, 0.65, excursion)) * (1 - Math.min(1, samBlend))
     * (1 - Math.min(1, 2 * p.prolapse) * (1 - release))
-    * (dome > 0 && Number.isFinite(ejectionProgress) ? 1 - smoothstep(0.98, 1.17, ejectionProgress) : 1);
+    * ((dome > 0 || p.prolapse > 0) && Number.isFinite(ejectionProgress) ? 1 - smoothstep(0.98, 1.17, ejectionProgress) : 1);
   // The exposed posterior scallop unfolds under the regurgitant stream.
   const unfolding = registeredProfile ? 0 : 0.27 * smoothstep(0.1, 0.5, ar) * smoothstep(0.55, 0.88, excursion);
   const depth = 0.70 + 0.08 * (1 - smoothstep(0.94, 1.3, cz))
@@ -826,7 +828,7 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
   // margins lie against one another before the chordal insertions.
   if (!mv.registeredProfile && open < 0.48 && tent > 0) {
     const apposition = smoothstep(0.20, 0.53, mv.cz) * (1 - smoothstep(0, 0.48, open))
-      * (1 - Math.min(1, mv.samBlend)) * (leaflet === 0 ? smoothstep(0.32, 0.55, tent) : smoothstep(0, 0.16, tent));
+      * (1 - Math.min(1, mv.samBlend)) * (leaflet === 0 ? smoothstep(0.37, 0.58, tent) : smoothstep(0, 0.16, tent));
     poly[0] = lerp(poly[0]!, reach * 0.66, apposition);
     poly[2] = lerp(poly[2]!, reach * 1.035, apposition);
     const basal = leaflet === 0 ? 0.26 : -0.12 * smoothstep(0.12, 0.38, Math.abs(q));
@@ -1044,7 +1046,7 @@ function leafletDistance(
   mitralHit.d = d;
   mitralHit.frac = pos / 3;
   mitralHit.leaflet = leaflet;
-  mitralHit.w = mitralFanWeight(hitQ, mitralHit.frac, mv.fanTension);
+  mitralHit.w = mitralFanWeight(hitQ, mitralHit.frac, mv.fanTension, freedom);
   mitralHit.q = hitQ;
   mitralHit.nx = -depth * dirX;
   mitralHit.ny = -depth * dirY;
@@ -1061,10 +1063,13 @@ function leafletDistance(
 }
 
 /** A taut commissure has no free-edge notch. Away from the hinge and
- * chordal tips, spread the same material over the distended belly. */
-export function mitralFanWeight(q: number, frac: number, tension: number): number {
+ * chordal tips, spread the same material over the distended belly. The edge
+ * of a pliable leaflet (`freedom` 1) thins over its last 6 % instead of 10 %:
+ * the nearest-fibre search moves the hit outwards, and with the old width the
+ * short posterior leaflet sank into the blood echo in A2C. */
+export function mitralFanWeight(q: number, frac: number, tension: number, freedom: number): number {
   const load = Math.max(0, Math.min(1, tension));
-  const seam = smoothstep(0.9, 1, Math.abs(q));
+  const seam = smoothstep(0.90 + 0.04 * freedom, 1, Math.abs(q));
   const belly = smoothstep(0.18, 0.52, frac) * (1 - smoothstep(0.76, 1, frac));
   return 1 - seam * (1 - load) - 0.32 * load * belly * (1 - smoothstep(0.43, 0.74, Math.abs(q)));
 }

@@ -350,6 +350,20 @@ vec4 rvBodyProfile(float level) {
   return vec4(v + delta * (f - float(i)), delta * (bins / ((1.0 - LV_ZETATOP) * LENGTH_NOW)));
 }
 
+// Septal half of the D-chord: the flattened septum gives it to the ventricle, whose free wall stays.
+// src/simulator/anatomy/lvWall.ts: septalDChordGapCm
+float septalDChordGapCm(float shiftCm, float az, float levelFrac) {
+  if (shiftCm <= 0.36 || levelFrac <= 0.30 || levelFrac >= 0.96) return 0.0;
+  float dSepRaw = az - 2.35;
+  float dSep = dSepRaw - TWO_PI * floor(dSepRaw / TWO_PI + 0.5);
+  if (abs(dSep) >= 0.75) return 0.0;
+  float zw = smoothstep(0.30, 0.42, levelFrac) * (1.0 - smoothstep(0.86, 0.96, levelFrac));
+  float edGain = smoothstep(0.36, 0.50, shiftCm);
+  float esFade = 1.0 - 0.68 * smoothstep(0.62, 0.86, shiftCm);
+  float u = 1.0 - (dSep / 0.75) * (dSep / 0.75);
+  return 0.62 * edGain * esFade * u * u * zw;
+}
+
 // src/simulator/anatomy/lvWall.ts: septalDChordRadialCm
 float septalDChordRadialCm(float shiftCm, float az, float levelFrac) {
   if (shiftCm <= 0.36 || levelFrac <= 0.30 || levelFrac >= 0.96) return 0.0;
@@ -357,19 +371,12 @@ float septalDChordRadialCm(float shiftCm, float az, float levelFrac) {
   if (zw <= 0.0) return 0.0;
   float edGain = smoothstep(0.36, 0.50, shiftCm);
   float esFade = 1.0 - 0.68 * smoothstep(0.62, 0.86, shiftCm);
-  float dSepRaw = az - 2.35;
-  float dSep = dSepRaw - TWO_PI * floor(dSepRaw / TWO_PI + 0.5);
-  float sep = 0.0;
-  if (abs(dSep) < 0.75) {
-    float u = 1.0 - (dSep / 0.75) * (dSep / 0.75);
-    sep = 0.62 * edGain * esFade * u * u;
-  }
   float midAz = 0.5 * (RV_AZA + RV_AZP);
   float dMidRaw = az - midAz;
   float dMid = dMidRaw - TWO_PI * floor(dMidRaw / TWO_PI + 0.5);
   float c2 = -cos(2.0 * dMid);
   float oval = c2 > 0.0 ? (0.26 * edGain * (0.65 + 0.35 * esFade)) * c2 * c2 : 0.0;
-  return (sep - oval) * zw;
+  return septalDChordGapCm(shiftCm, az, levelFrac) - oval * zw;
 }
 
 // src/simulator/anatomy/classify/rightVentricle.ts: rvFreeWallAt
@@ -377,7 +384,7 @@ float rvFreeWallAt(float freeWallCm, float contraction, float z, float tvPlane, 
   float base = rvFreeWallNow(freeWallCm, contraction);
   if (!fine) return base;
   float apQ = (z - tvPlane) / max(0.5, zApex - tvPlane);
-  return base * (1.0 - (0.20 + 0.36 * contraction) * smoothstep(0.60, 0.92, apQ));
+  return base * (1.0 - 0.62 * contraction * (2.0 - contraction) * smoothstep(0.60, 0.92, apQ));
 }
 
 // [rIn, u, rOut, t] without trabecular noise
@@ -422,14 +429,15 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
   } else if (FINE_ANATOMY > 0.5) {
     rcU *= 1.0 - 0.42 * smoothstep(0.73, 0.93, apQ);
   }
+  float chordGap = FINE_ANATOMY > 0.5 ? septalDChordGapCm(SEPTAL_SHIFT, az, levelFrac) : 0.0;
   float azP = rvAzProfile(RV_AZA, RV_AZP, u);
   float phGlob = (FINE_ANATOMY > 0.5 && RV_T >= 4.5)
-    ? 1.0 + 0.30 * smoothstep(0.38, 0.70, apQ) * (1.0 - smoothstep(0.86, 1.0, apQ))
+    ? 1.0 + (0.25 + 0.10 * sRad) * smoothstep(0.38, 0.62, apQ) * (1.0 - smoothstep(0.70, 0.88, apQ))
     : 1.0;
   float t = RV_T * azP * rvAxialTaper(tvPlane, zApex, z) * phGlob * (1.0 - rcU * sRad * RV_RADIAL_SCALE);
   if (FINE_ANATOMY > 0.5) {
     float widening = 0.5 * (1.0 - LENGTH_NOW / (L - ZANN)) * rCav;
-    t -= t * widening / max(1.0, rIn + t);
+    t -= t * widening / max(1.0, rIn + chordGap + t);
   }
   if (LA_FREE_WALL_CURVE >= 0.5 && sRad > 0.0) {
     float zBas = clamp((TV_CZ + 1.35 - z) / 1.48, 0.0, 1.0);
@@ -445,7 +453,7 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
   dAz = abs(dAz - TWO_PI * floor(dAz / TWO_PI + 0.5));
   float wH = rvHingeWeight(dAz, asin(min(1.0, tvR / rc)), z - tvPlane, hingeS);
   if (wH > 0.0) {
-    float delta = rvHingeRadius(rc, tvR, dAz) - rIn - crestLossR - t;
+    float delta = rvHingeRadius(rc, tvR, dAz) - rIn - chordGap - crestLossR - t;
     t += wH * (FINE_ANATOMY > 0.5 ? smax(0.0, delta, 0.14) : max(0.0, delta));
   }
   if (rvCollapse > 0.0) {
@@ -453,7 +461,7 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
     float h = (z - tvPlane - 0.22 * L) / (0.38 * L);
     t *= 1.0 - 0.74 * rvCollapse * freeWall * max(0.0, 1.0 - h * h);
   }
-  return vec4(rIn, u, rIn + t + crestLossR, t + crestLossR);
+  return vec4(rIn, u, rIn + chordGap + t + crestLossR, chordGap + t + crestLossR);
 }
 // annulus offset above a point, by its azimuth around the tricuspid centre
 // src/simulator/anatomy/valveSkirt.ts: skirtOffsetAt

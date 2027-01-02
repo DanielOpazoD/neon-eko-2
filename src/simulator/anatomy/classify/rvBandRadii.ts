@@ -1,7 +1,7 @@
 import { smoothstep } from '@/core/vec3';
 import { lvRegionalMotion, WALL_MOTION_BORDER_DEG, WALL_MOTION_BORDER_LEVEL } from '../lvGeometry';
 import { ellipseFactor, lvProfileDG, lvProfileG } from '../lvShape';
-import { SCAR_WALL_THIN_FRAC, septalApicalShift, septalDChordRadialCm, septalDChordRadialGrad, septalShiftAt, septalShoulder, WALL_MODULATION_GAIN } from '../lvWall';
+import { SCAR_WALL_THIN_FRAC, septalApicalShift, septalDChordGapCm, septalDChordRadialCm, septalDChordRadialGrad, septalShiftAt, septalShoulder, WALL_MODULATION_GAIN } from '../lvWall';
 import {
   RV_BODY_RADIAL_CONTRACTION, RV_INFUNDIBULAR_RADIAL_CONTRACTION, rvAxialTaper,
   rvAzProfile, rvRadialContraction, rvRadialState,
@@ -18,6 +18,9 @@ function ringSlope(amp: Float32Array, deg: number, n: number, first: number): nu
   const a1 = Math.min(1, amp[first + (b + n - 1) % n]!);
   return (a1 - a0) * 6 * t * (1 - t) * 180 / (2 * WALL_MOTION_BORDER_DEG * Math.PI);
 }
+
+/** Scratch of `septalDChordRadialGrad`. */
+const chordGrad = new Float64Array(4);
 
 /**
  * Jacobian of the two radii returned by rvCrescent, in (azimuth, z) order.
@@ -138,12 +141,9 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
     innerA -= apShift * sn * (2 / q - 1.28 * blend / (1 + 1.28 * blend * (1 - q)));
     innerZ -= apShift * (2 - 3 * apT) / (apT * (1 - apT) * 0.38 * len);
   }
-  if (dChord !== 0) {
-    const chordGrad: [number, number] = [0, 0];
-    septalDChordRadialGrad(hp.septalShiftCm, az, level, chordGrad);
-    innerA -= chordGrad[0];
-    innerZ -= chordGrad[1] / len;
-  }
+  septalDChordRadialGrad(hp.septalShiftCm, az, level, chordGrad);
+  innerA -= chordGrad[0]!;
+  innerZ -= chordGrad[1]! / len;
   out[0] = innerA;
   out[1] = innerZ;
   if (rvSdf[2]! <= ri) {
@@ -160,7 +160,8 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
   const inflow = 0.15 * Math.exp(-delta * delta / (2 * 0.18 * 0.18));
   const shapeA = ((sine < 0.75 ? 0.7 * Math.PI * cosine / sine : 0)
     - delta * inflow / (0.18 * 0.18 * (0.85 + inflow))) / span;
-  const contraction = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, hp.state.contraction) * A.rvRadialScale;
+  const sRad = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, hp.state.contraction);
+  const contraction = sRad * A.rvRadialScale;
   const plane = A.tvCenter.z + hp.tvZ, apex = A.rvApexFrac * L, height = Math.max(0.5, apex - plane);
   const apU = Math.min(1, Math.max(0, ((z - plane) / height - 0.73) / 0.20));
   const apRelax = 1 - 0.42 * apU * apU * (3 - 2 * apU);
@@ -174,25 +175,29 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
   const a = Math.max(0, (qAx - 0.25) / 0.75), a4 = a * a * a * a;
   let phGlob = 1, phGlobZ = 0;
   if (A.rvT >= 4.5) {
-    const gUpT = Math.min(1, Math.max(0, (qAx - 0.38) / 0.32));
-    const gDnT = Math.min(1, Math.max(0, (qAx - 0.86) / 0.14));
+    const gUpT = Math.min(1, Math.max(0, (qAx - 0.38) / 0.24));
+    const gDnT = Math.min(1, Math.max(0, (qAx - 0.70) / 0.18));
     const gUp = gUpT * gUpT * (3 - 2 * gUpT), gDn = 1 - gDnT * gDnT * (3 - 2 * gDnT);
-    phGlob = 1 + 0.30 * gUp * gDn;
-    phGlobZ = 0.30 * ((6 * gUpT * (1 - gUpT) / (0.32 * height)) * gDn - gUp * (6 * gDnT * (1 - gDnT) / (0.14 * height)));
+    const gain = 0.25 + 0.10 * sRad;
+    phGlob = 1 + gain * gUp * gDn;
+    phGlobZ = gain * ((6 * gUpT * (1 - gUpT) / (0.24 * height)) * gDn - gUp * (6 * gDnT * (1 - gDnT) / (0.18 * height)));
   }
   const width = A.rvT * rvAzProfile(A.rvAzA, A.rvAzP, u) * rvAxialTaper(plane, apex, z) * phGlob * radialScale;
   const widthA = width * (shapeA + scaleA / radialScale);
   const widthZ = width * (-(0.55 / (1 - 0.55 * a) + 2.5 * a4 / (1 - a4 * a)) / (0.75 * height) + phGlobZ / phGlob + scaleZ / radialScale);
-  const den = ri + width, kArea = 0.5 * (1 - len / (L - hp.zAnn)) / den;
+  // The free wall keeps its place while the D-chord moves the septum (rvRadii).
+  const gapA = chordGrad[2]!, gapZ = chordGrad[3]! / len;
+  const den = ri + septalDChordGapCm(hp.septalShiftCm, az, level) + width;
+  const kArea = 0.5 * (1 - len / (L - hp.zAnn)) / den;
   const area = 1 - kArea * cav;
-  let dA = area * widthA - width * kArea * (cavA - cav * (innerA + widthA) / den);
-  let dZ = area * widthZ - width * kArea * (cavZ - cav * (innerZ + widthZ) / den);
+  let dA = area * widthA - width * kArea * (cavA - cav * (innerA + gapA + widthA) / den);
+  let dZ = area * widthZ - width * kArea * (cavZ - cav * (innerZ + gapZ + widthZ) / den);
   const h = (z - plane - 0.22 * L) / (0.38 * L);
   if (hp.rvCollapse > 0 && Math.abs(h) < 1) {
     const factor = 0.74 * hp.rvCollapse, remaining = 1 - factor * sine * (1 - h * h);
     dA = dA * remaining - width * area * factor * Math.PI * cosine * (1 - h * h) / span;
     dZ = dZ * remaining + width * area * factor * sine * 2 * h / (0.38 * L);
   }
-  out[2] = innerA + dA;
-  out[3] = innerZ + dZ;
+  out[2] = innerA + gapA + dA;
+  out[3] = innerZ + gapZ + dZ;
 }

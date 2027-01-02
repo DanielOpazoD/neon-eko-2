@@ -340,11 +340,12 @@ export function aorticContactBand(
   // thickness or once the valve opens past the early-opening transition (preventing
   // closed Y coaptation fins from overlapping open AS rings or malcoapting AR cusps).
   // A mineralised commissure retains a short bridge between the cusp
-  // shoulders even in ejection. Taper it to zero before the free margin.
+  // shoulders even in ejection. Taper it to zero before the free margin. It spans
+  // 5 mm below the hinge: a 12.5 mm curtain shadowed the cusps in PSAX-AV.
   const fusion = aorticStiffness(av.thickness) * smoothstep(0.24, 0.36, av.open)
     * smoothstep(0.03, 0.23, restR / wallR);
   if (fusion > 0) {
-    return { bottom: hingeT - 1.25 * fusion, top: hingeT, restR, restT, overlap: fusion };
+    return { bottom: hingeT - 0.5 * fusion, top: hingeT, restR, restT, overlap: fusion };
   }
   if (t < av.open * hingeT) return null;
   const openGate = Math.max(0, 1 - av.open / 0.24);
@@ -639,8 +640,8 @@ function cuspAt(points: Float64Array, pos: number, stiff: number): void {
     const c = 3 * sec - 2 * left - right, d = left + right - 2 * sec;
     // Calcification restricts flexion between knots. Blend toward the
     // chord with a bubble whose value and derivative vanish at both ends.
-    const blend = 12 * stiff * u * u * (1 - u) * (1 - u);
-    const rate = 24 * stiff * u * (1 - u) * (1 - 2 * u);
+    const blend = 14 * stiff * u * u * (1 - u) * (1 - u);
+    const rate = 28 * stiff * u * (1 - u) * (1 - 2 * u);
     const curve = left + u * (c + u * d);
     const value = u === 1 ? b : a + u * (curve + blend * (sec - curve));
     const tangent = left + u * (2 * c + 3 * u * d);

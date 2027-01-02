@@ -437,10 +437,11 @@ export function buildParietalSac(
         r[j * PARIETAL_AZ_BINS + i] = rFull;
         continue;
       }
-      // Over the superior aortic/RPA reflection (`wSup > wOblique && wSup >= wPa`), the fibrous
-      // pericardium fuses tightly to the great-vessel adventitia (minimal 1.0 mm clearance film
-      // rather than an 8 mm fluid halo, clearing false effusion from suprasternal arch views).
-      const tightSup = wSup > wOblique && wSup >= wPa;
+      // Over the superior aortic/RPA reflection (`wSup > wOblique`), the fibrous pericardium fuses
+      // tightly to the great-vessel adventitia (minimal 1.0 mm clearance film rather than an 8 mm
+      // fluid halo, clearing false effusion from suprasternal arch views). Where the distal PA
+      // reflection also acts, the trunk moves with the beat and keeps the full film.
+      const tightSup = wSup > wOblique && wPa <= 0;
       const targetFilm = tightSup ? PERICARDIUM_CM + 0.10 : sinusFilm;
       let rSinus = findRoot(
         (t) => heartAt(dx, dy, dz, t) - targetFilm,
@@ -459,7 +460,7 @@ export function buildParietalSac(
         }
         rSinus = rClear;
       }
-      const extraClear = wArterial > wOblique ? (tightSup ? 0.08 : 0.26) * (wArterial - wOblique) : 0;
+      const extraClear = wArterial > wOblique ? (tightSup ? 0.14 : 0.26) * (wArterial - wOblique) : 0;
       const sinusRadius = Math.min(rFull, rSinus + 0.03 + extraClear);
       r[j * PARIETAL_AZ_BINS + i] = rFull - (rFull - sinusRadius) * w;
     }
@@ -682,7 +683,7 @@ function superiorAorticReflectionWeight(x0: number, y: number, z: number, A: Anc
         (x0 - A.avCenter.x) * A.colU.x +
         (y - A.avCenter.y) * A.colU.y +
         (z - A.avCenter.z) * A.colU.z;
-      const supGate = Math.min(1, Math.max(0, (sup + 0.4) / 1.2));
+      const supGate = Math.min(1, Math.max(0, (sup - 0.1) / 1.1));
       const a0x = A.avCenter.x + 1.2 * A.avAxis.x;
       const a0y = A.avCenter.y + 1.2 * A.avAxis.y;
       const a0z = A.avCenter.z + 1.2 * A.avAxis.z;

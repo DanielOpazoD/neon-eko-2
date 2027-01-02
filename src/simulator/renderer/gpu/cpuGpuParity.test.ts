@@ -130,7 +130,7 @@ import {
   lvProfileGExact,
   lvRadialOffsetFactor,
 } from '@/simulator/anatomy/lvShape';
-import { septalDChordRadialCm, wallThicknessAt } from '@/simulator/anatomy/lvWall';
+import { septalDChordGapCm, septalDChordRadialCm, wallThicknessAt } from '@/simulator/anatomy/lvWall';
 import { rvCrescent, rvRadii } from '@/simulator/anatomy/rv';
 import { makeSample, Structure, type TissueSample } from '@/simulator/anatomy/tissue';
 import { skirtOffsetAt, tvInflowSdf } from '@/simulator/anatomy/valveSkirt';
@@ -511,6 +511,8 @@ const FRAME_ORIGINALS: Record<string, (f: Frame) => Original | null> = {
     regionalCavityOffset(heart.lv, pose.rMax, az, levelFrac, motion),
   wallThicknessAt: ({ heart, pose }) => (az: number, levelFrac: number, motion: number) =>
     wallThicknessAt(heart, pose.thickK, az, levelFrac, motion),
+  septalDChordGapCm: () => (shiftCm: number, az: number, levelFrac: number) =>
+    septalDChordGapCm(shiftCm, az, levelFrac),
   septalDChordRadialCm: () => (shiftCm: number, az: number, levelFrac: number) =>
     septalDChordRadialCm(shiftCm, az, levelFrac),
   rvRadii: ({ heart, A, pose }) => {

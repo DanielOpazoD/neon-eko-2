@@ -24,10 +24,11 @@ export function rvFreeWallNow(freeWallCm: number, contraction: number): number {
 }
 
 /**
- * Physiological apical RV free-wall thinning toward the thin distal RV apex (`apQ > 0.58`),
- * keeping basal & mid RV free wall thickness (`apQ <= 0.58`, PLAX/Subcostal/A4C calipers)
- * 100% bit-identical while preventing a solid grey apical RV wall cap in `PSAX-Apex ES`.
- * Shared 1:1 with `pericardium.ts`, `glslHeart.ts`, and `glslHeartChambers.ts`.
+ * The apical RV free wall gives back its systolic thickening toward the thin distal apex
+ * (`apQ` 0.60 -> 0.92), so `PSAX-Apex ES` keeps a lumen instead of a solid grey cap. It acts with the
+ * contraction only, most of it by mid-systole: the end-diastolic wall, and the sac, the diaphragm and the PLAX contrast fitted
+ * on it, stay as they were. Basal & mid thickness (`apQ <= 0.60`, PLAX/Subcostal/A4C calipers) is
+ * bit-identical. Shared 1:1 with `pericardium.ts`, `glslHeart.ts`, and `glslHeartChambers.ts`.
  */
 export function rvFreeWallAt(
   freeWallCm: number,
@@ -40,7 +41,7 @@ export function rvFreeWallAt(
   const base = rvFreeWallNow(freeWallCm, contraction);
   if (!fine) return base;
   const apQ = (z - tvPlane) / Math.max(0.5, zApex - tvPlane);
-  return base * (1 - (0.20 + 0.36 * contraction) * smoothstep(0.60, 0.92, apQ));
+  return base * (1 - 0.62 * contraction * (2 - contraction) * smoothstep(0.60, 0.92, apQ));
 }
 
 /**
