@@ -296,7 +296,7 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
     if (!anterior) p3.y += MVL_DOME_TENSION * (-0.09 + 0.12 * smoothstep(0.0, 0.16, fan));
   }
   if (MVL_REF <= 0.5 && !anterior && tent < 0.0) {
-    float recurve = 0.3 * smoothstep(0.50, 0.90, MVL_CZ) + 0.7 * smoothstep(1.12, 1.35, MVL_CZ);
+    float recurve = 0.3 * smoothstep(0.72, 1.00, MVL_CZ) + 0.7 * smoothstep(1.12, 1.35, MVL_CZ);
     float hood = smoothstep(0.0, 0.40, -tent) * (1.0 - MVL_OPEN) * recurve;
     p2 += hood * vec2(0.45 * reach, -0.40 * tent);
     p3.y -= 1.28 * hood * tent;

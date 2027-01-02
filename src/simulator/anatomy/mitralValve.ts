@@ -921,9 +921,11 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
   }
   if (!mv.registeredProfile && leaflet === 1 && tent < 0) {
     // Recurve the redundant scallop back to the opposing margin. The hood shows
-    // from mid systole, as the click does, and is complete at end systole; any
-    // fuller before and it cuts the eccentric jet short at its origin.
-    const recurve = 0.3 * smoothstep(0.50, 0.90, mv.cz) + 0.7 * smoothstep(1.12, 1.35, mv.cz);
+    // after mid systole, as the click does, and is complete at end systole; any
+    // fuller before and it cuts the eccentric jet short at its origin, any
+    // sooner and it carries the mid-systolic orifice onto the annular plane, where
+    // a PISA radius drawn into the posterior atrium reads as ventricular.
+    const recurve = 0.3 * smoothstep(0.72, 1.00, mv.cz) + 0.7 * smoothstep(1.12, 1.35, mv.cz);
     const hood = smoothstep(0, 0.40, -tent) * (1 - open) * recurve;
     poly[2] = poly[2]! + 0.45 * hood * reach;
     poly[3] = poly[3]! - 0.40 * hood * tent;
