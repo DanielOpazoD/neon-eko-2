@@ -1294,7 +1294,7 @@ function tetheredRotation(
     const flank = free + 0.08 * load * smoothstep(0.10, 0.30, fan);
     return lerp(flank, Math.min(free, 0.9), load * smoothstep(0.25, 0.57, fan));
   }
-  const width = 1.38 * mv.R, height = 0.74 * mv.R;
+  const width = 1.38 * mv.R, height = 0.728 * mv.R;
   const offset = L.focusV - 0.292 * mv.R;
   const a = (du / width) ** 2 + (dv / height) ** 2;
   const b = offset * dv / (height * height);

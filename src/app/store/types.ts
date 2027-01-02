@@ -173,8 +173,8 @@ export interface AcquisitionSlice {
   /** Distinguishes an explicit hold, including expiration, from a fresh case's resting default. */
   respirationSource: 'default' | 'ivc' | 'manual';
   settings: AcquisitionSettings;
-  /** Probe pose at which the subcostal four-chamber preset temporarily lowered the default frequency. */
-  presetFrequency: { viewId: 'subcostal-4c'; pose: ProbeControl } | null;
+  /** Probe pose at which a preset (subcostal-4c or severe-HCM apical) temporarily lowered the default frequency. */
+  presetFrequency: { viewId: 'subcostal-4c' | 'a4c' | 'rv-focused' | 'a5c'; pose: ProbeControl } | null;
   /** Depth the last preset set (the A4C overview's, or a pressed preset's range); a depth the learner sets clears it. */
   presetDepthCm: number | null;
   /** Paired 2D framing pose and CW-aligned outflow pose stored by analytic A5C/A3C presets so entering CW aligns with the aortic/AR jet unless the learner moved the probe. */
