@@ -535,16 +535,18 @@ export function focusAnalyticApicalFiveChamber(
   };
   const a = heart.anatomy;
   const targetDepth =
-    a.lv.eddCm >= 6.0 || a.la.volumeMl >= 80 || a.pericardium.effusionCm >= 1.0
+    a.lv.eddCm >= 6.0 && a.la.volumeMl >= 80
       ? 18
-      : a.aorta.sinusCm >= 3.8 || a.rv.basalDiameterCm >= 4.5
+      : a.pericardium.effusionCm >= 1.0
         ? 17
-        : 16;
-  const maxRot = a.aorticValve.calcification >= 0.3 ? 8 : 8;
-  let best = steerSectorInPlane(nudgedControl(base, -1.2, 2.0), -2.0);
+        : a.la.volumeMl >= 80
+          ? 16
+          : 15;
+  const maxRot = 12;
+  let best = steerSectorInPlane(nudgedControl(base, -2.4, 6.0), -2.0);
   let bestScore = -Infinity;
-  for (const dt of [-3.4, -2.6, -1.8, -1.2, -0.6, 0.0, 0.6, 1.2]) {
-    for (const drDeg of [-4, -2, 0, 2, 4, 6, 8]) {
+  for (const dt of [-4.8, -4.2, -3.6, -3.0, -2.4, -1.8, -1.2, -0.6, 0.2]) {
+    for (const drDeg of [-4, -2, 0, 2, 4, 6, 8, 10, 12]) {
       if (drDeg > maxRot) continue;
       const cand = nudgedControl(base, dt, drDeg);
       const fsh = apicalForeshorteningDeg(heart, thorax, cand);
@@ -555,30 +557,33 @@ export function focusAnalyticApicalFiveChamber(
       const ra = Math.min(m.ra, e.ra);
       const asc = Math.min(m.asc, e.asc);
       const minMaxAscR = Math.min(m.maxAscR, e.maxAscR);
-      const openExit = Math.min(1.0, Math.max(0, (minMaxAscR - (targetDepth - 1.2)) / 1.2));
+      const openExit = Math.min(1.0, Math.max(0, (minMaxAscR - (targetDepth - 1.0)) / 1.0));
       const nf = nearBlocked(cand);
       const score =
-        5.2 * Math.min(2.6, m.lvot) +
+        5.0 * Math.min(2.6, m.lvot) +
         4.0 * Math.min(6.4, m.root) +
-        8.8 * Math.min(5.8, m.asc) +
-        5.2 * Math.min(4.6, asc) +
-        9.0 * openExit +
+        8.2 * Math.min(5.6, m.asc) +
+        4.8 * Math.min(4.4, asc) +
+        8.5 * openExit +
         8.5 * Math.min(0.55, m.av) +
-        4.8 * Math.min(11.0, la) +
+        5.4 * Math.min(11.5, la) +
         3.5 * Math.min(10.0, ra) +
         0.7 * Math.min(13, m.rv) +
-        6.5 * Math.min(1.0, e.mv) +
-        4.5 * Math.min(4, e.directLines) +
+        7.0 * Math.min(1.0, e.mv) +
+        7.5 * Math.min(4, e.directLines) +
         2.2 * Math.min(0.65, e.tv) -
-        42 * Math.max(0, 2.5 - m.asc) -
-        36 * Math.max(0, 4.0 - m.root) -
-        44 * Math.max(0, 0.22 - m.av) -
-        44 * Math.max(0, 3.8 - la) -
-        32 * Math.max(0, 3.8 - ra) -
-        14 * Math.max(0, 0.25 - e.mv) -
+        58 * (e.directLines === 0 ? 1 : 0) -
+        14 * Math.max(0, 2 - e.directLines) -
+        110 * Math.max(0, 1.8 - m.asc) -
+        36 * Math.max(0, 3.6 - m.root) -
+        44 * Math.max(0, 0.20 - m.av) -
+        54 * Math.max(0, 4.2 - la) -
+        30 * Math.max(0, 3.5 - ra) -
+        18 * Math.max(0, 0.25 - e.mv) -
         30 * nf -
-        0.55 * Math.abs(drDeg - 2.0) -
-        0.45 * Math.abs(dt + 1.2);
+        0.65 * fsh -
+        0.55 * Math.abs(drDeg - 6.0) -
+        0.35 * Math.abs(dt + 2.4);
       if (score > bestScore) {
         bestScore = score;
         best = steerSectorInPlane(cand, -2.0);

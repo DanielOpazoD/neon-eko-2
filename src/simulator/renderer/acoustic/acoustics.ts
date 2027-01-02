@@ -148,7 +148,7 @@ export const LIVER_LOBULAR_DB = 11;
 // Lobular grains are finer and weaker than muscle bundles. The periportal
 // connective sheath scatters strongly even where its curved faces graze the beam.
 export const LIVER_GRAIN_SCALE = 0.78;
-export const PORTAL_CUFF_DIFFUSE = 2.4;
+export const PORTAL_CUFF_DIFFUSE = 1.95;
 export const LIVER_FINE_OFFSET: readonly [number, number, number] = [19.3, 7.1, 13.7];
 /**
  * Fine-scale laminar second octave for compact LV myocardium (zero-mean, sheet-warped coordinates, cycles/cm & dB):

@@ -163,12 +163,19 @@ float septalShiftAt(float shiftCm, float az, float levelFrac) {
 }
 // src/simulator/anatomy/lvWall.ts: septalApicalShift
 float septalApicalShift(float shiftCm, float az, float levelFrac) {
-  if (shiftCm <= 0.44 || levelFrac <= 0.58 || levelFrac >= 0.96) return 0.0;
+  if (shiftCm <= 0.44 || levelFrac <= 0.40 || levelFrac >= 0.96) return 0.0;
   float c = -cos(az);
   if (c <= 0.0) return 0.0;
-  float flatBlend = min(1.0, (shiftCm - 0.44) / 0.30);
-  float apT = (levelFrac - 0.58) / 0.38;
-  return shiftCm * c * c * (1.0 + 1.28 * flatBlend * (1.0 - c)) * 1.52 * flatBlend * apT * apT * (1.0 - apT);
+  float flatBlend = min(1.0, max(0.0, (shiftCm - 0.44) / 0.30));
+  float s2 = 1.0 - c * c;
+  float pmWin = smoothstep(0.40, 0.48, levelFrac) * (1.0 - smoothstep(0.55, 0.61, levelFrac));
+  float esShoulder = smoothstep(0.62, 0.84, shiftCm) * 1.15 * pmWin * c * c * s2;
+  float apExtra = 0.0;
+  if (levelFrac > 0.58) {
+    float apT = (levelFrac - 0.58) / 0.38;
+    apExtra = shiftCm * c * c * (1.0 + 1.28 * flatBlend * (1.0 - c)) * 1.52 * flatBlend * apT * apT * (1.0 - apT);
+  }
+  return esShoulder + apExtra;
 }
 // src/simulator/anatomy/lvWall.ts: septalShoulder
 float septalShoulder(float shift, float az) {

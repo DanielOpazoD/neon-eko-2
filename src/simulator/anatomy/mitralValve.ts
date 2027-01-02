@@ -523,11 +523,13 @@ export function buildMitralValve(
   // At coaptation the jet must not suppress systolic chordal traction.
   const preload = Math.min(1, Math.max(0, contraction / 0.42));
   const mobility = Math.min(1, Math.max(0, (p.maxOpeningDeg - 55) / 15));
-  // As the posterior annular deposit reaches the leaflet midplane,
-  // the hinge loses the extra lateral spread of a mobile fan.
+  // Non-rheumatic valves (maxOpeningDeg >= 55°, including HFrEF low-flow tethering) keep
+  // elliptical commissural fan unfolding in diastole without altering systolic preloadCm.
+  // Mild/moderate basal posterior MAC only partially stiffens the lateral fan.
+  const openFanMobility = Math.min(1, Math.max(0, (p.maxOpeningDeg - 44) / 18));
   const shell = p.calcificationPattern === 'degenerative-basal'
     ? mitralAnnulusMacThickCm(p.calcification ?? 0, 1, 1, 0) : 0;
-  const fixed = shell > 0 ? smoothstep(0, 0.5 * p.thickeningCm, shell) : 0;
+  const fixed = shell > 0 ? 0.35 * smoothstep(0.05, 0.14, shell) : 0;
   const tension = 0.218 * (1 - preload * preload * (3 - 2 * preload));
   const exposed = 1 - (1 - excursion) ** 2;
   const mobileShare = 1 - Math.min(1, 2 * p.prolapse + Math.min(1, 2 * ar) * exposed);
@@ -602,7 +604,7 @@ export function buildMitralValve(
     open: excursion,
     // A tethered apparatus can reach its own peak excursion without
     // unfolding the lateral scallops as far as a freely mobile valve.
-    fanTension: registeredProfile ? 0 : (1 - fixed) * mobility * smoothstep(0.55, 0.88, excursion),
+    fanTension: registeredProfile ? 0 : (1 - fixed) * openFanMobility * smoothstep(0.55, 0.88, excursion),
     // As the LV expands and the papillary origins separate, the fused
     // margins return toward the annular axis during E–F descent.
     domeTension: registeredProfile ? 0 : Math.min(1, dome / rheumaticDomingFactor(32))
