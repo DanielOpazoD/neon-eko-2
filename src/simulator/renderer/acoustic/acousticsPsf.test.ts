@@ -606,7 +606,9 @@ test('finite-aperture lung-curtain penumbra softens transmission and echoes acro
   let sumInteriorTr = 0;
   let countEdges = 0;
   for (let si = Math.round(spec.samples * 0.45); si < Math.round(spec.samples * 0.85); si++) {
-    for (let li = 8; li < spec.lines - 8; li++) {
+    // The clear reference lies six lines further in. Keep it, too, eight lines off the border of the sector, where the
+    // ribs already shade it and the comparison would follow the depth of the liver dome instead of the curtain.
+    for (let li = 14; li < spec.lines - 8; li++) {
       const tCur = out.tissue[li * spec.samples + si];
       const tNext = out.tissue[(li + 1) * spec.samples + si];
       if (tCur !== Tissue.Lung && tCur !== Tissue.None && tNext === Tissue.Lung) {

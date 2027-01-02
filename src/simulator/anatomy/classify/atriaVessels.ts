@@ -1,3 +1,4 @@
+import { smoothstep } from '@/core/vec3';
 import { Surface } from './surfaceGradient';
 import { LA_POSTERIOR_FLOOR_DROP_CM, LA_POSTERIOR_RATIO } from '../laGeometry';
 import { Structure, Tissue, type TissueSample } from '../tissue';
@@ -223,6 +224,17 @@ function venousSegmentDistance(
   return len - r - dr * flare + taper * turn;
 }
 
+/** Limit inspiratory narrowing in the dilated biventricular phenotype.
+ * The packed radius already includes the small atrial pressure pulse. Keep
+ * that waveform and the resting diameter above the compliant range. */
+export function cavalRadius(c: ClassifyCtx): number {
+  const { A, m, hp } = c;
+  const radius = A.ivcR * (1 - hp.ivcWallCollapse);
+  if (m.atrialVolumeReference || m.calibratingChambers || radius >= 1) return radius;
+  const congestion = smoothstep(2.9, 3.4, m.lv.rMax) * smoothstep(3.4, 3.9, A.rvT);
+  return radius + 0.7 * congestion * (1 - radius) * smoothstep(0, 0.45, 1 - radius);
+}
+
 /** Distance to the inferior vena cava and its intrahepatic segment, narrowed by its respiratory collapse (decision 113). */
 export function ivcDistance(
   A: AnchorsCached,
@@ -232,10 +244,10 @@ export function ivcDistance(
   z: number,
   useRef = false,
   calibrating = false,
+  rI = A.ivcR * (1 - ivcCollapse),
 ): number {
   const a = useRef && A.ivcRefA ? A.ivcRefA : A.ivcA;
   const b = useRef && A.ivcRefB ? A.ivcRefB : A.ivcB;
-  const rI = A.ivcR * (1 - ivcCollapse);
   if (!useRef && !calibrating) return venousSegmentDistance(A, rI, false, x, y, z);
   const first = sdCapsule(x, y, z, a.x, a.y, a.z, b.x, b.y, b.z, rI);
   const second = sdCapsule(x, y, z, b.x, b.y, b.z,
@@ -736,7 +748,7 @@ export function classifyAtrialVessels(
       return true;
     }
     if (classifyInferiorCava(A, dIvc, x, y, z, out, Boolean(m.atrialVolumeReference),
-      A.ivcR * (1 - c.hp.ivcWallCollapse), c.m.calibratingChambers)) return true;
+      cavalRadius(c), c.m.calibratingChambers)) return true;
   }
   // coronary sinus: in the posterior atrioventricular groove above the mitral annulus, into the RA (decision 321)
   {
@@ -835,15 +847,19 @@ export function classifyInferiorCava(
   const dHv = fine ? venousSegmentDistance(A, rHv, true, x, y, z) : useRef
     ? sdCapsule(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.4)
     : sdRoundCone(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.45, 0.35);
+  // As the vena cava narrows, let the wall thicken outwards by up to
+  // 0.4 mm. Preserve the inner caliper and blend the outer face into the
+  // same hepatic junction so the near wall stays visible in M-mode.
+  const wall = fine ? 0.12 + 0.04 * (1 - smoothstep(0.55, 0.8, rIvc)) : 0.12;
   const dCavaJoin = fine ? hepaticConfluence(dIvc, dHv)
     : useRef ? Math.min(dIvc, dHv) : smin(dIvc, dHv, 0.16);
-  if (fine && dCavaJoin >= 0 && Math.abs(dIvc - dHv) < 0.68) {
-    const outer = hepaticConfluence(dIvc - 0.12, dHv - 0.03);
+  if (fine && dCavaJoin >= 0 && Math.abs(dIvc - dHv) < 0.58 + wall) {
+    const outer = hepaticConfluence(dIvc - wall, dHv - 0.03);
     if (outer >= 0) return false;
     // Differentiate the nearer face of the smooth union. The confluence
     // is on the first caval segment, 2.4 cm from its atrial endpoint.
     const inner = dCavaJoin < -outer;
-    const delta = dIvc - dHv - (inner ? 0 : 0.09);
+    const delta = dIvc - dHv - (inner ? 0 : wall - 0.03);
     const w = Math.min(1, Math.max(0, 0.5 + delta / 1.16));
     const n = CAPSULE_N;
     venousSegmentDistance(A, rIvc, false, x, y, z, n);
@@ -858,7 +874,7 @@ export function classifyInferiorCava(
     return true;
   }
   const inHvConfluence = !useRef && dCavaJoin < 0 && dIvc >= 0 && dHv >= 0;
-  if (dIvc < 0 || (dIvc < 0.12 && dHv >= 0 && !inHvConfluence)) {
+  if (dIvc < 0 || (dIvc < wall && dHv >= 0 && !inHvConfluence)) {
     if (!useRef && dIvc < 0) {
       const dEust = eustachianValveDistance(A, rIvc, x, y, z);
       if (dEust < 0) {
@@ -887,7 +903,7 @@ export function classifyInferiorCava(
     setSample(
       out,
       Tissue.VesselWall,
-      -Math.min(dIvc, 0.12 - dIvc),
+      -Math.min(dIvc, wall - dIvc),
       nIvc[0]!,
       nIvc[1]!,
       nIvc[2]!,

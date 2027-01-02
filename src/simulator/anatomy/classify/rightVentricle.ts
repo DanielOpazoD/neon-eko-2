@@ -89,6 +89,34 @@ export function rvWallFields(c: ClassifyCtx): void {
   const s = hp.state.contraction;
   const rvTmp = c.rvSdf;
   rvCrescent(m, hp, A, x, y, z, az, rvTmp);
+  // Carry the septal insertion with the apical LV shell. Keep the two
+  // groove tips and the polar cap fixed. The pressure-loaded free wall
+  // expands over a broad mid-ventricular arc, clear of the annular hinge.
+  const fine = !m.atrialVolumeReference && !m.calibratingChambers;
+  const tvPlane = A.tvCenter.z + hp.tvZ;
+  const cap = A.rvApexFrac * m.lv.lengthCm;
+  const width = rvTmp[2]! - rvTmp[1]!;
+  if (fine && width > 0 && z > tvPlane && z < cap) {
+    const level = (z - tvPlane) / (cap - tvPlane);
+    // The band and its Jacobian use the unmodified crescent. Protect the
+    // entire bowed ellipse (0.64–0.71 plus both half-heights) in its own
+    // moving coordinate, independent of tricuspid excursion.
+    const material = (z - hp.zAnn) / (m.lv.lengthCm - hp.zAnn);
+    const side = smoothstep(0, 0.48, width);
+    // Widen the inflow side only. Fade out towards the anterior
+    // infundibulum so that the pulmonary outflow keeps its own motion.
+    const load = A.rvT > 4.1 ? smoothstep(4.1, 4.9, A.rvT) * (1 - smoothstep(0, 0.5, Math.sin(az))) : 0;
+    const body = smoothstep(0.2, 0.39, level) * (1 - smoothstep(0.47, 0.61, material));
+    const apical = smoothstep(0.75, 0.84, material) * (1 - smoothstep(0.9, 1, level));
+    const gain = side * (load * body * 1.3 + apical * (0.05 + 0.24 * s));
+    const inset = side * (0.10 * apical + load * body * 0.34);
+    if (gain > 0) {
+      const r = Math.hypot(x, y);
+      rvTmp[1] = rvTmp[1]! - inset;
+      rvTmp[2] = rvTmp[2]! + gain;
+      rvTmp[0] = Math.max(rvTmp[1]! - r, r - rvTmp[2]!, z - cap, tvPlane - z);
+    }
+  }
   const dRv = rvTmp[0]!;
   const dRvU = smin(dRv, rvInflowSdf(x, y, z, V.tv, hp.tvZ, rvTmp[2]!, !m.atrialVolumeReference), 0.3);
   const sEff = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, s) * A.rvRadialScale;
@@ -139,7 +167,17 @@ export function rvWallFields(c: ClassifyCtx): void {
   c.rvBody = dRv;
   c.rvInflow = dRvU;
   c.rvOutflow = dRvot;
-  rvTmp[0] = smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
+  let cavity = smin(dRvU, dRvot, RV_OUTFLOW_BLEND_CM);
+  // External pressure acts on the combined wall, including the inflow
+  // column and the proximal infundibulum, not just the underlying crescent.
+  if (fine && hp.rvCollapse > 0) {
+    const r = Math.hypot(x, y);
+    const axial = (z - tvPlane - 0.26 * m.lv.lengthCm) / (0.21 * m.lv.lengthCm);
+    const patch = Math.max(0, 1 - axial * axial);
+    const free = smoothstep(-0.25, 0.55, r - rvTmp[1]!);
+    cavity += 0.50 * hp.rvCollapse * patch * patch * free;
+  }
+  rvTmp[0] = cavity;
 }
 
 /** Offset the two radial faces independently. Offsetting all four faces

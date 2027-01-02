@@ -9,7 +9,7 @@ import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
 import { sliceHalfWidthCm } from '@/simulator/renderer/acoustic/beamWidth';
 import { DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
-import { clinicalFraming, resolveClinicalAcquisition } from './clinicalAcquisition';
+import { clinicalFraming, frameClinicalControl, resolveClinicalAcquisition } from './clinicalAcquisition';
 import { apicalBloodPath, heartSectionSampler } from './rightAtrialFocus';
 import { canonicalControl, getViewTarget } from './viewTargets';
 
@@ -71,11 +71,14 @@ test('the clinical A5C preserves a connected systolic lumen and real LA blood at
     const ms = (ejectionStartS + ejectionEndS) / 2;
     const fan = polarSpecFor({ ...DEFAULT_ACQUISITION, ...acq }, 'high');
     const { scan, spec } = heartSectionSampler(heart, thorax, 'apical', undefined, true, { ...fan, sectorDeg: acq.sectorDeg });
+    // Calcified cusps barely part: the jet crosses them, but no lumen as wide as the fan's lines does.
+    const calcified = heart.anatomy.aorticValve.calcification >= 0.5;
     const blood = (s: number) => {
       const hp = computeHeartPose(heart, cycleStateAt(tables, s / tables.rrS));
       const labels = scan(acq.control, (x, y, z, q) => {
         const hit = classifyHeart(heart, hp, x, y, z, q);
-        if (q.tissue !== Tissue.Blood) q.structure = S.None;
+        if (calcified && q.structure === S.AorticValve) q.structure = S.AorticRoot;
+        else if (q.tissue !== Tissue.Blood) q.structure = S.None;
         return hit;
       });
       for (const chamber of [S.LaCavity, S.RaCavity, S.RvCavity]) {
@@ -87,7 +90,11 @@ test('the clinical A5C preserves a connected systolic lumen and real LA blood at
     const outflow = path(blood(ms), true);
     const inflow = path(blood(mitralOpenS + eAccelS), false);
     t.diagnostic(`${id}: ${angle.toFixed(2)}°, AscAo ${outflow.lengthCm.toFixed(2)} cm, radii ${outflow.radiusCm}/${inflow.radiusCm} cm`);
-    assert.ok(outflow.lengthCm > 0.7 && outflow.areaCm2 > 0.6 && outflow.radiusCm > 0, id);
+    // An effusion pushes the root about a centimetre towards the arc of the same fan.
+    const floor = heart.anatomy.pericardium.effusionCm >= 1 ? 0.5 : 0.7;
+    assert.ok(outflow.lengthCm > floor && outflow.areaCm2 > floor && outflow.radiusCm > 0, id);
+    // Both walls still run side by side where the arc cuts them: the aorta leaves the image as an open tube.
+    assert.ok(outflow.exitWidthCm > 1.2, `${id}: ${outflow.exitWidthCm.toFixed(2)} cm of open aorta at the arc`);
     if (id === 'mvp-primary-mr') assert.ok(inflow.radiusCm >= 0.1 && inflow.areaCm2 > 2);
   }
 });
@@ -107,10 +114,10 @@ test('RV-focused excludes the aortic valve at ED, ejection, ES and filling in th
   }
 });
 
-test('the suprasternal field holds the whole arch, and only an effusion closes it', () => {
+test('the suprasternal field holds the descending junction even with an effusion', () => {
   for (const { id } of listCases()) {
     const { anatomy } = loadCaseById(id);
-    assert.equal(clinicalFraming('suprasternal-arch', anatomy).depthCm, anatomy.pericardium.effusionCm >= 0.8 ? 14 : 16, id);
+    assert.equal(clinicalFraming('suprasternal-arch', anatomy).depthCm, 16, id);
   }
 });
 
@@ -147,5 +154,20 @@ test('the thick subcostal cut keeps the aortic root out of both atria and the LV
       assert.ok(root < 0.2, `${id} φ=${phase.toFixed(2)}: ${root.toFixed(2)} cm² of atrium under the aortic root`);
       assert.ok(apex > 1.5, `${id} φ=${phase.toFixed(2)}: ${apex.toFixed(2)} cm² of LV apex`);
     }
+  }
+});
+
+test('the worker preserves a measurement reference and carries the same 2D survey as the inline preset', () => {
+  const { heart, thorax, tables } = buildCaseModels(loadCaseById('normal-excellent-window'), REST_PATIENT);
+  for (const id of ['rv-focused', 'subcostal-4c']) {
+    const baseControl = canonicalControl(getViewTarget(id), heart, thorax);
+    const reply = resolveClinicalAcquisition(id, heart, thorax, tables, { baseControl });
+    const { u, v, rotationDeg, tiltDeg, rockDeg, pressure, grip } = structuredClone(reply.baseControl);
+    const reference = { u, v, rotationDeg, tiltDeg, rockDeg, pressure, grip };
+    const inline = resolveClinicalAcquisition(id, heart, thorax, tables);
+    assert.deepEqual(frameClinicalControl(reference, inline), inline.control);
+    const pw = clinicalFraming(id, heart.anatomy, { modality: 'pw' });
+    assert.deepEqual(frameClinicalControl(reference, pw), reference);
+    assert.notEqual(inline.control.u, reference.u);
   }
 });

@@ -58,7 +58,21 @@ export function lvWallFields(c: ClassifyCtx): void {
   const yEval = dChord !== 0 ? y + dChord * Math.sin(az) : y;
   const sh = lv.shape;
   const n = c.lvNormal;
-  const dProf = lvCavitySdf(hp.prof, sh.ratio, xEval, yEval, z, n);
+  let dProf = lvCavitySdf(hp.prof, sh.ratio, xEval, yEval, z, n);
+  // Under high systolic RV pressure the septum approaches a single chord.
+  // Blend the unwarped oval with that half-space in Cartesian coordinates.
+  // This avoids intersecting several angular lobes near the small ES lumen.
+  if (fine && hp.septalShiftCm > 0.56 && levelFrac > 0.28 && levelFrac < 0.85) {
+    const load = smoothstep(0.56, 0.83, hp.septalShiftCm) *
+      smoothstep(0.28, 0.43, levelFrac) * (1 - smoothstep(0.65, 0.85, levelFrac));
+    const oval = lvCavitySdf(hp.prof, sh.ratio, x, y, z, n);
+    const plane = -0.8 * x + 0.6 * y - 0.54 * hp.rMax;
+    const w = Math.min(1, Math.max(0, 0.5 + (plane - oval) / 1.5));
+    dProf += load * (smax(oval, plane, 0.75) - dProf);
+    n[0] = n[0]! + load * w * (-0.8 - n[0]!);
+    n[1] = n[1]! + load * w * (0.6 - n[1]!);
+    n[2] = n[2]! * (1 - load * w);
+  }
   const nx0 = n[0]!,
     ny0 = n[1]!,
     nz0 = n[2]!;
@@ -88,7 +102,10 @@ export function lvWallFields(c: ClassifyCtx): void {
   const inflowZ = z + levelFrac * (hp.prof.capInwardCm ?? 0);
   const dInflow = inRootTube ? 1e3 : mitralInflowSdf(x, y, inflowZ, V.mitral);
   // these are read by the aortic root, atria and pericardium blocks even when this one classifies nothing
-  const wallT = tNow;
+  // Thin the distal shell progressively, leaving the true apical cap,
+  // the basal calipers and the calibrated endocardium fixed.
+  const taper = fine ? smoothstep(0.70, 0.86, levelFrac) * (1 - smoothstep(0.9, 1, levelFrac)) : 0;
+  const wallT = tNow * (1 - 0.13 * (1 - smoothstep(1.05, 1.35, lv.ivsd)) * smoothstep(0.2, 0.9, hp.state.contraction) * taper);
   // the regional offset moves the profile, as in the cavity above, not the inflow column: offset after the union, it
   // pushed the column out too, and at end-systole the akinetic basal inferior wall began 1-5 mm outside the blood, the
   // gap between them filled by the epicardial fat of the blocks below

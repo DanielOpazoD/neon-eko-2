@@ -3,10 +3,12 @@ import {
   classifyHeart,
   computeHeartPose,
   heartDirToTorso,
+  heartLandmarks,
   heartToTorso,
   torsoToHeart,
   type HeartModel,
 } from '@/simulator/anatomy/heartModel';
+import { withSkipSurfaceNormals } from '@/simulator/anatomy/classify/surfaceGradient';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { skirtOffset, skirtWarpScale } from '@/simulator/anatomy/valveSkirt';
 import type { BeatTables } from '@/simulator/cardiac-cycle/cycleState';
@@ -17,7 +19,7 @@ import {
   type DiaphragmMap,
   type ThoraxModel,
 } from '@/simulator/anatomy/thoraxModel';
-import { makeSample, Structure, Tissue, type TissueSample } from '@/simulator/anatomy/tissue';
+import { makeSample, Structure, Tissue, TISSUE_PROPS, type TissueSample } from '@/simulator/anatomy/tissue';
 
 /** Heart-frame point classifier used by view-focusing plane searches. */
 export type HeartSectionClassifier = (x: number, y: number, z: number, sample: TissueSample) => boolean;
@@ -32,6 +34,7 @@ import {
   steerSectorInPlane,
   type ProbeControl,
 } from '@/simulator/probe/pose';
+import { landmarkReachCm } from './viewTargets';
 
 const caches = {
   apical: new WeakMap<object, { thorax: ThoraxModel; control: ProbeControl }>(),
@@ -117,7 +120,7 @@ export function heartSectionSampler(
   const labels = new Uint8Array(spec.lines * spec.samples);
   const local = (v: Vec3) =>
     [dot(v, heart.frame.ex), dot(v, heart.frame.ey), dot(v, heart.frame.ez)] as const;
-  const scan = (c: ProbeControl, classify: HeartSectionClassifier) => {
+  const scan = (c: ProbeControl, classify: HeartSectionClassifier) => withSkipSurfaceNormals(() => {
     const beam = beamFrameFromPose(poseFromControl(thorax, c));
     const o = torsoToHeart(heart.frame, beam.origin),
       lat = local(beam.lateral),
@@ -153,7 +156,7 @@ export function heartSectionSampler(
       }
     }
     return labels;
-  };
+  });
   return { spec, scan };
 }
 
@@ -352,43 +355,59 @@ function septalSupport(
 const a5cCache = new WeakMap<HeartModel, {
   thorax: ThoraxModel; tables: BeatTables; key: string; control: ProbeControl;
 }>();
-const sub4cCache = new WeakMap<object, { thorax: ThoraxModel; control: ProbeControl }>();
+type SurveyFan = { depthCm: number; sectorDeg: number; steerDeg: number };
+type CachedSurvey = { thorax: ThoraxModel; key: string; control: ProbeControl };
+const sub4cCache = new WeakMap<HeartModel, CachedSurvey>();
+const rvSurveyCache = new WeakMap<HeartModel, CachedSurvey>();
 
-/** The subcostal four-chamber survey: rocked towards the LV apex, wide enough to keep both it and the RA. The 2D cut
- * tilts two degrees posteriorly, clear of the aortic root; the reference plane for Doppler stays on the canonical axis. */
-export const SUBCOSTAL_FOUR_CHAMBER_FAN = { sectorDeg: 94, steerDeg: 10, tiltDeg: -2 } as const;
+export const SUBCOSTAL_FOUR_CHAMBER_FAN = { sectorDeg: 98, steerDeg: 9, depthCm: 19 } as const;
 
-/**
- * Tight micro-refinement of the canonical analytic subcostal four-chamber plane (tilt ≤ 4°, rotation ≤ 8°),
- * judged on the 2D cut that `SUBCOSTAL_FOUR_CHAMBER_FAN` acquires from it. Preserves the 0° canonical
- * four-chamber plane on dilated hearts (preventing 16–24° off-plane swings into shadow) while allowing a bounded
- * nudge only when it strictly improves four-chamber + AV-valve + IAS + apex coverage without adding lung shadowing
- * or aortic intrusion.
- *
- * The aortic root lies just anterior to this cut. The centre plane can miss it and still draw it: the slice is
- * several millimetres thick, and the root wall inside that thickness closes a bright ring in the atrial blood, like
- * a mass. Charge the atrial lumen whose slice edges touch the root.
- */
-export function focusAnalyticSubcostalFourChamber(
-  base: ProbeControl, heart: HeartModel, thorax: ThoraxModel, tables: BeatTables,
-): ProbeControl {
-  const saved = sub4cCache.get(heart);
-  if (saved?.thorax === thorax) return saved.control;
-  const section = (phase: number): HeartSectionClassifier => {
-    const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
-    return (x, y, z, q) => classifyHeart(heart, pose, x, y, z, q);
+function surveyKey(base: ProbeControl, fan: SurveyFan) {
+  return [base.u, base.v, base.tiltDeg, base.rotationDeg, base.rockDeg, base.pressure,
+    fan.depthCm, fan.sectorDeg, fan.steerDeg].join('|');
+}
+
+/** Solve the tilt at each contact, keeping the named structure on the inflow
+ * side of the plane. A secant step accounts for orientation relative to skin
+ * and for the change in lever arm as the probe slides. */
+function aimAtInflow(base: ProbeControl, thorax: ThoraxModel, point: Vec3, turn: number, offset: number) {
+  const distance = (tilt: number) => {
+    const b = beamFrameFromPose(poseFromControl(thorax, nudgedControl(base, tilt, turn)));
+    return dot(sub(point, b.origin), b.normal);
   };
-  const ed = section(0);
-  const es = section(tables.timings.ejectionEndS / tables.rrS);
-  const { sectorDeg, steerDeg, tiltDeg } = SUBCOSTAL_FOUR_CHAMBER_FAN;
-  const { spec, scan } = heartSectionSampler(heart, thorax, 'subcostal', undefined, true,
-    { depthCm: 20, sectorDeg, lines: 84, samples: 130 });
-  const dr = spec.depthCm / spec.samples;
-  const da = spec.sectorRad / spec.lines;
+  const start = distance(0), slope = (distance(2) - start) / 2;
+  const tilt = slope > 0.025 ? Math.max(-10, Math.min(10, (offset - start) / slope)) : 0;
+  return nudgedControl(base, tilt, turn);
+}
+
+/** Two-way amplitude loss (Np, near 2.5 MHz) beyond average soft tissue on the straight ray from the probe to a point. */
+function excessLossNp(
+  heart: HeartModel, thorax: ThoraxModel, beam: ReturnType<typeof beamFrameFromPose>, target: Vec3,
+  section: HeartSectionClassifier,
+): number {
+  const axis = sub(target, beam.origin);
+  const a = dot(axis, beam.lateral), f = dot(axis, beam.forward);
+  const reach = Math.hypot(a, f), step = 0.12, q = makeSample();
+  let loss = 0;
+  for (let r = step / 2; r < reach; r += step) {
+    const s = (r * a) / reach, c = (r * f) / reach;
+    const x = beam.origin.x + s * beam.lateral.x + c * beam.forward.x;
+    const y = beam.origin.y + s * beam.lateral.y + c * beam.forward.y;
+    const z = beam.origin.z + s * beam.lateral.z + c * beam.forward.z;
+    const p = torsoToHeart(heart.frame, { x, y, z });
+    if (!section(p.x, p.y, p.z, q)) classifyThorax(thorax, x, y, z, q, q.sdf);
+    loss += (TISSUE_PROPS[q.tissue]!.attenuation - 0.5) * step;
+  }
+  return 0.58 * loss;
+}
+
+/** Atrial lumen (cm²) whose slice edges touch the aortic root. A centre plane that clears the root
+ * can still draw it there as a bright ring between the atria, from the sides of the slice. */
+function rootOverAtria(heart: HeartModel, thorax: ThoraxModel, spec: FanSpec) {
   const q = makeSample();
   const local = (v: Vec3) => v3(dot(v, heart.frame.ex), dot(v, heart.frame.ey), dot(v, heart.frame.ez));
-  /** Atrial lumen (cm²) whose slice edges touch the aortic root. */
-  const rootInSlice = (steered: ProbeControl, sec: HeartSectionClassifier, labels: Uint8Array) => {
+  const dr = spec.depthCm / spec.samples, da = spec.sectorRad / spec.lines;
+  return (steered: ProbeControl, sec: HeartSectionClassifier, labels: Uint8Array) => {
     const beam = beamFrameFromPose(poseFromControl(thorax, steered));
     const o = torsoToHeart(heart.frame, beam.origin);
     const lat = local(beam.lateral), down = local(beam.forward), normal = local(beam.normal);
@@ -418,13 +437,37 @@ export function focusAnalyticSubcostalFourChamber(
     }
     return area;
   };
+}
+
+/** Score the actual subcostal fan at both ends of the beat. Its centre
+ * plane may clear the root and still draw a bright ring in atrial blood
+ * from the sides of the slice. Test both faces before accepting a slide. */
+export function focusAnalyticSubcostalFourChamber(
+  base: ProbeControl, heart: HeartModel, thorax: ThoraxModel, tables: BeatTables,
+  fan: SurveyFan = SUBCOSTAL_FOUR_CHAMBER_FAN,
+): ProbeControl {
+  const saved = sub4cCache.get(heart);
+  const key = surveyKey(base, fan);
+  if (saved?.thorax === thorax && saved.key === key) return saved.control;
+  const section = (phase: number): HeartSectionClassifier => {
+    const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+    return (x, y, z, q) => classifyHeart(heart, pose, x, y, z, q);
+  };
+  const ed = section(0);
+  const es = section(tables.timings.ejectionEndS / tables.rrS);
+  const { sectorDeg, steerDeg, depthCm } = fan;
+  const { spec, scan } = heartSectionSampler(heart, thorax, 'subcostal', undefined, true,
+    { depthCm, sectorDeg, lines: 72, samples: 124 });
+  const dr = spec.depthCm / spec.samples;
+  const da = spec.sectorRad / spec.lines;
+  const rootInSlice = rootOverAtria(heart, thorax, spec);
   const evalPlane = (ctrl: ProbeControl) => {
-    const steered = steerSectorInPlane(nudgedControl(ctrl, tiltDeg, 0), steerDeg);
+    const steered = steerSectorInPlane(ctrl, steerDeg);
     const scoreOne = (sec: HeartSectionClassifier) => {
       const labels = scan(steered, sec).slice();
       const areas = new Float64Array(64);
       let blockedLines = 0;
-      let rightClip = 0;
+      let rightClip = 0, leftClip = 0;
       for (let l = 0; l < spec.lines; l++) {
         let nonZero = 0;
         for (let j = 0; j < spec.samples; j++) {
@@ -434,6 +477,9 @@ export function focusAnalyticSubcostalFourChamber(
             areas[s]! += (j + 0.5) * dr * dr * da;
             if (l >= spec.lines - 2 && (s === Structure.LvCavity || s === Structure.LvWallLateral || s === Structure.LvApex)) {
               rightClip++;
+            }
+            if (l < 2 && (s === Structure.RaCavity || s === Structure.RaWall || s === Structure.RvCavity || s === Structure.RvWall)) {
+              leftClip++;
             }
           }
         }
@@ -465,7 +511,8 @@ export function focusAnalyticSubcostalFourChamber(
         ) -
         0.35 * Math.max(0, lvInf - 4.0) -
         12.0 * ao -
-        0.16 * rightClip -
+        2.4 * (leftClip + rightClip) -
+        14 * Math.max(0, 1.8 - apex) -
         0.35 * blockedLines;
       return { score, ias, ao, blockedLines, labels };
     };
@@ -477,49 +524,66 @@ export function focusAnalyticSubcostalFourChamber(
       score: total(rEd.score, rEs.score),
       /** The score once the slice thickness is charged. It can only fall. */
       thickScore: () => total(
-        rEd.score - 24 * rootInSlice(steered, ed, rEd.labels),
-        rEs.score - 24 * rootInSlice(steered, es, rEs.labels),
+        rEd.score - 80 * rootInSlice(steered, ed, rEd.labels),
+        rEs.score - 80 * rootInSlice(steered, es, rEs.labels),
       ),
       minIas: Math.min(rEd.ias, rEs.ias),
       maxAo: Math.max(rEd.ao, rEs.ao),
       maxBlocked: Math.max(rEd.blockedLines, rEs.blockedLines),
     };
   };
-  const baseEval = evalPlane(base);
+  const normal = beamFrameFromPose(poseFromControl(thorax, base)).normal;
+  const tv = heartToTorso(heart.frame, heartLandmarks(heart).find(l => l.id === 'tv')!.p);
+  const effusion = heart.anatomy.pericardium.effusionCm >= 1;
   let best = base;
-  let bestScore = baseEval.thickScore() + 0.15;
-  let bestRot = 0, bestTilt = 0;
-  const consider = (rot: number, tilt: number) => {
-    const cand = nudgedControl(base, tilt, rot);
+  let bestScore = -Infinity;
+  const consider = (du: number, dv: number, turn: number, offset: number, pressure = base.pressure) => {
+    const contact = { ...base, u: base.u + du, v: Math.min(-7.6, base.v + dv), pressure };
+    const cand = aimAtInflow(contact, thorax, tv, turn, offset);
+    const beam = beamFrameFromPose(poseFromControl(thorax, cand));
+    const swing = radToDeg(Math.acos(Math.min(1, Math.abs(dot(beam.normal, normal)))));
+    if (swing > (effusion ? 1.9 : 14)) return;
     const ev = evalPlane(cand);
-    if (ev.minIas < Math.min(0.25, baseEval.minIas * 0.9)) return;
-    if (ev.maxAo > Math.min(baseEval.maxAo, 0.05) + 0.08) return;
-    if (ev.maxBlocked > baseEval.maxBlocked + 1) return;
-    const swing = 0.12 * Math.abs(tilt) + 0.25 * Math.abs(rot);
-    if (ev.score - swing <= bestScore) return;
-    const penalized = ev.thickScore() - swing;
-    if (penalized > bestScore) {
-      best = cand;
-      bestScore = penalized;
-      bestRot = rot;
-      bestTilt = tilt;
-    }
+    if (ev.maxAo > 0.14 || ev.minIas < 0.18) return;
+    const penalty = 0.22 * swing + 0.3 * Math.abs(du);
+    if (ev.score - penalty <= bestScore) return;
+    const score = ev.thickScore() - penalty;
+    if (score > bestScore) { best = cand; bestScore = score; }
   };
-  for (const rot of [0, -2, 2, -4, 4, 6, 8]) {
-    for (const tilt of [0, -2, 2, 4]) {
-      if (rot || tilt) consider(rot, tilt);
+  for (const du of [-2, -1.5, -1, 0, 1]) {
+    for (const turn of effusion ? [0, 1] : [3, 6, 9, 12]) {
+      consider(du, 0.5, turn, -1.095);
+      consider(du, 0.85, turn, -1.075);
     }
   }
-  // Settle the tilt to one degree about the winner.
-  const rot = bestRot, tilt = bestTilt;
-  for (const step of [-1, 1]) if (Math.abs(tilt + step) <= 4) consider(rot, tilt + step);
-  sub4cCache.set(heart, { thorax, control: best });
+  // A thick or small LV empties onto its inferior wall, where a clockwise cut
+  // loses the cavity at end systole. Square the plane to its long axis. A large
+  // RV keeps the clockwise cut, which shows its full width.
+  if (!effusion && heart.anatomy.rv.basalDiameterCm < 4.5) {
+    for (const du of [-1, 0]) for (const turn of [-4, 0]) for (const offset of [-1.1, -0.8]) consider(du, 0.85, turn, offset);
+  }
+  // At a narrow aperture or with a long LV, lighten the footprint
+  // slightly while keeping full coupling and a margin at the apex.
+  if (sectorDeg < 90) {
+    for (const du of [-2.16, -2.08, -2]) consider(du, 0.24, 10.8, -1.101, 0.36);
+  } else if (!effusion && heart.anatomy.lv.eddCm >= 5.6) {
+    for (const turn of [3.5, 4]) consider(0.3, 0.52, turn, -1.105, 0.36);
+    consider(0.3, 0.65, 4.5, -1.1, 0.36);
+  }
+  // A large RV brings the lateral wall closer to the probe. Offer a
+  // shallower tricuspid offset under the same thick-slice and apex checks.
+  if (!effusion && heart.anatomy.rv.basalDiameterCm >= 4.5) {
+    consider(-1.5, 0.65, 2, -0.82);
+  }
+  sub4cCache.set(heart, { thorax, key, control: best });
   return best;
 }
 
 export function apicalFiveChamberSurvey(a: HeartModel['anatomy']) {
-  // 16 cm keeps the atrial roofs and the proximal ascending aorta above the bottom arc.
-  const depthCm = a.lv.eddCm >= 6 && a.la.volumeMl >= 80 ? 18 : 16;
+  // The ascending aorta curves out of this plane 3 cm beyond the valve. A deeper fan shows that grazing exit as a
+  // blind U, so the arc crosses the tube while both walls still run side by side, just below the atrial roofs.
+  // An effusion holds the root about a centimetre deeper.
+  const depthCm = a.lv.eddCm >= 6 && a.la.volumeMl >= 80 ? 16 : a.pericardium.effusionCm >= 1 ? 15.5 : 14.5;
   return { depthCm, sectorDeg: 92, steerDeg: -2 };
 }
 
@@ -561,7 +625,7 @@ export function apicalBloodPath(spec: FanSpec) {
         i < size - n && stage[i + n] ? clearance[i + n]! + dx : dx / 2);
       if (stage[i] === 1 && (seed < 0 || clearance[i]! > clearance[seed]!)) seed = i;
     }
-    let radiusCm = 0, lengthCm = 0, areaCm2 = 0, exitCm = 0;
+    let radiusCm = 0, lengthCm = 0, areaCm2 = 0, exitWidthCm = 0;
     if (seed >= 0) {
       // Approximate the widest path by flooding nested erosions. The last pass
       // measures only the reachable distal component, including its thin edges.
@@ -570,7 +634,7 @@ export function apicalBloodPath(spec: FanSpec) {
         visited.fill(0);
         queue[0] = seed;
         visited[seed] = 1;
-        let count = 1, first = n, last = -1, area = 0;
+        let count = 1, first = n, last = -1, area = 0, arc = 0;
         const visit = (i: number, level: number) => {
           if (visited[i] || clearance[i]! < margin || (stage[i] !== level && stage[i] !== level + 1)) return;
           visited[i] = 1;
@@ -582,6 +646,7 @@ export function apicalBloodPath(spec: FanSpec) {
             first = Math.min(first, j);
             last = Math.max(last, j);
             area += (j + 0.5) * dr * dr * da;
+            if (j === n - 1) arc += (j + 0.5) * dr * da;
           }
           if (j) visit(i - 1, level);
           if (j + 1 < n) visit(i + 1, level);
@@ -593,11 +658,11 @@ export function apicalBloodPath(spec: FanSpec) {
         else {
           areaCm2 = area;
           lengthCm = (last - first + 1) * dr;
-          exitCm = (last + 1) * dr;
+          exitWidthCm = arc;
         }
       }
     }
-    return { radiusCm, lengthCm, areaCm2, exitCm };
+    return { radiusCm, lengthCm, areaCm2, exitWidthCm };
   };
 }
 
@@ -611,10 +676,17 @@ export function focusAnalyticApicalFiveChamber(
   const saved = a5cCache.get(heart);
   if (saved?.thorax === thorax && saved.tables === tables && saved.key === key) return saved.control;
   const t = tables.timings;
+  const calcified = heart.anatomy.aorticValve.calcification >= 0.5;
   const section = (time: number): HeartSectionClassifier => {
     const pose = computeHeartPose(heart, cycleStateAt(tables, Math.min(0.99, time / tables.rrS)));
     return (x, y, z, q) => {
       if (!classifyHeart(heart, pose, x, y, z, q)) return false;
+      // The orifice of a calcified valve is a few millimetres wide. Demanding it in the cut sent the
+      // fan past both atria: follow the outflow through its leaflets, which the image still shows.
+      if (calcified && q.structure === Structure.AorticValve) {
+        q.structure = Structure.AorticRoot;
+        return true;
+      }
       if (
         q.tissue !== Tissue.Blood &&
         q.structure !== Structure.MitralAnterior &&
@@ -648,9 +720,15 @@ export function focusAnalyticApicalFiveChamber(
   const laTargetCm2 = Math.min(9, Math.max(5.5, 0.16 * heart.anatomy.la.volumeMl));
   const beam = (c: ProbeControl) => beamFrameFromPose(poseFromControl(thorax, c));
   const reference = beam(base);
-  const candidates: { control: ProbeControl; score: number; radius: number; inflow: number; at: [number, number, number] }[] = [];
+  const rvMark = heartLandmarks(heart).find(l => l.id === 'rv')!;
+  const rvCentre = heartToTorso(heart.frame, rvMark.p), rvReach = landmarkReachCm(rvMark.radius);
+  const candidates: { control: ProbeControl; score: number; outflow: number; inflow: number; at: [number, number, number] }[] = [];
   // A lumen narrower than ~3 mm is a graze: the near wall then bridges the aorta inside the slice thickness.
   const calibre = (r: number) => 10 * Math.min(1, r / 0.32) + 45 * Math.min(1, r / 0.16);
+  // The open tube: lumen past the junction, its calibre, and the width it still has at the edge of the image.
+  const tubeScore = (m: ReturnType<typeof path>) =>
+    60 * Math.min(1, m.areaCm2, m.lengthCm) + 60 * Math.min(1, m.areaCm2 / 2.2, m.lengthCm / 1.2) +
+    calibre(m.radiusCm) + 130 * Math.min(1, m.exitWidthCm / 1.7);
   const consider = (tilt: number, turn: number, slide: number) => {
     const c = steerSectorInPlane(nudgedControl({ ...base, v: base.v + slide }, tilt, turn), steerDeg);
     const b = beam(c);
@@ -685,14 +763,13 @@ export function focusAnalyticApicalFiveChamber(
     const laStarvePenalty = la < 2.5 ? 22 * (2.5 - la) : 0;
     const mvVisible = Math.min(1, e.mv / 0.30);
     const inflow = Math.min(1, e.areaCm2 / 3, e.radiusCm / 0.16);
-    const tube = Math.min(1, m.areaCm2 / 2.2, m.lengthCm / 1.5);
+    const outflow = tubeScore(m);
+    const rvOffset = Math.abs(dot(sub(rvCentre, b.origin), b.normal)) / rvReach;
     const score =
-      60 * Math.min(1, m.areaCm2, m.lengthCm) + 22 * tube + calibre(m.radiusCm) +
-      7 * Math.max(0, m.exitCm - depthCm + 1) +
-      44 * balance + 190 * laRetention + 18 * mvVisible - laStarvePenalty +
-      15 * Math.min(1, ra / 6) + 7 * Math.min(1, rv / Math.max(10, 0.5 * lv)) +
-      32 * inflow - 3 * fsh - 0.8 * angle - 2 * Math.abs(slide) - 2.5 * blocked;
-    candidates.push({ control: c, score, radius: m.radiusCm, inflow, at: [tilt, turn, slide] });
+      outflow + 44 * balance + 190 * laRetention + 18 * mvVisible - laStarvePenalty +
+      20 * Math.min(1, ra / 8) + 7 * Math.min(1, rv / Math.max(10, 0.5 * lv)) +
+      50 * inflow - 3 * fsh - 4 * angle - 90 * Math.max(0, rvOffset - 0.94) - 2 * Math.abs(slide) - 2.5 * blocked;
+    candidates.push({ control: c, score, outflow, inflow, at: [tilt, turn, slide] });
   };
   for (const slide of [0, -0.5]) {
     for (const turn of [0.5, 2.25, 4, 5.5]) {
@@ -717,7 +794,7 @@ export function focusAnalyticApicalFiveChamber(
     }
   }
   // A coarse ray can jump a leaflet. Confirm the best paths at acquisition
-  // resolution and only credit the calibre supported by both grids. A score
+  // resolution and only credit the tube supported by both grids. A score
   // can only decrease here, so stop once no remaining candidate can win.
   const fineSpec = polarSpecFor({ ...DEFAULT_ACQUISITION, depthCm, sectorDeg }, 'high');
   const fine = heartSectionSampler(heart, thorax, 'apical', undefined, true, { ...fineSpec, sectorDeg });
@@ -727,11 +804,11 @@ export function focusAnalyticApicalFiveChamber(
     if (candidate.score <= bestScore) break;
     const m = confirm(fine.scan(candidate.control, systole), true);
     if (!m.areaCm2) continue;
-    let score = candidate.score - Math.max(0, calibre(candidate.radius) - calibre(m.radiusCm));
+    let score = candidate.score - Math.max(0, candidate.outflow - tubeScore(m));
     if (!m.radiusCm) score -= 16;
     if (candidate.inflow && score > bestScore) {
       const e = confirm(fine.scan(candidate.control, filling), false);
-      score -= 32 * Math.max(0, candidate.inflow - Math.min(e.areaCm2 / 3, e.radiusCm / 0.16));
+      score -= 50 * Math.max(0, candidate.inflow - Math.min(e.areaCm2 / 3, e.radiusCm / 0.16));
     }
     if (score > bestScore) {
       best = candidate.control;
@@ -742,9 +819,92 @@ export function focusAnalyticApicalFiveChamber(
   return best;
 }
 
+/** Survey the long RV axis from the adjacent intercostal footprint. The
+ * narrower measurement beam below retains its own TAPSE and Doppler aim. */
 export function focusAnalyticRightVentricle(
-  base: ProbeControl, heart: HeartModel, thorax: ThoraxModel, tables: BeatTables,
+  base: ProbeControl, heart: HeartModel, thorax: ThoraxModel, tables: BeatTables, fan?: SurveyFan,
 ): ProbeControl {
+  if (fan) {
+    const key = surveyKey(base, fan);
+    const saved = rvSurveyCache.get(heart);
+    if (saved?.thorax === thorax && saved.key === key) return saved.control;
+    const { spec, scan } = heartSectionSampler(heart, thorax, 'apical', undefined, true,
+      { ...fan, lines: 64, samples: 128 });
+    const marks = heartLandmarks(heart);
+    const rv = heartToTorso(heart.frame, marks.find(l => l.id === 'rv')!.p);
+    const valve = marks.find(l => l.id === 'av')!;
+    const av = heartToTorso(heart.frame, valve.p), avReach = landmarkReachCm(valve.radius);
+    const rootInSlice = rootOverAtria(heart, thorax, spec);
+    const phases = [0, tables.timings.ejectionEndS / tables.rrS].map(phase =>
+      computeHeartPose(heart, cycleStateAt(tables, phase)));
+    const dr = spec.depthCm / spec.samples, da = spec.sectorRad / spec.lines;
+    let best: ProbeControl | undefined;
+    let top = -Infinity;
+    for (const du of [-0.7, -0.25, 0.1, 0.4, 0.85]) for (const dv of [-0.55, -0.24, 0.18]) for (const turn of [-10, -6, -2, 1]) {
+      const contact = { ...base, u: base.u + du, v: base.v + dv };
+      const cand = aimAtInflow(contact, thorax, rv, turn, 0.94);
+      const short = apicalForeshorteningDeg(heart, thorax, cand);
+      if (short > MAX_FOCUS_FORESHORTENING_DEG) continue;
+      const ctrl = steerSectorInPlane(cand, fan.steerDeg);
+      const beam = beamFrameFromPose(poseFromControl(thorax, ctrl));
+      // Nearer than this the plane grazes the sinuses, and a solid ring fills the crux between the atria.
+      if (Math.abs(dot(sub(av, beam.origin), beam.normal)) < 1.5 * avReach) continue;
+      const axis = sub(rv, beam.origin);
+      const theta = Math.atan2(dot(axis, beam.lateral), dot(axis, beam.forward));
+      let score = -0.35 * short - 2 * Math.abs(dv + 0.38);
+      // Require an intercostal path to the RV, including its lateral half.
+      for (const offset of [0, -0.12, -0.24, 0.12]) {
+        const sn = Math.sin(theta + offset), cs = Math.cos(theta + offset);
+        const { origin: o, lateral: l, forward: d } = beam;
+        for (let r = 0.25; r < 5; r += 0.14) {
+          const x = o.x + r * (sn * l.x + cs * d.x);
+          const y = o.y + r * (sn * l.y + cs * d.y);
+          const z = o.z + r * (sn * l.z + cs * d.z);
+          if (isInRib(thorax, x, y, z) || isAnteriorLung(thorax, x, y, z)) {
+            score -= offset === 0 ? 20 : 4;
+            break;
+          }
+        }
+      }
+      for (const hp of phases) {
+        const section: HeartSectionClassifier = (x, y, z, q) => classifyHeart(heart, hp, x, y, z, q);
+        const labels = scan(ctrl, section);
+        if (labels.includes(Structure.AorticValve)) { score = -Infinity; break; }
+        score -= 12 * rootInSlice(ctrl, section, labels);
+        // A ray that runs along the free wall or through thick intercostal muscle leaves the cavity in shadow.
+        score -= 20 * Math.max(0, excessLossNp(heart, thorax, beam, rv, section) - 0.5);
+        // Prefer a blood path over a grazing passage through the septum.
+        const ray = Math.floor(spec.lines * (0.5 + theta / spec.sectorRad));
+        const reach = Math.hypot(dot(axis, beam.lateral), dot(axis, beam.forward)) / dr;
+        for (let l = ray - 1; l <= ray + 1; l++) {
+          for (let j = 0; j < reach; j++) {
+            const s = labels[l * spec.samples + j]!;
+            if (s === Structure.RvCavity) score += 0.55 * dr;
+            else if (s >= Structure.LvWallSeptal && s <= Structure.RvWall) score -= 0.70 * dr;
+          }
+        }
+        let area = 0, moment = 0, wall = 0, edge = 0, tv = 0;
+        for (let i = 0; i < labels.length; i++) {
+          const s = labels[i]!;
+          if (!s) continue;
+          const line = Math.floor(i / spec.samples);
+          const w = (i % spec.samples + 0.5) * dr * dr * da;
+          if (s === Structure.RvCavity) { area += w; moment += w * (line + 0.5); }
+          if (s === Structure.RvWall) wall += w;
+          if (s === Structure.TricuspidValve) tv += w;
+          if (s === Structure.AorticRoot || s === Structure.AscendingAorta) score -= 12 * w;
+          if ((line < 2 || line >= spec.lines - 2) && s <= Structure.RvWall) edge += dr;
+        }
+        score += area + 0.5 * Math.min(6, wall) + Math.min(1, tv * 4) - 2 * edge
+          - 18 * Math.abs(moment / Math.max(0.01, area * spec.lines) - 0.38);
+      }
+      if (score > top) { top = score; best = cand; }
+    }
+    if (best) {
+      rvSurveyCache.set(heart, { thorax, key, control: best });
+      return best;
+    }
+  }
   return focusRightVentricle(base, heart, thorax, heart, () => {
     const section = (phase: number): HeartSectionClassifier => {
       const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
@@ -819,7 +979,12 @@ export function focusRightVentricle(
   let fallbackScore = -Infinity;
   // Keep the physical apical RV-focused footprint (preserving TAPSE/TDI/TR and moderator-band alignment)
   // while penalizing lung-shadowed RV free wall rays inside the in-place tilt/turn search.
-  const turns = analytic && heart.anatomy.rv.basalDiameterCm < 4.5 ? [0, -2, 2] : [0, -6, 6];
+  // A restricted mitral opening or systolic anterior motion brings the
+  // competing inflow/outflow interfaces close to the septal side of the
+  // beam. Search the wider RV turn in those hearts as in a dilated RV.
+  const { mitral, rv } = heart.anatomy;
+  const wideTurn = rv.basalDiameterCm >= 4.5 || mitral.samSeverity > 0 || mitral.maxOpeningDeg < 45;
+  const turns = analytic && !wideTurn ? [0, -2, 2] : [0, -6, 6];
   // The intermediate anterior cut improves RV coverage except when the
   // bulging basal septum obscures the systolic cavity in obstructive SAM,
   // or on markedly dilated PH RVs where the canonical -6° turn preserves
