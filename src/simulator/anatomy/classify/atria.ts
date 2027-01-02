@@ -92,6 +92,7 @@ import {
   EUST_VALVE_OUT,
   eustachianValveDistance,
   FOSSA_REACH,
+  cavalRadius,
   ivcDistance,
   LA_ROOT_GAP_CM,
   LA_ROOT_NEAR_CM,
@@ -561,7 +562,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // A broad equator rolls into the dome. The annular insertion and
   // the fixed septal and venous landmarks keep their original positions.
   const waist = effArch * smoothstep(0.2, 1.15, hLatLa);
-  const arcRoll = waist * (0.16 - 0.30 * wLatLa * wLatLa);
+  const arcRoll = waist * (0.18 - 0.33 * wLatLa * wLatLa);
   const dLatWall = Math.max(
     laLateralWallSdf(
       x,
@@ -641,7 +642,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // Round the lateral corner only. Beside the septum a wider union would push the
   // vestibule under the fossa and thicken its echo against the limbus.
   const cornerK = effAnalytic ? 0.45 * compression * postW : m.atrialVolumeReference ? 0
-    : 0.12 + 0.20 * waist * smoothstep(-0.3, 0.85, x - xFace);
+    : 0.12 + 0.27 * waist * smoothstep(-0.3, 0.85, x - xFace);
   const dBodyCorner = cornerK > 0 ? smin(dBodyPost, dCorner, cornerK) : Math.min(dBodyPost, dCorner);
   const dLaPreRoof = Math.min(dBodyCorner, dFossaLa, dFlat);
   const dLaRoof = smax(dLaPreRoof, dome, roofBlend);
@@ -800,18 +801,21 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const zBotR = A.tvCenter.z + hp.tvZ + tvOff + 0.03;
   const czR = (zTopR + zBotR) / 2,
     rzR = (zBotR - zTopR) / 2;
+  // A finite-width indentation between the caval and tricuspid
+  // attachments. Keep its peak off the annulus as the atrium empties.
+  const buckle = fine ? hp.raCollapse : 0;
   const freeX =
     x + 0.20 * mobile * smoothstep(0, rzR, zBotR - z) -
     (m.atrialVolumeReference ? 1.65 / 2.05 : 1) *
       raFreeWallDisplacement(
-        hp.raCollapse,
+        hp.raCollapse + 0.65 * buckle,
         (ra.x - x) / rr.x,
         (y - ra.y) / (1.2 * rr.y),
-        (z - czR) / rzR,
+        (z - czR) / rzR * (fine ? 1.36 : 1),
       );
   // Ease the posterior caval floor into the atrial body at both poles.
   const raLevel = (z - czR) / rzR;
-  const raBend = effArch * raDepth * (0.22 * raLevel * raLevel + 0.02);
+  const raBend = effArch * raDepth * (0.18 * raLevel * raLevel + 0.027);
   const dEllRa = sdEllipsoid(freeX, y, z, ra.x, ra.y, czR, rr.x * boR, raDepth, rzR);
   let dFreeRa = smax(dEllRa, ra.y - 0.8 * rr.y * boR * aspect - y + raBend, fine ? 0.72 : 0.6);
   // the lateral wall rises from the lateral tricuspid hinge as the left atrium's does from the mitral one (decision 367)
@@ -838,7 +842,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
       czR - latTopRa * rzR - z,
       fine ? 0.42 : 0.001,
     );
-    const blend = laLateralWallBlend(hR) + 0.12 * effArch * smoothstep(0.15, 0.90, hR);
+    const blend = laLateralWallBlend(hR) + 0.13 * effArch * smoothstep(0.15, 0.90, hR);
     const body = dFreeRa;
     dFreeRa = smin(body, dLatR, blend);
     c.raBody = dFreeRa;
@@ -927,7 +931,8 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     return false;
   }
   const svc = svcDistance(A, x, y, z);
-  const dIvc = ivcDistance(A, hp.ivcWallCollapse, x, y, z, Boolean(m.atrialVolumeReference), m.calibratingChambers);
+  const rIvc = cavalRadius(c);
+  const dIvc = ivcDistance(A, hp.ivcWallCollapse, x, y, z, Boolean(m.atrialVolumeReference), m.calibratingChambers, rIvc);
   // where the atrium borders the septal crest it takes the thickness the crest gave up (decision 223)
   if (c.crestLoss > 0) {
     const dEpi = c.dEllR - c.wallT;
@@ -1101,7 +1106,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   }
   if (!query && (dR < 0 || (!m.atrialVolumeReference && dRaWithRaa < 0 && dRaa >= 0 && c.laCav > raLaMin)) && !inSeptum) {
     if (!m.atrialVolumeReference) {
-      const dEust = eustachianValveDistance(A, A.ivcR * (1 - hp.ivcWallCollapse), x, y, z);
+      const dEust = eustachianValveDistance(A, rIvc, x, y, z);
       if (dEust < 0) {
         setSample(out, Tissue.Valve, dEust, EUST_VALVE_OUT[0]!, EUST_VALVE_OUT[1]!, EUST_VALVE_OUT[2]!, x, y, z, 0, Structure.RaWall);
         out.membraneCm = EUST_VALVE_OUT[3]!;

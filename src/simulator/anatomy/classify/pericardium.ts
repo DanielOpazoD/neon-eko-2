@@ -438,14 +438,16 @@ export function buildParietalSac(
         continue;
       }
       // Over the superior aortic/RPA reflection (`wSup > wOblique`), the fibrous pericardium fuses
-      // tightly to the great-vessel adventitia (minimal 1.0 mm clearance film rather than an 8 mm
-      // fluid halo, clearing false effusion from suprasternal arch views). Where the distal PA
-      // reflection also acts, the trunk moves with the beat and keeps the full film.
+      // tightly to the great-vessel adventitia. Leave 1 mm of clearance
+      // here and a wider margin for the moving pulmonary trunk.
       const tightSup = wSup > wOblique && wPa <= 0;
-      const targetFilm = tightSup ? PERICARDIUM_CM + 0.10 : sinusFilm;
+      // At the distal pulmonary reflection the trunk leaves the sac.
+      // Follow its moving adventitia, keeping clearance over all poses.
+      const distalPa = wPa > wOblique && wPa > 0.5;
+      const targetFilm = tightSup ? PERICARDIUM_CM + 0.10 : distalPa ? PERICARDIUM_CM + 0.18 : sinusFilm;
       let rSinus = findRoot(
         (t) => heartAt(dx, dy, dz, t) - targetFilm,
-        tightSup ? 0 : rThinEnv,
+        tightSup || distalPa ? 0 : rThinEnv,
         rFull,
       );
       if (wArterial > wOblique) {
@@ -647,8 +649,8 @@ function paReflectionEpiDistance(A: AnchorsCached, x: number, y: number, z: numb
  */
 function paArterialReflectionWeight(x0: number, y: number, z: number, A: AnchorsCached): number {
   let wPa = 0;
-  const xGate = Math.min(1, Math.max(0, (x0 - 1.35) / 0.75));
-  const yGate = Math.min(1, Math.max(0, (y - 2.0) / 0.75));
+  const xGate = Math.min(1, Math.max(0, (x0 - 0.9) / 0.95));
+  const yGate = Math.min(1, Math.max(0, (y - 1.6) / 0.9));
   const zGate = Math.min(1, Math.max(0, (0.75 - z) / 0.9));
   if (xGate > 0 && yGate > 0 && zGate > 0) {
     const mx = A.paStj.x + 0.30 * (A.paEnd.x - A.paStj.x);

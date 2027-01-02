@@ -137,7 +137,7 @@ export function leftAppendageDistance(
     x0 + lr.x * LAA_TIP_DX_ANALYTIC_FRAC, y0 + LAA_TIP_DY_ANALYTIC_CM, czL + LAA_TIP_Z_OFF_CM,
     LAA_BASE_R_CM * bo + lobe, LAA_TIP_R_CM * bo + lobe,
   );
-  const blend = 0.46 * Math.abs(spread);
+  const blend = 0.82 * Math.abs(spread);
   if (offset) offset[0] = spread * Math.min(1, Math.max(0, 0.5 + 0.5 * (lateral - medial) / blend));
   return smin(lateral, medial, blend);
 }

@@ -703,6 +703,8 @@ export function buildAorticArch(
       { x: liveArch ? 0.18 : 0.59, y: liveArch ? 0.86 : 0.81, z: liveArch ? 0.96 : 0.98 },
     ],
   ];
+  // The distal carotid continues towards the neck beyond the insonated
+  // field. Keep the first two stations and their Doppler sampling unchanged.
   const analyticStepLens = [1.05, 1.45, 1.5] as const;
   const analyticRadiusScales = heart.calibratingChambers
     ? [1.12, 0.96, 0.85, 0.76] as const
@@ -741,7 +743,8 @@ export function buildAorticArch(
     const pts: AorticPathPoint[] = [{ p: origin, radiusCm: r0 * analyticRadiusScales[0] }];
     let curTorso = torsoOrigin;
     for (let k = 0; k < AORTIC_BRANCH_SUBSEGS; k++) {
-      curTorso = add(curTorso, scale(normalize(segDirs[k]!), analyticStepLens[k]!));
+      const step = liveArch && index === 1 && k === 2 ? 3.35 : analyticStepLens[k]!;
+      curTorso = add(curTorso, scale(normalize(segDirs[k]!), step));
       pts.push({
         p: torsoToHeart(heart.frame, curTorso),
         radiusCm: r0 * analyticRadiusScales[k + 1]!,
