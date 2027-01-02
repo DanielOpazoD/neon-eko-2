@@ -661,7 +661,10 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dAntLaClear = antNeed > 0.05 ? Math.max(dAntLa, frontClear, faceKeep) : 1e3;
   const antBlend = fine && !effAnalytic ? 0.54 : 0.14;
   const dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, antBlend) : dLaBodyBase;
-  const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 1.0 + 0.14 * smoothstep(2.12, 2.48, lr.x) : LAA_OSTIUM_BLEND_CM);
+  // Dilation moves the ostium with the chamber but does not widen its
+  // fillet. A radius that grows with the atrium carries appendage lumen
+  // into the A5C section and pulls that cut onto the anterior leaflet.
+  const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 1.0 : LAA_OSTIUM_BLEND_CM);
   const dLaBodyApp = laaBlend > 0 ? smin(dLaBody, dAppSmooth, laaBlend) : dLaBody;
   const hRoofG =
     m.atrialVolumeReference || effAnalytic
