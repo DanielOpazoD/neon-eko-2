@@ -52,7 +52,7 @@ float lvRegional${suffix}Motion(float az, float levelFrac) {
   float raw = (az - (RV_AZA + RV_AZP) * 0.5) * 180.0 / PI + 180.0;
   float deg = raw - 360.0 * floor(raw / 360.0);
   float h = ${WALL_MOTION_BORDER_LEVEL.toFixed(8)};
-  if (levelFrac < 1.0 / 3.0 + h) {
+${suffix ? `  if (levelFrac < 1.0 / 3.0 + h) {
     float basal = wall${suffix}MotionRing(deg, 6.0, 0.0, 1.0);
     if (levelFrac <= 1.0 / 3.0 - h) return basal;
     float mid = wall${suffix}MotionRing(deg, 6.0, 0.0, 7.0);
@@ -63,7 +63,22 @@ float lvRegional${suffix}Motion(float az, float levelFrac) {
     if (levelFrac <= 2.0 / 3.0 - h) return mid;
     float apical = wall${suffix}MotionRing(deg, 4.0, 45.0, 13.0);
     return mid + (apical - mid) * smoothstep(2.0 / 3.0 - h, 2.0 / 3.0 + h, levelFrac);
-  }
+  }` : `  if (levelFrac < 2.0 / 3.0 + h) {
+    float basal = wallMotionRing(deg, 6.0, 0.0, 1.0);
+    if (levelFrac <= 1.0 / 3.0 - h) return basal;
+    float free = wallMotionRing(deg, 6.0, 0.0, 7.0);
+    float scar = smoothstep(0.0, 0.04, basal) * (1.0 - smoothstep(0.10, 0.32, basal))
+      * (1.0 - smoothstep(0.10, 0.30, free));
+    float restraint = scar * max(0.0, free - basal)
+      * (0.07 + 1.02 * smoothstep(0.10, 0.18, free));
+    float mid = free - restraint * (1.0 - 3.27 * smoothstep(0.47, 0.65, levelFrac));
+    if (levelFrac < 1.0 / 3.0 + h)
+      return basal + (mid - basal) * smoothstep(1.0 / 3.0 - h, 1.0 / 3.0 + h, levelFrac);
+    if (levelFrac <= 2.0 / 3.0 - h) return mid;
+    float apical = wallMotionRing(deg, 4.0, 45.0, 13.0);
+    float s = smoothstep(2.0 / 3.0 - h, 2.0 / 3.0 + h, levelFrac);
+    return mid + (apical - mid) * s;
+  }`}
   float apical = wall${suffix}MotionRing(deg, 4.0, 45.0, 13.0);
   if (levelFrac <= 1.0 - h) return apical;
   float t = smoothstep(1.0 - h, 1.0, levelFrac);
@@ -620,8 +635,11 @@ float pulmonaryTrunkDist(vec3 p) {
   vec3 paEnd = vec3(PA_EX, PA_EY, PA_EZ);
   float dPa = min(sdRoundCone(p, rvotB, paStj, PA_ROOT_R, PA_R), sdCapsule(p, paStj, paEnd, PA_R));
   float dRpa = sdRoundCone(p, paEnd, vec3(RPA_EX, RPA_EY, RPA_EZ), RPA_R, RPA_R * RPA_DISTAL_SCALE);
+  vec3 ostiumStart = paEnd + vec3(0.0, -1.45 * RPA_R, 0.05 * RPA_R);
+  vec3 ostiumEnd = paEnd + 0.40 * (vec3(RPA_EX, RPA_EY, RPA_EZ) - paEnd);
+  float ostium = sdRoundCone(p, ostiumStart, ostiumEnd, 0.64 * RPA_R, 0.66 * RPA_R);
   float dLpa = sdCapsule(p, paEnd, vec3(LPA_EX, LPA_EY, LPA_EZ), LPA_R);
-  return smin(dPa, min(dRpa, dLpa), PA_BIFURCATION_BLEND_CM);
+  return smin(dPa, min(smin(dRpa, ostium, 0.2), dLpa), PA_BIFURCATION_BLEND_CM);
 }
 /** Distance beyond the epicardium of the pulmonary trunk (greatVessels.ts pulmonaryTrunkEpiDistance). */
 // src/simulator/anatomy/greatVessels.ts: pulmonaryTrunkEpiDistance

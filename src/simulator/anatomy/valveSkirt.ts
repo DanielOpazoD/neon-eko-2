@@ -81,7 +81,14 @@ export function annulusOffset(
   lift: number,
 ): number {
   const sn = Math.sin(phi - saddlePhi);
-  return saddle * (sn * sn - 0.5) + tiltC * Math.cos(phi) + tiltS * Math.sin(phi) + lift;
+  // Raise the anterior hinge toward the outflow, most at the
+  // anteroseptal shoulder. Both TAPSE poles retain height and slope.
+  const anterior = Math.max(0, Math.sin(phi));
+  // The anterior hinge is lifted most during filling. As the free
+  // wall descends relative to the septum this extra tilt unwinds.
+  const slack = Math.min(1, Math.max(0, (tiltC + 0.42) / 0.42));
+  return saddle * (sn * sn - 0.5) + tiltC * Math.cos(phi) + tiltS * Math.sin(phi) + lift
+    + tiltS * anterior ** 6 * slack * slack * (3 - 2 * slack) * (0.88 - 0.65 * Math.cos(phi));
 }
 
 /** The annulus offset of a skirt at azimuth `phi` around its centre. */

@@ -144,6 +144,8 @@ export function lvMaterialFrame(
 }
 
 export function segmentAmplitudes(anatomy: AnatomyConfig): SegmentAmplitudes {
+  // Slot zero marks a normalized excursion field. Signed phase-lag
+  // fields use zero there and only take the linear interpolation.
   const s = new Float32Array(18).fill(1);
   for (const wm of anatomy.wallMotion) s[wm.segment] = wm.amplitude;
   return s;
@@ -255,17 +257,25 @@ export function lvRegionalMotion(amp: SegmentAmplitudes, az: number, levelFrac: 
     ((az - (RV_GROOVE_ANTERIOR_RAD + RV_GROOVE_INFERIOR_RAD) * 0.5) * 180) / Math.PI + 180;
   const deg = raw - 360 * Math.floor(raw / 360);
   const h = WALL_MOTION_BORDER_LEVEL;
-  if (levelFrac < 1 / 3 + h) {
+  if (levelFrac < 2 / 3 + h) {
     const basal = ringMotion(amp, deg, 6, 0, 1);
     if (levelFrac <= 1 / 3 - h) return basal;
-    const mid = ringMotion(amp, deg, 6, 0, 7);
-    return basal + (mid - basal) * smoothstep(1 / 3 - h, 1 / 3 + h, levelFrac);
-  }
-  if (levelFrac < 2 / 3 + h) {
-    const mid = ringMotion(amp, deg, 6, 0, 7);
+    const free = ringMotion(amp, deg, 6, 0, 7);
+    // A contiguous low-motion basal wall restrains the adjacent mid
+    // fibres. Keep the annular excursion and the apical border intact.
+    const scar = amp[0]! * smoothstep(0, 0.04, basal) * (1 - smoothstep(0.10, 0.32, basal))
+      * (1 - smoothstep(0.10, 0.30, free));
+    const restraint = scar * Math.max(0, free - basal)
+      * (0.07 + 1.02 * smoothstep(0.10, 0.18, free));
+    // Recover the withheld shortening near the viable apical border.
+    // 3.27 balances the longitudinal kernel weighted by LV cross-section.
+    const mid = free - restraint * (1 - 3.27 * smoothstep(0.47, 0.65, levelFrac));
+    if (levelFrac < 1 / 3 + h)
+      return basal + (mid - basal) * smoothstep(1 / 3 - h, 1 / 3 + h, levelFrac);
     if (levelFrac <= 2 / 3 - h) return mid;
     const apical = ringMotion(amp, deg, 4, 45, 13);
-    return mid + (apical - mid) * smoothstep(2 / 3 - h, 2 / 3 + h, levelFrac);
+    const s = smoothstep(2 / 3 - h, 2 / 3 + h, levelFrac);
+    return mid + (apical - mid) * s;
   }
   const apical = ringMotion(amp, deg, 4, 45, 13);
   if (levelFrac <= 1 - h) return apical;
