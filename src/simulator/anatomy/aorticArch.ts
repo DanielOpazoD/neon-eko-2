@@ -235,18 +235,24 @@ function archHalf(
   la: number,
   lb: number,
   r: number,
+  descending = false,
 ): Vec3[] | null {
-  let best: { ps: Vec3[]; bend: number } | null = null;
+  let best: { ps: Vec3[]; score: number } | null = null;
   for (const ka of HANDLES)
     for (const kb of HANDLES) {
       const ca = add(a, scale(ta, ka * la)),
         cb = sub(b, scale(tb, kb * lb));
       const bend = bezierBendRadius(a, ca, cb, b);
-      if (bend < r + BEND_CLEARANCE_CM || (best && bend <= best.bend)) continue;
+      // For the descending limb prefer a long oblique isthmus over a
+      // semicircle. Shorter handles reduce the posterior overhang and
+      // still satisfy the same minimum bend radius and terminal tangent.
+      // A bend wider than 3 cm earns nothing more.
+      const score = descending ? Math.min(3, bend) - 1.5 * (ka + kb) : bend;
+      if (bend < r + BEND_CLEARANCE_CM || (best && score <= best.score)) continue;
       const ps = sampleBezier(a, ca, cb, b);
       const top = Math.max(a.y, b.y);
       if (ps.some((p) => p.y > top + 1e-6)) continue;
-      best = { ps, bend };
+      best = { ps, score };
     }
   return best?.ps ?? null;
 }
@@ -358,6 +364,7 @@ function designCourse(
           Math.hypot(end.x - apex.x, end.z - apex.z),
           apex.y - end.y,
           Math.max(ARCH_RADIUS_CM, descR),
+          !reference,
         );
       }
       if (!secondHalf) continue;
@@ -476,6 +483,12 @@ function designCourse(
   throw new Error('No course of the ascending aorta and arch that does not fold');
 }
 
+/**
+ * Share of the descending limb over which the live arch tapers to the descending calibre. Calibrated with the limb's
+ * straighter course so the severe-AR end-diastolic reversal beyond the left subclavian stays at 0.310 m/s (systemicFlow).
+ */
+const ARCH_ISTHMUS_SPAN = 0.92744;
+
 /** Number of tube sub-segments per supra-aortic arch branch (BCA, LCCA, LSA) for smooth anatomical curvature and taper. */
 export const AORTIC_BRANCH_SUBSEGS = 3;
 
@@ -573,6 +586,11 @@ export function buildAorticArch(
       ? 0.075 * Math.min(1, heart.anatomy.aorticValve.calcification)
       : 0;
   const pulseMul = 1 + strainPulse;
+  // Complete the STJ expansion in the proximal tubular portion, then
+  // taper continuously past the three ostia. Both ends and their slopes
+  // match the root and descending tube, including the live pressure wave.
+  // The crest keeps its calibre: the reversal velocity 1 cm beyond the left
+  // subclavian ostium divides the same retrograde flux by this section.
   const archCrestR = ARCH_RADIUS_CM * (1 + 0.88 * strainPulse);
   const points: AorticPathPoint[] = [];
   const restPoints: Vec3[] = [];
@@ -580,8 +598,10 @@ export function buildAorticArch(
     const u = i / STEPS_PER_CURVE,
       smooth = u * u * (3 - 2 * u);
     const bulge = 1 + postStenotic * Math.sin(Math.PI * u) + (liveArch ? 0.035 * sPulse * (1 - smooth) : 0);
-    const baseR = (stjRadius + (ascR - stjRadius) * smooth) * bulge;
-    const localPulse = 1 + strainPulse * smooth;
+    const fill = Math.min(1, Math.max(0, (u - 0.20) / 0.65));
+    const tubular = liveArch ? fill * fill * (3 - 2 * fill) : smooth;
+    const baseR = (stjRadius + (ascR - stjRadius) * tubular) * bulge;
+    const localPulse = 1 + strainPulse * tubular;
     points.push({
       p: torsoToHeart(heart.frame, p),
       radiusCm: baseR * localPulse,
@@ -593,10 +613,11 @@ export function buildAorticArch(
       const u = i / STEPS_PER_CURVE,
         smooth = u * u * (3 - 2 * u);
       const ascPulsed = ascR * pulseMul;
-      const radiusCm =
-        half === 0
-          ? ascPulsed + (archCrestR - ascPulsed) * smooth
-          : archCrestR + (descendingRadiusCm - archCrestR) * smooth;
+      const isthmus = liveArch ? Math.min(1, u / ARCH_ISTHMUS_SPAN) : u;
+      const distal = isthmus * isthmus * (3 - 2 * isthmus);
+      const radiusCm = half === 0
+        ? ascPulsed + (archCrestR - ascPulsed) * smooth
+        : archCrestR + (descendingRadiusCm - archCrestR) * distal;
       const h = torsoToHeart(heart.frame, curve[i]!);
       points.push({ p: h, radiusCm });
       restPoints.push(h);
@@ -677,13 +698,15 @@ export function buildAorticArch(
       { x: liveArch ? 0.06 : 0.23, y: liveArch ? 0.64 : 0.61, z: 0.96 },
     ],
     [
-      { x: -0.07, y: 0.96, z: 0.76 },
-      { x: -0.11, y: 0.90, z: 0.87 },
+      { x: 0.02, y: 0.96, z: 0.76 },
+      { x: -0.02, y: 0.90, z: 0.87 },
       { x: liveArch ? 0.18 : 0.59, y: liveArch ? 0.86 : 0.81, z: liveArch ? 0.96 : 0.98 },
     ],
   ];
   const analyticStepLens = [1.05, 1.45, 1.5] as const;
-  const analyticRadiusScales = [1.12, 0.96, 0.85, 0.76] as const;
+  const analyticRadiusScales = heart.calibratingChambers
+    ? [1.12, 0.96, 0.85, 0.76] as const
+    : [1.15, 1.00, 0.85, 0.76] as const;
   const branches = offsets.map((offset, index) => {
     let walked = 0;
     let origin: Vec3 | undefined;

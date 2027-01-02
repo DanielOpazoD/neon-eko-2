@@ -210,9 +210,21 @@ export function classifyLeftVentricle(c: ClassifyCtx): boolean {
       // the diverging axes, fading where they merge in the wall.
       const u = Math.min(1, Math.max(0, (P[i + 2]! - z) / (P[i + 2]! - P[i + 5]!)));
       const tip = (P[i + 4]! * P[i]! - P[i + 3]! * P[i + 1]!) / Math.max(0.1, Math.hypot(P[i]!, P[i + 1]!));
+      // Redistribute the belly along the inward radius. The paired
+      // fascicles share a foot, then split towards the chordal insertions.
+      // Stop short of the tips and taper across the mural tangent to
+      // avoid widening the long-axis silhouette of the column.
+      const belly = smoothstep(0.0, 0.19, u) * (1 - smoothstep(0.44, 0.85, u));
+      // Taper the shaft between belly and chordal head, returning
+      // displaced lumen before reaching the terminal cleft.
+      const shaft = smoothstep(0.41, 0.69, u) * (1 - smoothstep(0.80, 0.94, u));
+      rawPap += 0.15 * rscWall * shaft;
+      const across = (tangent - u * tip - (i === 0 ? 0.08 : 0.22)) / P[i + 6]!;
+      const ridge = Math.max(0, 1 - (i === 0 ? 0.88 : 0.32) * across * across);
+      rawPap -= belly * rscWall * ((i === 0 ? 0.36 : 0.38) * ridge - 0.06);
       const split = (tangent - u * tip - (i === 0 ? -0.09 : 0.09 + 0.18 * u)) / P[i + 6]!;
       const cleft = Math.max(0, 1 - 5 * split * split);
-      rawPap += u * (cleft * cleft * (i === 0 ? 0.08 * u : 0.18) - 0.035);
+      rawPap += (u + 0.52 * belly) * (cleft * cleft * (i === 0 ? 0.08 * u : 0.18) - 0.035);
     }
     const dPap = m.atrialVolumeReference ? rawPap : smin(rawPap, -dLvBlood, PAP_MURAL_FILLET_CM);
     if (dPap < 0) {

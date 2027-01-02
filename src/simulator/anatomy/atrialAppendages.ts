@@ -1,4 +1,4 @@
-import { sdCapsule, sdRoundCone } from './sdf';
+import { sdCapsule, sdRoundCone, smin } from './sdf';
 
 /**
  * The atrial appendages' geometry, read by the atria's classifier (classify/atria.ts, classify/atriaVessels.ts) and by
@@ -60,18 +60,18 @@ export const LAA_BASE_X_FRAC = 0.72;
 export const LAA_BASE_Y_FRAC = 0.48;
 export const LAA_TIP_DX_FRAC = 0.45;
 /** Analytic LAA lateral tip fraction keeping the conical pouch centered in the 61° A2C plane across ED & ES. */
-export const LAA_TIP_DX_ANALYTIC_FRAC = 0.56;
+export const LAA_TIP_DX_ANALYTIC_FRAC = 0.57;
 export const LAA_TIP_DY_CM = 2.0;
 /** Compact analytic LAA anterior reach (cm) keeping A5C clear while preserving an organic conical A2C appendage. */
-export const LAA_TIP_DY_ANALYTIC_CM = 1.98;
+export const LAA_TIP_DY_ANALYTIC_CM = 2.34;
 /** Legacy LAA axial offsets (cm) relative to `czL`, placing the ostium right beside the anterior mitral annulus. */
 export const LAA_BASE_Z_OFF_CM = 0.4;
 export const LAA_TIP_Z_OFF_CM = 0.9;
 /** Legacy uniform LAA capsule radius (cm) preserved for `atrialVolumeReference`. */
 export const LAA_R_REF_CM = 0.55;
 /** Anatomical analytic LAA profile (cm at `bo = 1`): smooth conical pouch tapering cleanly toward tip. */
-export const LAA_BASE_R_CM = 0.66;
-export const LAA_TIP_R_CM = 0.52;
+export const LAA_BASE_R_CM = 0.74;
+export const LAA_TIP_R_CM = 0.61;
 /** Smooth-union fillet radius (cm) and LA-wall cutoff distance (cm) for the analytic LA↔LAA ostium shoulder. */
 export const LAA_OSTIUM_BLEND_CM = 0.36;
 export const LAA_OSTIUM_WALL_CUTOFF_CM = 0.44;
@@ -92,7 +92,9 @@ export function leftAppendageDistance(
   y: number,
   z: number,
   ref = true,
+  offset?: Float64Array,
 ): number {
+  if (offset) offset[0] = 0;
   const x0 = la.x + lr.x * bo * LAA_BASE_X_FRAC;
   const y0 = la.y + lr.y * bo * LAA_BASE_Y_FRAC;
   if (ref) {
@@ -109,7 +111,7 @@ export function leftAppendageDistance(
       LAA_R_REF_CM * bo + lobe,
     );
   }
-  return sdRoundCone(
+  const lateral = sdRoundCone(
     x,
     y,
     z,
@@ -122,4 +124,20 @@ export function leftAppendageDistance(
     LAA_BASE_R_CM * bo + lobe,
     LAA_TIP_R_CM * bo + lobe,
   );
+  // With dilation the lateral lip moves with the chamber, while the
+  // medial lip stays closer to the mitral hinge. The overlapping lobes
+  // share a continuous mouth and taper with atrial emptying.
+  // In a compact atrium the free lip splays laterally instead.
+  const spread = bo * (
+    Math.min(1.18, Math.max(0, 1.85 * (lr.x - 1.90))) - Math.max(0, 1.75 - lr.x) * 2
+  );
+  if (spread === 0) return lateral;
+  const medial = sdRoundCone(
+    x + spread, y, z, x0, y0, czL + LAA_BASE_Z_OFF_CM,
+    x0 + lr.x * LAA_TIP_DX_ANALYTIC_FRAC, y0 + LAA_TIP_DY_ANALYTIC_CM, czL + LAA_TIP_Z_OFF_CM,
+    LAA_BASE_R_CM * bo + lobe, LAA_TIP_R_CM * bo + lobe,
+  );
+  const blend = 0.46 * Math.abs(spread);
+  if (offset) offset[0] = spread * Math.min(1, Math.max(0, 0.5 + 0.5 * (lateral - medial) / blend));
+  return smin(lateral, medial, blend);
 }

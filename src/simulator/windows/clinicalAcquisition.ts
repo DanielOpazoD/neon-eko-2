@@ -9,6 +9,7 @@ import {
   focusAnalyticApicalFiveChamber,
   focusAnalyticRightVentricle,
   focusAnalyticSubcostalFourChamber,
+  SUBCOSTAL_FOUR_CHAMBER_FAN,
 } from './rightAtrialFocus';
 import { canonicalControl, getViewTarget, plaxOwnSpaceControl } from './viewTargets';
 
@@ -51,7 +52,8 @@ export function clinicalFraming(viewId: string, a: AnatomyConfig, opts: Clinical
   if (overview || (viewId === 'plax' && effusion) || opts.deepColor) depth = 18;
   if (byLearner && survey) {
     if (viewId === 'subcostal-4c') depth = dilated ? 19 : 18;
-    if (viewId === 'suprasternal-arch') depth = 14;
+    // 16 cm holds the whole arch and its descending limb. Only an effusion keeps the closer field.
+    if (viewId === 'suprasternal-arch') depth = a.pericardium.effusionCm >= 0.8 ? 14 : 16;
     if (viewId === 'a5c') depth = a5c.depthCm;
     if (viewId === 'a3c') depth = deep ? 18 : 17;
     if (deep && ['plax', 'a2c', 'rv-focused'].includes(viewId)) depth = 18;
@@ -65,12 +67,13 @@ export function clinicalFraming(viewId: string, a: AnatomyConfig, opts: Clinical
   else if (byLearner && clean) {
     const sectors: Record<string, number> = {
       'rv-focused': 96, a5c: a5c.sectorDeg, a3c: 96, 'psax-mv': 90, 'psax-pm': 96, 'psax-av': effusionAv ? 90 : 94,
-      ...(deep ? { 'subcostal-4c': 94, 'subcostal-ivc': 88, a2c: 90 } : {}),
+      ...(deep ? { 'subcostal-4c': SUBCOSTAL_FOUR_CHAMBER_FAN.sectorDeg, 'subcostal-ivc': 88, a2c: 90 } : {}),
     };
     sectorDeg = sectors[viewId] ?? (surveySectors.has(previousSector) ? DEFAULT_ACQUISITION.sectorDeg : previousSector);
   }
 
-  let steerDeg = 0, tiltDeg = 0;
+  let steerDeg = 0;
+  let tiltDeg = viewId === 'subcostal-4c' && survey ? SUBCOSTAL_FOUR_CHAMBER_FAN.tiltDeg : 0;
   if (overview) {
     steerDeg = -6;
     if (analytic && largeRoot) tiltDeg = -2.5;
@@ -93,11 +96,16 @@ export function clinicalFraming(viewId: string, a: AnatomyConfig, opts: Clinical
         break;
       case 'a5c': steerDeg = a5c.steerDeg; break;
       case 'rv-focused':
-        // Allow room for the LV apex on the right. A dilated RV already occupies the left margin.
+        // The RV is the subject: bring it towards the axis and let the edge graze the LV lateral wall, never its apex.
+        // A larger LV needs more room on the right. A dilated RV already occupies the left margin.
         steerDeg = a.rv.basalDiameterCm >= 4.5 || effusion ? 0
-          : Math.max(1.5, Math.min(6, 1.5 + 3 * (a.lv.eddCm - 4.8)));
+          : Math.max(-2, Math.min(2.5, -2 + 3 * (a.lv.eddCm - 4.8)));
         break;
-      case 'subcostal-4c': steerDeg = 3.5; break;
+      case 'subcostal-4c':
+        // Rock towards the LV apex, at the right edge. The narrower sector of a normal-sized heart needs more, up to
+        // the point where the left edge would open the RA.
+        steerDeg = sectorDeg >= 90 ? SUBCOSTAL_FOUR_CHAMBER_FAN.steerDeg : 12.5;
+        break;
     }
   }
   const lowFrequency = viewId === 'subcostal-4c' ||
