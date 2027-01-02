@@ -10,13 +10,13 @@ import {
   SPINE_R,
   SPINE_Z,
 } from '../thoraxModel';
-import { PA_WALL_CM, pulmonaryTrunkEpiDistance, trunkFrontDistance } from '../greatVessels';
+import { PA_WALL_CM, pulmonaryTrunkDistance, pulmonaryTrunkEpiDistance, trunkFrontDistance } from '../greatVessels';
 import { rvCrescent, rvInflowSdf } from '../rv';
 import { rootCoordinates } from './root';
 import { atrialFields } from './atria';
 import { setSurfaceNormal, Surface } from './surfaceGradient';
 import { classifyLeftVentricle, lvWallFields } from './leftVentricle';
-import { rvFreeWallAt, rvFreeWallNow, rvWallFields } from './rightVentricle';
+import { rvLateralThickening, rvFreeWallAt, rvFreeWallNow, rvWallFields } from './rightVentricle';
 import { leftAppendageDistance, rightAppendageLumen } from '../atrialAppendages';
 import type { AnchorsCached } from '../anchors';
 import type { HeartModel } from '../heartModel';
@@ -222,7 +222,7 @@ function heartEnvelope(
   );
   const fwBase = rvFreeWallNow(m.anatomy.rv.freeWallThicknessCm, hp.state.contraction);
   const dLvEpi = c.dEllR - c.wallT - c.crestLoss;
-  const dRvEpi = smin(c.rvSdf[0]!, rvInflowSdf(x, y, z, hp.valves.tv, hp.tvZ, c.rvSdf[2]!, !m.atrialVolumeReference), 0.3) - fw;
+  const dRvEpi = smin(c.rvSdf[0]!, rvInflowSdf(x, y, z, hp.valves.tv, hp.tvZ, c.rvSdf[2]!, !m.atrialVolumeReference), 0.3) - fw - rvLateralThickening(c);
   const la = A.laCenter,
     lr = A.laR,
     ra = A.raCenter,
@@ -569,7 +569,7 @@ function epicardialDistance(c: ClassifyCtx, atria: number, dPaEpi: number): numb
   const fw = m.anatomy.rv.freeWallThicknessCm;
   const fineFw = !m.atrialVolumeReference && !m.calibratingChambers;
   const dRvEpi =
-    rvSdf[0]! -
+    rvSdf[0]! - rvLateralThickening(c) -
     rvFreeWallAt(fw, hp.state.contraction, z, A.tvCenter.z + hp.tvZ, A.rvApexFrac * m.lv.lengthCm, fineFw); // the RV block's cavity, computed just before
   const dRvotEpi = rvotEpiDistance(A, fw, x, y, z, m.atrialVolumeReference ? 0 : hp.rvCollapse);
   // the cardiac silhouette is the smooth union of the epicardial surfaces: the grooves between chambers and
@@ -755,6 +755,16 @@ export function classifyPericardium(c: ClassifyCtx): boolean {
     return true;
   }
   if (par < 0) {
+    // Carry the mediastinal fat along the moving branch vessels where
+    // they traverse the reflection. Leave a fluid film against the
+    // fixed parietal layer, even at the extremes of cardiac swing.
+    if (!m.atrialVolumeReference && par < -PERICARDIUM_CM) {
+      const sleeve = Math.max(pulmonaryTrunkDistance(A, hp.pvZ, x, y, z) - PA_WALL_CM - 0.23, par + PERICARDIUM_CM);
+      if (sleeve < 0) {
+        setSample(out, Tissue.Fat, sleeve, nx0, ny0, nz0, x, y, z, 0, Structure.EpicardialFat);
+        return true;
+      }
+    }
     setSample(
       out,
       Tissue.Fluid,

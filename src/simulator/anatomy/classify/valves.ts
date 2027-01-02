@@ -41,8 +41,8 @@ function tricuspidRingDistance(V: HeartPose['valves'], x: number, y: number, z: 
   const q = V.tvRing;
   const wr = skirtWarpScale(V.tv, x - q[0], y - q[1]);
   const freeWall = Math.max(0, -(x - q[0]) / q[3]);
-  // Compact fibrous tricuspid annulus (0.09 cm septal, 0.105 cm lateral AV-groove anchor)
-  // checked ahead of the leaflet skirt so the bright hinge is never occluded without pulling
+  // The lateral anchor narrows from 1.04 to 0.93 mm as it stretches in systole.
+  // Checked ahead of the leaflet skirt so the bright hinge is never occluded without pulling
   // the TAPSE cursor laterally into the curved mid-RV free wall.
   return sdTorusZ(
     q[0] + (x - q[0]) * wr,
@@ -52,7 +52,7 @@ function tricuspidRingDistance(V: HeartPose['valves'], x: number, y: number, z: 
     q[1],
     q[2],
     q[3],
-    0.09 * (1 + 0.16 * Math.min(1, freeWall)),
+    0.09 * (1 + (0.16 - 0.13 * V.tv.closed) * Math.min(1, freeWall)),
   );
 }
 
@@ -168,7 +168,8 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
     if (aorticHit.d < half) {
       const ur = 1 / (rootRr || 1);
       const ax = A.avAxis;
-      const calBase = 0.26 * (1 - sOpen);
+      // Retain a small diffuse mineral component between exposed nodules.
+      const calBase = 0.26 - 0.24 * sOpen;
       const commOpen = sOpen * Math.min(1, Math.max(0, (aorticHit.aq - 0.55) / 0.3));
       const outerOpen = sOpen * Math.min(1, Math.max(0, (aorticHit.signedOut - 0.12) / 0.12));
       const depScale = 1 - 0.56 * Math.max(commOpen, outerOpen);
@@ -177,7 +178,7 @@ export function classifyValveSheets(c: ClassifyCtx): boolean {
       // calcific brightness extends evenly all the way to the sinus wall without dropping into a dark outer moat.
       const brightNod = rawNodule * Math.min(1, aorticHit.signedOut / 0.04);
       const openNod = brightNod * (1 - sOpen + sOpen * (0.28 + 0.72 * mottle));
-      const nodScale = 0.84 - 0.20 * sOpen;
+      const nodScale = 0.84 + 0.10 * sOpen;
       const nodSignal = Math.max(depScale * deposit, nodScale * openNod);
       setSample(
         out,

@@ -553,7 +553,7 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
   // At residual opening the lateral lunules remain suspended from
   // the posts while the free margins separate. Spread the steep rise
   // around the crown so a meridional slice follows the whole pocket.
-  const suspension = arGate * smoothstep(0.38, 0.85, aq);
+  const suspension = arGate * smoothstep(0.36, 0.84, aq);
   const arArc = arGate * (1 - 0.30 * aq * aq) * smoothstep(0.08, 0.48, aq);
   const asCloseLift = stiff * 0.56 * smoothstep(0.06, 0.32, o) * (1 - smoothstep(0.34, 0.42, o));
   const oT = Math.min(1, o + asCloseLift);
@@ -573,11 +573,17 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
     let r = rc + (ro - rc) * o;
     if (i === 1 || i === 2) r += bend;
     if (sOpen > 0 && i === 2) r = r + (Math.min(r, tipR + 0.005) - r) * (0.95 * sOpen);
-    if (sOpen > 0 && i === 1) r = r + (Math.min(r, tipR + 0.14) - r) * (0.62 * sOpen);
-    if (rimOff !== 0 && i >= 1) r = Math.max(0.05, r + rimOff * Math.min(1, f * 1.25));
+    if (sOpen > 0 && i === 1) r += (Math.min(r, tipR + 0.14) - r) * (0.62 * sOpen);
+    if (i === 1 || i === 2) {
+      const fold = (1 - stiff) * smoothstep(0.80, 0.95, o);
+      r += fold * (Math.min(wallR, rw) - r) * (i === 1 ? 0.76 : 0.52);
+    }
+    // Preserve the asymmetric calcified belly. Only the free edge
+    // converges toward the central stenotic orifice.
+    if (rimOff !== 0 && i >= 1) r = Math.max(0.05, r + rimOff * (i === 3 ? 0.31 : f));
     closedProf[i * 2] = rc;
     closedProf[i * 2 + 1] = tc;
-    const height = tc + (to - tc) * oT + (i === 3 ? 0.65 * arArc : 0);
+    const height = tc + (to - tc) * oT + (i === 3 ? 0.66 * arArc : 0);
     const z = height + (av.hComm - 0.10 - height) * suspension;
     // The attachment follows the sinus. The calibrated radial tip and
     // its projected area remain fixed.
@@ -772,7 +778,7 @@ export function aorticCuspDistance(
   // attachment and its free margin, both of which keep their thickness.
   const taut = (1 - stiff) * smoothstep(0.5, 0.9, av.open)
     * smoothstep(0.12, 0.40, aorticHit.frac) * (1 - smoothstep(0.76, 1, aorticHit.frac));
-  return half - 0.011 * taut + 0.03 * fold + bridge * (0.11 + 0.25 * shoulder);
+  return half - 0.011 * taut + 0.026 * fold + bridge * (0.11 + 0.25 * shoulder);
 }
 
 /** Weight of a cusp's thickness at |q| of its sector: 1 over its body, fading to 0 at the commissures. */

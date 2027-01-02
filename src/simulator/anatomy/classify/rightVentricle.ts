@@ -192,6 +192,19 @@ export function rvWallFields(c: ClassifyCtx): void {
   rvTmp[0] = cavity;
 }
 
+/** Extra compact muscle on the lateral arc. The pericardial envelope
+ * and the wall sample the same thickness, leaving the blood pool intact. */
+export function rvLateralThickening(c: ClassifyCtx): number {
+  const { x, y, z, m, A, hp } = c;
+  if (x >= 0 || m.atrialVolumeReference || m.calibratingChambers) return 0;
+  const level = (z - A.tvCenter.z - hp.tvZ) / Math.max(0.5, A.rvApexFrac * m.lv.lengthCm - A.tvCenter.z - hp.tvZ);
+  const lateral = smoothstep(0.7, 2.1, -x) * (1 - smoothstep(1, 3.4, y))
+    * smoothstep(0.08, 0.32, level) * (1 - smoothstep(0.76, 0.97, level));
+  // Limit the increase at the basal caliper and recruit the mid wall.
+  const gain = 0.04 + 0.14 * smoothstep(0.27, 0.62, level);
+  return gain * smoothstep(0.05, 1, hp.state.contraction) * lateral / (1 + 3 * m.anatomy.pericardium.effusionCm);
+}
+
 /** Offset the two radial faces independently. Offsetting all four faces
  * with a shared cutoff also grew an isolated strip parallel to the septum.
  * Leave rvSdf[0] smooth for epicardium, pericardium and wall transport. */
@@ -439,7 +452,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
   const { rvSdf: rvTmp, rvBody: dRv, rvInflow: dRvU, rvOutflow: dRvot } = c;
   const dCavRv = rvTmp[0]!;
   const fineFw = !m.atrialVolumeReference && !m.calibratingChambers;
-  const fw = rvFreeWallAt(
+  let fw = rvFreeWallAt(
     m.anatomy.rv.freeWallThicknessCm,
     s,
     z,
@@ -484,6 +497,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
   // plane, so its wall ran as a floor 0.5-1.5 cm thick across the orifice, and in systole its free wall pulled in
   // while the annulus stayed put: the lateral hinge sat outside the heart in 6-10 of 10 frames of eleven cases.
   const fine = !m.atrialVolumeReference && !m.calibratingChambers;
+  fw += rvLateralThickening(c);
   let endo = dCavRv;
   if (dCavRv < 0) {
     const sc3 = 1 - 0.3 * s;

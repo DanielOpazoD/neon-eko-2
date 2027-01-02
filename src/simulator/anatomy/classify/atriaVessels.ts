@@ -196,17 +196,18 @@ function venousSegmentDistance(
   const proj = (ux * vx + uy * vy + uz * vz) / uu;
   const bx = vx - ux * proj, by = vy - uy * proj, bz = vz - uz * proj;
   const axial = (px * ux + py * uy + pz * uz) / uu;
-  const end = hepatic ? 1.04 : 1.82;
+  const end = hepatic ? 1.54 : 1.82;
   const h = Math.min(end, Math.max(0, axial));
   const t = Math.min(1, h * (hepatic ? 1 : 4));
   const flare = 1 - t * t * (3 - 2 * t);
-  const span = hepatic ? 0.54 : 1.17;
+  const span = hepatic ? 1.04 : 1.17;
   const v = Math.min(1, Math.max(0, (h - (hepatic ? 0.5 : 0.65)) / span));
   const turn = v * v * (3 - 2 * v);
-  const lift = -0.045 * r;
-  const dr = hepatic ? 0.08 : 0.10 * r;
-  const taper = (hepatic ? -0.15 : 0.13) * r;
-  const bend = hepatic ? -0.02 * (1 - flare) + 0.02 * turn : lift * flare - 0.12 * turn;
+  const lift = -0.055 * r;
+  const dr = hepatic ? 0.06 : 0.12 * r;
+  // Limit distal calibre while preserving the wider congested confluence.
+  const taper = hepatic ? Math.max(0.30 * r, r - 0.32) : 0.11 * r;
+  const bend = hepatic ? -0.02 * (1 - flare) + 0.02 * turn : lift * flare - 0.18 * turn;
   const dx = px - h * ux - bend * bx;
   const dy = py - h * uy - bend * by;
   const dz = pz - h * uz - bend * bz;
@@ -214,7 +215,7 @@ function venousSegmentDistance(
   if (normal) {
     const df = (hepatic ? 6 : 24) * t * (1 - t);
     const dv = 6 * v * (1 - v) / span;
-    const dbDh = hepatic ? -0.02 * df + 0.02 * dv : -lift * df - 0.12 * dv;
+    const dbDh = hepatic ? -0.02 * df + 0.02 * dv : -lift * df - 0.18 * dv;
     const drDh = dr * df + taper * dv;
     const slope = (drDh * len - dbDh * (dx * bx + dy * by + dz * bz)) / uu;
     normal[0] = dx + slope * ux;
@@ -230,9 +231,10 @@ function venousSegmentDistance(
 export function cavalRadius(c: ClassifyCtx): number {
   const { A, m, hp } = c;
   const radius = A.ivcR * (1 - hp.ivcWallCollapse);
-  if (m.atrialVolumeReference || m.calibratingChambers || radius >= 1) return radius;
+  if (m.atrialVolumeReference || m.calibratingChambers || radius >= 1.16) return radius;
   const congestion = smoothstep(2.9, 3.4, m.lv.rMax) * smoothstep(3.4, 3.9, A.rvT);
-  return radius + 0.7 * congestion * (1 - radius) * smoothstep(0, 0.45, 1 - radius);
+  const recoil = smoothstep(0.40, 0.75, radius) * (1 - smoothstep(0.88, 1, radius));
+  return radius + 0.05 * recoil + 0.68 * congestion * (1.16 - radius);
 }
 
 /** Distance to the inferior vena cava and its intrahepatic segment, narrowed by its respiratory collapse (decision 113). */
@@ -566,13 +568,13 @@ export function eustachianValveDistance(
   const wLat = px * lx + py * ly + pz * lz;
   // The fold lies against the caval lip. A long uniform ribbon projects
   // into the atrial blood pool even in sections that miss the ostium.
-  const lenE = Math.min(0.50, 0.46 * rIvc);
+  const lenE = Math.min(0.29, 0.29 * rIvc);
   const tAlong = Math.max(0, Math.min(1, wAxis / lenE));
   const dEnd = wAxis < 0 ? -wAxis : Math.max(0, wAxis - lenE);
   const arch = 0.05 * Math.sin(Math.PI * tAlong);
   const halfSpan = 0.52 * rIvc * Math.sqrt(Math.max(0.15, 1 - 0.55 * tAlong));
   const dLat = Math.max(0, Math.abs(wLat) - halfSpan);
-  const halfThick = 0.034 - 0.020 * tAlong;
+  const halfThick = 0.028 - 0.018 * tAlong;
   EUST_VALVE_OUT[0] = nx;
   EUST_VALVE_OUT[1] = ny;
   EUST_VALVE_OUT[2] = nz;
@@ -845,7 +847,7 @@ export function classifyInferiorCava(
   calibratingChambers = false,
 ): boolean {
   const fine = !useRef && !calibratingChambers;
-  const rHv = Math.min(0.40, Math.max(0.24, 0.56 * rIvc));
+  const rHv = fine ? Math.min(0.54, Math.max(0.32, 0.50 * rIvc)) : Math.min(0.40, Math.max(0.24, 0.56 * rIvc));
   const dHv = fine ? venousSegmentDistance(A, rHv, true, x, y, z) : useRef
     ? sdCapsule(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.4)
     : sdRoundCone(x, y, z, A.hvA.x, A.hvA.y, A.hvA.z, A.hvB.x, A.hvB.y, A.hvB.z, 0.45, 0.35);
