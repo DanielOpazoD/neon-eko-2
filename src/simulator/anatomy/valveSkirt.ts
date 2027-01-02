@@ -199,7 +199,7 @@ export function skirtDistance(
   const rho = Math.sqrt(dx * dx + dy * dy);
   if (
     zr0 > SKIRT_ABOVE_CM ||
-    zr0 < -SKIRT_BELOW_CM ||
+    zr0 < -(registeredThickness ? SKIRT_BELOW_CM : 4.5) ||
     (warpedMetric ? rho : rho * w0) > k.R + SKIRT_RADIAL_MARGIN_CM
   ) {
     skirtHit.d = 1e3;
@@ -209,7 +209,8 @@ export function skirtDistance(
   // the leaflets hang from the annulus at its height there and meet at a common coaptation point in the centre: the
   // annulus offset weighs by the distance from the centre (decision 148; a tilted annulus otherwise shifted each leaflet
   // whole and left their closed tips at different heights)
-  const zr = zr0 - skirtOffset(k, phi) * Math.min(1, rho / rEff);
+  const hinge = skirtOffset(k, phi);
+  const zr = zr0 - hinge * Math.min(1, rho / rEff);
   let best = Infinity,
     bestFrac = 0,
     bestW = 0,
@@ -281,6 +282,29 @@ export function skirtDistance(
       }
     }
   }
+  // The anterior basal attachment fans up to the fibrous collar
+  // beside the outflow. Its upper end stays with the root while the
+  // lower end travels with the ring. Both TAPSE poles stay free.
+  if (!registeredThickness && dy > 0 && rho > 0 && zr0 < hinge) {
+    const az = (0.34 * dx + 0.94 * dy) / rho;
+    const u = Math.min(1, Math.max(0, (az - 0.66) / 0.29));
+    const span = u * u * (3 - 2 * u) * Math.max(0, k.cz + hinge + 0.96)
+      * k.closed * (3 - k.closed * (3 - k.closed));
+    if (span > 0.01) {
+      const t = Math.min(1, (hinge - zr0) / span);
+      const bow = 0.17 * span;
+      const radial = rho - rEff - bow * t * (1 - t);
+      const d = Math.hypot(radial, zr0 - hinge + t * span);
+      if (d < best) {
+        best = d;
+        bestFrac = 0;
+        bestW = u;
+        bestNx = dx / rho;
+        bestNy = dy / rho;
+        bestNz = 0.17 * (1 - 2 * t);
+      }
+    }
+  }
   skirtHit.d = best;
   skirtHit.frac = bestFrac;
   skirtHit.zone = bestZone;
@@ -291,7 +315,8 @@ export function skirtDistance(
   // leaflets are thickest at the free edge (rough zone) and thin out toward the commissures
   return (
     (k.thickness * (SKIRT_THICK_BASE + SKIRT_THICK_EDGE * bestFrac) * 0.5 + (registeredThickness ? 0.035 : SKIRT_THICK_FLOOR_CM)) *
-    (SKIRT_THICK_COMMISSURE + SKIRT_THICK_BODY * bestW)
+    (SKIRT_THICK_COMMISSURE + SKIRT_THICK_BODY * bestW) *
+    (registeredThickness ? 1 : 1 - 0.22 * (1 - k.closed) * bestFrac)
   );
 }
 
