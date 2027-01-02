@@ -253,6 +253,17 @@ export function hingeHeight(
   return saddle * ((u * u) / (u * u + v * v || 1)) + lift * onCurtain;
 }
 
+/** The two fans see the same contact arc from different foci. In the
+ * projected annulus v = v0 + k u². Its signed arc length (cm), measured
+ * from A2/P2, gives both sides the same shoulder and chordal load. */
+function contactArc(R: number, D: number) {
+  const theta = segAngle(R, D) + AML_ARC_EXTENSION;
+  const end = R * Math.sin(theta), v0 = coaptV(0, R, D);
+  const k = (R * Math.cos(theta) - v0) / (end * end);
+  const length = (u: number) => 0.5 * u * Math.hypot(1, 2 * k * u) + Math.asinh(2 * k * u) / (4 * k);
+  return { v0, k, length, halfLength: length(end) };
+}
+
 function buildLeaflet(
   anterior: boolean,
   R: number,
@@ -265,10 +276,15 @@ function buildLeaflet(
   openProf: Float64Array,
   centralAreaCm2: number,
   registeredProfile: boolean,
+  arc: ReturnType<typeof contactArc>,
+  contact: number,
+  depth: number,
 ): MitralLeaflet {
   const axisSign = anterior ? 1 : -1;
   // foci on the far side of the coaptation line
-  const focusV = anterior ? -0.85 * R : 0.85 * D;
+  // Move the anterior focus behind the tangent at the commissure.
+  // Otherwise the outer fibres stop halfway across the posterior fan.
+  const focusV = anterior ? -(0.85 + 0.78 * contact) * R : 0.85 * D;
   const theta0 = segAngle(R, D);
   const thetaC = theta0 + AML_ARC_EXTENSION;
   // hinge angle seen from the centre for a ray at angle psi from the fan's central ray
@@ -304,7 +320,10 @@ function buildLeaflet(
     // closed reach: from the hinge along the ray back toward the focus until the coaptation line
     const dv = Math.cos(psi) * axisSign,
       du = Math.sin(psi);
-    const g = (s: number): number => focusV + s * dv - coaptV(s * du, R, D);
+    const g = (s: number): number => {
+      const u = s * du;
+      return focusV + s * dv - lerp(coaptV(u, R, D), arc.v0 + arc.k * u * u, contact);
+    };
     let a = 0,
       b = h.s;
     const ga = g(a);
@@ -343,7 +362,11 @@ function buildLeaflet(
     const shoulder = registeredProfile ? Math.min(1, fan / 0.8) : Math.min(1, Math.max(0, (fan - 0.38) / 0.56));
     const prolapseShare = 1 - shoulder * shoulder * (3 - 2 * shoulder);
     const localTent = 0.35 + (tentBase - 0.35) * prolapseShare;
-    tent[k] = zLine + (localTent + tether) * (1 - 0.7 * t * t) - hz;
+    const slackZ = zLine + (localTent + tether) * (1 - 0.7 * t * t);
+    const along = arc.length(uK) / arc.halfLength;
+    const endZ = saddle * Math.sin(thetaC) ** 2;
+    const loadZ = endZ + (depth + tether + 0.17 * along - endZ) * (1 - along ** 4);
+    tent[k] = lerp(slackZ, loadZ, contact) - hz;
   }
   return {
     focusV,
@@ -526,7 +549,7 @@ export function buildMitralValve(
   // Non-rheumatic valves (maxOpeningDeg >= 55°, including HFrEF low-flow tethering) keep
   // elliptical commissural fan unfolding in diastole without altering systolic preloadCm.
   // Mild/moderate basal posterior MAC only partially stiffens the lateral fan.
-  const openFanMobility = Math.min(1, Math.max(0, (p.maxOpeningDeg - 44) / 18));
+  const openFanMobility = Math.min(1, Math.max(0, (p.maxOpeningDeg - 44) / 11));
   const shell = p.calcificationPattern === 'degenerative-basal'
     ? mitralAnnulusMacThickCm(p.calcification ?? 0, 1, 1, 0) : 0;
   const fixed = shell > 0 ? 0.35 * smoothstep(0.05, 0.14, shell) : 0;
@@ -590,6 +613,18 @@ export function buildMitralValve(
   const sysCoapt = registeredProfile || p.prolapse > 0
     ? 0.35
     : 0.35 + sysExtra * smoothstep(0.55, 0.85, contraction) * (1 - smoothstep(0.0, 0.08, excursion));
+  // During ejection the distal rough zones share a curved line. A
+  // prolapsing P2 retains its independent billow behind that line.
+  const arc = contactArc(R, D);
+  const release = Number.isFinite(ejectionProgress) ? smoothstep(0.84, 1, ejectionProgress) : 1;
+  const contact = registeredProfile ? 0 : smoothstep(0.25, 0.88, contraction)
+    * (1 - smoothstep(0, 0.65, excursion)) * (1 - Math.min(1, samBlend))
+    * (1 - Math.min(1, 2 * p.prolapse) * (1 - release))
+    * (dome > 0 && Number.isFinite(ejectionProgress) ? 1 - smoothstep(0.98, 1.17, ejectionProgress) : 1);
+  // The exposed posterior scallop unfolds under the regurgitant stream.
+  const unfolding = registeredProfile ? 0 : 0.27 * smoothstep(0.1, 0.5, ar) * smoothstep(0.55, 0.88, excursion);
+  const depth = 0.70 + 0.08 * (1 - smoothstep(0.94, 1.3, cz))
+    + 0.32 * Math.min(1, ar) + 0.37 * billow;
   return {
     cx,
     cy,
@@ -631,8 +666,9 @@ export function buildMitralValve(
       tetherAL,
       tetherPM,
       anteriorProfile,
-      centralAreaCm2,
+      centralAreaCm2 * (1 - 0.80 * billow * contact),
       registeredProfile,
+      arc, contact, depth,
     ),
     posterior: buildLeaflet(
       false,
@@ -644,9 +680,10 @@ export function buildMitralValve(
         (registeredProfile ? (reference ? 1.4 : 1.15) * p.prolapse : 1.22 * billow + halfGap),
       tetherAL,
       tetherPM,
-      openProfile(postAngles, p.posteriorLeafletLengthCm / 3),
+      openProfile(postAngles, (p.posteriorLeafletLengthCm + unfolding) / 3),
       centralAreaCm2,
       registeredProfile,
+      arc, contact * (1 - Math.min(1, 2 * billow)), depth,
     ),
   };
 }
@@ -690,13 +727,18 @@ export const SHEET_MARGIN_CM = 0.12;
 export const mitralHit = { d: 1e3, frac: 0, leaflet: 0, w: 1, q: 0, nx: 0, ny: 0, nz: 1, insetX: 0, insetY: 0 };
 
 const poly = new Float64Array(6);
-const fibreLeft = [0, 0, 0], fibreRight = [0, 0, 0];
+const fibreLeft = [0, 0, 0], fibreRight = [0, 0, 0], candidate = [0, 0, 0];
 
-function sampleBins(tab: Float64Array, f: number): number {
+function sampleBins(tab: Float64Array, f: number, mv: MitralValve): number {
   const x = Math.max(0, Math.min(MV_BINS - 1, f - 0.5));
   const i = Math.min(MV_BINS - 2, Math.floor(x));
   const w = x - i;
-  return tab[i]! * (1 - w) + tab[i + 1]! * w;
+  const a = tab[i]!, b = tab[i + 1]!;
+  if (mv.registeredProfile || mv.thickness >= 0.2 || mv.samBlend >= 1) return a * (1 - w) + b * w;
+  const left = i === 0 ? 0 : 0.5 * (b - tab[i - 1]!);
+  const right = i === MV_BINS - 2 ? 0 : 0.5 * (tab[i + 2]! - a);
+  const cubic = a + w * (left + w * (3 * (b - a) - 2 * left - right + w * (left + right - 2 * (b - a))));
+  return lerp(cubic, a * (1 - w) + b * w, smoothstep(0, 1, mv.samBlend));
 }
 
 /** Fraction of the distal posterior segment present at a fan azimuth: gentle anatomical indentations
@@ -731,12 +773,12 @@ function openPosteriorTip(q: number, tension: number): number {
 function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: number, f: number): void {
   const sam = leaflet !== 0 ? 0 : mv.registeredProfile ? mv.samBlend : Math.min(1, mv.samBlend);
   const open = mv.open;
-  const reach = sampleBins(L.reach, f);
-  const tent = sampleBins(L.tent, f);
+  const reach = sampleBins(L.reach, f, mv);
+  const tent = sampleBins(L.tent, f, mv);
   const tipOpenness = mitralSegOpenness(open, sam, q, 2);
   const openScale = openFibreScale(q, leaflet === 1 ? mv.fanTension : 0);
   const tipFraction = leaflet === 1 ? openPosteriorTip(q, mv.fanTension) : 1;
-  let rot = tipOpenness > 0 ? sampleBins(L.openRot, f) : 0;
+  let rot = tipOpenness > 0 ? sampleBins(L.openRot, f, mv) : 0;
   // Swing through the ventricle as drag builds. At full extension A2
   // follows the fitted septum, while chordal restraint holds its shoulders
   // slightly more apical. Taper both effects away at the commissures.
@@ -780,17 +822,53 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
     poly[i * 2 + 1] = czClosed * (1 - zOpen) + (oz * cr - oa * sr) * zOpen +
       load * CLOSED_DEPTH[i]!;
   }
+  // Turn down into the contact zone along the last third. The opposing
+  // margins lie against one another before the chordal insertions.
+  if (!mv.registeredProfile && open < 0.48 && tent > 0) {
+    const apposition = smoothstep(0.20, 0.53, mv.cz) * (1 - smoothstep(0, 0.48, open))
+      * (1 - Math.min(1, mv.samBlend)) * (leaflet === 0 ? smoothstep(0.32, 0.55, tent) : smoothstep(0, 0.16, tent));
+    poly[0] = lerp(poly[0]!, reach * 0.66, apposition);
+    poly[2] = lerp(poly[2]!, reach * 1.035, apposition);
+    const basal = leaflet === 0 ? 0.26 : -0.12 * smoothstep(0.12, 0.38, Math.abs(q));
+    poly[1] = lerp(poly[1]!, basal * poly[5]!, apposition);
+    poly[3] = lerp(poly[3]!, (leaflet === 0 ? 0.38 : 0.18) * poly[5]!, apposition);
+  }
   // Tension at the rough zone draws the free edge inward. The belly bows
   // around its strut, while the commissural hinges remain continuous.
   if (mv.fanTension > 0) {
     const fan = Math.abs(q);
+    const flex = mv.fanTension * (1 - q * q) ** 2;
+    // The two shoulders flex under filling load but the commissural
+    // insertion and the papillary attachment remain on their trajectories.
+    const shoulder = mv.fanTension * smoothstep(0.40, 0.70, fan) * (1 - smoothstep(0.83, 1, fan));
+    poly[0] = poly[0]! + shoulder * (leaflet === 0 ? 0.19 : 0.035) + flex * (leaflet === 0 ? 0.19 : 0.08);
+    poly[2] = poly[2]! + (leaflet === 0 ? 0.035 : -0.060) * shoulder + flex * (leaflet === 0 ? -0.005 : -0.035);
     const pull = mv.fanTension * (1 - smoothstep(0.69, 0.95, fan));
     const lateral = smoothstep(0.20, 0.72, fan);
     const flank = mv.fanTension * smoothstep(0.15, 0.42, fan) * (1 - smoothstep(0.58, 0.84, fan));
     poly[2] = poly[2]! + pull * (leaflet === 0 ? 0.08 - 0.10 * lateral : 0.015 - 0.08 * lateral)
       + flank * (leaflet === 0 ? 0.05 : 0.04);
-    poly[4] = poly[4]! + pull * (leaflet === 0 ? 0.26 * lateral : 0.09 + 0.10 * lateral)
+    poly[4] = poly[4]! + pull * (leaflet === 0 ? 0.19 * lateral : 0.09 + 0.10 * lateral)
       + flank * (leaflet === 0 ? 0.06 : 0.05);
+  }
+  // Keep the distal scallops together as the shorter mural fan unfolds.
+  if (mv.fanTension > 0 && leaflet === 1) {
+    const fan = Math.abs(q);
+    const edge = smoothstep(0.48, 0.88, fan);
+    const reachZ = 0.085 + 0.115 * edge + 0.105 * smoothstep(1.43, 1.65, mv.R)
+      * (1 - posteriorTipFraction(q));
+    poly[5] = poly[5]! + mv.fanTension * reachZ;
+  }
+  if (mv.fanTension > 0 && Math.abs(q) > 0.80) {
+    const seam = mv.fanTension * smoothstep(0.80, 0.99, Math.abs(q));
+    const hinge = sampleBins(L.hinge, f, mv);
+    const endV = mv.D * Math.cos(AML_ARC_EXTENSION)
+      - Math.sqrt(mv.R * mv.R - mv.D * mv.D) * Math.sin(AML_ARC_EXTENSION);
+    const radius = (endV - L.focusV) / (L.axisSign * Math.cos(L.halfSpan));
+    for (let i = 0; i < 3; i++) {
+      poly[2 * i] = lerp(poly[2 * i]!, hinge - radius, seam);
+      poly[2 * i + 1] = lerp(poly[2 * i + 1]!, 0.54 * (i + 1), seam);
+    }
   }
   // In rheumatic disease the restricted posterior scallop follows the
   // anterior dome towards the outflow. The handles have opposite local
@@ -860,7 +938,7 @@ function leafletDistance(
   zr0: number,
   mv: MitralValve,
   L: MitralLeaflet,
-  leaflet: number,
+  leaflet: 0 | 1,
   best: number,
 ): number {
   const dv = v - L.focusV;
@@ -870,11 +948,8 @@ function leafletDistance(
   const q = psi / L.halfSpan;
   if (q <= -1 || q >= 1) return best;
   const f = ((q + 1) / 2) * MV_BINS;
-  const hingeS = sampleBins(L.hinge, f);
-  const zr = zr0 - sampleBins(L.hingeZ, f);
-  const aq = Math.abs(q);
-  const w =
-    aq < 0.9 ? 1 : 1 - ((aq - 0.9) / 0.1) * ((aq - 0.9) / 0.1) * (3 - 2 * ((aq - 0.9) / 0.1));
+  const hingeS = sampleBins(L.hinge, f, mv);
+  const zr = zr0 - sampleBins(L.hingeZ, f, mv);
   meridianHandles(mv, L, leaflet, q, f);
   const inw = hingeS - rho;
   // inward direction (toward the focus) in the heart frame
@@ -916,21 +991,82 @@ function leafletDistance(
     pos = next;
   }
   const dx = p.x - inw, dz = p.z - zr;
-  const d = Math.sqrt(dx * dx + dz * dz);
+  let d = Math.sqrt(dx * dx + dz * dz);
+  let hitQ = q, inset = p.x, dirX = ix, dirY = iy, da = p.dx, depth = p.dz;
+  let tx = 0, ty = 0, tz = 0;
+  // Preserve the calibrated fusion and septal-contact limits. Unload
+  // the transverse correction continuously as A2 comes to its stop.
+  const freedom = mv.registeredProfile || mv.thickness >= 0.2 ? 0 : 1 - smoothstep(0, 1, mv.samBlend);
+  const refine = freedom > 0;
+  if (d < (refine ? 0.28 : 0.48)) {
+    const step = (1 - 0.5 * freedom) / MV_BINS;
+    const lo = Math.max(-1, q - step), hi = Math.min(1, q + step);
+    mitralLeafletPoint(mv, leaflet, lo, pos / 3, fibreLeft);
+    mitralLeafletPoint(mv, leaflet, hi, pos / 3, fibreRight);
+    tx = fibreRight[0]! - fibreLeft[0]!;
+    ty = fibreRight[1]! - fibreLeft[1]!;
+    tz = fibreRight[2]! - fibreLeft[2]!;
+    // One two-parameter Gauss–Newton correction in the tangent plane.
+    // The transverse column is a chord, so dq is in chord widths. At a
+    // pinned end solve along the edge. Accept only an actual 3D decrease.
+    if (refine) {
+      const radial = ix * tx + iy * ty;
+      const aa = tx * tx + ty * ty + tz * tz;
+      const ab = radial * da + tz * depth;
+      const bb = da * da + depth * depth;
+      const ra = radial * dx + tz * dz, rb = da * dx + depth * dz;
+      const ds = (ab * ra - aa * rb) / Math.max(1e-12, aa * bb - ab * ab);
+      const next = Math.max(0, Math.min(3, pos + freedom * Math.max(-0.35, Math.min(0.35, ds))));
+      const dq = -(ra + ab * (next - pos)) / Math.max(1e-12, aa);
+      const fan = Math.max(-1, Math.min(1, q + freedom * (hi - lo) * Math.max(-2, Math.min(2, dq))));
+      // This also writes the candidate meridian and its derivative into
+      // the shared scratch object p. Only commit them on improvement.
+      mitralLeafletPoint(mv, leaflet, fan, next / 3, candidate);
+      const x = candidate[0]! - mv.cx - (mv.ux * v - mv.uy * u);
+      const y = candidate[1]! - mv.cy - (mv.uy * v + mv.ux * u);
+      const z = candidate[2]! - mv.cz - zr0;
+      const trial = Math.sqrt(x * x + y * y + z * z);
+      if (trial < d) {
+        d = trial;
+        pos = next;
+        hitQ = fan;
+        const angle = fan * L.halfSpan;
+        const cos = L.axisSign * Math.cos(angle), sin = Math.sin(angle);
+        dirX = -(mv.ux * cos - mv.uy * sin);
+        dirY = -(mv.uy * cos + mv.ux * sin);
+        inset = p.x;
+        da = p.dx;
+        depth = p.dz;
+      }
+    }
+  }
   if (d >= best) return best;
   mitralHit.d = d;
   mitralHit.frac = pos / 3;
   mitralHit.leaflet = leaflet;
-  // Once taut, the two shoulders form one sheet. Applying free-edge
-  // feathering on both sides would cut a notch at their shared seam.
-  mitralHit.w = lerp(w, 1, mv.fanTension);
-  mitralHit.q = q;
-  mitralHit.nx = -p.dz * ix;
-  mitralHit.ny = -p.dz * iy;
-  mitralHit.nz = p.dx;
-  mitralHit.insetX = ix * p.x;
-  mitralHit.insetY = iy * p.x;
+  mitralHit.w = mitralFanWeight(hitQ, mitralHit.frac, mv.fanTension);
+  mitralHit.q = hitQ;
+  mitralHit.nx = -depth * dirX;
+  mitralHit.ny = -depth * dirY;
+  mitralHit.nz = da;
+  mitralHit.insetX = dirX * inset;
+  mitralHit.insetY = dirY * inset;
+  const den = dirY * tx - dirX * ty;
+  if (Math.abs(den) > 1e-6) {
+    const k = (mitralHit.nx * tx + mitralHit.ny * ty + da * tz) / den;
+    mitralHit.nx -= k * dirY;
+    mitralHit.ny += k * dirX;
+  }
   return d;
+}
+
+/** A taut commissure has no free-edge notch. Away from the hinge and
+ * chordal tips, spread the same material over the distended belly. */
+export function mitralFanWeight(q: number, frac: number, tension: number): number {
+  const load = Math.max(0, Math.min(1, tension));
+  const seam = smoothstep(0.9, 1, Math.abs(q));
+  const belly = smoothstep(0.18, 0.52, frac) * (1 - smoothstep(0.76, 1, frac));
+  return 1 - seam * (1 - load) - 0.32 * load * belly * (1 - smoothstep(0.43, 0.74, Math.abs(q)));
 }
 
 /**
@@ -1005,15 +1141,15 @@ export function mitralHalfThickness(thickness: number, frac: number, w: number):
 }
 
 /**
- * Extreme free-margin feathering (`frac > 0.93`) for non-rheumatic analytic mitral leaflets (`!mv.reference`),
+ * Free-margin feathering (`frac > 0.90`) for non-rheumatic analytic mitral leaflets (`!mv.reference`),
  * giving whisper-delicate tips without altering Rodero CT reference valves or rheumatic MS thickened tips.
  * Mirrored in GLSL (`glslGenerated.ts`).
  */
 export function mitralTipFeatherScale(thickness: number, frac: number): number {
   const f = Math.max(0, Math.min(1, frac));
   const thickNorm = Math.max(0, Math.min(1, (thickness - 0.14) / 0.08));
-  const e = Math.max(0, Math.min(1, (f - 0.93) / 0.07));
-  return 1 - 0.24 * (1 - thickNorm) * e * e * (3 - 2 * e);
+  const e = Math.max(0, Math.min(1, (f - 0.90) / 0.10));
+  return 1 - 0.27 * (1 - thickNorm) * e * e * (3 - 2 * e);
 }
 
 /**
@@ -1050,25 +1186,6 @@ export function mitralDistance(x: number, y: number, z: number, mv: MitralValve)
     mitralHalfThickness(mv.thickness, mitralHit.frac, mitralHit.w) *
       (mv.reference ? 1 : mitralTipFeatherScale(mv.thickness, mitralHit.frac)) +
     (mv.reference ? 0 : mitralCommissuralFusionCm(mv.thickness, mitralHit.q, mv.open));
-  if (best < half + SHEET_MARGIN_CM) {
-    // A saddle or a prolapsing scallop also slopes across fibres. Keep the meridional
-    // normal and add its circumferential component so it is orthogonal to both tangents.
-    const leaf = mitralHit.leaflet === 0 ? 0 : 1;
-    const L = leaf === 0 ? mv.anterior : mv.posterior;
-    const dv = v - L.focusV;
-    const q = Math.atan2(u, dv * L.axisSign) / L.halfSpan;
-    mitralLeafletPoint(mv, leaf, Math.max(-1, q - 1 / MV_BINS), mitralHit.frac, fibreLeft);
-    mitralLeafletPoint(mv, leaf, Math.min(1, q + 1 / MV_BINS), mitralHit.frac, fibreRight);
-    const tx = fibreRight[0]! - fibreLeft[0]!, ty = fibreRight[1]! - fibreLeft[1]!;
-    const tz = fibreRight[2]! - fibreLeft[2]!;
-    const px = -(dv * mv.uy + u * mv.ux), py = dv * mv.ux - u * mv.uy;
-    const den = px * tx + py * ty;
-    if (Math.abs(den) > 1e-6) {
-      const k = -(mitralHit.nx * tx + mitralHit.ny * ty + mitralHit.nz * tz) / den;
-      mitralHit.nx += k * px;
-      mitralHit.ny += k * py;
-    }
-  }
   return half;
 }
 
@@ -1086,7 +1203,7 @@ export function mitralLeafletPoint(
   const L = leaflet === 0 ? mv.anterior : mv.posterior;
   const psi = q * L.halfSpan;
   const f = ((q + 1) / 2) * MV_BINS;
-  const hingeS = sampleBins(L.hinge, f);
+  const hingeS = sampleBins(L.hinge, f, mv);
   meridianHandles(mv, L, leaflet, q, f);
   const s = Math.max(0, Math.min(1, along)) * 3;
   if (mv.registeredProfile) {
@@ -1104,7 +1221,7 @@ export function mitralLeafletPoint(
     u = sd * du;
   out[0] = mv.cx + mv.ux * v - mv.uy * u;
   out[1] = mv.cy + mv.uy * v + mv.ux * u;
-  out[2] = mv.cz + sampleBins(L.hingeZ, f) + meridian.z;
+  out[2] = mv.cz + sampleBins(L.hingeZ, f, mv) + meridian.z;
 }
 
 /** Free-edge point of a leaflet at fraction q ∈ (−1, 1) of its fan (negative = the anterolateral side). */
@@ -1296,15 +1413,16 @@ function tetheredRotation(
     const flank = free + 0.08 * load * smoothstep(0.10, 0.30, fan);
     return lerp(flank, Math.min(free, 0.9), load * smoothstep(0.25, 0.57, fan));
   }
-  const width = 1.38 * mv.R, height = 0.728 * mv.R;
+  const width = 1.25 * mv.R, height = 0.744 * mv.R;
   const offset = L.focusV - 0.292 * mv.R;
   const a = (du / width) ** 2 + (dv / height) ** 2;
   const b = offset * dv / (height * height);
   const c = (offset / height) ** 2 - 1;
   const radius = (Math.sqrt(Math.max(0, b * b - a * c)) - b) / a;
-  const angle = (anterior ? 0.70 : 0.79) + Math.atan2(hinge - radius, anterior ? 1.32 : 0.91);
-  const belly = lerp(free, angle, smoothstep(0.08, 0.58, fan));
-  const target = lerp(belly, anterior ? 0.66 : 0.80, smoothstep(0.84, 0.99, fan));
+  const angle = (anterior ? 0.65 : 0.79) + Math.atan2(hinge - radius, anterior ? 1.32 : 0.91);
+  const central = anterior ? 0 : 0.50 * smoothstep(1.42, 1.66, mv.R);
+  const belly = lerp(free, angle, lerp(central, 1, smoothstep(0.02, 0.53, fan)));
+  const target = lerp(belly, anterior ? 0.66 : 0.80, smoothstep(0.83, 0.98, fan));
   return lerp(free, Math.max(clearance, target), mv.fanTension);
 }
 

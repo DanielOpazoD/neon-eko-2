@@ -173,8 +173,8 @@ export function rootRadiusAt(p: RootProfile, t: number, phi: number): number {
  * Close the 5% radial step into the annulus over at most 2.4 mm of the LVOT.
  * Hermite endpoint derivatives are zero on the tract side and match the sinus
  * on the other. Limit the end tangent to <3× the added rise to avoid overshoot.
- * Above the ring broaden the three shoulders unequally. The compact term vanishes near
- * each cusp centre and commissure, and changes sign at phi + PI, preserving every diameter.
+ * Above the ring, broaden the three sinuses unequally. The odd third harmonic times
+ * a twofold modulation changes sign at phi + PI, preserving every diameter.
  */
 export function aorticWallOffsetCm(
   avR: number, sinusR: number, count: number, t: number, phi: number,
@@ -195,12 +195,11 @@ export function aorticWallOffsetCm(
   }
   if (count !== 3 || t >= ROOT_STJ_T) return 0;
   const lobe = Math.cos(3 * (phi - AV_PHI0));
-  const shoulder = Math.max(0, 1 - lobe * lobe / 0.56);
-  const skew = 0.195 + 0.015 * Math.cos(2 * phi + 0.4);
+  const skew = 0.009 + 0.004 * Math.cos(2 * phi + 0.4);
   const axial = t < ROOT_SINUS_T
     ? Math.sin((Math.PI / 2) * (t / ROOT_SINUS_T))
     : 0.5 * (1 + Math.cos((Math.PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)));
-  return sinusR * axial * Math.sin(Math.PI * t / ROOT_STJ_T) * skew * lobe * shoulder * shoulder;
+  return sinusR * axial * Math.sin(Math.PI * t / ROOT_STJ_T) * skew * lobe;
 }
 
 export interface AorticValve {
@@ -330,9 +329,9 @@ export function aorticContactBand(
   if (closed <= 0) return null;
   const hingeT = av.hComm - 0.1;
   const hingeR = rootRadiusAt(root, hingeT, phi) - 0.05;
-  const restT = (t - av.open * hingeT) / closed;
+  const restT = Math.max(0, (t - av.open * hingeT) / closed);
   const restR = (r - av.open * hingeR) / closed;
-  if (restT < 0 || restR < 0) return null;
+  if (restR < 0) return null;
   const wallR = rootRadiusAt(root, restT, phi);
   if (restR >= wallR * 0.97) return null;
   const [bottom, top] = aorticCoaptationBand(av, restR / wallR);
@@ -340,6 +339,14 @@ export function aorticContactBand(
   // lunule loses overlap once their transverse separation exceeds a pliable cusp
   // thickness or once the valve opens past the early-opening transition (preventing
   // closed Y coaptation fins from overlapping open AS rings or malcoapting AR cusps).
+  // A mineralised commissure retains a short bridge between the cusp
+  // shoulders even in ejection. Taper it to zero before the free margin.
+  const fusion = aorticStiffness(av.thickness) * smoothstep(0.24, 0.36, av.open)
+    * smoothstep(0.03, 0.23, restR / wallR);
+  if (fusion > 0) {
+    return { bottom: hingeT - 1.25 * fusion, top: hingeT, restR, restT, overlap: fusion };
+  }
+  if (t < av.open * hingeT) return null;
   const openGate = Math.max(0, 1 - av.open / 0.24);
   if (openGate <= 0) return null;
   const sepRef = Math.min(0.11, av.thickness);
@@ -536,7 +543,7 @@ function cuspProfile(av: AorticValve, root: RootProfile, q: number, phi: number)
         smoothstep(0.5, 0.9, o)
       : 0;
   const arGate = (1 - stiff) * smoothstep(0.06, 0.16, o) * (1 - smoothstep(0.39, 0.44, o));
-  const arArm = arGate * smoothstep(0.10, 0.60, aq);
+  const arArm = arGate * smoothstep(0.12, 0.83, aq);
   const arArc = arGate * (1 - 0.30 * aq * aq) * smoothstep(0.08, 0.48, aq);
   const asCloseLift = stiff * 0.56 * smoothstep(0.06, 0.32, o) * (1 - smoothstep(0.34, 0.42, o));
   const oT = Math.min(1, o + asCloseLift);
@@ -609,6 +616,40 @@ export function aorticMineralFraction(
   return calcium * stiff * (0.11 + 0.56 * plaque) / (1 + depth * depth);
 }
 
+// Harmonic mean on like-signed secants. A component turning back at a
+// knot has zero slope there. In particular a stiff rim cannot overshoot
+// into the calibrated orifice. End slopes are the end secants.
+function cuspSlope(a: number, b: number): number {
+  return a * b > 0 ? 2 * a * b / (a + b) : 0;
+}
+
+const cusp = { r: 0, t: 0, dr: 0, dt: 0 };
+
+/** Hermite interpolation of the moving OR material profile, indexed in
+ * thirds. The two interior knots carry the full flutter displacement.
+ * No per-sample allocation. Mirrored in avMeridian. */
+function cuspAt(points: Float64Array, pos: number, stiff: number): void {
+  const i = Math.min(2, Math.floor(pos));
+  const u = pos - i;
+  for (let axis = 0; axis < 2; axis++) {
+    const j = 2 * i + axis;
+    const a = points[j]!, b = points[j + 2]!, sec = b - a;
+    const left = i === 0 ? sec : cuspSlope(a - points[j - 2]!, sec);
+    const right = i === 2 ? sec : cuspSlope(sec, points[j + 4]! - b);
+    const c = 3 * sec - 2 * left - right, d = left + right - 2 * sec;
+    // Calcification restricts flexion between knots. Blend toward the
+    // chord with a bubble whose value and derivative vanish at both ends.
+    const blend = 12 * stiff * u * u * (1 - u) * (1 - u);
+    const rate = 24 * stiff * u * (1 - u) * (1 - 2 * u);
+    const curve = left + u * (c + u * d);
+    const value = u === 1 ? b : a + u * (curve + blend * (sec - curve));
+    const tangent = left + u * (2 * c + 3 * u * d);
+    const slope = tangent + blend * (sec - tangent) + rate * u * (sec - curve);
+    if (axis === 0) { cusp.r = value; cusp.dr = slope; }
+    else { cusp.t = value; cusp.dt = slope; }
+  }
+}
+
 /** Result of the last query: distance, fraction along the profile (0 attachment → 1 free end), edge weight, normal in (r, t), signed distance toward the aortic/sinus face (>0 radially outward when open, axially upward when closed), and normalized sector offset `aq`. */
 export const aorticHit = { d: 1e3, frac: 0, w: 1, nr: 0, nt: 1, restR: 0, restT: 0, signedOut: 0, aq: 0 };
 
@@ -667,6 +708,35 @@ export function aorticCuspDistance(
     }
     ax = bx;
     az = bz;
+  }
+  // The polygon seeds a bounded projection. Crossing a knot is allowed,
+  // leaving the attachment or free margin is not. Keep CT registration
+  // on its original mesh, including the material coordinates and normals.
+  if (!registration) {
+    const stiff = aorticStiffness(av.thickness);
+    let pos = aorticHit.frac * 3;
+    let best = Infinity;
+    for (let j = 0; j <= 3; j++) {
+      cuspAt(prof, pos, stiff);
+      const x = cusp.r - rr, y = cusp.t - t;
+      const d2 = x * x + y * y;
+      const l2 = cusp.dr * cusp.dr + cusp.dt * cusp.dt;
+      if (d2 >= best || l2 < 1e-14) break;
+      best = d2;
+      const len = Math.sqrt(l2);
+      aorticHit.d = Math.sqrt(d2);
+      aorticHit.frac = pos / 3;
+      aorticHit.nr = -cusp.dt / len;
+      aorticHit.nt = cusp.dr / len;
+      aorticHit.signedOut = x * aorticHit.nr + y * aorticHit.nt;
+      const step = Math.max(-0.5, Math.min(0.5, (x * cusp.dr + y * cusp.dt) / l2));
+      const next = Math.max(0, Math.min(3, pos - step));
+      if (Math.abs(next - pos) < 1e-7) break;
+      pos = next;
+    }
+    cuspAt(closedProf, aorticHit.frac * 3, stiff);
+    aorticHit.restR = cusp.r;
+    aorticHit.restT = cusp.t;
   }
   const aq = Math.abs(q);
   aorticHit.aq = aq;

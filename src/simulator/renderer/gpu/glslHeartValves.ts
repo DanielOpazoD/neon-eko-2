@@ -135,7 +135,12 @@ float mvBin(int tab, int col, float f) {
   int i = min(MV_BINS - 2, int(floor(xx)));
   float w = xx - float(i);
   int o = tab + col * MV_BINS + i;
-  return P(o) * (1.0 - w) + P(o + 1) * w;
+  float a = P(o), b = P(o + 1);
+  if (MVL_REF > 0.5 || MVL_T >= 0.2 || MVL_SAM >= 1.0) return a * (1.0 - w) + b * w;
+  float left = i == 0 ? 0.0 : 0.5 * (b - P(o - 1));
+  float right = i == MV_BINS - 2 ? 0.0 : 0.5 * (P(o + 2) - a);
+  float cubic = a + w * (left + w * (3.0 * (b - a) - 2.0 * left - right + w * (left + right - 2.0 * (b - a))));
+  return mix(cubic, a * (1.0 - w) + b * w, smoothstep(0.0, 1.0, MVL_SAM));
 }
 // annulus height above the hinge plane at (u, v) around the valve centre: saddle and curtain lift
 float mvHingeHeight(float u, float v) {
@@ -245,15 +250,40 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
     else if (i == 1) p2 = na;
     else p3 = na;
   }
+  if (MVL_REF <= 0.5 && MVL_OPEN < 0.48 && tent > 0.0) {
+    float apposition = smoothstep(0.20, 0.53, MVL_CZ) * (1.0 - smoothstep(0.0, 0.48, MVL_OPEN))
+      * (1.0 - min(1.0, MVL_SAM)) * (anterior ? smoothstep(0.32, 0.55, tent) : smoothstep(0.0, 0.16, tent));
+    float basal = anterior ? 0.26 : -0.12 * smoothstep(0.12, 0.38, abs(q));
+    p1 = mix(p1, vec2(reach * 0.66, basal * p3.y), apposition);
+    p2 = mix(p2, vec2(reach * 1.035, (anterior ? 0.38 : 0.18) * p3.y), apposition);
+  }
   if (MVL_FAN_TENSION > 0.0) {
     float fan = abs(q);
+    float flex = MVL_FAN_TENSION * (1.0 - q * q) * (1.0 - q * q);
+    float shoulder = MVL_FAN_TENSION * smoothstep(0.40, 0.70, fan) * (1.0 - smoothstep(0.83, 1.0, fan));
+    p1.x += shoulder * (anterior ? 0.19 : 0.035) + flex * (anterior ? 0.19 : 0.08);
+    p2.x += shoulder * (anterior ? 0.035 : -0.060) + flex * (anterior ? -0.005 : -0.035);
     float pull = MVL_FAN_TENSION * (1.0 - smoothstep(0.69, 0.95, fan));
     float lateral = smoothstep(0.20, 0.72, fan);
     float flank = MVL_FAN_TENSION * smoothstep(0.15, 0.42, fan) * (1.0 - smoothstep(0.58, 0.84, fan));
     p2.x += pull * (anterior ? 0.08 - 0.10 * lateral : 0.015 - 0.08 * lateral)
       + flank * (anterior ? 0.05 : 0.04);
-    p3.x += pull * (anterior ? 0.26 * lateral : 0.09 + 0.10 * lateral)
+    p3.x += pull * (anterior ? 0.19 * lateral : 0.09 + 0.10 * lateral)
       + flank * (anterior ? 0.06 : 0.05);
+    if (!anterior) p3.y += MVL_FAN_TENSION * (0.085 + 0.115 * smoothstep(0.48, 0.88, fan)
+      + 0.105 * smoothstep(1.43, 1.65, MVL_R) * (1.0 - posteriorTipFraction(q)));
+    if (fan > 0.80) {
+      float seam = MVL_FAN_TENSION * smoothstep(0.80, 0.99, fan);
+      float focus = anterior ? MVL_A_FOCUS : MVL_P_FOCUS;
+      float axis = anterior ? MVL_A_AXIS : MVL_P_AXIS;
+      float span = anterior ? MVL_A_HALF : MVL_P_HALF;
+      float radius = (MVL_D * cos(AML_ARC_EXTENSION)
+        - sqrt(MVL_R * MVL_R - MVL_D * MVL_D) * sin(AML_ARC_EXTENSION) - focus) / (axis * cos(span));
+      float offset = mvBin(tab, 0, f) - radius;
+      p1 = mix(p1, vec2(offset, 0.54), seam);
+      p2 = mix(p2, vec2(offset, 1.08), seam);
+      p3 = mix(p3, vec2(offset, 1.62), seam);
+    }
   }
   if (MVL_DOME_TENSION > 0.0) {
     float fan = abs(q);
@@ -289,7 +319,7 @@ vec4 mvMeridian(vec2 p1, vec2 p2, vec2 p3, float s) {
   return vec4(pos, p1 + d1 * da + d2 * db);
 }
 // Heart-frame offset of the same material point on a neighbouring mitral fibre.
-vec3 mvPointAtFan(float q, float along, bool anterior) {
+vec3 mvPointAtFan(float q, float along, bool anterior, out vec4 curve) {
   int tab = anterior ? MVL_A_TAB_BASE : MVL_P_TAB_BASE;
   int prof = anterior ? MVL_A_PROF_BASE : MVL_P_PROF_BASE;
   float psi = q * (anterior ? MVL_A_HALF : MVL_P_HALF);
@@ -303,8 +333,10 @@ vec3 mvPointAtFan(float q, float along, bool anterior) {
     vec2 a = i == 0.0 ? vec2(0.0) : (i == 1.0 ? p1 : p2);
     vec2 b = i == 0.0 ? p1 : (i == 1.0 ? p2 : p3);
     point = a + (b - a) * (s - i);
+    curve = vec4(point, b - a);
   } else {
-    point = mvMeridian(p1, p2, p3, s).xy;
+    curve = mvMeridian(p1, p2, p3, s);
+    point = curve.xy;
   }
   float radius = mvBin(tab, 0, f) - point.x;
   float v = (anterior ? MVL_A_FOCUS : MVL_P_FOCUS) + radius * cos(psi) * (anterior ? MVL_A_AXIS : MVL_P_AXIS);
@@ -322,9 +354,6 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
   float f = (q + 1.0) * 0.5 * float(MV_BINS);
   float hingeS = mvBin(tab, 0, f);
   float zr = zr0 - mvBin(tab, 3, f);
-  float aq = abs(q);
-  float tq = (aq - 0.9) / 0.1;
-  float w = aq < 0.9 ? 1.0 : 1.0 - tq * tq * (3.0 - 2.0 * tq);
   vec2 p1, p2, p3;
   mvHandles(tab, prof, leaflet == 0, f, q, p1, p2, p3);
   vec2 target = vec2(hingeS - rho, zr);
@@ -353,15 +382,51 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
     if (abs(nextPos - pos) < 1e-7) break;
     pos = nextPos;
   }
-  float d = length(p.xy - target);
+  vec2 err = p.xy - target;
+  float d = length(err);
+  vec3 tangent = vec3(0.0);
+  float freedom = MVL_REF > 0.5 || MVL_T >= 0.2 ? 0.0 : 1.0 - smoothstep(0.0, 1.0, MVL_SAM);
+  bool refine = freedom > 0.0;
+  if (d < (refine ? 0.28 : 0.48)) {
+    float deltaQ = (1.0 - 0.5 * freedom) / float(MV_BINS);
+    float lo = max(-1.0, q - deltaQ), hi = min(1.0, q + deltaQ);
+    vec4 curve;
+    vec3 left = mvPointAtFan(lo, pos / 3.0, leaflet == 0, curve);
+    vec3 right = mvPointAtFan(hi, pos / 3.0, leaflet == 0, curve);
+    tangent = right - left;
+    if (refine) {
+      float radial = dot(inward, tangent.xy);
+      float aa = dot(tangent, tangent);
+      float ab = radial * p.z + tangent.z * p.w;
+      float bb = dot(p.zw, p.zw);
+      float ra = radial * err.x + tangent.z * err.y, rb = dot(p.zw, err);
+      float ds = (ab * ra - aa * rb) / max(1e-12, aa * bb - ab * ab);
+      float nextPos = clamp(pos + freedom * clamp(ds, -0.35, 0.35), 0.0, 3.0);
+      float dq = -(ra + ab * (nextPos - pos)) / max(1e-12, aa);
+      float fan = clamp(q + freedom * (hi - lo) * clamp(dq, -2.0, 2.0), -1.0, 1.0);
+      vec3 candidate = mvPointAtFan(fan, nextPos / 3.0, leaflet == 0, curve);
+      float trial = length(candidate - vec3(MVL_UX*v - MVL_UY*u, MVL_UY*v + MVL_UX*u, zr0));
+      if (trial < d) {
+        d = trial;
+        pos = nextPos;
+        q = fan;
+        float ca = axisSign * cos(q * halfSpan), sa = sin(q * halfSpan);
+        inward = -vec2(MVL_UX*ca - MVL_UY*sa, MVL_UY*ca + MVL_UX*sa);
+        p = curve;
+      }
+    }
+  }
   if (d >= best) return;
   best = d;
   bestFrac = pos / 3.0;
   bestLeaflet = leaflet;
-  bestW = w + (1.0 - w) * MVL_FAN_TENSION;
+  bestW = mitralFanWeight(q, bestFrac, MVL_FAN_TENSION);
   bestQ = q;
   bestN = vec3(-p.w * inward, p.z);
   inset = inward * p.x;
+  vec2 az = vec2(inward.y, -inward.x);
+  float den = dot(az, tangent.xy);
+  if (abs(den) > 1e-6) bestN.xy -= az * (dot(bestN, tangent) / den);
 }
 // distance to the mitral leaflets; returns the local half thickness
 float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletOut, out float qOut, out vec3 nOut, out vec2 inset, out float padding) {
@@ -392,14 +457,6 @@ float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletO
     + (MVL_REF > 0.5 ? 0.0 : mitralCommissuralFusionCm(MVL_T, bestQ, MVL_OPEN));
   if (best < halfWidth + SHEET_MARGIN_CM) {
     padding = MVL_REF > 0.5 ? 0.0 : mitralHalfThickness(0.0, bestFrac, bestW) * mitralTipFeatherScale(MVL_T, bestFrac);
-    bool anterior = bestLeaflet == 0;
-    float dv = v - (anterior ? MVL_A_FOCUS : MVL_P_FOCUS);
-    float q = atan(u, dv * (anterior ? MVL_A_AXIS : MVL_P_AXIS)) / (anterior ? MVL_A_HALF : MVL_P_HALF);
-    vec3 tangent = mvPointAtFan(min(1.0, q+1.0/float(MV_BINS)), bestFrac, anterior)
-                 - mvPointAtFan(max(-1.0, q-1.0/float(MV_BINS)), bestFrac, anterior);
-    vec2 az = vec2(-(dv*MVL_UY+u*MVL_UX), dv*MVL_UX-u*MVL_UY);
-    float den = dot(az, tangent.xy);
-    if (abs(den) > 1e-6) bestN.xy -= az * (dot(bestN,tangent)/den);
   }
   nOut = bestN;
   return halfWidth;
@@ -564,12 +621,11 @@ float aorticWallOffsetCm(float avR, float sinusR, float count, float t, float ph
   }
   if (count != 3.0 || t >= ROOT_STJ_T) return 0.0;
   float lobe = cos(3.0 * (phi - AV_PHI0));
-  float shoulder = max(0.0, 1.0 - lobe * lobe / 0.56);
-  float skew = 0.195 + 0.015 * cos(2.0 * phi + 0.4);
+  float skew = 0.009 + 0.004 * cos(2.0 * phi + 0.4);
   float axial = t < ROOT_SINUS_T
     ? sin((PI / 2.0) * (t / ROOT_SINUS_T))
     : 0.5 * (1.0 + cos((PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)));
-  return sinusR * axial * sin(PI * t / ROOT_STJ_T) * skew * lobe * shoulder * shoulder;
+  return sinusR * axial * sin(PI * t / ROOT_STJ_T) * skew * lobe;
 }
 // coaptation band on the line to a commissure: [bottom, top]
 vec2 aorticBand(float rn) {
@@ -595,10 +651,19 @@ bool aorticContactBand(float t, float r, float phi, out vec2 band, out vec2 rest
   float hingeR = rootRadiusAt(hingeT, phi) - 0.05;
   float restT = (t - AVC_OPEN * hingeT) / closed;
   float restR = (r - AVC_OPEN * hingeR) / closed;
-  if (restT < 0.0 || restR < 0.0) return false;
+  if (restR < 0.0) return false;
+  restT = max(0.0, restT);
   float wallR = rootRadiusAt(restT, phi);
   if (restR >= wallR * 0.97) return false;
   rest = vec2(restR, restT);
+  float fusion = aorticStiffness(CUSP_T) * smoothstep(0.24, 0.36, AVC_OPEN)
+    * smoothstep(0.03, 0.23, restR / wallR);
+  if (fusion > 0.0) {
+    band = vec2(hingeT - 1.25 * fusion, hingeT);
+    overlapOut = fusion;
+    return true;
+  }
+  if (t < AVC_OPEN * hingeT) return false;
   float openGate = max(0.0, 1.0 - AVC_OPEN / 0.24);
   if (openGate <= 0.0) return false;
   float sepRef = min(0.11, CUSP_T);
@@ -610,6 +675,26 @@ bool aorticContactBand(float t, float r, float phi, out vec2 band, out vec2 rest
   apposed.y = mix(apposed.x, apposed.y, overlap * overlap * (3.0 - 2.0 * overlap));
   band = closed * apposed + AVC_OPEN * hingeT;
   return true;
+}
+float avSlope(float a, float b) {
+  return a * b > 0.0 ? 2.0 * a * b / (a + b) : 0.0;
+}
+// Same monotone cubic on the moving and closed material coordinates.
+vec4 avMeridian(vec2 p0, vec2 p1, vec2 p2, vec2 p3, float pos, float stiff) {
+  float i = min(2.0, floor(pos)), u = pos - i;
+  vec2 a = i == 0.0 ? p0 : (i == 1.0 ? p1 : p2);
+  vec2 b = i == 0.0 ? p1 : (i == 1.0 ? p2 : p3);
+  vec2 sec = b - a;
+  vec2 prev = a - (i == 1.0 ? p0 : p1), next = (i == 0.0 ? p2 : p3) - b;
+  vec2 left = i == 0.0 ? sec : vec2(avSlope(prev.x, sec.x), avSlope(prev.y, sec.y));
+  vec2 right = i == 2.0 ? sec : vec2(avSlope(sec.x, next.x), avSlope(sec.y, next.y));
+  vec2 c = 3.0 * sec - 2.0 * left - right, d = left + right - 2.0 * sec;
+  float blend = 12.0 * stiff * u * u * (1.0 - u) * (1.0 - u);
+  float rate = 24.0 * stiff * u * (1.0 - u) * (1.0 - 2.0 * u);
+  vec2 curve = left + u * (c + u * d);
+  vec2 value = u == 1.0 ? b : a + u * (curve + blend * (sec - curve));
+  vec2 tangent = left + u * (2.0 * c + 3.0 * u * d);
+  return vec4(value, tangent + blend * (sec - tangent) + rate * u * (sec - curve));
 }
 float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float fracOut, out vec2 nOut, out vec2 rest, out float signedOutOut, out float aqOut) {
   dOut = 1e3;
@@ -639,6 +724,7 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
   float best = 1e9, bestFrac = 0.0, bestSignedOut = 0.0;
   vec2 bestN = vec2(0.0, 1.0);
   vec2 a = vec2(0.0), lastRest = vec2(0.0);
+  vec2 p0, p1, p2, r0, r1, r2;
   float bend = AVC_BOW_CM != 0.0 ? aorticBellyOffsetCm(AVC_BOW_CM, phi) : 0.0;
   float closedCurve = (1.0 - stiff) * max(0.0, 1.0 - AVC_OPEN / 0.15);
   float sagClosed = AVC_SAG + 0.035 * closedCurve;
@@ -646,7 +732,7 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     ? 0.22 * clamp((SINUS_R / max(0.5, AV_R) - 1.35) / 0.25, 0.0, 1.0) * smoothstep(0.5, 0.9, AVC_OPEN)
     : 0.0;
   float arGate = (1.0 - stiff) * smoothstep(0.06, 0.16, AVC_OPEN) * (1.0 - smoothstep(0.39, 0.44, AVC_OPEN));
-  float arArm = arGate * smoothstep(0.10, 0.60, aq);
+  float arArm = arGate * smoothstep(0.12, 0.83, aq);
   float arArc = arGate * (1.0 - 0.30 * aq * aq) * smoothstep(0.08, 0.48, aq);
   float asCloseLift = stiff * 0.56 * smoothstep(0.06, 0.32, AVC_OPEN) * (1.0 - smoothstep(0.34, 0.42, AVC_OPEN));
   float oT = min(1.0, AVC_OPEN + asCloseLift);
@@ -688,6 +774,28 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     }
     a = b;
     lastRest = vec2(rc, tc);
+    if (i == 0) { p0 = b; r0 = lastRest; }
+    if (i == 1) { p1 = b; r1 = lastRest; }
+    if (i == 2) { p2 = b; r2 = lastRest; }
+  }
+  if (MVL_REF <= 0.5) {
+    float pos = bestFrac * 3.0, best2 = 1e9;
+    for (int j = 0; j <= 3; j++) {
+      vec4 point = avMeridian(p0, p1, p2, a, pos, stiff);
+      vec2 err = point.xy - vec2(rr, t);
+      float d2 = dot(err, err), l2 = dot(point.zw, point.zw);
+      if (d2 >= best2 || l2 < 1e-14) break;
+      best2 = d2;
+      best = sqrt(d2);
+      bestFrac = pos / 3.0;
+      bestN = vec2(-point.w, point.z) / sqrt(l2);
+      bestSignedOut = dot(err, bestN);
+      float delta = clamp(dot(err, point.zw) / l2, -0.5, 0.5);
+      float nextPos = clamp(pos - delta, 0.0, 3.0);
+      if (abs(nextPos - pos) < 1e-7) break;
+      pos = nextPos;
+    }
+    rest = avMeridian(r0, r1, r2, lastRest, bestFrac * 3.0, stiff).xy;
   }
   dOut = best;
   fracOut = bestFrac;
