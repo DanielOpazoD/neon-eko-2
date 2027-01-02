@@ -814,13 +814,13 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
       float floorZ = max(0.0, (czL + 0.12 * rzL - z) / (1.12 * rzL));
       float floorGate = smoothstep(0.10, 0.48, floorZ) * (1.0 - 0.35 * smoothstep(4.1, 4.9, apSpan));
       float floorCurve =
-        reshape * 0.09 * lr.y * floorGate * (0.35 * uDome.x * uDome.x + 0.65 * floorZ * floorZ) +
+        reshape * 0.12 * lr.y * floorGate * (0.30 * uDome.x * uDome.x + 0.70 * floorZ * floorZ) +
         reshape * 0.10 * lr.y * floorGate * uDome.x * uDome.x;
       float dPostFloor = LA_FLOOR_Y_CM - y + floorCurve + reshape * 0.55 * (3.8 - apSpan) * release + effArch * (0.42 * zPostCurve * zPostCurve);
       float kPostFloor = 0.3 + (0.22 * reshape + 0.08 * effArch) * floorGate;
-      float kPostRoof = 0.5 + 0.14 * reshape + 0.06 * effArch;
+      float kPostRoof = 0.5 + 0.18 * reshape + 0.08 * effArch;
       float dPostMid = smax(dPostA, dPostFloor, kPostFloor);
-      float dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + effArch * (0.12 * uDome.x * uDome.x + 0.22 * postUy * postUy)) - z;
+      float dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + effArch * (0.12 * uDome.x * uDome.x + 0.12 * uDome.y * uDome.y + 0.10 * postUy * postUy)) - z;
       dPost = smax(dPostMid, dPostRoof, kPostRoof);
       if (LA_FREE_WALL_CURVE >= 0.5 && !effAnalytic && dPost > 0.0) {
         float h1 = max(0.0, 1.0 - abs(dPostA - dPostFloor) / kPostFloor);

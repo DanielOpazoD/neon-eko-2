@@ -129,14 +129,19 @@ vec4 rvBandRadiiGradient(float az, float z, float ri, float ro) {
   float shapeA = ((sine < 0.75 ? 0.7 * PI * cosine / sine : 0.0)
     - delta * inflow / (0.18 * 0.18 * (0.85 + inflow))) / span;
   float contraction = rvRadialState(TVZ, RV_TAPSE, CONTRACTION) * RV_RADIAL_SCALE;
-  float radialScale = 1.0 - rvRadialContraction(groove) * contraction;
-  float r = min(1.0, 2.0 * groove);
-  float scaleA = -12.0 * (RV_BODY_RADIAL_CONTRACTION - RV_INFUNDIBULAR_RADIAL_CONTRACTION) * r * (1.0 - r) * contraction / span;
   float plane = TV_CZ + TVZ, apex = RV_APEX_FRAC * LV_LEN, height = max(0.5, apex - plane);
+  float apU = clamp(((z - plane) / height - 0.73) / 0.20, 0.0, 1.0);
+  float apRelax = 1.0 - 0.42 * apU * apU * (3.0 - 2.0 * apU);
+  float dApRelaxZ = -0.42 * 6.0 * apU * (1.0 - apU) / (0.20 * height);
+  float rcBase = rvRadialContraction(groove);
+  float radialScale = 1.0 - rcBase * apRelax * contraction;
+  float r = min(1.0, 2.0 * groove);
+  float scaleA = -12.0 * (RV_BODY_RADIAL_CONTRACTION - RV_INFUNDIBULAR_RADIAL_CONTRACTION) * r * (1.0 - r) * apRelax * contraction / span;
+  float scaleZ = -rcBase * dApRelaxZ * contraction;
   float a = max(0.0, ((z - plane) / height - 0.25) / 0.75), a4 = a * a * a * a;
   float width = RV_T * rvAzProfile(RV_AZA, RV_AZP, groove) * rvAxialTaper(plane, apex, z) * radialScale;
   vec2 widthD = vec2(width * (shapeA + scaleA / radialScale),
-    -width * (0.55 / (1.0 - 0.55 * a) + 2.5 * a4 / (1.0 - a4 * a)) / (0.75 * height));
+    width * (-(0.55 / (1.0 - 0.55 * a) + 2.5 * a4 / (1.0 - a4 * a)) / (0.75 * height) + scaleZ / radialScale));
   float den = ri + width, kArea = 0.5 * (1.0 - LENGTH_NOW / (LV_LEN - ZANN)) / den;
   float area = 1.0 - kArea * cav;
   vec2 d = area * widthD - width * kArea * (cavD - cav * (innerD + widthD) / den);

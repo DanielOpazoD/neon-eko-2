@@ -387,6 +387,9 @@ vec4 rvRadii(float az, float z, float contraction, float tvZ, float rvCollapse) 
     float sRef = clamp((u - 0.15) / 0.35, 0.0, 1.0);
     rcU = 0.15 + 0.75 * sRef * sRef * (3.0 - 2.0 * sRef);
     hingeS = 0.0;
+  } else if (FINE_ANATOMY > 0.5) {
+    float apQ = (z - tvPlane) / max(0.5, RV_APEX_FRAC * L - tvPlane);
+    rcU *= 1.0 - 0.42 * smoothstep(0.73, 0.93, apQ);
   }
   float azP = rvAzProfile(RV_AZA, RV_AZP, u);
   float t = RV_T * azP * rvAxialTaper(tvPlane, RV_APEX_FRAC * L, z) * (1.0 - rcU * sRad * RV_RADIAL_SCALE);

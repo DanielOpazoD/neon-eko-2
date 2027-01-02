@@ -584,9 +584,10 @@ export function buildMitralValve(
           -0.96 * openScale * (1 - 1.25 * dome),
         ]
       : [-0.61 * openScale, -0.79 * openScale, -0.96 * openScale];
+  const sysExtra = p.samSeverity > 0 || dome > 0 ? 0.14 : 0.22;
   const sysCoapt = registeredProfile || p.prolapse > 0
     ? 0.35
-    : 0.35 + 0.14 * smoothstep(0.55, 0.85, contraction) * (1 - smoothstep(0.0, 0.08, excursion));
+    : 0.35 + sysExtra * smoothstep(0.55, 0.85, contraction) * (1 - smoothstep(0.0, 0.08, excursion));
   return {
     cx,
     cy,

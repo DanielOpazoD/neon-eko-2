@@ -195,8 +195,8 @@ export function aorticWallOffsetCm(
   }
   if (count !== 3 || t >= ROOT_STJ_T) return 0;
   const lobe = Math.cos(3 * (phi - AV_PHI0));
-  const shoulder = Math.max(0, 1 - lobe * lobe / 0.16);
-  const skew = 0.125 + 0.015 * Math.cos(2 * phi + 0.4);
+  const shoulder = Math.max(0, 1 - lobe * lobe / 0.56);
+  const skew = 0.195 + 0.015 * Math.cos(2 * phi + 0.4);
   const axial = t < ROOT_SINUS_T
     ? Math.sin((Math.PI / 2) * (t / ROOT_SINUS_T))
     : 0.5 * (1 + Math.cos((Math.PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)));
