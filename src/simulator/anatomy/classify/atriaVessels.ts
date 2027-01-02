@@ -177,8 +177,9 @@ export function svcRoofWallFillet(dRaWall: number, dSvcRoof: number, raWallCm: n
 /**
  * Use one 9.1 cm caval axis (h = 1 at the 5 cm landmark). Flare only
  * the atrial end. Keep the caliper bed straight and turn the distal vein
- * posteriorly, with zero slope at both ends. The hepatic mouth starts
- * slightly upstream of its old centre, then fans obliquely into the liver.
+ * posteriorly, with zero slope at both ends. The hepatic vein flares into the
+ * confluence and bows within the cylinder that `sampleIvcHepaticFlow` perfuses:
+ * any lumen outside it would stay black in Color and silent in PW.
  * Differentiate the shift and radius for the same normal on both engines.
  */
 function venousSegmentDistance(
@@ -194,30 +195,32 @@ function venousSegmentDistance(
   const proj = (ux * vx + uy * vy + uz * vz) / uu;
   const bx = vx - ux * proj, by = vy - uy * proj, bz = vz - uz * proj;
   const axial = (px * ux + py * uy + pz * uz) / uu;
-  const end = hepatic ? 1.40 : 1.82;
+  const end = hepatic ? 1.04 : 1.82;
   const h = Math.min(end, Math.max(0, axial));
   const t = Math.min(1, h * (hepatic ? 1 : 4));
   const flare = 1 - t * t * (3 - 2 * t);
-  const v = Math.min(1, Math.max(0, (h - (hepatic ? 1.0 : 0.65)) / (hepatic ? 0.40 : 1.17)));
+  const span = hepatic ? 0.54 : 1.17;
+  const v = Math.min(1, Math.max(0, (h - (hepatic ? 0.5 : 0.65)) / span));
   const turn = v * v * (3 - 2 * v);
-  const lift = hepatic ? 0.025 : -0.045 * r;
-  const dr = hepatic ? 0.10 : 0.10 * r;
-  const bend = hepatic ? 0.068 + (lift - 0.068) * flare + 0.09 * turn : lift * flare - 0.12 * turn;
+  const lift = -0.045 * r;
+  const dr = hepatic ? 0.08 : 0.10 * r;
+  const taper = (hepatic ? -0.15 : 0.13) * r;
+  const bend = hepatic ? -0.02 * (1 - flare) + 0.02 * turn : lift * flare - 0.12 * turn;
   const dx = px - h * ux - bend * bx;
   const dy = py - h * uy - bend * by;
   const dz = pz - h * uz - bend * bz;
   const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
   if (normal) {
     const df = (hepatic ? 6 : 24) * t * (1 - t);
-    const dv = 6 * v * (1 - v) / (hepatic ? 0.40 : 1.17);
-    const dbDh = hepatic ? (0.068 - lift) * df + 0.09 * dv : -lift * df - 0.12 * dv;
-    const drDh = dr * df + (hepatic ? 0 : 0.13 * r * dv);
+    const dv = 6 * v * (1 - v) / span;
+    const dbDh = hepatic ? -0.02 * df + 0.02 * dv : -lift * df - 0.12 * dv;
+    const drDh = dr * df + taper * dv;
     const slope = (drDh * len - dbDh * (dx * bx + dy * by + dz * bz)) / uu;
     normal[0] = dx + slope * ux;
     normal[1] = dy + slope * uy;
     normal[2] = dz + slope * uz;
   }
-  return len - r - dr * flare + (hepatic ? 0 : 0.13 * r * turn);
+  return len - r - dr * flare + taper * turn;
 }
 
 /** Distance to the inferior vena cava and its intrahepatic segment, narrowed by its respiratory collapse (decision 113). */

@@ -638,7 +638,10 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const transfer = vestibule * (0.135 + 0.09 * (1.0 - bo) + (0.05 * overload - 0.025) * hp.state.contraction) * smoothstep(0.5, 1.25, -y)
     * smoothstep(0.55, 1.15, hLatLa) * smoothstep(1.5, 1.8, x - xFace);
   const dBodyPost = smin(smin(dFreeLa, dPost, 0.6), dLatWall, lateralBlend) + transfer;
-  const cornerK = effAnalytic ? 0.45 * compression * postW : m.atrialVolumeReference ? 0 : 0.12 + 0.20 * waist;
+  // Round the lateral corner only. Beside the septum a wider union would push the
+  // vestibule under the fossa and thicken its echo against the limbus.
+  const cornerK = effAnalytic ? 0.45 * compression * postW : m.atrialVolumeReference ? 0
+    : 0.12 + 0.20 * waist * smoothstep(-0.3, 0.85, x - xFace);
   const dBodyCorner = cornerK > 0 ? smin(dBodyPost, dCorner, cornerK) : Math.min(dBodyPost, dCorner);
   const dLaPreRoof = Math.min(dBodyCorner, dFossaLa, dFlat);
   const dLaRoof = smax(dLaPreRoof, dome, roofBlend);

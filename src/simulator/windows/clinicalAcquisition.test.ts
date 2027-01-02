@@ -3,10 +3,11 @@ import test from 'node:test';
 import { listCases, loadCaseById } from '@/cases';
 import { dot, radToDeg } from '@/core/vec3';
 import { buildCaseModels, REST_PATIENT } from '@/simulator/anatomy/caseModels';
-import { classifyHeart, computeHeartPose } from '@/simulator/anatomy/heartModel';
-import { Structure as S, Tissue } from '@/simulator/anatomy/tissue';
+import { classifyHeart, computeHeartPose, torsoToHeart } from '@/simulator/anatomy/heartModel';
+import { makeSample, Structure as S, Tissue } from '@/simulator/anatomy/tissue';
 import { cycleStateAt } from '@/simulator/cardiac-cycle/cycleModel';
 import { beamFrameFromPose, poseFromControl } from '@/simulator/probe/pose';
+import { sliceHalfWidthCm } from '@/simulator/renderer/acoustic/beamWidth';
 import { DEFAULT_ACQUISITION, polarSpecFor } from '@/simulator/renderer/types';
 import { clinicalFraming, resolveClinicalAcquisition } from './clinicalAcquisition';
 import { apicalBloodPath, heartSectionSampler } from './rightAtrialFocus';
@@ -102,6 +103,49 @@ test('RV-focused excludes the aortic valve at ED, ejection, ES and filling in th
       const labels = scan(rv.control, (x, y, z, q) => classifyHeart(heart, pose, x, y, z, q));
       assert.ok(!labels.includes(S.AorticValve), id);
       assert.ok(labels.includes(S.RvCavity) && labels.includes(S.RaCavity), id);
+    }
+  }
+});
+
+test('the suprasternal field holds the whole arch, and only an effusion closes it', () => {
+  for (const { id } of listCases()) {
+    const { anatomy } = loadCaseById(id);
+    assert.equal(clinicalFraming('suprasternal-arch', anatomy).depthCm, anatomy.pericardium.effusionCm >= 0.8 ? 14 : 16, id);
+  }
+});
+
+test('the thick subcostal cut keeps the aortic root out of both atria and the LV apex in the sector', () => {
+  for (const id of ['normal-excellent', 'inferior-rwma', 'aortic-regurgitation-severe']) {
+    const { heart, thorax, tables } = buildCaseModels(loadCaseById(id), REST_PATIENT);
+    const acq = resolveClinicalAcquisition('subcostal-4c', heart, thorax, tables);
+    const beam = beamFrameFromPose(poseFromControl(thorax, acq.control));
+    const q = makeSample();
+    for (const phase of [0, tables.timings.ejectionEndS / tables.rrS]) {
+      const pose = computeHeartPose(heart, cycleStateAt(tables, phase));
+      const at = (theta: number, r: number, out: number) => {
+        const u = r * Math.cos(theta), v = r * Math.sin(theta);
+        const p = torsoToHeart(heart.frame, {
+          x: beam.origin.x + u * beam.forward.x + v * beam.lateral.x + out * beam.normal.x,
+          y: beam.origin.y + u * beam.forward.y + v * beam.lateral.y + out * beam.normal.y,
+          z: beam.origin.z + u * beam.forward.z + v * beam.lateral.z + out * beam.normal.z,
+        });
+        return classifyHeart(heart, pose, p.x, p.y, p.z, q) ? q.structure : S.None;
+      };
+      let root = 0, apex = 0;
+      const dr = 0.12, da = Math.PI / 180;
+      for (let deg = 0.5 - acq.sectorDeg / 2; deg < acq.sectorDeg / 2; deg++) {
+        for (let r = 4; r < acq.depthCm; r += dr) {
+          const s = at(deg * da, r, 0);
+          if (s === S.LvApex) apex += r * dr * da;
+          if (s !== S.LaCavity && s !== S.RaCavity) continue;
+          const half = sliceHalfWidthCm(r);
+          if ([-half, half].some(out => at(deg * da, r, out) === S.AorticRoot && q.tissue !== Tissue.Blood)) {
+            root += r * dr * da;
+          }
+        }
+      }
+      assert.ok(root < 0.2, `${id} φ=${phase.toFixed(2)}: ${root.toFixed(2)} cm² of atrium under the aortic root`);
+      assert.ok(apex > 1.5, `${id} φ=${phase.toFixed(2)}: ${apex.toFixed(2)} cm² of LV apex`);
     }
   }
 });

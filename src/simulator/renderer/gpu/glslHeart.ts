@@ -143,23 +143,25 @@ float venousSegmentDistance(vec3 p, float r, bool hepatic, out vec3 n) {
   float uu = dot(uAxis, uAxis);
   vec3 bow = vAxis - uAxis * (dot(uAxis, vAxis) / uu);
   float axial = dot(pa, uAxis) / uu;
-  float h = clamp(axial, 0.0, hepatic ? 1.40 : 1.82);
+  float h = clamp(axial, 0.0, hepatic ? 1.04 : 1.82);
   float t = min(1.0, h * (hepatic ? 1.0 : 4.0));
   float flare = 1.0 - t * t * (3.0 - 2.0 * t);
-  float v = clamp((h - (hepatic ? 1.0 : 0.65)) / (hepatic ? 0.40 : 1.17), 0.0, 1.0);
+  float span = hepatic ? 0.54 : 1.17;
+  float v = clamp((h - (hepatic ? 0.5 : 0.65)) / span, 0.0, 1.0);
   float turn = v * v * (3.0 - 2.0 * v);
-  float lift = hepatic ? 0.025 : -0.045 * r;
-  float dr = hepatic ? 0.10 : 0.10 * r;
-  float bend = hepatic ? 0.068 + (lift - 0.068) * flare + 0.09 * turn : lift * flare - 0.12 * turn;
+  float lift = -0.045 * r;
+  float dr = hepatic ? 0.08 : 0.10 * r;
+  float taper = (hepatic ? -0.15 : 0.13) * r;
+  float bend = hepatic ? -0.02 * (1.0 - flare) + 0.02 * turn : lift * flare - 0.12 * turn;
   vec3 d = pa - h * uAxis - bend * bow;
   float len = length(d);
   float df = (hepatic ? 6.0 : 24.0) * t * (1.0 - t);
-  float dv = 6.0 * v * (1.0 - v) / (hepatic ? 0.40 : 1.17);
-  float dbDh = hepatic ? (0.068 - lift) * df + 0.09 * dv : -lift * df - 0.12 * dv;
-  float drDh = dr * df + (hepatic ? 0.0 : 0.13 * r * dv);
+  float dv = 6.0 * v * (1.0 - v) / span;
+  float dbDh = hepatic ? -0.02 * df + 0.02 * dv : -lift * df - 0.12 * dv;
+  float drDh = dr * df + taper * dv;
   float slope = (drDh * len - dbDh * dot(d, bow)) / uu;
   n = d + slope * uAxis;
-  return len - r - dr * flare + (hepatic ? 0.0 : 0.13 * r * turn);
+  return len - r - dr * flare + taper * turn;
 }
 bool classifyInferiorCava(vec3 p, float dIvc, inout Sample s) {
     float rHv = min(0.40, max(0.24, 0.56 * IVC_R));
@@ -906,7 +908,7 @@ bool atrialFields(vec3 p, float az, vec3 root, float colDist, float vascularDist
     float transfer = vestibule * (0.135 + 0.09 * (1.0 - bo) + (0.05 * overload - 0.025) * CONTRACTION) * smoothstep(0.5, 1.25, -y)
       * smoothstep(0.55, 1.15, hLatLa) * smoothstep(1.5, 1.8, x - xFace);
     float dBodyPost = smin(smin(dFreeLa, dPost, 0.6), dLatWall, lateralBlend) + transfer;
-    float cornerK = effAnalytic ? 0.45 * compression * postW : (LA_FREE_WALL_CURVE < 0.5 ? 0.0 : 0.12 + 0.20 * waist);
+    float cornerK = effAnalytic ? 0.45 * compression * postW : (LA_FREE_WALL_CURVE < 0.5 ? 0.0 : 0.12 + 0.20 * waist * smoothstep(-0.3, 0.85, x - xFace));
     float dBodyCorner = cornerK > 0.0 ? smin(dBodyPost, dCorner, cornerK) : min(dBodyPost, dCorner);
     float dLaPreRoof = min(dBodyCorner, min(dFossaLa, dFlat));
     float dLaRoof = smax(dLaPreRoof, dome, roofBlend);

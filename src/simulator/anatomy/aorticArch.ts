@@ -246,7 +246,8 @@ function archHalf(
       // For the descending limb prefer a long oblique isthmus over a
       // semicircle. Shorter handles reduce the posterior overhang and
       // still satisfy the same minimum bend radius and terminal tangent.
-      const score = descending ? Math.min(2.35, bend) - 1.5 * (ka + kb) : bend;
+      // A bend wider than 3 cm earns nothing more.
+      const score = descending ? Math.min(3, bend) - 1.5 * (ka + kb) : bend;
       if (bend < r + BEND_CLEARANCE_CM || (best && score <= best.score)) continue;
       const ps = sampleBezier(a, ca, cb, b);
       const top = Math.max(a.y, b.y);
@@ -439,7 +440,7 @@ function designCourse(
   // Give the analytic sinus a true straight tubular proximal ascending run before turning anteriorly
   // toward the sternum (keeps anterior & posterior walls parallel in PLAX, A3C, A5C & Suprasternal).
   if (length(A.avBend) > 0) {
-    for (const stemCm of [0.70, 0.42, 0.3, 0.2]) {
+    for (const stemCm of [0.42, 0.3, 0.2]) {
       const fit = tryAt(Math.min(apexMax, apexAt + stemCm), STERNUM_GAP.q3, APEX_BEHIND_NOTCH.median, 0.46, stemCm);
       if (fit) {
         courseCache.set(heart, fit);
@@ -481,6 +482,12 @@ function designCourse(
   }
   throw new Error('No course of the ascending aorta and arch that does not fold');
 }
+
+/**
+ * Share of the descending limb over which the live arch tapers to the descending calibre. Calibrated with the limb's
+ * straighter course so the severe-AR end-diastolic reversal beyond the left subclavian stays at 0.310 m/s (systemicFlow).
+ */
+const ARCH_ISTHMUS_SPAN = 0.92744;
 
 /** Number of tube sub-segments per supra-aortic arch branch (BCA, LCCA, LSA) for smooth anatomical curvature and taper. */
 export const AORTIC_BRANCH_SUBSEGS = 3;
@@ -582,7 +589,9 @@ export function buildAorticArch(
   // Complete the STJ expansion in the proximal tubular portion, then
   // taper continuously past the three ostia. Both ends and their slopes
   // match the root and descending tube, including the live pressure wave.
-  const archCrestR = ARCH_RADIUS_CM * (liveArch ? 0.92 : 1) * (1 + 0.88 * strainPulse);
+  // The crest keeps its calibre: the reversal velocity 1 cm beyond the left
+  // subclavian ostium divides the same retrograde flux by this section.
+  const archCrestR = ARCH_RADIUS_CM * (1 + 0.88 * strainPulse);
   const points: AorticPathPoint[] = [];
   const restPoints: Vec3[] = [];
   moving.forEach((p, i) => {
@@ -604,7 +613,7 @@ export function buildAorticArch(
       const u = i / STEPS_PER_CURVE,
         smooth = u * u * (3 - 2 * u);
       const ascPulsed = ascR * pulseMul;
-      const isthmus = liveArch ? Math.min(1, u / 0.78) : u;
+      const isthmus = liveArch ? Math.min(1, u / ARCH_ISTHMUS_SPAN) : u;
       const distal = isthmus * isthmus * (3 - 2 * isthmus);
       const radiusCm = half === 0
         ? ascPulsed + (archCrestR - ascPulsed) * smooth

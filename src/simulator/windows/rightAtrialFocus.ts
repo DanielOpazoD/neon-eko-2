@@ -23,6 +23,7 @@ import { makeSample, Structure, Tissue, type TissueSample } from '@/simulator/an
 export type HeartSectionClassifier = (x: number, y: number, z: number, sample: TissueSample) => boolean;
 import { extractChamberContour } from '@/simulator/measurements/autoVolume';
 import { extractRaContour } from '@/simulator/measurements/autoLaVolume';
+import { sliceHalfWidthCm } from '@/simulator/renderer/acoustic/beamWidth';
 import { DEFAULT_ACQUISITION, polarSpecFor, type PolarFrameSpec } from '@/simulator/renderer/types';
 import {
   beamFrameFromPose,
@@ -353,11 +354,20 @@ const a5cCache = new WeakMap<HeartModel, {
 }>();
 const sub4cCache = new WeakMap<object, { thorax: ThoraxModel; control: ProbeControl }>();
 
+/** The subcostal four-chamber survey: rocked towards the LV apex, wide enough to keep both it and the RA. The 2D cut
+ * tilts two degrees posteriorly, clear of the aortic root; the reference plane for Doppler stays on the canonical axis. */
+export const SUBCOSTAL_FOUR_CHAMBER_FAN = { sectorDeg: 94, steerDeg: 10, tiltDeg: -2 } as const;
+
 /**
- * Tight micro-refinement of the canonical analytic subcostal four-chamber plane (≤ 4°).
- * Preserves the 0° canonical four-chamber plane on dilated hearts (preventing 16–24° off-plane
- * swings into shadow) while allowing a bounded 2–4° nudge only when it strictly improves
- * four-chamber + AV-valve + IAS + apex coverage without adding lung shadowing or aortic intrusion.
+ * Tight micro-refinement of the canonical analytic subcostal four-chamber plane (tilt ≤ 4°, rotation ≤ 8°),
+ * judged on the 2D cut that `SUBCOSTAL_FOUR_CHAMBER_FAN` acquires from it. Preserves the 0° canonical
+ * four-chamber plane on dilated hearts (preventing 16–24° off-plane swings into shadow) while allowing a bounded
+ * nudge only when it strictly improves four-chamber + AV-valve + IAS + apex coverage without adding lung shadowing
+ * or aortic intrusion.
+ *
+ * The aortic root lies just anterior to this cut. The centre plane can miss it and still draw it: the slice is
+ * several millimetres thick, and the root wall inside that thickness closes a bright ring in the atrial blood, like
+ * a mass. Charge the atrial lumen whose slice edges touch the root.
  */
 export function focusAnalyticSubcostalFourChamber(
   base: ProbeControl, heart: HeartModel, thorax: ThoraxModel, tables: BeatTables,
@@ -370,12 +380,48 @@ export function focusAnalyticSubcostalFourChamber(
   };
   const ed = section(0);
   const es = section(tables.timings.ejectionEndS / tables.rrS);
-  const { spec, scan } = heartSectionSampler(heart, thorax, 'subcostal');
+  const { sectorDeg, steerDeg, tiltDeg } = SUBCOSTAL_FOUR_CHAMBER_FAN;
+  const { spec, scan } = heartSectionSampler(heart, thorax, 'subcostal', undefined, true,
+    { depthCm: 20, sectorDeg, lines: 84, samples: 130 });
   const dr = spec.depthCm / spec.samples;
   const da = spec.sectorRad / spec.lines;
+  const q = makeSample();
+  const local = (v: Vec3) => v3(dot(v, heart.frame.ex), dot(v, heart.frame.ey), dot(v, heart.frame.ez));
+  /** Atrial lumen (cm²) whose slice edges touch the aortic root. */
+  const rootInSlice = (steered: ProbeControl, sec: HeartSectionClassifier, labels: Uint8Array) => {
+    const beam = beamFrameFromPose(poseFromControl(thorax, steered));
+    const o = torsoToHeart(heart.frame, beam.origin);
+    const lat = local(beam.lateral), down = local(beam.forward), normal = local(beam.normal);
+    let area = 0;
+    for (let l = 0; l < spec.lines; l++) {
+      const angle = (l + 0.5) * da - spec.sectorRad / 2, sin = Math.sin(angle), cos = Math.cos(angle);
+      // Every other sample is enough: the ring is centimetres long.
+      for (let j = l & 1; j < spec.samples; j += 2) {
+        const s = labels[l * spec.samples + j];
+        if (s !== Structure.LaCavity && s !== Structure.RaCavity) continue;
+        const r = (j + 0.5) * dr, half = sliceHalfWidthCm(r);
+        for (const side of [-half, half]) {
+          if (
+            sec(
+              o.x + r * (lat.x * sin + down.x * cos) + side * normal.x,
+              o.y + r * (lat.y * sin + down.y * cos) + side * normal.y,
+              o.z + r * (lat.z * sin + down.z * cos) + side * normal.z, q,
+            ) && q.tissue !== Tissue.Blood &&
+            (q.structure === Structure.AorticRoot || q.structure === Structure.AorticValve ||
+              q.structure === Structure.AscendingAorta)
+          ) {
+            area += 2 * r * dr * da;
+            break;
+          }
+        }
+      }
+    }
+    return area;
+  };
   const evalPlane = (ctrl: ProbeControl) => {
+    const steered = steerSectorInPlane(nudgedControl(ctrl, tiltDeg, 0), steerDeg);
     const scoreOne = (sec: HeartSectionClassifier) => {
-      const labels = scan(ctrl, sec);
+      const labels = scan(steered, sec).slice();
       const areas = new Float64Array(64);
       let blockedLines = 0;
       let rightClip = 0;
@@ -400,7 +446,7 @@ export function focusAnalyticSubcostalFourChamber(
       const mitral = areas[Structure.MitralAnterior]! + areas[Structure.MitralPosterior]!;
       const tricuspid = areas[Structure.TricuspidValve]!;
       const ias = areas[Structure.InteratrialSeptum]!;
-      const ao = areas[Structure.AorticRoot]! + areas[Structure.Lvot]!;
+      const ao = areas[Structure.AorticRoot]! + areas[Structure.AorticValve]! + areas[Structure.Lvot]!;
       const apex = areas[Structure.LvApex]!;
       const lvInf = areas[Structure.LvWallInferior]!;
       const chambers = Math.min(1, ra / 5.0, la / 4.5, rv / 5.5, lv / 7.0);
@@ -421,12 +467,19 @@ export function focusAnalyticSubcostalFourChamber(
         12.0 * ao -
         0.16 * rightClip -
         0.35 * blockedLines;
-      return { score, ias, ao, blockedLines };
+      return { score, ias, ao, blockedLines, labels };
     };
     const rEd = scoreOne(ed);
     const rEs = scoreOne(es);
+    const total = (edScore: number, esScore: number) =>
+      Math.min(edScore, esScore) + 0.25 * Math.max(edScore, esScore);
     return {
-      score: Math.min(rEd.score, rEs.score) + 0.25 * Math.max(rEd.score, rEs.score),
+      score: total(rEd.score, rEs.score),
+      /** The score once the slice thickness is charged. It can only fall. */
+      thickScore: () => total(
+        rEd.score - 24 * rootInSlice(steered, ed, rEd.labels),
+        rEs.score - 24 * rootInSlice(steered, es, rEs.labels),
+      ),
       minIas: Math.min(rEd.ias, rEs.ias),
       maxAo: Math.max(rEd.ao, rEs.ao),
       maxBlocked: Math.max(rEd.blockedLines, rEs.blockedLines),
@@ -434,29 +487,39 @@ export function focusAnalyticSubcostalFourChamber(
   };
   const baseEval = evalPlane(base);
   let best = base;
-  let bestScore = baseEval.score + 0.15;
-  for (const rot of [0, -2, 2, -4, 4]) {
-    for (const tilt of [0, -1, 1, -2, 2, -3, 3, -4, 4]) {
-      if (!rot && !tilt) continue;
-      const cand = nudgedControl(base, tilt, rot);
-      const ev = evalPlane(cand);
-      if (ev.minIas < Math.min(0.25, baseEval.minIas * 0.9)) continue;
-      if (ev.maxAo > Math.min(baseEval.maxAo, 0.05) + 0.08) continue;
-      if (ev.maxBlocked > baseEval.maxBlocked + 1) continue;
-      const penalized = ev.score - (0.12 * Math.abs(tilt) + 0.25 * Math.abs(rot));
-      if (penalized > bestScore) {
-        best = cand;
-        bestScore = penalized;
-      }
+  let bestScore = baseEval.thickScore() + 0.15;
+  let bestRot = 0, bestTilt = 0;
+  const consider = (rot: number, tilt: number) => {
+    const cand = nudgedControl(base, tilt, rot);
+    const ev = evalPlane(cand);
+    if (ev.minIas < Math.min(0.25, baseEval.minIas * 0.9)) return;
+    if (ev.maxAo > Math.min(baseEval.maxAo, 0.05) + 0.08) return;
+    if (ev.maxBlocked > baseEval.maxBlocked + 1) return;
+    const swing = 0.12 * Math.abs(tilt) + 0.25 * Math.abs(rot);
+    if (ev.score - swing <= bestScore) return;
+    const penalized = ev.thickScore() - swing;
+    if (penalized > bestScore) {
+      best = cand;
+      bestScore = penalized;
+      bestRot = rot;
+      bestTilt = tilt;
+    }
+  };
+  for (const rot of [0, -2, 2, -4, 4, 6, 8]) {
+    for (const tilt of [0, -2, 2, 4]) {
+      if (rot || tilt) consider(rot, tilt);
     }
   }
+  // Settle the tilt to one degree about the winner.
+  const rot = bestRot, tilt = bestTilt;
+  for (const step of [-1, 1]) if (Math.abs(tilt + step) <= 4) consider(rot, tilt + step);
   sub4cCache.set(heart, { thorax, control: best });
   return best;
 }
 
 export function apicalFiveChamberSurvey(a: HeartModel['anatomy']) {
-  const depthCm = a.lv.eddCm >= 6 && a.la.volumeMl >= 80 ? 18
-    : a.pericardium.effusionCm >= 1 || a.la.volumeMl >= 80 ? 16 : 15;
+  // 16 cm keeps the atrial roofs and the proximal ascending aorta above the bottom arc.
+  const depthCm = a.lv.eddCm >= 6 && a.la.volumeMl >= 80 ? 18 : 16;
   return { depthCm, sectorDeg: 92, steerDeg: -2 };
 }
 
@@ -582,10 +645,12 @@ export function focusAnalyticApicalFiveChamber(
       mv: areas[Structure.MitralAnterior]! + areas[Structure.MitralPosterior]!,
     };
   };
-  const laTargetCm2 = Math.min(13, Math.max(5.5, 0.16 * heart.anatomy.la.volumeMl));
+  const laTargetCm2 = Math.min(9, Math.max(5.5, 0.16 * heart.anatomy.la.volumeMl));
   const beam = (c: ProbeControl) => beamFrameFromPose(poseFromControl(thorax, c));
   const reference = beam(base);
-  const candidates: { control: ProbeControl; score: number; radius: number; inflow: number }[] = [];
+  const candidates: { control: ProbeControl; score: number; radius: number; inflow: number; at: [number, number, number] }[] = [];
+  // A lumen narrower than ~3 mm is a graze: the near wall then bridges the aorta inside the slice thickness.
+  const calibre = (r: number) => 10 * Math.min(1, r / 0.32) + 45 * Math.min(1, r / 0.16);
   const consider = (tilt: number, turn: number, slide: number) => {
     const c = steerSectorInPlane(nudgedControl({ ...base, v: base.v + slide }, tilt, turn), steerDeg);
     const b = beam(c);
@@ -620,33 +685,37 @@ export function focusAnalyticApicalFiveChamber(
     const laStarvePenalty = la < 2.5 ? 22 * (2.5 - la) : 0;
     const mvVisible = Math.min(1, e.mv / 0.30);
     const inflow = Math.min(1, e.areaCm2 / 3, e.radiusCm / 0.16);
-    const tube = Math.min(1, m.areaCm2 / 3.2, m.lengthCm / 2.2);
+    const tube = Math.min(1, m.areaCm2 / 2.2, m.lengthCm / 1.5);
     const score =
-      46 * Math.min(1, m.areaCm2, m.lengthCm) + 22 * tube + 46 * m.radiusCm +
+      60 * Math.min(1, m.areaCm2, m.lengthCm) + 22 * tube + calibre(m.radiusCm) +
       7 * Math.max(0, m.exitCm - depthCm + 1) +
-      44 * balance + 26 * laRetention + 18 * mvVisible - laStarvePenalty +
-      8 * Math.min(1, ra / Math.max(5, 0.4 * rv)) + 7 * Math.min(1, rv / Math.max(10, 0.5 * lv)) +
-      32 * inflow - 0.65 * fsh - 0.85 * angle - 2 * Math.abs(slide) - 2.5 * blocked;
-    candidates.push({ control: c, score, radius: m.radiusCm, inflow });
+      44 * balance + 190 * laRetention + 18 * mvVisible - laStarvePenalty +
+      15 * Math.min(1, ra / 6) + 7 * Math.min(1, rv / Math.max(10, 0.5 * lv)) +
+      32 * inflow - 3 * fsh - 0.8 * angle - 2 * Math.abs(slide) - 2.5 * blocked;
+    candidates.push({ control: c, score, radius: m.radiusCm, inflow, at: [tilt, turn, slide] });
   };
-  for (const turn of [-1.5, 0, 1.5, 2.5, 4.0, 5.5]) {
-    for (const tilt of [-3.5, -2.5, -1.5, -0.5, 0, 1, 2]) consider(tilt, turn, 0);
-  }
-  // A short caudal/cranial slide changes the intercept at the atria without a large twist.
-  for (const turn of [0, 2.0, 3.5, 5.0]) {
-    for (const slide of [-0.6, -0.3, 0.3]) {
-      consider(0, turn, slide);
-      consider(-1.5, turn, slide);
-      consider(-3.0, turn, slide);
+  for (const slide of [0, -0.5]) {
+    for (const turn of [0.5, 2.25, 4, 5.5]) {
+      for (const tilt of [-3.5, -2.25, -1, -0.3, 0.3]) consider(tilt, turn, slide);
     }
   }
   // Sample the rim of the six-degree cone, where an effusion can
   // displace the atrium posteriorly relative to the proximal aorta.
+  consider(0, 5.6, 0);
   consider(-4.15, 4.3, 0);
   consider(-2.43, 5.4, -0.45);
   consider(-3, 5, -0.3);
   consider(-0.6, 5.7, -0.6);
 
+  // Refine about the best coarse planes: the atrium and the arterial lumen trade off within a fraction of a degree.
+  const starts = candidates.sort((a, b) => b.score - a.score).slice(0, 4).map(c => c.at);
+  for (const [tilt, turn, slide] of starts) {
+    for (const step of [-0.6, 0.6]) {
+      consider(tilt + step, turn, slide);
+      consider(tilt, turn + step, slide);
+      consider(tilt, turn, slide + step / 2);
+    }
+  }
   // A coarse ray can jump a leaflet. Confirm the best paths at acquisition
   // resolution and only credit the calibre supported by both grids. A score
   // can only decrease here, so stop once no remaining candidate can win.
@@ -658,7 +727,7 @@ export function focusAnalyticApicalFiveChamber(
     if (candidate.score <= bestScore) break;
     const m = confirm(fine.scan(candidate.control, systole), true);
     if (!m.areaCm2) continue;
-    let score = candidate.score - 50 * Math.max(0, candidate.radius - m.radiusCm);
+    let score = candidate.score - Math.max(0, calibre(candidate.radius) - calibre(m.radiusCm));
     if (!m.radiusCm) score -= 16;
     if (candidate.inflow && score > bestScore) {
       const e = confirm(fine.scan(candidate.control, filling), false);
