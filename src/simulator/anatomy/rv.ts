@@ -269,6 +269,12 @@ export function rvRadii(
     const sRef = Math.min(1, Math.max(0, (u - 0.15) / 0.35));
     rcU = 0.15 + 0.75 * sRef * sRef * (3 - 2 * sRef);
     hingeS = 0;
+  } else if (!m.calibratingChambers) {
+    // Preserve an open apical RV lumen at end-systole (PSAX-Apex ES) instead of obliterating the
+    // distal crescent to a slit beneath the thickened free wall; exact 0 at ED and basal/mid RV.
+    const zApex = A.rvApexFrac * L;
+    const apQ = (z - tvPlane) / Math.max(0.5, zApex - tvPlane);
+    rcU *= 1 - 0.42 * smoothstep(0.73, 0.93, apQ);
   }
   const azP = rvAzProfile(A.rvAzA, A.rvAzP, u);
   let t =

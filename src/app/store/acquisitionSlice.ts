@@ -1561,11 +1561,18 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.anatomy === 'analytic';
         const arA4cClear = overview && s.anatomy === 'analytic' && anatomy.aorta.sinusCm >= 3.8;
         if (overview) to = steerSectorInPlane(arA4cClear ? nudgedControl(canonical, -2.5, 0) : canonical, -6);
-        else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, -8.5);
+        else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, opts?.byLearner === true ? -11.5 : -8.5);
         else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -2.5);
         else if (clean2d && viewId === 'psax-av') {
-          const tvTilt = anatomy.aorticValve.calcification < 0.3 && anatomy.lv.ivsdCm < 1.35 ? -1.1 : 0;
-          to = steerSectorInPlane(tvTilt ? nudgedControl(canonical, tvTilt, 0) : canonical, 3.0);
+          // +0.35° cranial tilt lifts dry non-calcified 2D PSAX-AV above ED cusp bellies while preserving
+          // FIN SIST Y coaptation and Tamponade LA visibility without shifting canonical PW/CW/EchoNav planes.
+          const edCleanTilt =
+            opts?.byLearner === true &&
+            anatomy.aorticValve.calcification < 0.3 &&
+            anatomy.pericardium.effusionCm < 0.8
+              ? 0.35
+              : 0;
+          to = steerSectorInPlane(edCleanTilt ? nudgedControl(canonical, edCleanTilt, 0) : canonical, 3.0);
         }
         else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -5.0);
         else if (clean2d && viewId === 'a3c') to = steerSectorInPlane(canonical, 4.5);
@@ -1697,11 +1704,16 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           s.modality === '2d' &&
           !s.activeMeasurementId &&
           s.anatomy === 'analytic';
-        const a5cDeepHeart = anatomy.aorta.sinusCm >= 3.8 || anatomy.lv.eddCm >= 6.0;
+        const a5cDepth =
+          anatomy.lv.eddCm >= 6.0 || anatomy.la.volumeMl >= 80 || hasEffusion
+            ? 18
+            : anatomy.aorta.sinusCm >= 3.8 || anatomy.rv.basalDiameterCm >= 4.5
+              ? 17
+              : 16;
         let depthCm = subcostalDeep && presetDepth
           ? (dilatedHeart ? 19 : 18)
           : a5cFraming && presetDepth
-            ? (a5cDeepHeart ? 16 : 15)
+            ? a5cDepth
             : a3cDeep && presetDepth && !dilatedHeart && !hasEffusion
               ? 17
               : deepSurvey && presetDepth
@@ -1717,7 +1729,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           const desired = subcostalDeep
             ? (dilatedHeart ? 19 : 18)
             : a5cFraming
-              ? (a5cDeepHeart ? 16 : 15)
+              ? a5cDepth
               : a3cDeep && !dilatedHeart && !hasEffusion
                 ? 17
                 : deepSurvey

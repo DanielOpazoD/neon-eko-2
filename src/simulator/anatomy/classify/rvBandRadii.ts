@@ -154,14 +154,19 @@ export function rvBandRadiiGradient(c: ClassifyCtx, out: Float64Array): void {
   const shapeA = ((sine < 0.75 ? 0.7 * Math.PI * cosine / sine : 0)
     - delta * inflow / (0.18 * 0.18 * (0.85 + inflow))) / span;
   const contraction = rvRadialState(hp.rvRadialTvZ ?? hp.tvZ, A.rvTapseCm, hp.state.contraction) * A.rvRadialScale;
-  const radialScale = 1 - rvRadialContraction(u) * contraction;
-  const r = Math.min(1, 2 * u);
-  const scaleA = -12 * (RV_BODY_RADIAL_CONTRACTION - RV_INFUNDIBULAR_RADIAL_CONTRACTION) * r * (1 - r) * contraction / span;
   const plane = A.tvCenter.z + hp.tvZ, apex = A.rvApexFrac * L, height = Math.max(0.5, apex - plane);
+  const apU = Math.min(1, Math.max(0, ((z - plane) / height - 0.73) / 0.20));
+  const apRelax = 1 - 0.42 * apU * apU * (3 - 2 * apU);
+  const dApRelaxZ = -0.42 * 6 * apU * (1 - apU) / (0.20 * height);
+  const rcBase = rvRadialContraction(u);
+  const radialScale = 1 - rcBase * apRelax * contraction;
+  const r = Math.min(1, 2 * u);
+  const scaleA = -12 * (RV_BODY_RADIAL_CONTRACTION - RV_INFUNDIBULAR_RADIAL_CONTRACTION) * r * (1 - r) * apRelax * contraction / span;
+  const scaleZ = -rcBase * dApRelaxZ * contraction;
   const a = Math.max(0, ((z - plane) / height - 0.25) / 0.75), a4 = a * a * a * a;
   const width = A.rvT * rvAzProfile(A.rvAzA, A.rvAzP, u) * rvAxialTaper(plane, apex, z) * radialScale;
   const widthA = width * (shapeA + scaleA / radialScale);
-  const widthZ = -width * (0.55 / (1 - 0.55 * a) + 2.5 * a4 / (1 - a4 * a)) / (0.75 * height);
+  const widthZ = width * (-(0.55 / (1 - 0.55 * a) + 2.5 * a4 / (1 - a4 * a)) / (0.75 * height) + scaleZ / radialScale);
   const den = ri + width, kArea = 0.5 * (1 - len / (L - hp.zAnn)) / den;
   const area = 1 - kArea * cav;
   let dA = area * widthA - width * kArea * (cavA - cav * (innerA + widthA) / den);

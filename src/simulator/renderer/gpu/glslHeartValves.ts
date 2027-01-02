@@ -564,8 +564,8 @@ float aorticWallOffsetCm(float avR, float sinusR, float count, float t, float ph
   }
   if (count != 3.0 || t >= ROOT_STJ_T) return 0.0;
   float lobe = cos(3.0 * (phi - AV_PHI0));
-  float shoulder = max(0.0, 1.0 - lobe * lobe / 0.16);
-  float skew = 0.125 + 0.015 * cos(2.0 * phi + 0.4);
+  float shoulder = max(0.0, 1.0 - lobe * lobe / 0.56);
+  float skew = 0.195 + 0.015 * cos(2.0 * phi + 0.4);
   float axial = t < ROOT_SINUS_T
     ? sin((PI / 2.0) * (t / ROOT_SINUS_T))
     : 0.5 * (1.0 + cos((PI * (t - ROOT_SINUS_T)) / (ROOT_STJ_T - ROOT_SINUS_T)));

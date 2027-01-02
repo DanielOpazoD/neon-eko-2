@@ -258,7 +258,7 @@ export function mitralShortAxisControl(
         0.48 * stenotic * midTips -
         (0.32 + 5.68 * openMobility * openMobility) * maxLaIntrusionCm -
         ((3.0 + 4.0 * openMobility) * meanLaIntrusionCm + (1160.0 - 160.0 * openMobility) * meanLaIntrusionCm * meanLaIntrusionCm) -
-        (stenotic <= 0 ? 1.8 * maxRaIntrusionCm + 4.5 * meanRaIntrusionCm + 280.0 * meanRaIntrusionCm * meanRaIntrusionCm : 0) -
+        (stenotic <= 0 ? 2.8 * maxRaIntrusionCm + 8.0 * meanRaIntrusionCm + 450.0 * meanRaIntrusionCm * meanRaIntrusionCm : 0) -
         (0.9 + 0.08 * stenotic) * apObliquity -
         // Keep fused commissures in short axis. An oblique turn can
         // expose a leaflet belly while missing the stenotic orifice.
