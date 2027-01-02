@@ -574,6 +574,8 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   let dAntLa = 1e3;
   if (antNeed > 0.05) {
     const antBo = Math.min(1.06, Math.max(0.45, bo));
+    // Preserve full A5C anterolateral LA vestibule while clipping runaway lateral (SC-4C pouch)
+    // and anterior (A2C second lobule) overhang smoothly within the anatomical LA envelope.
     const antCx = mvA.cx + mvA.R + 0.34 - 0.26 * vestibule;
     const antRx = (Math.min(0.46, Math.max(0.42, 0.23 * lr.x)) + 0.76 * vestibule) * antBo;
     const antBackY = Math.min(
@@ -582,13 +584,17 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     );
     const antSpanY = Math.max(0, A.avCenter.y + 0.25 - antBackY) * domeFreedom;
     const antRy = (Math.min(0.54, 0.5 * antSpanY) + 0.21 * vestibule) * antBo;
-    // Let the 1 cm anterior reach recoil with atrial contraction too.
     const antCy = antBackY + antRy + vestibule * (hp.laBooster - antBackY - antRy);
     const antCz = czL + (0.12 - 0.08 * vestibule) * rzL;
     const antRz = Math.min(0.84, 0.45 * rzL) + 0.70 * vestibule;
+    const dAntClip = Math.max(
+      z - (c.zHinge - 0.45),
+      czL - (0.26 + 0.50 * vestibule) * rzL - z,
+      x - (mvA.cx + mvA.R + 0.56),
+    );
     dAntLa = smax(
       sdEllipsoid(x, y, z, antCx, antCy, antCz, antRx, antRy, antRz),
-      Math.max(z - (c.zHinge - 0.45), czL - (0.26 + 0.50 * vestibule) * rzL - z),
+      dAntClip,
       0.16,
     );
     const dRootAntClear = Math.max(
@@ -628,7 +634,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dLaClip = postClipK > 0 ? smax(dLaRoof, tPost, postClipK) : Math.max(dLaRoof, tPost);
   const dLaBodyBase = Math.max(dLaClip, frontClear, faceKeep);
   const dAntLaClear = antNeed > 0.05 ? Math.max(dAntLa, frontClear, faceKeep) : 1e3;
-  const antBlend = fine && !effAnalytic ? 0.34 : 0.14;
+  const antBlend = fine && !effAnalytic ? 0.54 : 0.14;
   const dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, antBlend) : dLaBodyBase;
   const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 0.68 : LAA_OSTIUM_BLEND_CM);
   const dLaBodyApp = laaBlend > 0 ? smin(dLaBody, dAppSmooth, laaBlend) : dLaBody;
