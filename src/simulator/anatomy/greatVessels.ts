@@ -10,8 +10,10 @@ import { Structure, Tissue, type TissueSample } from './tissue';
 export const PA_WALL_CM = 0.18;
 /** Modest distal taper inside the cylindrical envelope reserved by vascularPlacement. */
 export const RPA_DISTAL_SCALE = 0.92;
-/** Fillet at the bifurcation, yielding a smooth flared pulmonary bifurcation in PSAX-AV. */
-export const PA_BIFURCATION_BLEND_CM = 0.2;
+/** Share of the left branch axis that is drawn. Its rounded tip ends where the perfused calibre does. */
+export const LPA_LUMEN_SHARE = 0.9;
+/** Fillet at the bifurcation. Kept small, so the carina reads as an edge between the two branches in PSAX-AV. */
+export const PA_BIFURCATION_BLEND_CM = 0.1;
 
 /**
  * Signed distance (cm) to the lumen of the pulmonary trunk and its branches: from the valve plane to the sinotubular
@@ -66,16 +68,20 @@ export function pulmonaryTrunkDistance(
     A.rpaR,
     A.rpaR * RPA_DISTAL_SCALE,
   );
-  // The right branch turns out of the short-axis plane within a centimetre of its ostium, so the plane cut no Y. Its
-  // ostium leaves the trunk a little further back, over the aorta, and joins the axis 0.40 of the way along: the
-  // plane now opens both branches. It stays within the calibre the flow model perfuses (Wave 35A moved the fork
-  // itself and left 15 % of the trunk without colour).
-  const ostium = sdRoundCone(
-    x, y, z, A.paEnd.x, A.paEnd.y - 1.45 * A.rpaR, A.paEnd.z + 0.05 * A.rpaR,
-    A.paEnd.x + 0.40 * (A.rpaEnd.x - A.paEnd.x),
-    A.paEnd.y + 0.40 * (A.rpaEnd.y - A.paEnd.y),
-    A.paEnd.z + 0.40 * (A.rpaEnd.z - A.paEnd.z),
-    0.64 * A.rpaR, 0.66 * A.rpaR,
+  // The right branch turns out of the short-axis plane within a centimetre of its origin, so the plane cut no Y. A slim
+  // arm first runs in that plane, back along the lateral side of the root, then rejoins the axis 0.40 of the way along.
+  // Both walls stay parallel and the carina stands clear of the trunk. A longer arm would leave the calibre the flow
+  // model perfuses (Wave 35A moved the fork itself and left 15 % of the trunk without colour).
+  const armX = A.paEnd.x, armY = A.paEnd.y - 2.1 * A.rpaR, armZ = A.paEnd.z - 0.25 * A.rpaR;
+  const arm = Math.min(
+    sdRoundCone(x, y, z, A.paEnd.x, A.paEnd.y, A.paEnd.z, armX, armY, armZ, 0.5 * A.rpaR, 0.45 * A.rpaR),
+    sdRoundCone(
+      x, y, z, armX, armY, armZ,
+      A.paEnd.x + 0.40 * (A.rpaEnd.x - A.paEnd.x),
+      A.paEnd.y + 0.40 * (A.rpaEnd.y - A.paEnd.y),
+      A.paEnd.z + 0.40 * (A.rpaEnd.z - A.paEnd.z),
+      0.45 * A.rpaR, 0.6 * A.rpaR,
+    ),
   );
   const dLpa = sdCapsule(
     x,
@@ -84,12 +90,12 @@ export function pulmonaryTrunkDistance(
     A.paEnd.x,
     A.paEnd.y,
     A.paEnd.z,
-    A.lpaEnd.x,
-    A.lpaEnd.y,
-    A.lpaEnd.z,
+    A.paEnd.x + LPA_LUMEN_SHARE * (A.lpaEnd.x - A.paEnd.x),
+    A.paEnd.y + LPA_LUMEN_SHARE * (A.lpaEnd.y - A.paEnd.y),
+    A.paEnd.z + LPA_LUMEN_SHARE * (A.lpaEnd.z - A.paEnd.z),
     A.lpaR,
   );
-  return smin(dPa, Math.min(smin(dRpa, ostium, 0.2), dLpa), PA_BIFURCATION_BLEND_CM);
+  return smin(dPa, Math.min(smin(dRpa, arm, 0.2), dLpa), PA_BIFURCATION_BLEND_CM);
 }
 
 /** Distance (cm) beyond the epicardium of the pulmonary trunk: its lumen, wall and fat, as the pericardium wraps it. */

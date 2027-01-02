@@ -38,7 +38,8 @@ function section(models: Models, cut: ReturnType<typeof plane>, heartPose: Heart
         origin.z + r * (u * forward.z + v * lateral.z), q,
       );
       if (q.structure >= S.LvCavity && q.structure <= S.PapillaryMuscle) {
-        if (i === 0) leftHits++;
+        // The near RV leaves through the left border of any PLAX. Only the LV must stay whole.
+        if (i === 0 && q.structure !== S.RvCavity && q.structure !== S.RvWall) leftHits++;
         if (i === 127) rightHits++;
       }
       if (q.tissue !== Tissue.Blood && q.structure !== S.TricuspidValve) continue;

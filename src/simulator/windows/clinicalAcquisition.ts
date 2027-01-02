@@ -92,17 +92,15 @@ export function clinicalFraming(viewId: string, a: AnatomyConfig, opts: Clinical
           // the sinuses without sweeping the near edge across the LV apex.
           slideU = -0.6;
           slideV = 1;
-          steerDeg = largeRoot ? -10.5 : -7 - 10 * Math.min(0.8, Math.max(0, a.lv.eddCm - 5.8));
+          // Leave about 2° beyond the apical wall. The rest of the fan goes to
+          // the ascending limb, which otherwise ends at the right border.
+          steerDeg = largeRoot ? -5.5 : -5 - 7 * Math.min(1, Math.max(0, a.lv.eddCm - 5.6));
         } else if (sectorDeg === DEFAULT_ACQUISITION.sectorDeg || sectorDeg === 100) steerDeg = 60 - sectorDeg / 2;
         break;
       case 'suprasternal-arch':
-        // Let the proximal ascending limb cross the near lateral boundary before
-        // the plane leaves the sinus. Preserve the entire descending junction.
-        if (byLearner) {
-          slideV = effusion ? -0.15 : -0.35;
-          tiltDeg = 1.5;
-          steerDeg = effusion ? 15 : 18;
-        }
+        // Keep the landmark plane, which holds the whole cane. A short rotation lets the proximal
+        // ascending limb leave through the lateral border instead of closing where the root turns away.
+        if (byLearner) steerDeg = effusion ? 3 : 4.5;
         break;
       case 'psax-apex':
         // A more lateral footprint lets us square the slice to the LV axis
@@ -144,20 +142,29 @@ export function clinicalFraming(viewId: string, a: AnatomyConfig, opts: Clinical
           // A short medial slide shortens the grazing path through the
           // anterior RV wall. Retain the outflow axis in enlarged roots.
           if (anteriorRv) slideU = -0.35;
+          // A large RV turns its thick base across those rays. Half a centimetre
+          // cranially they pass above it and reach the anterior aortic wall.
+          if (anteriorRv && a.rv.basalDiameterCm >= 4.5) {
+            slideU = -0.2;
+            slideV = 0.5;
+          }
         }
         break;
       case 'a5c': steerDeg = a5c.steerDeg; break;
       case 'rv-focused':
-        steerDeg = a.lv.eddCm >= 6 ? 0.75 : -0.5;
+        // The right border has sector to spare. Spend it on the lateral LV wall so the
+        // probe can stay medial, where the ray to the cavity clears the free wall.
+        steerDeg = a.lv.eddCm >= 5.6 ? 5 : a.lv.ivsdCm >= 1.35 ? 1.5 : 0;
         break;
       case 'subcostal-4c':
         steerDeg = sectorDeg < 90 ? 18.6 : largeRoot && a.lv.eddCm >= 5.6 ? 8 : SUBCOSTAL_FOUR_CHAMBER_FAN.steerDeg;
         break;
     }
   }
-  // Extra penetration through the short-axis walls, only at the preset frequency.
+  // Extra penetration through the short-axis walls and to the distal anterior aortic wall, only at the preset frequency.
   const apicalSurvey = clean && byLearner && viewId === 'psax-apex';
-  const lowFrequency = apicalSurvey || viewId === 'subcostal-4c' || viewId === 'rv-focused' || (byLearner && anteriorRv) ||
+  const lowFrequency = apicalSurvey || viewId === 'subcostal-4c' || viewId === 'rv-focused' ||
+    (byLearner && (anteriorRv || (viewId === 'a3c' && largeRoot))) ||
     (['a4c', 'a5c'].includes(viewId) && a.lv.ivsdCm >= 1.35) ||
     (viewId === 'subcostal-ivc' && (a.lv.eddCm >= 6 || a.la.volumeMl >= 80));
   const frequencyMHz = modality === '2d' && previousFrequency === DEFAULT_ACQUISITION.frequencyMHz && lowFrequency
