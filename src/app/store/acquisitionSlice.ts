@@ -78,13 +78,16 @@ import type {
 
 function usePresetFrequency(s: SimStore, viewId: string, pose: ProbeControl) {
   if (s.modality !== '2d' || s.settings.frequencyMHz !== DEFAULT_ACQUISITION.frequencyMHz) return {};
-  // The subcostal path crosses the liver, and severe septal hypertrophy (IVSd >= 1.6 cm, HOCM)
-  // causes diffuse myocardial attenuation across apical 4C/5C/RV-focused views; both benefit
-  // clinically from 2 MHz Penetration mode.
-  const severeHcmApical =
+  // The subcostal path crosses the liver, and hypertrophic myocardium (IVSd >= 1.35 cm: HOCM,
+  // severe AS, HFpEF) causes diffuse attenuation across apical 4C/5C/RV-focused views; dilated
+  // hearts in subcostal-ivc also cross deep hepatic parenchyma. Both benefit clinically from 2 MHz.
+  const anat = loadCaseById(s.caseId).anatomy;
+  const lvhApical =
     (viewId === 'a4c' || viewId === 'rv-focused' || viewId === 'a5c') &&
-    loadCaseById(s.caseId).anatomy.lv.ivsdCm >= 1.6;
-  if (viewId !== 'subcostal-4c' && !severeHcmApical) return {};
+    anat.lv.ivsdCm >= 1.35;
+  const deepIvc =
+    viewId === 'subcostal-ivc' && (anat.lv.eddCm >= 6.0 || anat.la.volumeMl >= 80);
+  if (viewId !== 'subcostal-4c' && !lvhApical && !deepIvc) return {};
   return {
     settings: { ...s.settings, frequencyMHz: 2 },
     presetFrequency: { viewId, pose },
@@ -1567,18 +1570,23 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
         else if (clean2d && viewId === 'psax-pm') to = steerSectorInPlane(canonical, opts?.byLearner === true ? -11.5 : -8.5);
         else if (clean2d && viewId === 'psax-mv') to = steerSectorInPlane(canonical, -2.5);
         else if (clean2d && viewId === 'psax-av') {
-          // +0.35° cranial tilt lifts dry non-calcified 2D PSAX-AV above ED cusp bellies while preserving
-          // FIN SIST Y coaptation and Tamponade LA visibility without shifting canonical PW/CW/EchoNav planes.
-          const edCleanTilt =
-            opts?.byLearner === true &&
-            anatomy.aorticValve.calcification < 0.3 &&
-            anatomy.pericardium.effusionCm < 0.8
-              ? 0.35
-              : 0;
-          to = steerSectorInPlane(edCleanTilt ? nudgedControl(canonical, edCleanTilt, 0) : canonical, 3.0);
+          // Dilated AR roots (sinusCm >= 3.8, MAPSE 1.5 cm) descend sharply in systole so -1.5°
+          // keeps FIN SIST aortic cusps cleanly in plane; significant effusions use -0.8° to keep
+          // the LA unflattened; dry non-calcified normal roots use +0.35° to clear ED cusp bellies.
+          const avTilt =
+            opts?.byLearner !== true
+              ? 0
+              : anatomy.aorta.sinusCm >= 3.8
+                ? -1.5
+                : anatomy.pericardium.effusionCm >= 0.8
+                  ? -0.8
+                  : anatomy.aorticValve.calcification < 0.3
+                    ? 0.35
+                    : 0;
+          to = steerSectorInPlane(avTilt ? nudgedControl(canonical, avTilt, 0) : canonical, 3.0);
         }
         else if (clean2d && viewId === 'rv-focused') to = steerSectorInPlane(canonical, -5.0);
-        else if (clean2d && viewId === 'a3c') to = steerSectorInPlane(canonical, 4.5);
+        else if (clean2d && viewId === 'a3c') to = canonical;
         else if (clean2d && viewId === 'subcostal-4c') to = steerSectorInPlane(canonical, 3.5);
         // Steer the 2D survey within the selected sector, leaving measurement presets on axis.
         const plaxOverview = viewId === 'plax' && s.anatomy === 'analytic' && s.modality === '2d' &&
@@ -1708,11 +1716,13 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
           !s.activeMeasurementId &&
           s.anatomy === 'analytic';
         const a5cDepth =
-          anatomy.lv.eddCm >= 6.0 || anatomy.la.volumeMl >= 80 || hasEffusion
+          anatomy.lv.eddCm >= 6.0 && anatomy.la.volumeMl >= 80
             ? 18
-            : anatomy.aorta.sinusCm >= 3.8 || anatomy.rv.basalDiameterCm >= 4.5
+            : hasEffusion
               ? 17
-              : 16;
+              : anatomy.la.volumeMl >= 80
+                ? 16
+                : 15;
         let depthCm = subcostalDeep && presetDepth
           ? (dilatedHeart ? 19 : 18)
           : a5cFraming && presetDepth
@@ -1760,7 +1770,7 @@ export const createAcquisitionSlice: SimSliceCreator<AcquisitionSlice> = (set, g
                           : viewId === 'psax-av'
                             ? 94
                             : viewId === 'a3c'
-                              ? 96
+                              ? (dilatedHeart || hasEffusion ? 88 : 84)
                               : viewId === 'a2c' && (dilatedHeart || hasEffusion)
                                 ? 90
                                 : autoWidePresetSectors.has(s.settings.sectorDeg)

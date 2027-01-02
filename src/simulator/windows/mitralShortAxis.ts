@@ -199,7 +199,8 @@ export function mitralShortAxisControl(
 
   let best = base;
   let bestScore = -Infinity;
-  const turns = [0, -3, 3, -6, 6];
+  const dilatedLv = heart.anatomy.lv.eddCm >= 5.5;
+  const turns = stenotic <= 0 && dilatedLv ? [0, -3, 3] : [0, -3, 3, -6, 6];
   for (const turn of turns) {
     for (let tilt = -12; tilt <= 8; tilt += 0.25) {
       const candidate = nudgedControl(base, tilt, turn);
@@ -262,7 +263,7 @@ export function mitralShortAxisControl(
         (0.9 + 0.08 * stenotic) * apObliquity -
         // Keep fused commissures in short axis. An oblique turn can
         // expose a leaflet belly while missing the stenotic orifice.
-        (stenotic > 0 ? 0.0005 + 0.0015 * stenotic : 0.0003) * turn * turn -
+        (stenotic > 0 ? 0.0005 + 0.0015 * stenotic : dilatedLv ? 0.002 : 0.0003) * turn * turn -
         0.00008 * tilt * tilt;
       if (score > bestScore) {
         best = candidate;

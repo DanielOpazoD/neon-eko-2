@@ -165,16 +165,27 @@ export function septalShiftAt(shiftCm: number, az: number, levelFrac: number): n
   return shiftCm * c * c * (1 + 1.28 * flatBlend * (1 - c)) * zw;
 }
 
-/** Apical extension of straight-chord D-sign flattening under severe RV pressure overload (`shiftCm > 0.44`)
- * for `levelFrac ∈ (0.58, 0.96)`, gated on fine analytic anatomy so chamber calibration and basal PLAX calipers
- * stay bit-exact while `PSAX-Apex` preserves the D-shape in both ED and ES. Mirrored in GLSL (`glslGenerated.ts`). */
+/** Mid-to-apical extension of straight-chord D-sign flattening under severe RV pressure overload
+ * (`shiftCm > 0.44`) for `levelFrac ∈ (0.36, 0.96)`, gated on fine analytic anatomy so chamber
+ * calibration and basal PLAX ED/ES calipers (`levelFrac <= 0.30`) stay bit-exact while BOTH ED
+ * and ES `PSAX-PM` and `PSAX-Apex` show a crisp straight D-shaped septum without shifting systolic
+ * A4C TR CW alignment (`sin²(az) = 0` at `az = π`). Mirrored 1:1 in GLSL (`glslGenerated.ts`). */
 export function septalApicalShift(shiftCm: number, az: number, levelFrac: number): number {
-  if (shiftCm <= 0.44 || levelFrac <= 0.58 || levelFrac >= 0.96) return 0;
+  if (shiftCm <= 0.44 || levelFrac <= 0.40 || levelFrac >= 0.96) return 0;
   const c = -Math.cos(az);
   if (c <= 0) return 0;
-  const flatBlend = Math.min(1, (shiftCm - 0.44) / 0.30);
-  const apT = (levelFrac - 0.58) / 0.38;
-  return shiftCm * c * c * (1 + 1.28 * flatBlend * (1 - c)) * 1.52 * flatBlend * apT * apT * (1 - apT);
+  const flatBlend = Math.min(1, Math.max(0, (shiftCm - 0.44) / 0.30));
+  // Pure anteroseptal/inferoseptal shoulder chord straightener in PSAX-PM (levelFrac 0.40..0.60):
+  // strictly 0 at az = π (A4C meridian / moderator band / TR CW path) and at levelFrac >= 0.60.
+  const s2 = 1 - c * c;
+  const pmWin = smoothstep(0.40, 0.48, levelFrac) * (1 - smoothstep(0.55, 0.61, levelFrac));
+  const esShoulder = smoothstep(0.62, 0.84, shiftCm) * 1.15 * pmWin * c * c * s2;
+  let apExtra = 0;
+  if (levelFrac > 0.58) {
+    const apT = (levelFrac - 0.58) / 0.38;
+    apExtra = shiftCm * c * c * (1 + 1.28 * flatBlend * (1 - c)) * 1.52 * flatBlend * apT * apT * (1 - apT);
+  }
+  return esShoulder + apExtra;
 }
 
 /** Redistribute septal flattening across the true anteroseptal-to-inferoseptal RV-facing arc
