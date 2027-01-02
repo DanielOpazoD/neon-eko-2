@@ -317,7 +317,11 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     0.14 * effArch * postUyArch * postUyArch -
     0.45 * shoulderShare * laRoofShoulder(ux, uy);
   const roofTop = zTop + 0.10 * rzL * compression * (arch - 0.17);
-  const roofBlend = 0.32 * effArch * smoothstep(0.0, 0.85, x - xFace) +
+  // The venous roof rounds with reservoir filling. In a dilated
+  // chamber keep its height and distribute expansion at the equator.
+  const compactLa = 1.0 - smoothstep(2.10, 2.40, lr.x);
+  const rounding = compactLa * hp.state.contraction;
+  const roofBlend = (0.4 - 0.07 * compactLa + 0.44 * rounding) * effArch * smoothstep(0.0, 0.85, x - xFace) +
     (compression > 0 ? 0.39 : 0.44) * (0.12 + 0.88 * domeFreedom) + 0.055 * (1.0 - dilation) * shape * (0.12 + 0.88 * domeFreedom);
   const rootOuter = c.rootRr - c.rootR - AORTIC_ROOT_WALL_CM;
   const boL = bo + (1 - bo) * laRootHold(c.rootT, rootOuter, x - (A.iasX + IAS_LEFT_FACE_CM));
@@ -447,7 +451,12 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     transverse * across * across + body * flank * 0.28 * vertical * vertical
   ) / lr.y;
   const bend = curve / (1 + (1 - body) * 2 * curve / lr.y);
-  const tPost = x * pn.x + y * pn.y + z * pn.z - A.laPostD + domeFreedom * bend;
+  // In an enlarged reservoir let the posterior equator bulge between
+  // the tethered venous roof, annulus and septal insertion.
+  const remodel = effArch * smoothstep(2.24, 2.55, lr.y) * smoothstep(0.0, 1.1, x - xFace);
+  const equator = Math.max(0, 1 - ((z - czL) / rzL) ** 2);
+  const fullness = remodel * equator * equator;
+  const tPost = x * pn.x + y * pn.y + z * pn.z - A.laPostD + domeFreedom * bend - 0.16 * fullness;
   const dome = roofTop + rzL * (laFlatRoof ? 0.15 + domeFreedom * arch : 0.125 + effArch * (arch - 0.02)) - z;
   const sPost = (x - la.x) * pn.x + (y - la.y) * pn.y + (z - czL) * pn.z;
   const sFront = (x - la.x) * pn.x + (y - la.y) * pn.y;
@@ -562,7 +571,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // A broad equator rolls into the dome. The annular insertion and
   // the fixed septal and venous landmarks keep their original positions.
   const waist = effArch * smoothstep(0.2, 1.15, hLatLa);
-  const arcRoll = waist * (0.18 - 0.33 * wLatLa * wLatLa);
+  const arcRoll = waist * (0.18 - 0.33 * wLatLa * wLatLa + (-0.1 + 0.2 * recoil * compactLa + 0.23 * smoothstep(1.92, 2.48, lr.x)) * equator * equator);
   const dLatWall = Math.max(
     laLateralWallSdf(
       x,
@@ -646,13 +655,16 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dBodyCorner = cornerK > 0 ? smin(dBodyPost, dCorner, cornerK) : Math.min(dBodyPost, dCorner);
   const dLaPreRoof = Math.min(dBodyCorner, dFossaLa, dFlat);
   const dLaRoof = smax(dLaPreRoof, dome, roofBlend);
-  const postClipK = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 0.53 - 0.12 * dilation : 0.24 - 0.11 * dilation);
+  const postClipK = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 0.68 - 0.10 * dilation + 0.26 * rounding * (1.0 - dilation) - 0.24 * recoil * compactLa : 0.24 - 0.11 * dilation);
   const dLaClip = postClipK > 0 ? smax(dLaRoof, tPost, postClipK) : Math.max(dLaRoof, tPost);
   const dLaBodyBase = Math.max(dLaClip, frontClear, faceKeep);
   const dAntLaClear = antNeed > 0.05 ? Math.max(dAntLa, frontClear, faceKeep) : 1e3;
   const antBlend = fine && !effAnalytic ? 0.54 : 0.14;
   const dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, antBlend) : dLaBodyBase;
-  const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 0.86 : LAA_OSTIUM_BLEND_CM);
+  // Dilation moves the ostium with the chamber but does not widen its
+  // fillet. A radius that grows with the atrium carries appendage lumen
+  // into the A5C section and pulls that cut onto the anterior leaflet.
+  const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 1.0 : LAA_OSTIUM_BLEND_CM);
   const dLaBodyApp = laaBlend > 0 ? smin(dLaBody, dAppSmooth, laaBlend) : dLaBody;
   const hRoofG =
     m.atrialVolumeReference || effAnalytic
@@ -724,7 +736,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     c.laEpi = smin(c.laEpi, sleeve, PV_OSTIUM_FLARE_CM);
   }
   // not across the mouths of the pulmonary veins and the appendage (decision 320)
-  const laaWallCut = fine && !effAnalytic ? 0.75 : LAA_OSTIUM_WALL_CUTOFF_CM;
+  const laaWallCut = fine && !effAnalytic ? laaBlend : LAA_OSTIUM_WALL_CUTOFF_CM;
   const dLaWallBase =
     laaBlend > 0 && dLaBody < laaWallCut && dAppSmooth >= 0
       ? Math.max(0, dLaBodyApp)
@@ -790,7 +802,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // it with the free shoulder would pull the liver off the RA at end-diastole.
   const tether = smoothstep(0, 0.8 * rr.x, x - ra.x) * smoothstep(0, 0.8 * rr.y, ra.y - y);
   const mobile = recoil * (1 - tether);
-  const compact = 0.30 * mobile +
+  const compact = (0.30 + 0.05 * compactLa) * mobile +
     shape * (0.16 * crowded + (0.26 + 0.47 * dilation) * empty) * (1 - 0.75 * overload);
   const zTopR = cavalRoof + compact;
   const aspect = 1 + 0.08 * recoil + shape * (0.04 * crowded + 0.22 * empty +
@@ -804,20 +816,18 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // A finite-width indentation between the caval and tricuspid
   // attachments. Keep its peak off the annulus as the atrium empties.
   const buckle = fine ? hp.raCollapse : 0;
-  const freeX =
-    x + 0.20 * mobile * smoothstep(0, rzR, zBotR - z) -
-    (m.atrialVolumeReference ? 1.65 / 2.05 : 1) *
-      raFreeWallDisplacement(
-        hp.raCollapse + 0.65 * buckle,
-        (ra.x - x) / rr.x,
-        (y - ra.y) / (1.2 * rr.y),
-        (z - czR) / rzR * (fine ? 1.36 : 1),
-      );
+  const lateralR = (ra.x - x) / rr.x * (fine ? 1.22 : 1);
+  const indent = raFreeWallDisplacement(
+    hp.raCollapse + 0.82 * buckle, lateralR,
+    (y - ra.y) / (1.2 * rr.y), (z - czR) / rzR * (fine ? 1.52 : 1),
+  );
+  const freeX = x + 0.20 * mobile * smoothstep(0, rzR, zBotR - z) -
+    (m.atrialVolumeReference ? 1.65 / 2.05 : 1) * indent;
   // Ease the posterior caval floor into the atrial body at both poles.
   const raLevel = (z - czR) / rzR;
-  const raBend = effArch * raDepth * (0.18 * raLevel * raLevel + 0.027);
+  const raBend = effArch * raDepth * (0.21 * raLevel * raLevel + 0.0225);
   const dEllRa = sdEllipsoid(freeX, y, z, ra.x, ra.y, czR, rr.x * boR, raDepth, rzR);
-  let dFreeRa = smax(dEllRa, ra.y - 0.8 * rr.y * boR * aspect - y + raBend, fine ? 0.72 : 0.6);
+  let dFreeRa = smax(dEllRa, ra.y - 0.8 * rr.y * boR * aspect - y + raBend, fine ? 0.78 : 0.6);
   // the lateral wall rises from the lateral tricuspid hinge as the left atrium's does from the mitral one (decision 367)
   {
     const tvLat =
@@ -846,6 +856,14 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     const body = dFreeRa;
     dFreeRa = smin(body, dLatR, blend);
     c.raBody = dFreeRa;
+    // The invagination stretches material coordinates across the thin
+    // return. Divide exterior clearance by the lateral derivative of
+    // freeX so the moving sac and the echo share one wall thickness.
+    if (fine && indent > 0 && lateralR < 0.72 && dFreeRa > 0) {
+      const u = lateralR / 0.72;
+      const slope = 6 * (1 - u) / (u * (3 - 2 * u));
+      c.raBody = dFreeRa / (1 + indent * slope * 1.22 / (0.72 * rr.x));
+    }
     // The return from the tricuspid hinge measures lateral clearance. At ED
     // its steep cubic taper can squeeze the wall and sac into a single sample.
     // Project only the exterior distance onto the normal, weighting the slope

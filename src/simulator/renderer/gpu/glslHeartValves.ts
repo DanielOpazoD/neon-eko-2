@@ -257,6 +257,11 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
     p1 = mix(p1, vec2(reach * 0.66, basal * p3.y), apposition);
     p2 = mix(p2, vec2(reach * 1.035, (anterior ? 0.38 : 0.18) * p3.y), apposition);
   }
+  if (FINE_ANATOMY > 0.5 && !anterior && MVL_OPEN < 0.48) {
+    float loadP = smoothstep(0.54, 0.86, MVL_CZ) * (1.0 - smoothstep(0.0, 0.48, MVL_OPEN)) * (1.0 - q*q) * (1.0 - q*q);
+    p1 -= vec2(0.10 * loadP * reach, 0.12 * loadP);
+    p2.y -= 0.055 * loadP;
+  }
   if (MVL_FAN_TENSION > 0.0) {
     float fan = abs(q);
     float flex = MVL_FAN_TENSION * (1.0 - q * q) * (1.0 - q * q);
@@ -272,18 +277,36 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
       + flank * (anterior ? 0.06 : 0.05);
     if (!anterior) p3.y += MVL_FAN_TENSION * (0.085 + 0.115 * smoothstep(0.48, 0.88, fan)
       + 0.105 * smoothstep(1.43, 1.65, MVL_R) * (1.0 - posteriorTipFraction(q)));
-    if (fan > 0.80) {
-      float seam = MVL_FAN_TENSION * smoothstep(0.86, 0.99, fan);
-      float focus = anterior ? MVL_A_FOCUS : MVL_P_FOCUS;
-      float axis = anterior ? MVL_A_AXIS : MVL_P_AXIS;
-      float span = anterior ? MVL_A_HALF : MVL_P_HALF;
-      float radius = (MVL_D * cos(AML_ARC_EXTENSION)
-        - sqrt(MVL_R * MVL_R - MVL_D * MVL_D) * sin(AML_ARC_EXTENSION) - focus) / (axis * cos(span));
-      float offset = mvBin(tab, 0, f) - radius;
-      p1 = mix(p1, vec2(offset, 0.54), seam);
-      p2 = mix(p2, vec2(offset, 1.08), seam);
-      p3 = mix(p3, vec2(offset, 1.62), seam);
-    }
+    float uSq = q * q;
+    float j = clamp((fan - 0.72) / 0.28, 0.0, 1.0);
+    float seam = MVL_FAN_TENSION * j * j * j * (10.0 + j * (6.0 * j - 15.0));
+    float focus = anterior ? MVL_A_FOCUS : MVL_P_FOCUS;
+    float axis = anterior ? MVL_A_AXIS : MVL_P_AXIS;
+    float span = anterior ? MVL_A_HALF : MVL_P_HALF;
+    float endV = MVL_D * cos(AML_ARC_EXTENSION) - sqrt(MVL_R * MVL_R - MVL_D * MVL_D) * sin(AML_ARC_EXTENSION);
+    float radius = (endV - focus) / (axis * cos(span));
+    float slope = -0.5 * span * radius / tan(span);
+    float support = smoothstep(0.10, 0.20, MVL_INFLOW_SLOPE);
+    float earlyBow = 0.20 * smoothstep(0.96, 1.16, MVL_CZ);
+    float centre = (endV - focus) * axis + MVL_R * ((anterior ? 0.655 : 0.58)
+      - (0.8 + 0.21 * support) * (1.0 - MVL_FAN_TENSION) * smoothstep(0.0, 0.5, MVL_FAN_TENSION)
+      - 0.07 * (1.0 - smoothstep(1.29, 1.34, MVL_R))
+      + (0.08 + earlyBow) * support * (1.0 - smoothstep(1.40, 1.65, MVL_R)) * MVL_FAN_TENSION);
+    float target = centre + uSq * ((2.0 - uSq) * (radius - centre) - (1.0 - uSq) * slope);
+    float recoil = (1.0 - smoothstep(0.64, 0.74, MVL_CZ)) * (1.0 - smoothstep(1.43, 1.65, MVL_R));
+    float bias = anterior ? 0.28 + (1.0 - MVL_FAN_TENSION) : 0.72 * (1.0 - recoil) + 0.35 * (1.0 - MVL_FAN_TENSION);
+    float shape = MVL_FAN_TENSION * (bias + (1.0 - bias) * smoothstep(0.08 + 0.26 * recoil, 0.86 - 0.03 * recoil, fan));
+    float hinge = mvBin(tab, 0, f);
+    p1.x = mix(p1.x, hinge - target, mix(shape * 0.76, 1.0, seam));
+    p2.x = mix(p2.x, hinge - target, mix(shape, 1.0, seam));
+    p1.y = mix(p1.y, 0.54, seam);
+    p2.y = mix(p2.y, 1.08, seam);
+    p3 = mix(p3, vec2(hinge - radius, 1.62), MVL_FAN_TENSION * smoothstep(0.86, 0.99, fan));
+    float restAngle = anterior ? 0.65 : 0.80;
+    float inset = 0.23 * MVL_FAN_TENSION * smoothstep(0.72, 0.98, fan)
+      * smoothstep(restAngle, restAngle + 0.15, rot);
+    p1.x += inset;
+    p2.x += 0.40 * inset;
   }
   if (MVL_DOME_TENSION > 0.0) {
     float fan = abs(q);
@@ -293,6 +316,9 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
     p1.x += pull * (anterior ? -0.06 - 0.12 * bow : 0.06);
     p2.x += pull * (anterior ? -0.11 - 0.20 * bow : 0.13 + 0.05 * central);
     p3.x += pull * (anterior ? -0.07 + 0.03 * bow : 0.03 + 0.07 * central);
+    float dome = pull * smoothstep(0.56, 0.81, MVL_CZ);
+    if (anterior) p1.x -= 0.11 * dome;
+    p2.x += (anterior ? -0.04 : 0.11) * dome * central;
     if (!anterior) p3.y += MVL_DOME_TENSION * (-0.09 + 0.12 * smoothstep(0.0, 0.16, fan));
   }
   if (MVL_REF <= 0.5 && !anterior && tent < 0.0) {
@@ -440,7 +466,8 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
   if (abs(den) > 1e-6) bestN.xy -= az * (dot(bestN, tangent) / den);
 }
 float mvTransverseStrain(float z) {
-  return MVL_FAN_TENSION * (0.32 - 0.13 * smoothstep(0.04, 0.29, MVL_INFLOW_SLOPE)
+  float slack = 0.48 * (1.0 - smoothstep(0.24, 0.35, MVL_INFLOW_SLOPE)) * (1.0 - MVL_FAN_TENSION);
+  return MVL_FAN_TENSION * (0.32 + slack - 0.13 * smoothstep(0.04, 0.29, MVL_INFLOW_SLOPE)
     - 0.04 * smoothstep(0.26, 0.32, MVL_INFLOW_SLOPE))
     * smoothstep(0.30, 1.05, z) * (1.0 - smoothstep(1.55, 2.25, z));
 }
@@ -482,6 +509,11 @@ float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletO
   float halfWidth = mitralHalfThickness(MVL_T, bestFrac, bestW)
     * (MVL_REF > 0.5 ? 1.0 : mitralTipFeatherScale(MVL_T, bestFrac))
     + (MVL_REF > 0.5 ? 0.0 : mitralCommissuralFusionCm(MVL_T, bestQ, MVL_OPEN));
+  if (FINE_ANATOMY > 0.5 && best < 0.35) {
+    float belly = smoothstep(0.0, 0.16, bestFrac) * (1.0 - smoothstep(0.32, 0.82, bestFrac));
+    float load = bestLeaflet == 1 ? smoothstep(0.54, 0.86, MVL_CZ) * (1.0 - MVL_OPEN) : 0.0;
+    halfWidth += belly * (0.018 * load + 0.012 * MVL_FAN_TENSION);
+  }
   if (best < halfWidth + SHEET_MARGIN_CM) {
     padding = MVL_REF > 0.5 ? 0.0 : mitralHalfThickness(0.0, bestFrac, bestW) * mitralTipFeatherScale(MVL_T, bestFrac);
   }
@@ -699,6 +731,9 @@ bool aorticContactBand(float t, float r, float phi, out vec2 band, out vec2 rest
   if (overlap <= 0.0) return false;
   overlapOut = overlap;
   vec2 apposed = aorticBand(restR / wallR);
+  float lift = CUSP_COUNT == 3.0 && LA_FREE_WALL_CURVE > 0.5
+    ? (1.0 - aorticStiffness(CUSP_T)) * smoothstep(0.28, 1.35, ZANN) : 0.0;
+  apposed.y += 0.80 * lift * (AVC_HCOMM - apposed.y);
   apposed.y = mix(apposed.x, apposed.y, overlap * overlap * (3.0 - 2.0 * overlap));
   band = closed * apposed + AVC_OPEN * hingeT;
   return true;

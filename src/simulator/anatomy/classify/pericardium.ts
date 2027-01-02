@@ -238,7 +238,7 @@ function heartEnvelope(
   );
   const outBlend = m.atrialVolumeReference ? 0.8 : 0.5;
   // For large effusions, reflect the visceral & parietal pericardial sac onto the proximal
-  // intrapericardial pulmonary root (first 28% of trunk past STJ) rather than wrapping the distal
+  // intrapericardial pulmonary root (first 46% of trunk past STJ) rather than wrapping the distal
   // extrapericardial PA/RPA in a wide fluid halo (eliminates the floating PA hook in tamponade A2C).
   const paEpi = m.anatomy.pericardium.effusionCm > 0 && !m.atrialVolumeReference
     ? paReflectionEpiDistance(A, x, y, z)
@@ -618,7 +618,7 @@ export function sacSurface(q: ClassifyCtx, face: number): number {
   return face < 0 ? -epi : epi + visceralRelief(q, atria);
 }
 
-/** Intrapericardial proximal pulmonary root epicardium (first 28% past PA STJ) for analytic effusions. */
+/** Intrapericardial proximal pulmonary root epicardium (first 46% past PA STJ) for analytic effusions. */
 function paReflectionEpiDistance(A: AnchorsCached, x: number, y: number, z: number): number {
   return Math.min(
     sdRoundCone(
@@ -630,9 +630,9 @@ function paReflectionEpiDistance(A: AnchorsCached, x: number, y: number, z: numb
     sdCapsule(
       x, y, z,
       A.paStj.x, A.paStj.y, A.paStj.z,
-      A.paStj.x + 0.28 * (A.paEnd.x - A.paStj.x),
-      A.paStj.y + 0.28 * (A.paEnd.y - A.paStj.y),
-      A.paStj.z + 0.28 * (A.paEnd.z - A.paStj.z),
+      A.paStj.x + 0.46 * (A.paEnd.x - A.paStj.x),
+      A.paStj.y + 0.46 * (A.paEnd.y - A.paStj.y),
+      A.paStj.z + 0.46 * (A.paEnd.z - A.paStj.z),
       A.paR + PA_WALL_CM,
     ),
   );
@@ -651,7 +651,7 @@ function paArterialReflectionWeight(x0: number, y: number, z: number, A: Anchors
   let wPa = 0;
   const xGate = Math.min(1, Math.max(0, (x0 - 0.9) / 0.95));
   const yGate = Math.min(1, Math.max(0, (y - 1.6) / 0.9));
-  const zGate = Math.min(1, Math.max(0, (0.75 - z) / 0.9));
+  const zGate = Math.min(1, Math.max(0, (1.02 - z) / 1.0));
   if (xGate > 0 && yGate > 0 && zGate > 0) {
     const mx = A.paStj.x + 0.30 * (A.paEnd.x - A.paStj.x);
     const my = A.paStj.y + 0.30 * (A.paEnd.y - A.paStj.y);
