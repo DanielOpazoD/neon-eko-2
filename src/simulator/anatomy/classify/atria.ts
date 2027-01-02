@@ -494,14 +494,17 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     const postUy = Math.min(0, uy);
     const floorZ = Math.max(0, (czL + 0.12 * rzL - z) / (1.12 * rzL));
     const floorGate = smoothstep(0.10, 0.48, floorZ) * (1 - 0.35 * smoothstep(4.1, 4.9, apSpan));
+    const barrelZ = (z - czL) / Math.max(0.5, rzL);
+    const barrelGate = smoothstep(0.35, 1.15, hLatLa) * (1 - 0.45 * smoothstep(4.1, 4.9, apSpan));
     const floorCurve =
-      shape * 0.12 * lr.y * floorGate * (0.30 * ux * ux + 0.70 * floorZ * floorZ) +
-      shape * 0.10 * lr.y * floorGate * ux * ux;
+      shape * 0.16 * lr.y * floorGate * (0.30 * ux * ux + 0.70 * floorZ * floorZ) +
+      shape * 0.14 * lr.y * floorGate * ux * ux +
+      shape * 0.14 * lr.y * barrelGate * barrelZ * barrelZ;
     const dPostFloor = LA_FLOOR_Y_CM - y + floorCurve + shape * 0.55 * (3.8 - apSpan) * release + effArch * (0.42 * zPostCurve * zPostCurve);
     const kPostFloor = 0.3 + (0.22 * shape + 0.08 * effArch) * floorGate;
     const kPostRoof = 0.5 + 0.18 * shape + 0.08 * effArch;
     const dPostMid = smax(dPostA, dPostFloor, kPostFloor);
-    const dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + effArch * (0.12 * ux * ux + 0.12 * uy * uy + 0.10 * postUy * postUy)) - z;
+    const dPostRoof = roofTop + rzL * (laFlatRoof ? 0.15 : 0.115 + effArch * (0.16 * ux * ux + 0.15 * uy * uy + 0.13 * postUy * postUy)) - z;
     dPost = smax(dPostMid, dPostRoof, kPostRoof);
     if (!m.atrialVolumeReference && !effAnalytic && dPost > 0) {
       // Restore unit SDF gradient outside the posterior cavity where clamped dSil and orthogonal smax corners compress |grad|.
@@ -627,7 +630,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   const dAntLaClear = antNeed > 0.05 ? Math.max(dAntLa, frontClear, faceKeep) : 1e3;
   const antBlend = fine && !effAnalytic ? 0.34 : 0.14;
   const dLaBody = antNeed > 0.05 ? smin(dLaBodyBase, dAntLaClear, antBlend) : dLaBodyBase;
-  const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 0.38 : LAA_OSTIUM_BLEND_CM);
+  const laaBlend = m.atrialVolumeReference || effAnalytic ? 0 : (fine ? 0.68 : LAA_OSTIUM_BLEND_CM);
   const dLaBodyApp = laaBlend > 0 ? smin(dLaBody, dAppSmooth, laaBlend) : dLaBody;
   const hRoofG =
     m.atrialVolumeReference || effAnalytic
@@ -699,11 +702,17 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
     c.laEpi = smin(c.laEpi, sleeve, PV_OSTIUM_FLARE_CM);
   }
   // not across the mouths of the pulmonary veins and the appendage (decision 320)
+  const laaWallCut = fine && !effAnalytic ? 0.75 : LAA_OSTIUM_WALL_CUTOFF_CM;
   const dLaWallBase =
-    laaBlend > 0 && dLaBodyBase < LAA_OSTIUM_WALL_CUTOFF_CM && dAppSmooth >= 0
+    laaBlend > 0 && dLaBody < laaWallCut && dAppSmooth >= 0
       ? Math.max(0, dLaBodyApp)
       : dLaBodyBase;
-  const dLaWallRaw = antNeed > 0.05 ? Math.min(dLaWallBase, Math.max(0, dLaBody)) : dLaWallBase;
+  const dLaWallRaw =
+    laaBlend > 0 && dLaBody < laaWallCut && dAppSmooth >= 0
+      ? dLaWallBase
+      : antNeed > 0.05
+        ? Math.min(dLaWallBase, Math.max(0, dLaBody))
+        : dLaWallBase;
   const dLaWallSdf = !m.atrialVolumeReference && dLaWallRaw > 0 ? dLaWallRaw / outerGradient : dLaWallRaw;
   const dMedLaWall = !m.atrialVolumeReference && d > 0 ? d / gRoof : d;
   if (query === Surface.Left || query === Surface.Medial) {
@@ -1038,8 +1047,8 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // Round the inner corner where the inferior caval wall enters the atrium.
   // The fillet belongs to the vein, keeping the annular trace and RA volume
   // independent of the caval diameter and respiratory collapse.
-  if (fine && !query && !inSeptum && dR >= 0 && dIvc >= 0 && dIvc < 0.38 && dRaa >= 0 && c.laCav > raLaMin) {
-    const mouth = smin(dR, dIvc, 0.38);
+  if (fine && !query && !inSeptum && dR >= 0 && dIvc >= 0 && dIvc < 0.60 && dRaa >= 0 && c.laCav > raLaMin) {
+    const mouth = smin(dR, dIvc, 0.60);
     if (mouth < 0) {
       setSample(out, Tissue.Blood, mouth, (x - ra.x) / rr.x, (y - ra.y) / rr.y, (z - czR) / rzR,
         x, y, z, 0, Structure.Ivc);
@@ -1126,7 +1135,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // Reflect the visceral sac over both caval mouths and around the
   // septal tricuspid vestibule using the same fillets as the lumen.
   if (fine) {
-    c.raBody = Math.max(c.raBody - 0.16, smin(c.raBody, dIvc, 0.38));
+    c.raBody = Math.max(c.raBody - 0.22, smin(c.raBody, dIvc, 0.60));
     c.raBody = smin(c.raBody, c.raColumn, vestibuleBlend);
     c.raBody = Math.max(c.raBody - 0.16, smin(c.raBody, svc, 0.32));
   }
@@ -1141,7 +1150,7 @@ export function atrialFields(c: ClassifyCtx, face: number): boolean {
   // Follow both caval ostial fillets with the muscular sleeve, limited so
   // each distal vein keeps its own thin vessel wall.
   const dRaWallIvc = fine
-    ? Math.max(dRaAppendageWall - 0.16, smin(dRaAppendageWall, dIvc, 0.38))
+    ? Math.max(dRaAppendageWall - 0.22, smin(dRaAppendageWall, dIvc, 0.60))
     : dRaAppendageWall;
   const dSvc = fine ? Math.max(svc, smin(cavalRim, raWallHere - dRaWallIvc, 0.08)) : svc;
   const dSvcRoof = Math.max(dSvc, PV_SVC_CLEARANCE_CM - rVeinDist);

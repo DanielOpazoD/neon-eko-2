@@ -78,10 +78,13 @@ import type {
 
 function usePresetFrequency(s: SimStore, viewId: string, pose: ProbeControl) {
   if (s.modality !== '2d' || s.settings.frequencyMHz !== DEFAULT_ACQUISITION.frequencyMHz) return {};
-  // The subcostal path crosses the liver and benefits from a lower transmit frequency behind the window. (The papillary
-  // view of severe AR did too while it was cut from the space above the PLAX, behind the costal cartilage; from the PLAX
-  // space it scores the same at the default frequency.)
-  if (viewId !== 'subcostal-4c') return {};
+  // The subcostal path crosses the liver, and severe septal hypertrophy (IVSd >= 1.6 cm, HOCM)
+  // causes diffuse myocardial attenuation across apical 4C/5C/RV-focused views; both benefit
+  // clinically from 2 MHz Penetration mode.
+  const severeHcmApical =
+    (viewId === 'a4c' || viewId === 'rv-focused' || viewId === 'a5c') &&
+    loadCaseById(s.caseId).anatomy.lv.ivsdCm >= 1.6;
+  if (viewId !== 'subcostal-4c' && !severeHcmApical) return {};
   return {
     settings: { ...s.settings, frequencyMHz: 2 },
     presetFrequency: { viewId, pose },

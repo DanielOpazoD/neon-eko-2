@@ -397,7 +397,7 @@ export const HETERO_DB_CARDIAC_FIBROUS = 12;
 export const FIBROUS_CENTRE_DB = -2;
 // The RV also scatters across the myocardial fibre helix.
 export const RIGHT_WALL_DIFFUSE = 1.5;
-export const RIGHT_WALL_OBLIQUE = 1.05;
+export const RIGHT_WALL_OBLIQUE = 1.38;
 
 // RMS surface heights (cm) and unresolved diffuse pressures relative to myocardium.
 // These are effective simulation parameters, not histological measurements. The
