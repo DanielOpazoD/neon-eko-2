@@ -9,8 +9,8 @@ import type { ClassifyCtx } from './context';
  * The vector in AV_BX/Y/Z carries the patient-specific distance in cm.
  */
 export function rootBend(t: number): number {
-  // Keep the proximal two thirds on the flow axis, then ease into the STJ at 2 cm.
-  const u = Math.max(0, Math.min(1, (t - 1.33) / 0.67));
+  // Spread the turn across the sinus shoulders, leaving the annulus and the STJ tangent.
+  const u = Math.max(0, Math.min(1, (t - 1.20) / 0.80));
   return u * u * (3 - 2 * u);
 }
 

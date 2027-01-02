@@ -260,20 +260,25 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
   if (MVL_FAN_TENSION > 0.0) {
     float fan = abs(q);
     float flex = MVL_FAN_TENSION * (1.0 - q * q) * (1.0 - q * q);
+    float takeUp = 0.15 * (1.0 - smoothstep(0.92, 0.99, MVL_OPEN))
+      + smoothstep(0.0, 0.10, MVL_INFLOW_SLOPE) * (0.045 + 0.58 * smoothstep(1.42, 1.65, MVL_R)
+        + 0.39 * (1.0 - smoothstep(0.10, 0.155, MVL_INFLOW_SLOPE))
+        - 0.09 * (1.0 - smoothstep(0.90, 0.98, MVL_OPEN))
+        + 0.55 * smoothstep(0.16, 0.21, MVL_INFLOW_SLOPE) * (1.0 - smoothstep(0.92, 1.04, MVL_OPEN)));
     float shoulder = MVL_FAN_TENSION * smoothstep(0.40, 0.70, fan) * (1.0 - smoothstep(0.83, 1.0, fan));
-    p1.x += shoulder * (anterior ? 0.19 : 0.035) + flex * (anterior ? 0.19 : 0.08);
-    p2.x += shoulder * (anterior ? 0.035 : -0.060) + flex * (anterior ? -0.005 : -0.035);
+    p1.x += shoulder * (anterior ? 0.085 : 0.075) + flex * (anterior ? 0.19 : 0.08);
+    p2.x += shoulder * (anterior ? 0.035 : -0.015) + flex * (anterior ? 0.34 + takeUp : -0.035);
     float pull = MVL_FAN_TENSION * (1.0 - smoothstep(0.69, 0.95, fan));
     float lateral = smoothstep(0.20, 0.72, fan);
     float flank = MVL_FAN_TENSION * smoothstep(0.15, 0.42, fan) * (1.0 - smoothstep(0.58, 0.84, fan));
-    p2.x += pull * (anterior ? 0.08 - 0.10 * lateral : 0.015 - 0.08 * lateral)
+    p2.x += pull * (anterior ? 0.11 - 0.10 * lateral : 0.015 - 0.08 * lateral)
       + flank * (anterior ? 0.05 : 0.04);
-    p3.x += pull * (anterior ? 0.19 * lateral : 0.09 + 0.10 * lateral)
+    p3.x += pull * (anterior ? 0.19 * lateral : 0.06 + 0.10 * lateral)
       + flank * (anterior ? 0.06 : 0.05);
     if (!anterior) p3.y += MVL_FAN_TENSION * (0.085 + 0.115 * smoothstep(0.48, 0.88, fan)
       + 0.105 * smoothstep(1.43, 1.65, MVL_R) * (1.0 - posteriorTipFraction(q)));
     if (fan > 0.80) {
-      float seam = MVL_FAN_TENSION * smoothstep(0.80, 0.99, fan);
+      float seam = MVL_FAN_TENSION * smoothstep(0.86, 0.99, fan);
       float focus = anterior ? MVL_A_FOCUS : MVL_P_FOCUS;
       float axis = anterior ? MVL_A_AXIS : MVL_P_AXIS;
       float span = anterior ? MVL_A_HALF : MVL_P_HALF;
@@ -293,6 +298,15 @@ void mvHandles(int tab, int prof, bool anterior, float f, float q, out vec2 p1, 
     p2.x += pull * (anterior ? -0.11 : 0.13 + 0.05 * central);
     p3.x += pull * (anterior ? -0.07 : 0.03 + 0.07 * central);
     if (!anterior) p3.y += MVL_DOME_TENSION * (-0.09 + 0.12 * smoothstep(0.0, 0.16, fan));
+  }
+  if (MVL_REF <= 0.5 && !anterior && tent < 0.0) {
+    float hood = smoothstep(0.0, 0.40, -tent) * (1.0 - MVL_OPEN) * smoothstep(1.12, 1.35, MVL_CZ);
+    p2 += hood * vec2(0.45 * reach, -0.40 * tent);
+    p3.y -= 1.28 * hood * tent;
+  }
+  if (anterior && MVL_OVERHANG < 0.0) {
+    p1 += MVL_OVERHANG * vec2(0.58 * reach, -0.42);
+    p2 += MVL_OVERHANG * vec2(0.68 * reach, -0.86);
   }
   if (anterior && MVL_OVERHANG > 0.0) {
     p2.x += MVL_OVERHANG * ((1.0 - tipOp) * (1.0 - tipOp)) * reach;
@@ -428,6 +442,11 @@ void mvLeaflet(float v, float u, float zr0, int tab, int prof, float focusV, flo
   float den = dot(az, tangent.xy);
   if (abs(den) > 1e-6) bestN.xy -= az * (dot(bestN, tangent) / den);
 }
+float mvTransverseStrain(float z) {
+  return MVL_FAN_TENSION * (0.31 - 0.13 * smoothstep(0.04, 0.29, MVL_INFLOW_SLOPE)
+    - 0.04 * smoothstep(0.26, 0.32, MVL_INFLOW_SLOPE))
+    * smoothstep(0.38, 1.23, z) * (1.0 - smoothstep(1.55, 2.25, z));
+}
 // distance to the mitral leaflets; returns the local half thickness
 float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletOut, out float qOut, out vec3 nOut, out vec2 inset, out float padding) {
   padding = 0.0;
@@ -441,13 +460,24 @@ float mitralDistance(vec3 p, out float dOut, out float fracOut, out int leafletO
   float zr0 = p.z - MVL_CZ;
   if (zr0 > 3.5 || zr0 < -2.5 || dx * dx + dy * dy > (MVL_R + 2.2) * (MVL_R + 2.2)) return 0.0;
   float v = dx * MVL_UX + dy * MVL_UY;
-  float u = -dx * MVL_UY + dy * MVL_UX;
+  float across = -dx * MVL_UY + dy * MVL_UX;
+  float spread = mvTransverseStrain(zr0);
+  float pivot = MVL_R * (0.29 * smoothstep(0.0, 0.18, MVL_INFLOW_SLOPE)
+    + 0.27 * smoothstep(0.18, 0.29, MVL_INFLOW_SLOPE) + 0.28 * (1.0 - smoothstep(1.27, 1.36, MVL_R)));
+  float u = (across + pivot * spread) / (1.0 + spread);
   float best = 1e9, bestFrac = 0.0, bestW = 1.0, bestQ = 0.0;
   int bestLeaflet = 0;
   vec3 bestN = vec3(0.0, 0.0, 1.0);
   mvLeaflet(v, u, zr0, MVL_A_TAB_BASE, MVL_A_PROF_BASE, MVL_A_FOCUS, MVL_A_AXIS, MVL_A_HALF, 0, best, bestFrac, bestLeaflet, bestW, bestQ, bestN, inset);
   mvLeaflet(v, u, zr0, MVL_P_TAB_BASE, MVL_P_PROF_BASE, MVL_P_FOCUS, MVL_P_AXIS, MVL_P_HALF, 1, best, bestFrac, bestLeaflet, bestW, bestQ, bestN, inset);
   if (best >= 1e8) return 0.0;
+  if (spread > 0.0 && best < 0.5) {
+    inset += vec2(-MVL_UY, MVL_UX) * (across - u);
+    float nu = (MVL_UX * bestN.y - MVL_UY * bestN.x) / (1.0 + spread);
+    bestN.xy += vec2(MVL_UY, -MVL_UX) * spread * nu;
+    float slope = (mvTransverseStrain(zr0 + 0.001) - mvTransverseStrain(zr0 - 0.001)) * 500.0;
+    bestN.z -= slope * (u - pivot) * nu;
+  }
   dOut = best;
   fracOut = bestFrac;
   leafletOut = bestLeaflet;
@@ -732,7 +762,7 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     ? 0.22 * clamp((SINUS_R / max(0.5, AV_R) - 1.35) / 0.25, 0.0, 1.0) * smoothstep(0.5, 0.9, AVC_OPEN)
     : 0.0;
   float arGate = (1.0 - stiff) * smoothstep(0.06, 0.16, AVC_OPEN) * (1.0 - smoothstep(0.39, 0.44, AVC_OPEN));
-  float arArm = arGate * smoothstep(0.12, 0.83, aq);
+  float suspension = arGate * smoothstep(0.38, 0.98, aq);
   float arArc = arGate * (1.0 - 0.30 * aq * aq) * smoothstep(0.08, 0.48, aq);
   float asCloseLift = stiff * 0.56 * smoothstep(0.06, 0.32, AVC_OPEN) * (1.0 - smoothstep(0.34, 0.42, AVC_OPEN));
   float oT = min(1.0, AVC_OPEN + asCloseLift);
@@ -753,8 +783,10 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
     if (sOpen > 0.0 && i == 2) rb = rb + (min(rb, tipR + 0.005) - rb) * (0.95 * sOpen);
     if (sOpen > 0.0 && i == 1) rb = rb + (min(rb, tipR + 0.14) - rb) * (0.62 * sOpen);
     if (rimOff != 0.0 && i >= 1) rb = max(0.05, rb + rimOff * min(1.0, fo * 1.25));
-    float arLunuleLift = i == 3 ? 0.62 * arArc : (i == 2 ? 0.48 * arArm : (i == 1 ? 0.24 * arArm : 0.0));
-    vec2 b = vec2(rb, tc + (to - tc) * oT + arLunuleLift);
+    float height = tc + (to - tc) * oT + (i == 3 ? 0.65 * arArc : 0.0);
+    float z = height + (AVC_HCOMM - 0.10 - height) * suspension;
+    if (i == 0 && suspension > 0.0) rb = rootRadiusAt(z, phi) - 0.02;
+    vec2 b = vec2(rb, z);
     if (i > 0) {
       vec2 e = b - a;
       float l2 = dot(e, e);
@@ -804,7 +836,20 @@ float aorticCuspDistance(float t, float rr, float phi, out float dOut, out float
   aqOut = aq;
   float tw = (aq - 0.85) / 0.15;
   float w = aq < 0.85 ? 1.0 : 1.0 - tw * tw * (3.0 - 2.0 * tw);
-  return cuspHalfThickness(CUSP_T, bestFrac, w, aq, MVL_REF > 0.5);
+  float baseHalf = cuspHalfThickness(CUSP_T, bestFrac, w, aq, MVL_REF > 0.5);
+  if (MVL_REF > 0.5) return baseHalf;
+  float support = smoothstep(0.05, 0.28, AVC_OPEN) * (1.0 - smoothstep(0.42, 0.62, AVC_OPEN));
+  float shoulder = smoothstep(0.30, 0.80, aq);
+  float fold = support * shoulder * (1.0 - stiff) * (1.0 - smoothstep(0.78, 1.0, bestFrac));
+  float posts = (0.24 * shoulder + 0.65 * smoothstep(0.89, 0.99, aq)
+    * (1.0 - smoothstep(1.08, 1.40, rr))) * smoothstep(0.42, 0.53, AVC_OPEN);
+  float recruitment = 1.0 - smoothstep(0.35, 0.42, AVC_OPEN) * (1.0 - posts);
+  float bridge = stiff * recruitment * smoothstep(0.14, 0.32, AVC_OPEN)
+    * smoothstep(0.03, 0.25, rr - min(a.x, 0.76 * AV_R))
+    * smoothstep(0.24, 0.62, t) * (1.0 - smoothstep(1.16, 1.58, t));
+  float belly = (1.0 - stiff) * (1.0 - smoothstep(0.0, 0.14, AVC_OPEN))
+    * smoothstep(0.12, 0.40, bestFrac) * (1.0 - smoothstep(0.76, 1.0, bestFrac));
+  return baseHalf + 0.018 * belly + 0.105 * fold + bridge * (0.11 + 0.25 * shoulder);
 }
 
 // distance to a 2-segment cusp chain with tapered width

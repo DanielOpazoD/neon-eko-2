@@ -47,7 +47,9 @@ float contactSlope(float a, float b, float x) {
 // src/simulator/anatomy/valveSkirt.ts: annulusOffset
 float annulusOffset(float phi, float saddlePhi, float saddle, float tiltC, float tiltS, float lift) {
   float sn = sin(phi - saddlePhi);
-  return saddle * (sn * sn - 0.5) + tiltC * cos(phi) + tiltS * sin(phi) + lift;
+  float anterior = max(0.0, sin(phi));
+  return saddle * (sn * sn - 0.5) + tiltC * cos(phi) + tiltS * sin(phi) + lift
+    + tiltS * pow(anterior, 6.0) * smoothstep(-0.42, 0.0, tiltC) * (0.88 - 0.65 * cos(phi));
 }
 // src/simulator/anatomy/valveSkirt.ts: tvInflowTaper
 float tvInflowTaper(float h, float close, float bulge) {
@@ -288,7 +290,7 @@ float lvWallKind(float code) {
 }
 // src/simulator/anatomy/classify/root.ts: rootBend
 float rootBend(float t) {
-  float u = max(0.0, min(1.0, (t - 1.33) / 0.67));
+  float u = max(0.0, min(1.0, (t - 1.20) / 0.80));
   return u * u * (3.0 - 2.0 * u);
 }
 // src/simulator/anatomy/classify/pericardium.ts: avGrooveBlend
