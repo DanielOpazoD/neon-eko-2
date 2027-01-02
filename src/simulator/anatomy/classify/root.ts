@@ -9,8 +9,9 @@ import type { ClassifyCtx } from './context';
  * The vector in AV_BX/Y/Z carries the patient-specific distance in cm.
  */
 export function rootBend(t: number): number {
-  // Spread the turn across the sinus shoulders, leaving the annulus and the STJ tangent.
-  const u = Math.max(0, Math.min(1, (t - 1.20) / 0.80));
+  // Turn above the sinus belly (t > 1.33, as anchors.ts lays out the axis): a lower turn carries the
+  // grazing sinus wall across the A2C outflow lumen. It must end at exactly 1, where the arch begins.
+  const u = Math.max(0, Math.min(1, (t - 1.33) / 0.67));
   return u * u * (3 - 2 * u);
 }
 

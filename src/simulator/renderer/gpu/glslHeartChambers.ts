@@ -633,21 +633,20 @@ float pulmonaryTrunkDist(vec3 p) {
   vec3 rvotB = vec3(RVOT_BX, RVOT_BY, RVOT_BZ + PV_Z);
   vec3 paStj = vec3(PA_SX, PA_SY, PA_SZ + PV_Z);
   vec3 paEnd = vec3(PA_EX, PA_EY, PA_EZ);
-  vec3 fork = paEnd + vec3(0.0, 0.0, 0.40 * PA_R);
-  float dPa = min(sdRoundCone(p, rvotB, paStj, PA_ROOT_R, PA_R), sdCapsule(p, paStj, fork, PA_R));
+  float dPa = min(sdRoundCone(p, rvotB, paStj, PA_ROOT_R, PA_R), sdCapsule(p, paStj, paEnd, PA_R));
   float dRpa = sdRoundCone(p, paEnd, vec3(RPA_EX, RPA_EY, RPA_EZ), RPA_R, RPA_R * RPA_DISTAL_SCALE);
-  vec3 lipStart = fork - vec3(0.0, 1.78 * RPA_R, 0.44 * RPA_R);
-  vec3 lipEnd = paEnd + 0.40 * (vec3(RPA_EX, RPA_EY, RPA_EZ) - paEnd);
-  float lip = sdRoundCone(p, lipStart, lipEnd, 0.83 * RPA_R, 0.78 * RPA_R);
-  float dLpa = sdCapsule(p, fork, vec3(LPA_EX, LPA_EY, LPA_EZ), LPA_R);
-  return smin(dPa, min(smin(dRpa, lip, 0.33), dLpa), PA_BIFURCATION_BLEND_CM);
+  vec3 ostiumStart = paEnd + vec3(0.0, -1.45 * RPA_R, 0.05 * RPA_R);
+  vec3 ostiumEnd = paEnd + 0.40 * (vec3(RPA_EX, RPA_EY, RPA_EZ) - paEnd);
+  float ostium = sdRoundCone(p, ostiumStart, ostiumEnd, 0.64 * RPA_R, 0.66 * RPA_R);
+  float dLpa = sdCapsule(p, paEnd, vec3(LPA_EX, LPA_EY, LPA_EZ), LPA_R);
+  return smin(dPa, min(smin(dRpa, ostium, 0.2), dLpa), PA_BIFURCATION_BLEND_CM);
 }
 /** Distance beyond the epicardium of the pulmonary trunk (greatVessels.ts pulmonaryTrunkEpiDistance). */
 // src/simulator/anatomy/greatVessels.ts: pulmonaryTrunkEpiDistance
 float pulmonaryTrunkEpiDist(vec3 p) {
   vec3 rvotB = vec3(RVOT_BX, RVOT_BY, RVOT_BZ);
   vec3 paStj = vec3(PA_SX, PA_SY, PA_SZ);
-  vec3 paEnd = vec3(PA_EX, PA_EY, PA_EZ + 0.40 * PA_R);
+  vec3 paEnd = vec3(PA_EX, PA_EY, PA_EZ);
   return min(sdRoundCone(p, rvotB, paStj, PA_ROOT_R + PA_WALL_CM, PA_R + PA_WALL_CM), sdCapsule(p, paStj, paEnd, PA_R + PA_WALL_CM));
 }
 // signed distance to the full-effusion sac, tabulated around the bounding sphere's centre (pericardium.ts

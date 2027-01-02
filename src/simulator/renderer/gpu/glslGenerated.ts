@@ -290,7 +290,7 @@ float lvWallKind(float code) {
 }
 // src/simulator/anatomy/classify/root.ts: rootBend
 float rootBend(float t) {
-  float u = max(0.0, min(1.0, (t - 1.20) / 0.80));
+  float u = max(0.0, min(1.0, (t - 1.33) / 0.67));
   return u * u * (3.0 - 2.0 * u);
 }
 // src/simulator/anatomy/classify/pericardium.ts: avGrooveBlend

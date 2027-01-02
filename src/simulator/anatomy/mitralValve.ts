@@ -641,7 +641,10 @@ export function buildMitralValve(
     * ((dome > 0 || p.prolapse > 0) && Number.isFinite(ejectionProgress) ? 1 - smoothstep(0.98, 1.17, ejectionProgress) : 1);
   // The exposed posterior scallop unfolds under the regurgitant stream.
   const unfolding = registeredProfile ? 0 : 0.27 * smoothstep(0.1, 0.5, ar) * smoothstep(0.55, 0.88, excursion);
-  const commissuralLoad = dome > 0 ? 0 : smoothstep(0.20, 0.70, cz) * (1 - smoothstep(0, 0.055, excursion));
+  // Release the commissural chords over the first fifth of the excursion, most of it at once: any
+  // faster and the lateral margins jump more than 3.8 mm between acquired frames, any slower and
+  // the first open frame of a small hypertrophied cavity leaves them in the wall.
+  const commissuralLoad = dome > 0 ? 0 : smoothstep(0.20, 0.70, cz) * Math.max(0, 1 - excursion / 0.18) ** 3;
   const depth = 0.70 + 0.08 * (1 - smoothstep(0.94, 1.3, cz))
     + 0.32 * Math.min(1, ar) + 0.25 * billow;
   return {
@@ -658,7 +661,7 @@ export function buildMitralValve(
     open: excursion,
     // A tethered apparatus can reach its own peak excursion without
     // unfolding the lateral scallops as far as a freely mobile valve.
-    fanTension: registeredProfile ? 0 : (1 - fixed) * openFanMobility * smoothstep(0.51, 0.83, excursion),
+    fanTension: registeredProfile ? 0 : (1 - fixed) * openFanMobility * smoothstep(0.60, 0.93, excursion),
     // As the LV expands and the papillary origins separate, the fused
     // margins return toward the annular axis during E–F descent.
     domeTension: registeredProfile ? 0 : Math.min(1, dome / rheumaticDomingFactor(32))
@@ -863,24 +866,20 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
   if (mv.fanTension > 0) {
     const fan = Math.abs(q);
     const flex = mv.fanTension * (1 - q * q) ** 2;
-    // A wider saddle and the taper of the filling chamber both change
-    // the slack taken up by the central anterior fibres (cm).
-    const takeUp = 0.15 * (1 - smoothstep(0.92, 0.99, open))
-      + smoothstep(0, 0.10, mv.inflowSlope) * (0.045 + 0.58 * smoothstep(1.42, 1.65, mv.R)
-        + 0.39 * (1 - smoothstep(0.10, 0.155, mv.inflowSlope))
-        - 0.09 * (1 - smoothstep(0.90, 0.98, open))
-        + 0.55 * smoothstep(0.16, 0.21, mv.inflowSlope) * (1 - smoothstep(0.92, 1.04, open)));
     // The two shoulders flex under filling load but the commissural
     // insertion and the papillary attachment remain on their trajectories.
+    // A2 stays straight towards the septum (EPSS) and the P2 belly stays
+    // behind it (M-mode W). Only the free edge of the mural leaflet curls
+    // inwards, which with the spread commissures gives the fish-mouth.
     const shoulder = mv.fanTension * smoothstep(0.40, 0.70, fan) * (1 - smoothstep(0.83, 1, fan));
     poly[0] = poly[0]! + shoulder * (leaflet === 0 ? 0.085 : 0.075) + flex * (leaflet === 0 ? 0.19 : 0.08);
-    poly[2] = poly[2]! + (leaflet === 0 ? 0.035 : -0.015) * shoulder + flex * (leaflet === 0 ? 0.34 + takeUp : -0.035);
+    poly[2] = poly[2]! + (leaflet === 0 ? 0.035 : -0.015) * shoulder + flex * (leaflet === 0 ? 0 : -0.035);
     const pull = mv.fanTension * (1 - smoothstep(0.69, 0.95, fan));
     const lateral = smoothstep(0.20, 0.72, fan);
     const flank = mv.fanTension * smoothstep(0.15, 0.42, fan) * (1 - smoothstep(0.58, 0.84, fan));
-    poly[2] = poly[2]! + pull * (leaflet === 0 ? 0.11 - 0.10 * lateral : 0.015 - 0.08 * lateral)
+    poly[2] = poly[2]! + pull * (leaflet === 0 ? 0.08 - 0.10 * lateral : 0.04 * lateral - 0.06)
       + flank * (leaflet === 0 ? 0.05 : 0.04);
-    poly[4] = poly[4]! + pull * (leaflet === 0 ? 0.19 * lateral : 0.06 + 0.10 * lateral)
+    poly[4] = poly[4]! + pull * (leaflet === 0 ? 0.19 * lateral - 0.02 : 0.22 - 0.05 * lateral)
       + flank * (leaflet === 0 ? 0.06 : 0.05);
   }
   // Keep the distal scallops together as the shorter mural fan unfolds.
@@ -910,14 +909,22 @@ function meridianHandles(mv: MitralValve, L: MitralLeaflet, leaflet: number, q: 
     const fan = Math.abs(q);
     const pull = mv.domeTension * (1 - smoothstep(0.62, 0.98, fan));
     const central = 1 - smoothstep(0.25, 0.60, fan);
-    poly[0] = poly[0]! + pull * (leaflet === 0 ? -0.06 : 0.06);
-    poly[2] = poly[2]! + pull * (leaflet === 0 ? -0.11 : 0.13 + 0.05 * central);
-    poly[4] = poly[4]! + pull * (leaflet === 0 ? -0.07 : 0.03 + 0.07 * central);
+    // Once the opening snap is over the pliable belly of A2 fills towards the
+    // outflow while its fused tip is held back: a curved dome instead of a
+    // straight-cornered box. Holding the tip back further narrows the throat
+    // the jet needs; a fuller belly steepens the slow E–F descent.
+    const bow = 1 - smoothstep(0.95, 1.24, mv.cz);
+    poly[0] = poly[0]! + pull * (leaflet === 0 ? -0.06 - 0.12 * bow : 0.06);
+    poly[2] = poly[2]! + pull * (leaflet === 0 ? -0.11 - 0.2 * bow : 0.13 + 0.05 * central);
+    poly[4] = poly[4]! + pull * (leaflet === 0 ? -0.07 + 0.03 * bow : 0.03 + 0.07 * central);
     if (leaflet === 1) poly[5] = poly[5]! + mv.domeTension * (-0.09 + 0.12 * smoothstep(0, 0.16, fan));
   }
   if (!mv.registeredProfile && leaflet === 1 && tent < 0) {
-    // Recurve the redundant scallop back to the opposing margin.
-    const hood = smoothstep(0, 0.40, -tent) * (1 - open) * smoothstep(1.12, 1.35, mv.cz);
+    // Recurve the redundant scallop back to the opposing margin. The hood shows
+    // from mid systole, as the click does, and is complete at end systole; any
+    // fuller before and it cuts the eccentric jet short at its origin.
+    const recurve = 0.3 * smoothstep(0.50, 0.90, mv.cz) + 0.7 * smoothstep(1.12, 1.35, mv.cz);
+    const hood = smoothstep(0, 0.40, -tent) * (1 - open) * recurve;
     poly[2] = poly[2]! + 0.45 * hood * reach;
     poly[3] = poly[3]! - 0.40 * hood * tent;
     poly[5] = poly[5]! - 1.28 * hood * tent;
@@ -1278,9 +1285,9 @@ function strainPivot(mv: MitralValve): number {
 // The mobile fan spreads between the commissural chordae under inflow
 // load. Keep the saddle fixed and release the distal anterior margin.
 function transverseStrain(mv: MitralValve, z: number): number {
-  return mv.fanTension * (0.31 - 0.13 * smoothstep(0.04, 0.29, mv.inflowSlope)
+  return mv.fanTension * (0.32 - 0.13 * smoothstep(0.04, 0.29, mv.inflowSlope)
     - 0.04 * smoothstep(0.26, 0.32, mv.inflowSlope))
-    * smoothstep(0.38, 1.23, z) * (1 - smoothstep(1.55, 2.25, z));
+    * smoothstep(0.30, 1.05, z) * (1 - smoothstep(1.55, 2.25, z));
 }
 
 function unspreadPoint(
@@ -1506,8 +1513,7 @@ function tetheredRotation(
   const c = (offset / height) ** 2 - 1;
   const radius = (Math.sqrt(Math.max(0, b * b - a * c)) - b) / a;
   const angle = (anterior ? 0.65 : 0.79) + Math.atan2(hinge - radius, anterior ? 1.32 : 0.91);
-  const central = anterior ? 0.22 * smoothstep(0, 0.12, mv.inflowSlope)
-    : 0.70 * smoothstep(1.42, 1.66, mv.R);
+  const central = anterior ? 0 : 0.50 * smoothstep(1.42, 1.66, mv.R);
   const belly = lerp(free, angle, lerp(central, 1, smoothstep(0.02, 0.53, fan)));
   const target = lerp(belly, anterior ? 0.66 : 0.80, smoothstep(0.83, 0.98, fan));
   return lerp(free, Math.max(clearance, target), mv.fanTension);
@@ -1560,7 +1566,7 @@ export function fitOpenLeaflets(
       for (let i = 0; i < 6; i++) fibreProf[i] = openCoordinate(L, i, tipFraction) * openScale;
       // Allow the commissures to spread toward the wall, retaining a
       // thin blood layer at full opening. SAM has its own contact law.
-      const spread = 0.195 * mv.fanTension * smoothstep(0.2, 0.60, Math.abs(q));
+      const spread = 0.23 * mv.fanTension * smoothstep(0.2, 0.60, Math.abs(q));
       const contact = release * samShare(q) + spread;
       const clearance = fitOpenRotation(fibreProf, (a, z) => {
         const extra = (hu - du * a - strainPivot(mv)) * transverseStrain(mv, hz - mv.cz + z);

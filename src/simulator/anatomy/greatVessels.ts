@@ -11,7 +11,7 @@ export const PA_WALL_CM = 0.18;
 /** Modest distal taper inside the cylindrical envelope reserved by vascularPlacement. */
 export const RPA_DISTAL_SCALE = 0.92;
 /** Fillet at the bifurcation, yielding a smooth flared pulmonary bifurcation in PSAX-AV. */
-export const PA_BIFURCATION_BLEND_CM = 0.34;
+export const PA_BIFURCATION_BLEND_CM = 0.2;
 
 /**
  * Signed distance (cm) to the lumen of the pulmonary trunk and its branches: from the valve plane to the sinotubular
@@ -26,7 +26,6 @@ export function pulmonaryTrunkDistance(
   z: number,
 ): number {
   const zo = z - pvZ;
-  const forkZ = A.paEnd.z + 0.40 * A.paR;
   const dPa = Math.min(
     sdRoundCone(
       x,
@@ -50,7 +49,7 @@ export function pulmonaryTrunkDistance(
       A.paStj.z + pvZ,
       A.paEnd.x,
       A.paEnd.y,
-      forkZ,
+      A.paEnd.z,
       A.paR,
     ),
   );
@@ -67,15 +66,16 @@ export function pulmonaryTrunkDistance(
     A.rpaR,
     A.rpaR * RPA_DISTAL_SCALE,
   );
-  // The right ostium sweeps posteriorly before turning cranially.
-  // Blend the inner lip into the taper, leaving the branch axis and
-  // distal calibre used by the flow solver in place.
-  const lip = sdRoundCone(
-    x, y, z, A.paEnd.x, A.paEnd.y - 1.78 * A.rpaR, forkZ - 0.44 * A.rpaR,
+  // The right branch turns out of the short-axis plane within a centimetre of its ostium, so the plane cut no Y. Its
+  // ostium leaves the trunk a little further back, over the aorta, and joins the axis 0.40 of the way along: the
+  // plane now opens both branches. It stays within the calibre the flow model perfuses (Wave 35A moved the fork
+  // itself and left 15 % of the trunk without colour).
+  const ostium = sdRoundCone(
+    x, y, z, A.paEnd.x, A.paEnd.y - 1.45 * A.rpaR, A.paEnd.z + 0.05 * A.rpaR,
     A.paEnd.x + 0.40 * (A.rpaEnd.x - A.paEnd.x),
     A.paEnd.y + 0.40 * (A.rpaEnd.y - A.paEnd.y),
     A.paEnd.z + 0.40 * (A.rpaEnd.z - A.paEnd.z),
-    0.83 * A.rpaR, 0.78 * A.rpaR,
+    0.64 * A.rpaR, 0.66 * A.rpaR,
   );
   const dLpa = sdCapsule(
     x,
@@ -83,13 +83,13 @@ export function pulmonaryTrunkDistance(
     z,
     A.paEnd.x,
     A.paEnd.y,
-    forkZ,
+    A.paEnd.z,
     A.lpaEnd.x,
     A.lpaEnd.y,
     A.lpaEnd.z,
     A.lpaR,
   );
-  return smin(dPa, Math.min(smin(dRpa, lip, 0.33), dLpa), PA_BIFURCATION_BLEND_CM);
+  return smin(dPa, Math.min(smin(dRpa, ostium, 0.2), dLpa), PA_BIFURCATION_BLEND_CM);
 }
 
 /** Distance (cm) beyond the epicardium of the pulmonary trunk: its lumen, wall and fat, as the pericardium wraps it. */
@@ -117,7 +117,7 @@ export function pulmonaryTrunkEpiDistance(A: Anchors, x: number, y: number, z: n
       A.paStj.z,
       A.paEnd.x,
       A.paEnd.y,
-      A.paEnd.z + 0.40 * A.paR,
+      A.paEnd.z,
       A.paR + PA_WALL_CM,
     ),
   );
