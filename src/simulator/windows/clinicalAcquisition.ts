@@ -51,6 +51,7 @@ export function clinicalFraming(viewId: string, a: AnatomyConfig, opts: Clinical
   if (overview || (viewId === 'plax' && effusion) || opts.deepColor) depth = 18;
   if (byLearner && survey) {
     if (viewId === 'subcostal-4c') depth = dilated ? 19 : 18;
+    if (viewId === 'suprasternal-arch') depth = 14;
     if (viewId === 'a5c') depth = a5c.depthCm;
     if (viewId === 'a3c') depth = deep ? 18 : 17;
     if (deep && ['plax', 'a2c', 'rv-focused'].includes(viewId)) depth = 18;

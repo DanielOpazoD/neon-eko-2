@@ -101,6 +101,7 @@ export function buildChordae(
     offset += CHORD_STRIDE;
   }
   const a = [0, 0, 0], b = [0, 0, 0], fork = [0, 0, 0], stem = [0, 0, 0];
+  const closingLoad = mv.registeredProfile ? 0 : smoothstep(0, 0.25, contraction) * (1 - mv.open) ** 3;
   function bifurcate(
     pap: ArrayLike<number>, fused: number, live: boolean, first = a, second = b,
     share = 0.5, fan?: 'pm-anterior' | 'al-posterior', calibre = 1,
@@ -123,8 +124,7 @@ export function buildChordae(
       const bow = mitralClosedArchCm(mv.posterior.tent[MV_BINS / 2 - 1]!, 1);
       const span = Math.hypot(first[0]! - second[0]!, first[1]! - second[1]!, first[2]! - second[2]!);
       // The leaflets can be closed at ED before the ventricle loads the cord.
-      const load = smoothstep(0, 0.25, contraction) * (1 - mv.open) ** 3;
-      share += Math.min(0.2, Math.max(0, bow) / Math.max(0.01, f * span)) * load;
+      share += Math.min(0.2, Math.max(0, bow) / Math.max(0.01, f * span)) * closingLoad;
     }
     for (let k = 0; k < 3; k++) {
       const mid = share * first[k]! + (1 - share) * second[k]!;
@@ -134,7 +134,11 @@ export function buildChordae(
     // radius. Preserve the deeper strut and conserve the combined area
     // at the fork as the two branches thicken under fusion.
     const taper = live && fan === 'pm-anterior' ? 0.019 * (1 - fused) : 0;
-    const r1 = calibre * (0.038 + 0.016 * fused - taper), r2 = calibre * (0.042 + 0.016 * fused);
+    // Retain a broader P1 strut under tension. The trunk takes up
+    // the combined cross-section without moving either insertion.
+    const support = live && fan === 'al-posterior' ? 0.006 * closingLoad : 0;
+    const r1 = calibre * (0.038 + 0.016 * fused - taper);
+    const r2 = calibre * (0.042 + 0.016 * fused + support);
     segment(pap, fork, live ? Math.hypot(r1, r2) : 0.052 + 0.025 * fused);
     segment(fork, first, r1);
     segment(fork, second, r2);
@@ -196,7 +200,7 @@ export function buildChordae(
       const ix = -mv.uy, iy = mv.ux;
       const u2 = (p2[0]! - pap[0]!) * ix + (p2[1]! - pap[1]!) * iy;
       const u3 = (p3[0]! - pap[0]!) * ix + (p3[1]! - pap[1]!) * iy;
-      const du = supportsP3 ? u2 + (u3 - u2) / 3 : u2 - 0.065 * (u3 - u2);
+      const du = supportsP3 ? u2 + (u3 - u2) / 3 : u2 - (0.065 + 0.03 * closingLoad) * (u3 - u2);
       // Tertiary chordae arise on the wall. Moving the PM head toward
       // the valve must not carry these origins into the closing leaflet.
       const bx = pap[0]! + du * ix, by = pap[1]! + du * iy, bz = muralOriginZ ?? pap[2]! + 0.42;

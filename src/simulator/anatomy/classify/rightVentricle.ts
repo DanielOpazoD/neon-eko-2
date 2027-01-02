@@ -24,6 +24,27 @@ export function rvFreeWallNow(freeWallCm: number, contraction: number): number {
 }
 
 /**
+ * The apical RV free wall gives back its systolic thickening toward the thin distal apex
+ * (`apQ` 0.60 -> 0.92), so `PSAX-Apex ES` keeps a lumen instead of a solid grey cap. It acts with the
+ * contraction only, most of it by mid-systole: the end-diastolic wall, and the sac, the diaphragm and the PLAX contrast fitted
+ * on it, stay as they were. Basal & mid thickness (`apQ <= 0.60`, PLAX/Subcostal/A4C calipers) is
+ * bit-identical. Shared 1:1 with `pericardium.ts`, `glslHeart.ts`, and `glslHeartChambers.ts`.
+ */
+export function rvFreeWallAt(
+  freeWallCm: number,
+  contraction: number,
+  z: number,
+  tvPlane: number,
+  zApex: number,
+  fine: boolean,
+): number {
+  const base = rvFreeWallNow(freeWallCm, contraction);
+  if (!fine) return base;
+  const apQ = (z - tvPlane) / Math.max(0.5, zApex - tvPlane);
+  return base * (1 - 0.62 * contraction * (2 - contraction) * smoothstep(0.60, 0.92, apQ));
+}
+
+/**
  * Blend (cm) of the smooth union between the RV body and the outflow cones (decision 214): the inflow sinus narrows into
  * the infundibulum without a boundary (Ho and Nihoyannopoulos, Heart 2006). A plain union left a crease between the two
  * lumens, and in systole, when the body pulled in, a band of wall a centimetre thick between them in the long axis.
@@ -170,11 +191,16 @@ function rvSurface(q: ClassifyCtx, face: number): number {
 // cross the inflow limiter at only one corner. Sample opposing axes 10 µm
 // apart from the centre on protruding ridges, keeping the compact-wall path.
 const ridgeProbe: ClassifyCtx = { ...ctx, rvSdf: new Float64Array(3) };
-function setRvRidgeNormal(c: ClassifyCtx, fw: number): void {
+function setRvRidgeNormal(c: ClassifyCtx): void {
   const q = ridgeProbe;
   q.m = c.m;
   q.hp = c.hp;
   q.A = c.A;
+  const fine = !c.m.atrialVolumeReference && !c.m.calibratingChambers;
+  const tvPlane = c.A.tvCenter.z + c.hp.tvZ;
+  const zApex = c.A.rvApexFrac * c.m.lv.lengthCm;
+  const fwBase = c.m.anatomy.rv.freeWallThicknessCm;
+  const contr = c.hp.state.contraction;
   let nx = 0, ny = 0, nz = 0;
   for (let i = 0; i < 6; i++) {
     const sign = i % 2 === 0 ? 1 : -1;
@@ -182,9 +208,10 @@ function setRvRidgeNormal(c: ClassifyCtx, fw: number): void {
     q.y = c.y + (i >= 2 && i < 4 ? sign * 0.001 : 0);
     q.z = c.z + (i >= 4 ? sign * 0.001 : 0);
     const inner = rvSurface(q, -1);
+    const fwQ = rvFreeWallAt(fwBase, contr, q.z, tvPlane, zApex, fine);
     // Round the medial-axis switch deep inside coarse bundles. This
     // leaves both zero surfaces fixed and avoids a step in the normal.
-    const value = -sign * smin(-inner, fw - q.rvSdf[0]!, 0.04);
+    const value = -sign * smin(-inner, fwQ - q.rvSdf[0]!, 0.04);
     if (i < 2) nx += value;
     else if (i < 4) ny += value;
     else nz += value;
@@ -321,7 +348,7 @@ function rvMuscles(c: ClassifyCtx, endo: number, wall: boolean): void {
     if (!wall) {
       // Match the wall's own normal probe on each side of the insertion.
       if (endo === rvSdf[0]) setSurfaceNormal(c, rvSurface, -1);
-      else setRvRidgeNormal(c, rvFreeWallNow(c.m.anatomy.rv.freeWallThicknessCm, hp.state.contraction));
+      else setRvRidgeNormal(c);
     }
     nx = nx * weight + out.nx * (1 - weight);
     ny = ny * weight + out.ny * (1 - weight);
@@ -361,7 +388,15 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
   rvWallFields(c);
   const { rvSdf: rvTmp, rvBody: dRv, rvInflow: dRvU, rvOutflow: dRvot } = c;
   const dCavRv = rvTmp[0]!;
-  const fw = rvFreeWallNow(m.anatomy.rv.freeWallThicknessCm, s);
+  const fineFw = !m.atrialVolumeReference && !m.calibratingChambers;
+  const fw = rvFreeWallAt(
+    m.anatomy.rv.freeWallThicknessCm,
+    s,
+    z,
+    A.tvCenter.z + hp.tvZ,
+    A.rvApexFrac * m.lv.lengthCm,
+    fineFw,
+  );
   // pulmonary trunk from the valve to the bifurcation; right branch behind the ascending aorta, left branch
   const dTrunk = pulmonaryTrunkDistance(A, pvZ, x, y, z);
   const vx = x - A.rvotB.x,
@@ -473,7 +508,7 @@ export function classifyRightVentricle(c: ClassifyCtx): boolean {
             ? Structure.RaCavity
             : Structure.RvCavity,
     );
-    if (rvTrab && fine) setRvRidgeNormal(c, fw);
+    if (rvTrab && fine) setRvRidgeNormal(c);
   } else if (dCavRv < fw) {
     // the free wall ends at its tricuspid hinge (decision 367), as the left ventricle's ends at its mitral one (decision
     // 327): above the annulus, around the ring and clear of the outflow tract, the atrium and the groove take its place

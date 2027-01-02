@@ -552,7 +552,13 @@ export function focusAnalyticApicalFiveChamber(
     const pose = computeHeartPose(heart, cycleStateAt(tables, Math.min(0.99, time / tables.rrS)));
     return (x, y, z, q) => {
       if (!classifyHeart(heart, pose, x, y, z, q)) return false;
-      if (q.tissue !== Tissue.Blood) q.structure = Structure.None;
+      if (
+        q.tissue !== Tissue.Blood &&
+        q.structure !== Structure.MitralAnterior &&
+        q.structure !== Structure.MitralPosterior
+      ) {
+        q.structure = Structure.None;
+      }
       return true;
     };
   };
@@ -573,8 +579,10 @@ export function focusAnalyticApicalFiveChamber(
       ...path(blood, phase === systole),
       la: areas[Structure.LaCavity]!, ra: areas[Structure.RaCavity]!,
       rv: areas[Structure.RvCavity]!, lv: areas[Structure.LvCavity]!,
+      mv: areas[Structure.MitralAnterior]! + areas[Structure.MitralPosterior]!,
     };
   };
+  const laTargetCm2 = Math.min(13, Math.max(5.5, 0.16 * heart.anatomy.la.volumeMl));
   const beam = (c: ProbeControl) => beamFrameFromPose(poseFromControl(thorax, c));
   const reference = beam(base);
   const candidates: { control: ProbeControl; score: number; radius: number; inflow: number }[] = [];
@@ -607,25 +615,29 @@ export function focusAnalyticApicalFiveChamber(
     const e = measure(c, filling);
     const la = Math.min(m.la, e.la), ra = Math.min(m.ra, e.ra);
     const rv = Math.min(m.rv, e.rv), lv = Math.min(m.lv, e.lv);
-    const balance = Math.min(1, la / 4, ra / 4, rv / 7, lv / 9);
+    const balance = Math.min(1, la / 4.5, ra / 4, rv / 7, lv / 9);
+    const laRetention = Math.min(1, la / laTargetCm2);
+    const laStarvePenalty = la < 2.5 ? 22 * (2.5 - la) : 0;
+    const mvVisible = Math.min(1, e.mv / 0.30);
     const inflow = Math.min(1, e.areaCm2 / 3, e.radiusCm / 0.16);
-    const tube = Math.min(1, m.areaCm2 / 3.5, m.lengthCm / 2.3);
+    const tube = Math.min(1, m.areaCm2 / 3.2, m.lengthCm / 2.2);
     const score =
-      50 * Math.min(1, m.areaCm2, m.lengthCm) + 24 * tube + 50 * m.radiusCm +
+      46 * Math.min(1, m.areaCm2, m.lengthCm) + 22 * tube + 46 * m.radiusCm +
       7 * Math.max(0, m.exitCm - depthCm + 1) +
-      42 * balance + 10 * Math.min(1, la / Math.max(5, 0.35 * lv)) +
+      44 * balance + 26 * laRetention + 18 * mvVisible - laStarvePenalty +
       8 * Math.min(1, ra / Math.max(5, 0.4 * rv)) + 7 * Math.min(1, rv / Math.max(10, 0.5 * lv)) +
       32 * inflow - 0.65 * fsh - 0.85 * angle - 2 * Math.abs(slide) - 2.5 * blocked;
     candidates.push({ control: c, score, radius: m.radiusCm, inflow });
   };
-  for (const turn of [0, 2.5, 4.5, 5.75]) {
-    for (const tilt of [0, -1, -2, -3, 1]) consider(tilt, turn, 0);
+  for (const turn of [-1.5, 0, 1.5, 2.5, 4.0, 5.5]) {
+    for (const tilt of [-3.5, -2.5, -1.5, -0.5, 0, 1, 2]) consider(tilt, turn, 0);
   }
-  // A short caudal slide changes the intercept at the atria without a large twist.
-  for (const turn of [2.5, 4.5, 5.5]) {
-    for (const slide of [-0.3, -0.6]) {
+  // A short caudal/cranial slide changes the intercept at the atria without a large twist.
+  for (const turn of [0, 2.0, 3.5, 5.0]) {
+    for (const slide of [-0.6, -0.3, 0.3]) {
       consider(0, turn, slide);
-      consider(-2, turn, slide);
+      consider(-1.5, turn, slide);
+      consider(-3.0, turn, slide);
     }
   }
   // Sample the rim of the six-degree cone, where an effusion can

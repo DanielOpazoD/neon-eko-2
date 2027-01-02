@@ -1388,7 +1388,7 @@ export const GLSL_HEART = `${GLSL_HEART_PROLOGUE}${GLSL_ATRIAL_FIELDS}${GLSL_BEF
   {
     float dRv = rvc.x;
     float sc = CONTRACTION;
-    float fw = rvFreeWallNow(RV_FW, sc);
+    float fw = rvFreeWallAt(RV_FW, sc, z, TV_CZ + TVZ, RV_APEX_FRAC * LV_LEN, FINE_ANATOMY > 0.5);
     float dTrunk = pulmonaryTrunkDist(p);
     vec3 v = p - rvotB;
     if (dTrunk < 0.0) {
